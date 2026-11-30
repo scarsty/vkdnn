@@ -3,6 +3,12 @@ layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Weights { float w[]; };
 layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+#ifdef VKDNN_PRECOMP
+layout(set = 0, binding = 3, std430) readonly buffer Indices { uint indices[]; };
+#endif
+#ifdef VKDNN_WINOGRAD_TILE
+layout(set = 0, binding = 3, std430) readonly buffer OriginalInput { float originalInput[]; };
+#endif
 layout(push_constant) uniform Params
 {
     uint count, c, h, w, k, fc, kh, kw, oh, ow;
@@ -13,15 +19,26 @@ layout(push_constant) uniform Params
     float gamma, delta;
 }
 p;
+#ifdef VKDNN_WINOGRAD_TILE
+shared float winogradSource[2048];
+shared float winogradKernel[512];
+#endif
+#ifndef VKDNN_FORWARD_TILE
 shared float partial[64];
-shared float weightPartial[192];
+shared float weightPartial[320];
 shared float tilePartial[768];
+#else
+shared float forwardInput[256];
+shared uint forwardValid[256];
+shared float forwardWeight[256];
+#endif
 bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float product(float a, float b)
 {
     if (nanBits(a) || nanBits(b)) { return uintBitsToFloat(0x7fc00000u); }
     return a * b;
 }
+#ifndef VKDNN_FORWARD_TILE
 float gradient(uint i)
 {
     float sum = 0.0;
@@ -125,8 +142,8 @@ float gradient(uint i)
             uint gradientBase = p.bOffset + (batch * p.k + channel) * p.oh * p.ow;
             for (uint tap = 0; tap < 9; ++tap)
             {
-                int row = int(iy) - int(tap / 3);
-                int column = int(ix) - int(tap % 3);
+                int row = int(iy + p.ph) - int(tap / 3);
+                int column = int(ix + p.pw) - int(tap % 3);
                 if (row >= 0 && column >= 0 && row < int(p.oh) && column < int(p.ow))
                 {
                     sum += product(x[weightBase + tap], w[gradientBase + uint(row) * p.ow + uint(column)]);
@@ -187,6 +204,7 @@ float gradient(uint i)
     }
     return sum;
 }
+void convolutionTail();
 void main()
 {
     if (p.op == 4 && p.mode == 0 && p.kh == 2 && p.kw == 2 && p.sh == 2 && p.sw == 2 && p.ph == 0 && p.pw == 0)
@@ -306,6 +324,46 @@ void main()
         }
         return;
     }
+    if (p.op == 17)
+    {
+        uint index = gl_GlobalInvocationID.x;
+        uint spatial = p.h * p.w;
+        uint channelPairs = (p.c + 1) / 2;
+        if (index >= p.n * channelPairs * spatial) { return; }
+        uint column = index % p.w, row = (index / p.w) % p.h;
+        uint firstChannel = (index / spatial) % channelPairs * 2;
+        uint batch = index / (spatial * channelPairs);
+        vec2 sums = vec2(0.0);
+        if (p.alpha != 0.0)
+        {
+            for (uint channel = 0; channel < p.k; ++channel)
+            {
+                uint weightBase = p.aOffset + (channel * p.c + firstChannel) * 9;
+                uint gradientBase = p.bOffset + (batch * p.k + channel) * p.oh * p.ow;
+                for (uint tap = 0; tap < 9; ++tap)
+                {
+                    int outputRow = int(row + p.ph) - int(tap / 3);
+                    int outputColumn = int(column + p.pw) - int(tap % 3);
+                    if (outputRow < 0 || outputColumn < 0 || outputRow >= int(p.oh) || outputColumn >= int(p.ow)) { continue; }
+                    float value = w[gradientBase + uint(outputRow) * p.ow + uint(outputColumn)];
+                    sums.x += product(x[weightBase + tap], value);
+                    if (firstChannel + 1 < p.c) { sums.y += product(x[weightBase + 9 + tap], value); }
+                }
+            }
+        }
+        uint firstOutput = (batch * p.c + firstChannel) * spatial + index % spatial;
+        for (uint entry = 0; entry < 2; ++entry)
+        {
+            if (firstChannel + entry >= p.c) { continue; }
+            uint outputIndex = p.cOffset + firstOutput + entry * spatial;
+            float result = 0.0;
+            if (p.alpha != 0.0) { result = product(p.alpha, sums[entry]); }
+            if (p.beta != 0.0) { result += product(p.beta, y[outputIndex]); }
+            if (nanBits(p.alpha) || nanBits(p.beta) || nanBits(result)) { result = uintBitsToFloat(0x7fc00000u); }
+            y[outputIndex] = result;
+        }
+        return;
+    }
     if (p.op == 12)
     {
         uint lane = gl_LocalInvocationID.x;
@@ -321,15 +379,26 @@ void main()
             uint ox = position % p.ow;
             uint oy = (position / p.ow) % p.oh;
             uint batch = position / (p.oh * p.ow);
-            uint inputIndex = p.aOffset + ((batch * p.c + channel) * p.h + oy + fy) * p.w + ox;
+            int inputRow = int(oy + fy) - int(p.ph);
+            if (inputRow < 0 || inputRow >= int(p.h)) { continue; }
             float inputs[3];
-            for (uint tap = 0; tap < 3; ++tap) { inputs[tap] = x[inputIndex + tap]; }
+            bool validInputs[3];
+            for (uint tap = 0; tap < 3; ++tap)
+            {
+                int inputColumn = int(ox + tap) - int(p.pw);
+                validInputs[tap] = inputColumn >= 0 && inputColumn < int(p.w);
+                inputs[tap] = 0.0;
+                if (validInputs[tap]) { inputs[tap] = x[p.aOffset + ((batch * p.c + channel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)]; }
+            }
             for (uint outputChannel = 0; outputChannel < 4; ++outputChannel)
             {
                 uint oc = firstOc + outputChannel;
                 if (oc >= p.k) { continue; }
                 float dy = w[p.bOffset + (batch * p.k + oc) * p.oh * p.ow + oy * p.ow + ox];
-                for (uint tap = 0; tap < 3; ++tap) { sums[outputChannel * 3 + tap] += product(inputs[tap], dy); }
+                for (uint tap = 0; tap < 3; ++tap)
+                {
+                    if (validInputs[tap]) { sums[outputChannel * 3 + tap] += product(inputs[tap], dy); }
+                }
             }
         }
         for (uint entry = 0; entry < 12; ++entry) { tilePartial[entry * 64 + lane] = sums[entry]; }
@@ -354,38 +423,47 @@ void main()
         }
         return;
     }
-    if (p.op == 11)
+    if (p.op == 11 || p.op == 13)
     {
         uint lane = gl_LocalInvocationID.x;
         uint split = gl_WorkGroupID.x % p.nan;
         uint row = gl_WorkGroupID.x / p.nan;
-        uint weightIndex = row * 3;
-        uint fy = row % 3;
-        uint channel = (row / 3) % p.fc;
-        uint oc = row / (3 * p.fc);
-        float sums[3] = float[3](0.0, 0.0, 0.0);
+        uint taps = p.kw;
+        uint weightIndex = row * taps;
+        uint fy = row % p.kh;
+        uint channel = (row / p.kh) % p.fc;
+        uint oc = row / (p.kh * p.fc);
+        float sums[5];
+        for (uint tap = 0; tap < taps; ++tap) { sums[tap] = 0.0; }
         for (uint position = split * 64 + lane; position < p.n * p.oh * p.ow; position += 64 * p.nan)
         {
             uint ox = position % p.ow;
             uint oy = (position / p.ow) % p.oh;
             uint batch = position / (p.oh * p.ow);
-            uint inputIndex = p.aOffset + ((batch * p.c + channel) * p.h + oy + fy) * p.w + ox;
+            int inputRow = int(oy * p.sh + fy) - int(p.ph);
+            if (inputRow < 0 || inputRow >= int(p.h)) { continue; }
             float dy = w[p.bOffset + (batch * p.k + oc) * p.oh * p.ow + oy * p.ow + ox];
-            for (uint tap = 0; tap < 3; ++tap) { sums[tap] += product(x[inputIndex + tap], dy); }
+            for (uint tap = 0; tap < taps; ++tap)
+            {
+                int inputColumn = int(ox * p.sw + tap) - int(p.pw);
+                if (inputColumn < 0 || inputColumn >= int(p.w)) { continue; }
+                uint inputIndex = p.aOffset + ((batch * p.c + channel) * p.h + uint(inputRow)) * p.w + uint(inputColumn);
+                sums[tap] += product(x[inputIndex], dy);
+            }
         }
-        for (uint tap = 0; tap < 3; ++tap) { weightPartial[tap * 64 + lane] = sums[tap]; }
+        for (uint tap = 0; tap < taps; ++tap) { weightPartial[tap * 64 + lane] = sums[tap]; }
         barrier();
         for (uint step = 32; step > 0; step >>= 1)
         {
             if (lane < step)
             {
-                for (uint tap = 0; tap < 3; ++tap) { weightPartial[tap * 64 + lane] += weightPartial[tap * 64 + lane + step]; }
+                for (uint tap = 0; tap < taps; ++tap) { weightPartial[tap * 64 + lane] += weightPartial[tap * 64 + lane + step]; }
             }
             barrier();
         }
         if (lane == 0)
         {
-            for (uint tap = 0; tap < 3; ++tap) { y[(weightIndex + tap) * p.nan + split] = weightPartial[tap * 64]; }
+            for (uint tap = 0; tap < taps; ++tap) { y[(weightIndex + tap) * p.nan + split] = weightPartial[tap * 64]; }
         }
         return;
     }
@@ -497,8 +575,522 @@ void main()
         }
         return;
     }
+    convolutionTail();
+}
+#endif
+#ifdef VKDNN_FORWARD_TILE
+void winogradInput(in float data[16], out float transformed[16])
+{
+    float temp[16];
+    for (uint column = 0; column < 4; ++column)
+    {
+        temp[column] = data[column] - data[8 + column];
+        temp[4 + column] = data[4 + column] + data[8 + column];
+        temp[8 + column] = data[8 + column] - data[4 + column];
+        temp[12 + column] = data[4 + column] - data[12 + column];
+    }
+    for (uint row = 0; row < 4; ++row)
+    {
+        uint base = row * 4;
+        transformed[base] = temp[base] - temp[base + 2];
+        transformed[base + 1] = temp[base + 1] + temp[base + 2];
+        transformed[base + 2] = temp[base + 2] - temp[base + 1];
+        transformed[base + 3] = temp[base + 1] - temp[base + 3];
+    }
+}
+float winogradWeight(uint channel, uint inputChannel, uint tap)
+{
+    if (p.nan == 19) { return w[p.bOffset + (inputChannel * p.k + channel) * 9 + 8 - tap]; }
+    return w[p.bOffset + (channel * p.fc + inputChannel) * 9 + tap];
+}
+void main()
+{
+    if (p.op == 20)
+    {
+        uint index = gl_GlobalInvocationID.x;
+        uint columns = (p.ow + 1) / 2, rows = (p.oh + 1) / 2;
+        uint tiles = columns * rows;
+        if (index >= p.n * p.fc * tiles) { return; }
+        uint batch = index / (p.fc * tiles), channel = index / tiles % p.fc;
+        uint row = index % tiles / columns * 2, column = index % columns * 2;
+        float data[16], transformed[16];
+        for (uint entry = 0; entry < 16; ++entry)
+        {
+            int inputRow = int(row + entry / 4) - int(p.ph);
+            int inputColumn = int(column + entry % 4) - int(p.pw);
+            data[entry] = 0.0;
+            if (inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w))
+            {
+                data[entry] = x[p.aOffset + ((batch * p.c + channel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)];
+            }
+            if (p.groups == 1) { y[entry * (p.n * p.fc * tiles) + index] = data[entry]; }
+        }
+        winogradInput(data, transformed);
+        for (uint entry = 0; entry < 16; ++entry) { y[(16 * p.groups + entry) * (p.n * p.fc * tiles) + index] = transformed[entry]; }
+        return;
+    }
+    if (p.op == 21)
+    {
+        uint index = gl_GlobalInvocationID.x;
+        if (index >= p.k * p.fc) { return; }
+        uint channel = index / p.fc, inputChannel = index % p.fc;
+        float kernel[12];
+        for (uint column = 0; column < 3; ++column)
+        {
+            float first = winogradWeight(channel, inputChannel, column);
+            float middle = winogradWeight(channel, inputChannel, column + 3);
+            float last = winogradWeight(channel, inputChannel, column + 6);
+            kernel[column] = first;
+            kernel[3 + column] = (first + middle + last) * 0.5;
+            kernel[6 + column] = (first - middle + last) * 0.5;
+            kernel[9 + column] = last;
+        }
+        uint weightBase = p.n * p.fc * ((p.oh + 1) / 2) * ((p.ow + 1) / 2) * (16 + 16 * p.groups) + index;
+        for (uint row = 0; row < 4; ++row)
+        {
+            uint base = row * 3, outputBase = weightBase + row * 4 * p.k * p.fc;
+            y[outputBase] = kernel[base];
+            y[outputBase + p.k * p.fc] = (kernel[base] + kernel[base + 1] + kernel[base + 2]) * 0.5;
+            y[outputBase + 2 * p.k * p.fc] = (kernel[base] - kernel[base + 1] + kernel[base + 2]) * 0.5;
+            y[outputBase + 3 * p.k * p.fc] = kernel[base + 2];
+        }
+        return;
+    }
+#ifdef VKDNN_WINOGRAD_TILE
+    if (p.op == 22)
+    {
+        uint columns = (p.ow + 1) / 2, rows = (p.oh + 1) / 2, tiles = columns * rows;
+        uint lane = gl_LocalInvocationID.x;
+        uint tileBlocks = (tiles + 15) / 16, channelBlocks = (p.k + 3) / 4;
+        uint groupIndex = gl_WorkGroupID.x;
+        uint batch = groupIndex / (tileBlocks * channelBlocks);
+        uint firstChannel = groupIndex / tileBlocks % channelBlocks * 4;
+        uint firstTile = groupIndex % tileBlocks * 16;
+        uint channel = firstChannel + lane / 16, tile = firstTile + lane % 16;
+        uint row = tile / columns * 2, column = tile % columns * 2;
+        uint weightBase = p.n * p.fc * tiles * (16 + 16 * p.groups);
+        float sums[16];
+        bool exceptional = false;
+        for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
+        if (p.alpha != 0.0)
+        {
+            for (uint firstInput = 0; firstInput < p.fc; firstInput += 8)
+            {
+                for (uint entry = lane; entry < 2048; entry += 64)
+                {
+                    uint component = entry / 128, inputChannel = firstInput + entry % 128 / 16;
+                    uint sourceTile = firstTile + entry % 16;
+                    float inputValue = 0.0;
+                    if (inputChannel < p.fc && sourceTile < tiles) { inputValue = x[(16 * p.groups + component) * p.n * p.fc * tiles + (batch * p.fc + inputChannel) * tiles + sourceTile]; }
+                    winogradSource[entry] = inputValue;
+                }
+                for (uint entry = lane; entry < 512; entry += 64)
+                {
+                    uint component = entry / 32, inputChannel = firstInput + entry % 8;
+                    uint outputChannel = firstChannel + entry % 32 / 8;
+                    float kernelValue = 0.0;
+                    if (inputChannel < p.fc && outputChannel < p.k) { kernelValue = x[weightBase + component * p.k * p.fc + outputChannel * p.fc + inputChannel]; }
+                    winogradKernel[entry] = kernelValue;
+                }
+                barrier();
+                for (uint inputIndex = 0; inputIndex < min(8u, p.fc - firstInput); ++inputIndex)
+                {
+                    for (uint entry = 0; entry < 16; ++entry)
+                    {
+                        float inputValue = winogradSource[entry * 128 + inputIndex * 16 + lane % 16];
+                        float kernelValue = winogradKernel[entry * 32 + lane / 16 * 8 + inputIndex];
+                        exceptional = exceptional || isnan(inputValue) || isinf(inputValue) || isnan(kernelValue) || isinf(kernelValue);
+                        sums[entry] += inputValue * kernelValue;
+                    }
+                }
+                barrier();
+            }
+        }
+        if (channel >= p.k || tile >= tiles) { return; }
+        for (uint vertical = 0; vertical < 2; ++vertical)
+        {
+            float reduced[4];
+            for (uint horizontal = 0; horizontal < 4; ++horizontal)
+            {
+                if (vertical == 0) { reduced[horizontal] = sums[horizontal] + sums[4 + horizontal] + sums[8 + horizontal]; }
+                else
+                {
+                    reduced[horizontal] = sums[4 + horizontal] - sums[8 + horizontal] - sums[12 + horizontal];
+                }
+            }
+            for (uint horizontal = 0; horizontal < 2; ++horizontal)
+            {
+                if (row + vertical >= p.oh || column + horizontal >= p.ow) { continue; }
+                float result = reduced[0] + reduced[1] + reduced[2];
+                if (horizontal == 1) { result = reduced[1] - reduced[2] - reduced[3]; }
+                if (exceptional || isnan(result) || isinf(result))
+                {
+                    result = 0.0;
+                    for (uint inputChannel = 0; inputChannel < p.fc; ++inputChannel)
+                    {
+                        uint inputBase = (batch * p.fc + inputChannel) * tiles + tile;
+                        for (uint tap = 0; tap < 9; ++tap)
+                        {
+                            int inputRow = int(row + vertical + tap / 3) - int(p.ph);
+                            int inputColumn = int(column + horizontal + tap % 3) - int(p.pw);
+                            if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
+                            float inputValue;
+                            if (p.groups == 1) { inputValue = x[inputBase + ((vertical + tap / 3) * 4 + horizontal + tap % 3) * p.n * p.fc * tiles]; }
+                            else
+                            {
+                                inputValue = originalInput[p.aOffset + ((batch * p.c + inputChannel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)];
+                            }
+                            result += product(inputValue, winogradWeight(channel, inputChannel, tap));
+                        }
+                    }
+                }
+                uint outputIndex = p.cOffset + ((batch * p.k + channel) * p.oh + row + vertical) * p.ow + column + horizontal;
+                float value = product(p.alpha, result);
+                if (p.beta != 0.0) { value += product(p.beta, y[outputIndex]); }
+                if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+                y[outputIndex] = value;
+            }
+        }
+        return;
+    }
+#endif
+    if (p.op == 23)
+    {
+        uint index = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+        if (index >= p.count) { return; }
+        uint spatial = p.oh * p.ow, position = index % spatial, tap = index / spatial;
+        int row = int(position / p.ow * p.sh + tap / p.kw) - int(p.ph);
+        int column = int(position % p.ow * p.sw + tap % p.kw) - int(p.pw);
+        uint offset = 0xffffffffu;
+        if (row >= 0 && column >= 0 && row < int(p.h) && column < int(p.w)) { offset = uint(row) * p.w + uint(column); }
+        y[index] = uintBitsToFloat(offset);
+        return;
+    }
+    if (p.op == 19)
+    {
+        uint index = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+        if (index >= p.count) { return; }
+        uint spatial = p.oh * p.ow;
+        uint length = p.fc * p.kh * p.kw;
+        uint position = index % spatial, tap = index / spatial % length;
+        uint batch = index / (spatial * length);
+        int row = int(position / p.ow * p.sh + tap % (p.kh * p.kw) / p.kw) - int(p.ph);
+        int column = int(position % p.ow * p.sw + tap % p.kw) - int(p.pw);
+        float value = 0.0;
+        if (row >= 0 && column >= 0 && row < int(p.h) && column < int(p.w))
+        {
+            value = x[p.aOffset + ((batch * p.c + tap / (p.kh * p.kw)) * p.h + uint(row)) * p.w + uint(column)];
+        }
+        y[p.cOffset + index] = value;
+        return;
+    }
+    if (p.op == 18)
+    {
+        uint index = gl_GlobalInvocationID.x;
+        uint tileWidth = (p.ow + 1) / 2;
+        uint tileHeight = (p.oh + 1) / 2;
+        uint tiles = tileWidth * tileHeight;
+        uint batches = p.count / (p.k * p.oh * p.ow);
+        if (index >= batches * p.k * tiles) { return; }
+        uint batch = index / (p.k * tiles);
+        uint channel = index / tiles % p.k;
+        uint row = index / tileWidth % tileHeight * 2;
+        uint column = index % tileWidth * 2;
+        float sums[16];
+        bool exceptional = false;
+        for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
+        if (p.alpha != 0.0)
+        {
+            for (uint inputChannel = 0; inputChannel < p.fc; ++inputChannel)
+            {
+                float data[16], temp[16], transformed[16], kernel[12], weights[16];
+                for (uint entry = 0; entry < 16; ++entry)
+                {
+                    int inputRow = int(row + entry / 4) - int(p.ph);
+                    int inputColumn = int(column + entry % 4) - int(p.pw);
+                    data[entry] = 0.0;
+                    if (inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w))
+                    {
+                        data[entry] = x[p.aOffset + ((batch * p.c + inputChannel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)];
+                        exceptional = exceptional || isnan(data[entry]) || isinf(data[entry]);
+                    }
+                }
+                for (uint horizontal = 0; horizontal < 4; ++horizontal)
+                {
+                    temp[horizontal] = data[horizontal] - data[8 + horizontal];
+                    temp[4 + horizontal] = data[4 + horizontal] + data[8 + horizontal];
+                    temp[8 + horizontal] = data[8 + horizontal] - data[4 + horizontal];
+                    temp[12 + horizontal] = data[4 + horizontal] - data[12 + horizontal];
+                }
+                for (uint vertical = 0; vertical < 4; ++vertical)
+                {
+                    uint base = vertical * 4;
+                    transformed[base] = temp[base] - temp[base + 2];
+                    transformed[base + 1] = temp[base + 1] + temp[base + 2];
+                    transformed[base + 2] = temp[base + 2] - temp[base + 1];
+                    transformed[base + 3] = temp[base + 1] - temp[base + 3];
+                }
+                for (uint horizontal = 0; horizontal < 3; ++horizontal)
+                {
+                    float first = winogradWeight(channel, inputChannel, horizontal);
+                    float middle = winogradWeight(channel, inputChannel, horizontal + 3);
+                    float last = winogradWeight(channel, inputChannel, horizontal + 6);
+                    exceptional = exceptional || isnan(first) || isinf(first) || isnan(middle) || isinf(middle) || isnan(last) || isinf(last);
+                    kernel[horizontal] = first;
+                    kernel[3 + horizontal] = (first + middle + last) * 0.5;
+                    kernel[6 + horizontal] = (first - middle + last) * 0.5;
+                    kernel[9 + horizontal] = last;
+                }
+                for (uint vertical = 0; vertical < 4; ++vertical)
+                {
+                    uint base = vertical * 3;
+                    weights[vertical * 4] = kernel[base];
+                    weights[vertical * 4 + 1] = (kernel[base] + kernel[base + 1] + kernel[base + 2]) * 0.5;
+                    weights[vertical * 4 + 2] = (kernel[base] - kernel[base + 1] + kernel[base + 2]) * 0.5;
+                    weights[vertical * 4 + 3] = kernel[base + 2];
+                }
+                for (uint entry = 0; entry < 16; ++entry) { sums[entry] += product(transformed[entry], weights[entry]); }
+            }
+        }
+        for (uint vertical = 0; vertical < 2; ++vertical)
+        {
+            float reduced[4];
+            for (uint horizontal = 0; horizontal < 4; ++horizontal)
+            {
+                if (vertical == 0) { reduced[horizontal] = sums[horizontal] + sums[4 + horizontal] + sums[8 + horizontal]; }
+                else
+                {
+                    reduced[horizontal] = sums[4 + horizontal] - sums[8 + horizontal] - sums[12 + horizontal];
+                }
+            }
+            for (uint horizontal = 0; horizontal < 2; ++horizontal)
+            {
+                if (row + vertical >= p.oh || column + horizontal >= p.ow) { continue; }
+                float result = reduced[0] + reduced[1] + reduced[2];
+                if (horizontal == 1) { result = reduced[1] - reduced[2] - reduced[3]; }
+                if (exceptional || isnan(result) || isinf(result))
+                {
+                    result = 0.0;
+                    for (uint inputChannel = 0; inputChannel < p.fc; ++inputChannel)
+                    {
+                        for (uint tap = 0; tap < 9; ++tap)
+                        {
+                            int inputRow = int(row + vertical + tap / 3) - int(p.ph);
+                            int inputColumn = int(column + horizontal + tap % 3) - int(p.pw);
+                            if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
+                            float inputValue = x[p.aOffset + ((batch * p.c + inputChannel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)];
+                            result += product(inputValue, winogradWeight(channel, inputChannel, tap));
+                        }
+                    }
+                }
+                uint outputIndex = p.cOffset + ((batch * p.k + channel) * p.oh + row + vertical) * p.ow + column + horizontal;
+                float value = product(p.alpha, result);
+                if (p.beta != 0.0) { value += product(p.beta, y[outputIndex]); }
+                if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+                y[outputIndex] = value;
+            }
+        }
+        return;
+    }
+    if (p.op == 15)
+    {
+        uint lane = gl_LocalInvocationID.x;
+        uint spatial = p.oh * p.ow;
+        uint spatialTiles = (spatial + 15) / 16;
+        uint channelTiles = (p.k + 15) / 16;
+        uint group = gl_WorkGroupID.x;
+        uint firstChannel = group % channelTiles * 16;
+        uint firstPosition = group / channelTiles % spatialTiles * 16;
+        uint batch = group / (channelTiles * spatialTiles);
+        uint length = p.fc * p.kh * p.kw;
+        float sums[4];
+        for (uint entry = 0; entry < 4; ++entry) { sums[entry] = 0.0; }
+        if (p.alpha != 0.0)
+        {
+            for (uint firstTap = 0; firstTap < length; firstTap += 16)
+            {
+                for (uint entry = lane; entry < 256; entry += 64)
+                {
+                    uint tap = firstTap + entry / 16;
+                    uint position = firstPosition + entry % 16;
+                    int row = int(position / p.ow * p.sh + tap % (p.kh * p.kw) / p.kw) - int(p.ph);
+                    int column = int(position % p.ow * p.sw + tap % p.kw) - int(p.pw);
+                    bool valid = tap < length && position < spatial && row >= 0 && column >= 0 && row < int(p.h) && column < int(p.w);
+#ifdef VKDNN_PRECOMP
+                    uint offset = 0xffffffffu;
+                    if (tap < length && position < spatial) { offset = indices[(tap % (p.kh * p.kw)) * spatial + position]; }
+                    valid = offset != 0xffffffffu;
+#endif
+                    forwardValid[entry] = uint(valid);
+                    forwardInput[entry] = 0.0;
+                    if (valid)
+                    {
+                        uint inputIndex = ((batch * p.c + tap / (p.kh * p.kw)) * p.h + uint(row)) * p.w + uint(column);
+#ifdef VKDNN_PRECOMP
+                        inputIndex = (batch * p.c + tap / (p.kh * p.kw)) * p.h * p.w + offset;
+#endif
+                        if (p.nan == 20) { inputIndex = (batch * length + tap) * spatial + position; }
+                        forwardInput[entry] = x[p.aOffset + inputIndex];
+                    }
+                    uint channel = firstChannel + entry / 16;
+                    uint weightTap = firstTap + entry % 16;
+                    forwardWeight[entry] = 0.0;
+                    if (channel < p.k && weightTap < length) { forwardWeight[entry] = w[p.bOffset + channel * length + weightTap]; }
+                }
+                barrier();
+                for (uint reduction = 0; reduction < 16; ++reduction)
+                {
+                    uint inputIndex = reduction * 16 + lane % 16;
+                    if (forwardValid[inputIndex] == 0) { continue; }
+                    for (uint entry = 0; entry < 4; ++entry)
+                    {
+                        sums[entry] += product(forwardInput[inputIndex], forwardWeight[(lane / 16 + entry * 4) * 16 + reduction]);
+                    }
+                }
+                barrier();
+            }
+        }
+        uint position = firstPosition + lane % 16;
+        for (uint entry = 0; entry < 4; ++entry)
+        {
+            uint channel = firstChannel + lane / 16 + entry * 4;
+            if (position >= spatial || channel >= p.k) { continue; }
+            uint outputIndex = p.cOffset + (batch * p.k + channel) * spatial + position;
+            float value = product(p.alpha, sums[entry]);
+            if (p.beta != 0.0) { value += product(p.beta, y[outputIndex]); }
+            if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+            y[outputIndex] = value;
+        }
+        return;
+    }
+    if (p.op == 14)
+    {
+        uint lane = gl_LocalInvocationID.x;
+        uint spatial = p.oh * p.ow;
+        uint spatialTiles = (spatial + 31) / 32;
+        uint channelTiles = (p.k + 31) / 32;
+        uint group = gl_WorkGroupID.x;
+        uint firstChannel = (group % channelTiles) * 32;
+        uint firstPosition = (group / channelTiles % spatialTiles) * 32;
+        uint batch = group / (channelTiles * spatialTiles);
+        uint position = firstPosition + lane % 32;
+        float sums[16];
+        for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
+        if (p.alpha != 0.0)
+        {
+            for (uint firstTap = 0; firstTap < 75; firstTap += 8)
+            {
+                for (uint entry = lane; entry < 256; entry += 64)
+                {
+                    uint tap = firstTap + entry / 32;
+                    uint samplePosition = firstPosition + entry % 32;
+                    int inputRow = int(samplePosition / p.ow * 2 + tap % 25 / 5) - 2;
+                    int inputColumn = int(samplePosition % p.ow * 2 + tap % 5) - 2;
+                    bool valid = tap < 75 && samplePosition < spatial && inputRow >= 0 && inputColumn >= 0
+                        && inputRow < int(p.h) && inputColumn < int(p.w);
+                    forwardValid[entry] = uint(valid);
+                    forwardInput[entry] = 0.0;
+                    if (valid) { forwardInput[entry] = x[p.aOffset + ((batch * 3 + tap / 25) * p.h + uint(inputRow)) * p.w + uint(inputColumn)]; }
+                }
+                for (uint entry = lane; entry < 256; entry += 64)
+                {
+                    uint channel = firstChannel + entry / 8;
+                    uint tap = firstTap + entry % 8;
+                    forwardWeight[entry] = 0.0;
+                    if (channel < p.k && tap < 75) { forwardWeight[entry] = w[p.bOffset + channel * 75 + tap]; }
+                }
+                barrier();
+                for (uint reduction = 0; reduction < 8; ++reduction)
+                {
+                    uint inputIndex = reduction * 32 + lane % 32;
+                    if (forwardValid[inputIndex] == 0) { continue; }
+                    for (uint entry = 0; entry < 16; ++entry)
+                    {
+                        uint channelIndex = lane / 32 + entry * 2;
+                        sums[entry] += forwardInput[inputIndex] * forwardWeight[channelIndex * 8 + reduction];
+                    }
+                }
+                barrier();
+            }
+        }
+        if (position < spatial)
+        {
+            for (uint entry = 0; entry < 16; ++entry)
+            {
+                uint channel = firstChannel + lane / 32 + entry * 2;
+                if (channel >= p.k) { continue; }
+                uint outputIndex = p.cOffset + (batch * p.k + channel) * spatial + position;
+                float value = product(p.alpha, sums[entry]);
+                if (p.beta != 0.0) { value += product(p.beta, y[outputIndex]); }
+                if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+                y[outputIndex] = value;
+            }
+        }
+        return;
+    }
+}
+#else
+void convolutionTail()
+{
     uint i = gl_GlobalInvocationID.x;
     if (i >= p.count) { return; }
+    bool pair3x3 = p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.ph <= 1 && p.pw <= 1;
+    bool pair5x5 = p.kh == 5 && p.kw == 5 && p.sh == 2 && p.sw == 2 && p.ph == 2 && p.pw == 2;
+    if (p.op == 0 && (pair3x3 || pair5x5)
+        && p.dh == 1 && p.dw == 1 && p.groups == 1
+        && p.mode == 1 && p.k % 2 == 0 && ((p.oh >= 16 && p.ow >= 16) || (pair3x3 && p.oh == 8 && p.ow == 8 && p.c == 50 && p.k == 50)))
+    {
+        uint spatial = p.oh * p.ow;
+        if (i >= p.count / 2) { return; }
+        uint outputChannel = (i / spatial) % (p.k / 2) * 2;
+        uint batch = i / (spatial * (p.k / 2));
+        uint outputRow = (i / p.ow) % p.oh;
+        uint outputColumn = i % p.ow;
+        uint firstOutput = (batch * p.k + outputChannel) * spatial + i % spatial;
+        vec2 sums = vec2(0.0);
+        if (p.alpha != 0.0)
+        {
+            for (uint channel = 0; channel < p.fc; ++channel)
+            {
+                uint inputBase = p.aOffset + (batch * p.c + channel) * p.h * p.w;
+                if (pair3x3)
+                {
+                    uint weightBase = p.bOffset + (outputChannel * p.fc + channel) * 9;
+                    for (uint tap = 0; tap < 9; ++tap)
+                    {
+                        int inputRow = int(outputRow + tap / 3) - int(p.ph);
+                        int inputColumn = int(outputColumn + tap % 3) - int(p.pw);
+                        if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
+                        float inputValue = x[inputBase + uint(inputRow) * p.w + uint(inputColumn)];
+                        sums.x += product(inputValue, w[weightBase + tap]);
+                        sums.y += product(inputValue, w[weightBase + p.fc * 9 + tap]);
+                    }
+                }
+                else
+                {
+                    uint weightBase = p.bOffset + (outputChannel * p.fc + channel) * 25;
+                    for (uint tap = 0; tap < 25; ++tap)
+                    {
+                        int inputRow = int(outputRow * 2 + tap / 5) - 2;
+                        int inputColumn = int(outputColumn * 2 + tap % 5) - 2;
+                        if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
+                        float inputValue = x[inputBase + uint(inputRow) * p.w + uint(inputColumn)];
+                        sums.x += product(inputValue, w[weightBase + tap]);
+                        sums.y += product(inputValue, w[weightBase + p.fc * 25 + tap]);
+                    }
+                }
+            }
+        }
+        for (uint entry = 0; entry < 2; ++entry)
+        {
+            float value = product(p.alpha, sums[entry]);
+            uint outputIndex = p.cOffset + firstOutput + entry * spatial;
+            if (p.beta != 0.0) { value += product(p.beta, y[outputIndex]); }
+            if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+            y[outputIndex] = value;
+        }
+        return;
+    }
     float result = 0.0;
     if (p.alpha != 0.0)
     {
@@ -519,17 +1111,21 @@ void main()
             uint first = (oc / (p.k / p.groups)) * p.fc;
             bool bad = false;
             bool direct3x3 = p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
-                && p.dh == 1 && p.dw == 1 && p.ph == 0 && p.pw == 0
-                && p.mode == 1 && p.h >= 3 && p.w >= 3 && p.oh == p.h - 2 && p.ow == p.w - 2;
+                && p.dh == 1 && p.dw == 1 && p.ph <= 1 && p.pw <= 1
+                && p.mode == 1 && p.h >= 3 && p.w >= 3
+                && p.oh == p.h + 2 * p.ph - 2 && p.ow == p.w + 2 * p.pw - 2;
             if (direct3x3)
             {
                 for (uint channel = 0; channel < p.fc; ++channel)
                 {
-                    uint inputBase = p.aOffset + ((batch * p.c + first + channel) * p.h + oy) * p.w + ox;
+                    uint inputBase = p.aOffset + (batch * p.c + first + channel) * p.h * p.w;
                     uint weightBase = p.bOffset + (oc * p.fc + channel) * 9;
                     for (uint tap = 0; tap < 9; ++tap)
                     {
-                        float inputValue = x[inputBase + (tap / 3) * p.w + tap % 3];
+                        int inputRow = int(oy + tap / 3) - int(p.ph);
+                        int inputColumn = int(ox + tap % 3) - int(p.pw);
+                        if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
+                        float inputValue = x[inputBase + uint(inputRow) * p.w + uint(inputColumn)];
                         float weightValue = w[weightBase + tap];
                         float value = inputValue * weightValue;
                         bad = bad || nanBits(inputValue) || nanBits(weightValue) || nanBits(value);
@@ -582,3 +1178,4 @@ void main()
     }
     y[p.cOffset + i] = result;
 }
+#endif

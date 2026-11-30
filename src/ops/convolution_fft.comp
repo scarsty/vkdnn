@@ -1,0 +1,275 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer First { float firstData[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Second { float secondData[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float outputData[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared vec2 firstPlane[1024];
+shared vec2 secondPlane[1024];
+shared uint exceptional;
+vec2 complexProduct(vec2 first, vec2 second)
+{
+    return vec2(first.x * second.x - first.y * second.y, first.x * second.y + first.y * second.x);
+}
+uint reverseCoordinate(uint coordinate, uint length)
+{
+    if (length == 1) { return 0; }
+    return bitfieldReverse(coordinate) >> (32 - findMSB(length));
+}
+void transform(uint width, uint height, bool inverse)
+{
+    uint lane = gl_LocalInvocationID.x;
+    for (uint axis = 0; axis < 2; ++axis)
+    {
+        uint length = width;
+        if (axis == 1) { length = height; }
+        for (uint span = 2; span <= length; span *= 2)
+        {
+            for (uint index = lane; index < width * height / 2; index += 64)
+            {
+                uint line = index / (length / 2), pairIndex = index % (length / 2);
+                uint coordinate = pairIndex / (span / 2) * span + pairIndex % (span / 2);
+                uint firstIndex = line * width + coordinate, stride = 1;
+                if (axis == 1)
+                {
+                    firstIndex = coordinate * width + line;
+                    stride = width;
+                }
+                uint secondIndex = firstIndex + span / 2 * stride;
+                float angle = -6.283185307179586 * float(pairIndex % (span / 2)) / float(span);
+                if (inverse) { angle = -angle; }
+                vec2 factor = vec2(cos(angle), sin(angle));
+                vec2 first = firstPlane[firstIndex], second = complexProduct(firstPlane[secondIndex], factor);
+                firstPlane[firstIndex] = first + second;
+                firstPlane[secondIndex] = first - second;
+                if (!inverse)
+                {
+                    first = secondPlane[firstIndex];
+                    second = complexProduct(secondPlane[secondIndex], factor);
+                    secondPlane[firstIndex] = first + second;
+                    secondPlane[secondIndex] = first - second;
+                }
+            }
+            barrier();
+        }
+    }
+}
+float directValue(uint batch, uint channel, uint row, uint column)
+{
+    float sum = 0.0;
+    if (p.op == 0)
+    {
+        for (uint inputChannel = 0; inputChannel < p.c; ++inputChannel)
+        {
+            for (uint tap = 0; tap < p.kh * p.kw; ++tap)
+            {
+                int inputRow = int(row + tap / p.kw) - int(p.ph), inputColumn = int(column + tap % p.kw) - int(p.pw);
+                if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
+                sum += firstData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)] * secondData[p.bOffset + (channel * p.c + inputChannel) * p.kh * p.kw + tap];
+            }
+        }
+    }
+    else if (p.op == 1)
+    {
+        for (uint outputChannel = 0; outputChannel < p.k; ++outputChannel)
+        {
+            for (uint tap = 0; tap < p.kh * p.kw; ++tap)
+            {
+                int outputRow = int(row + p.ph) - int(tap / p.kw), outputColumn = int(column + p.pw) - int(tap % p.kw);
+                if (outputRow < 0 || outputColumn < 0 || outputRow >= int(p.oh) || outputColumn >= int(p.ow)) { continue; }
+                sum += firstData[p.aOffset + (outputChannel * p.c + channel) * p.kh * p.kw + tap] * secondData[p.bOffset + (batch * p.k + outputChannel) * p.oh * p.ow + uint(outputRow) * p.ow + uint(outputColumn)];
+            }
+        }
+    }
+    else
+    {
+        for (uint image = 0; image < p.n; ++image)
+        {
+            for (uint position = 0; position < p.oh * p.ow; ++position)
+            {
+                int inputRow = int(position / p.ow + row) - int(p.ph), inputColumn = int(position % p.ow + column) - int(p.pw);
+                if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
+                sum += firstData[p.aOffset + (image * p.c + batch) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)] * secondData[p.bOffset + (image * p.k + channel) * p.oh * p.ow + position];
+            }
+        }
+    }
+    return sum;
+}
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, plane = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    bool tiled = p.nan == 307;
+    uint tileRow = 0, tileColumn = 0;
+    uint fullOutputWidth = p.ow, fullOutputHeight = p.oh;
+    if (p.op == 1)
+    {
+        fullOutputWidth = p.w;
+        fullOutputHeight = p.h;
+    }
+    if (tiled && p.op != 2)
+    {
+        uint tileWidth = (fullOutputWidth + 7) / 8, tileHeight = (fullOutputHeight + 7) / 8;
+        uint tile = plane % (tileWidth * tileHeight);
+        plane /= tileWidth * tileHeight;
+        tileRow = tile / tileWidth * 8;
+        tileColumn = tile % tileWidth * 8;
+    }
+    uint channels = p.k, batch = plane / channels, channel = plane % channels;
+    uint firstHeight = p.h, firstWidth = p.w, secondHeight = p.kh, secondWidth = p.kw;
+    uint outputHeight = p.oh, outputWidth = p.ow, reductions = p.c, planes = p.n * p.k;
+    if (p.op == 1)
+    {
+        channels = p.c;
+        batch = plane / channels;
+        channel = plane % channels;
+        firstHeight = p.oh;
+        firstWidth = p.ow;
+        outputHeight = p.h;
+        outputWidth = p.w;
+        reductions = p.k;
+        planes = p.n * p.c;
+    }
+    if (p.op == 2)
+    {
+        batch = plane % p.c;
+        channel = plane / p.c;
+        secondHeight = p.oh;
+        secondWidth = p.ow;
+        outputHeight = p.kh;
+        outputWidth = p.kw;
+        reductions = p.n;
+        planes = p.k * p.c;
+    }
+    if (plane >= planes) { return; }
+    if (tiled)
+    {
+        if (p.op != 2)
+        {
+            outputHeight = min(8, fullOutputHeight - tileRow);
+            outputWidth = min(8, fullOutputWidth - tileColumn);
+            firstHeight = outputHeight + p.kh - 1;
+            firstWidth = outputWidth + p.kw - 1;
+        }
+        else
+        {
+            secondHeight = min(8, p.oh);
+            secondWidth = min(8, p.ow);
+            firstHeight = secondHeight + p.kh - 1;
+            firstWidth = secondWidth + p.kw - 1;
+            reductions *= ((p.oh + 7) / 8) * ((p.ow + 7) / 8);
+        }
+    }
+    uint width = 1, height = 1;
+    while (width < firstWidth + secondWidth - 1) { width *= 2; }
+    while (height < firstHeight + secondHeight - 1) { height *= 2; }
+    float sums[16];
+    for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
+    if (lane == 0) { exceptional = 0; }
+    barrier();
+    if (p.alpha != 0.0)
+    {
+        for (uint reduction = 0; reduction < reductions; ++reduction)
+        {
+            uint image = reduction, spatialRow = tileRow, spatialColumn = tileColumn;
+            if (tiled && p.op == 2)
+            {
+                uint spatialTiles = ((p.oh + 7) / 8) * ((p.ow + 7) / 8);
+                image = reduction / spatialTiles;
+                uint tile = reduction % spatialTiles;
+                spatialRow = tile / ((p.ow + 7) / 8) * 8;
+                spatialColumn = tile % ((p.ow + 7) / 8) * 8;
+            }
+            for (uint index = lane; index < width * height; index += 64)
+            {
+                uint row = index / width, column = index % width;
+                float first = 0.0, second = 0.0;
+                if (row < firstHeight && column < firstWidth)
+                {
+                    if (p.op == 1)
+                    {
+                        int sourceRow = int(row), sourceColumn = int(column);
+                        if (tiled)
+                        {
+                            sourceRow += int(spatialRow + p.ph) - int(p.kh - 1);
+                            sourceColumn += int(spatialColumn + p.pw) - int(p.kw - 1);
+                        }
+                        if (sourceRow >= 0 && sourceColumn >= 0 && sourceRow < int(p.oh) && sourceColumn < int(p.ow)) { first = secondData[p.bOffset + (batch * p.k + reduction) * p.oh * p.ow + uint(sourceRow) * p.ow + uint(sourceColumn)]; }
+                    }
+                    else
+                    {
+                        int sourceRow = int(row), sourceColumn = int(column);
+                        if (tiled)
+                        {
+                            sourceRow += int(spatialRow) - int(p.ph);
+                            sourceColumn += int(spatialColumn) - int(p.pw);
+                        }
+                        uint inputPlane = batch * p.c + reduction;
+                        if (p.op == 2) { inputPlane = image * p.c + batch; }
+                        if (sourceRow >= 0 && sourceColumn >= 0 && sourceRow < int(p.h) && sourceColumn < int(p.w)) { first = firstData[p.aOffset + inputPlane * p.h * p.w + uint(sourceRow) * p.w + uint(sourceColumn)]; }
+                    }
+                }
+                if (row < secondHeight && column < secondWidth)
+                {
+                    if (p.op == 0) { second = secondData[p.bOffset + (channel * p.c + reduction) * p.kh * p.kw + (p.kh - 1 - row) * p.kw + p.kw - 1 - column]; }
+                    else if (p.op == 1) { second = firstData[p.aOffset + (reduction * p.c + channel) * p.kh * p.kw + row * p.kw + column]; }
+                    else
+                    {
+                        uint sourceRow = secondHeight - 1 - row + spatialRow, sourceColumn = secondWidth - 1 - column + spatialColumn;
+                        if (sourceRow < p.oh && sourceColumn < p.ow) { second = secondData[p.bOffset + (image * p.k + channel) * p.oh * p.ow + sourceRow * p.ow + sourceColumn]; }
+                    }
+                }
+                if (isnan(first) || isinf(first) || isnan(second) || isinf(second)) { atomicOr(exceptional, 1); }
+                uint reversed = reverseCoordinate(row, height) * width + reverseCoordinate(column, width);
+                firstPlane[reversed] = vec2(first, 0.0);
+                secondPlane[reversed] = vec2(second, 0.0);
+            }
+            barrier();
+            transform(width, height, false);
+            for (uint index = lane; index < width * height; index += 64) { secondPlane[index] = complexProduct(firstPlane[index], secondPlane[index]); }
+            barrier();
+            for (uint index = lane; index < width * height; index += 64)
+            {
+                uint reversed = reverseCoordinate(index / width, height) * width + reverseCoordinate(index % width, width);
+                firstPlane[reversed] = secondPlane[index];
+            }
+            barrier();
+            transform(width, height, true);
+            for (uint index = lane; index < outputHeight * outputWidth; index += 64)
+            {
+                int row = int(index / outputWidth + secondHeight - 1) - int(p.ph), column = int(index % outputWidth + secondWidth - 1) - int(p.pw);
+                if (p.op == 1)
+                {
+                    row = int(index / outputWidth + p.ph);
+                    column = int(index % outputWidth + p.pw);
+                }
+                if (tiled)
+                {
+                    row = int(index / outputWidth + secondHeight - 1);
+                    column = int(index % outputWidth + secondWidth - 1);
+                }
+                if (row >= 0 && column >= 0 && row < int(height) && column < int(width)) { sums[index / 64] += firstPlane[uint(row) * width + uint(column)].x / float(width * height); }
+            }
+            barrier();
+        }
+    }
+    for (uint index = lane; index < outputHeight * outputWidth; index += 64)
+    {
+        float sum = sums[index / 64];
+        if (p.alpha != 0.0 && (exceptional != 0 || isnan(sum) || isinf(sum))) { sum = directValue(batch, channel, tileRow + index / outputWidth, tileColumn + index % outputWidth); }
+        uint address = p.cOffset + plane * outputHeight * outputWidth + index;
+        if (tiled && p.op != 2) { address = p.cOffset + plane * fullOutputHeight * fullOutputWidth + (tileRow + index / outputWidth) * fullOutputWidth + tileColumn + index % outputWidth; }
+        float value = p.alpha * sum;
+        if (p.beta != 0.0) { value += p.beta * outputData[address]; }
+        if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+        outputData[address] = value;
+    }
+}

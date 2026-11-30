@@ -59,11 +59,11 @@ int main(void)
     CHECK(f[0].determinism == VKDNN_DETERMINISTIC && f[0].mathType == VKDNN_DEFAULT_MATH);
     CHECK(memcmp(&f[1], &saved[1], sizeof(f[1])) == 0);
     OK(vkdnnGetConvolutionBackwardDataAlgorithm_v7(handle, w, y, conv, x, 2, &count, d));
-    CHECK(count == 1 && d[0].algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0);
+    CHECK(count == 1 && d[0].algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER);
     CHECK(d[0].status == VKDNN_STATUS_SUCCESS && isnan(d[0].time) && d[0].memory == 0);
     CHECK(d[0].determinism == VKDNN_DETERMINISTIC && d[0].mathType == VKDNN_DEFAULT_MATH);
     OK(vkdnnGetConvolutionBackwardFilterAlgorithm_v7(handle, x, y, conv, w, 2, &count, b));
-    CHECK(count == 1 && b[0].algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0);
+    CHECK(count == 1 && b[0].algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER);
     CHECK(b[0].status == VKDNN_STATUS_SUCCESS && isnan(b[0].time) && b[0].memory == 0);
     CHECK(b[0].determinism == VKDNN_DETERMINISTIC && b[0].mathType == VKDNN_DEFAULT_MATH);
     {
@@ -79,7 +79,7 @@ int main(void)
         CHECK(vkdnnMemset(yp, 0xff, sizeof(output)) == vkdnnSuccess);
         OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, x, xp, w, wp, conv, y, yp, 2, &count, f, NULL, 0));
         CHECK(count == 1 && f[0].algo == VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && f[0].status == VKDNN_STATUS_SUCCESS);
-        CHECK(isnan(f[0].time) && f[0].memory == 0);
+        CHECK(isfinite(f[0].time) && f[0].time > 0.0f && f[0].memory == 0);
         CHECK(memcmp(&f[1], &saved[1], sizeof(f[1])) == 0);
         CHECK(vkdnnMemcpy(output, yp, sizeof(output), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         for (i = 0; i < 18; ++i) { CHECK(isnan(output[i])); }
@@ -91,7 +91,7 @@ int main(void)
         for (i = 0; i < 18; ++i) { CHECK(output[i] == 6.0f); }
         memcpy(ds, d, sizeof(d));
         OK(vkdnnFindConvolutionBackwardDataAlgorithmEx(handle, w, wp, y, yp, conv, x, xp, 2, &count, d, NULL, 0));
-        CHECK(count == 1 && d[0].algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 && d[0].status == VKDNN_STATUS_SUCCESS);
+        CHECK(count == 1 && d[0].algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER && d[0].status == VKDNN_STATUS_SUCCESS);
         CHECK(isfinite(d[0].time) && d[0].time >= 0.0f && d[0].memory == 0);
         CHECK(memcmp(&d[1], &ds[1], sizeof(d[1])) == 0);
         CHECK(vkdnnMemcpy(output, xp, sizeof(output), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
@@ -115,11 +115,11 @@ int main(void)
         }
         CHECK(vkdnnMemcpy(weights, wp, sizeof(weights), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         CHECK(weights[0] == 972.0f && weights[1] == 972.0f);
-        printf("FindEx ms (forward unmeasured, backward GPU when supported): forward=%g dx=%g dw=%g\n", f[0].time, d[0].time, b[0].time);
+        printf("FindEx measured ms (GPU when supported): forward=%g dx=%g dw=%g\n", f[0].time, d[0].time, b[0].time);
         memcpy(saved, f, sizeof(f));
         count = -1;
-        OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, x, xp, w, wp, conv, y, xp, 2, &count, f, NULL, 0));
-        CHECK(count == 1 && isnan(f[0].time));
+        CHECK(vkdnnFindConvolutionForwardAlgorithmEx(handle, x, xp, w, wp, conv, y, xp, 2, &count, f, NULL, 0) == VKDNN_STATUS_NOT_SUPPORTED);
+        CHECK(count == -1 && memcmp(saved, f, sizeof(f)) == 0);
         CHECK(vkdnnMemcpy(output, yp, sizeof(output), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         for (i = 0; i < 18; ++i) { CHECK(output[i] == 6.0f); }
         CHECK(vkdnnFree(wp) == vkdnnSuccess);

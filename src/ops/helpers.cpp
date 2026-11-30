@@ -127,14 +127,14 @@ struct ConvolutionDescriptors
 vkdnnStatus_t vkdnnActivationForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
     vkdnnActivationKind activation, float alpha, float beta)
 {
-    if (activation < VKDNN_HELPER_RELU || activation > VKDNN_HELPER_SOFTMAX_CHANNEL) { return VKDNN_STATUS_NOT_SUPPORTED; }
+    if (activation < VKDNN_HELPER_RELU || activation > VKDNN_HELPER_GELU_TANH) { return VKDNN_STATUS_NOT_SUPPORTED; }
     Tensor inputDesc, outputDesc;
     VKDNN_HELPER_CHECK(set(inputDesc, input));
     VKDNN_HELPER_CHECK(set(outputDesc, output));
     Output temporary;
     bool direct = !overlaps(output.data, bytes(output), input.data, bytes(input));
     VKDNN_HELPER_CHECK(temporary.initialize(output, output.data, beta, direct));
-    if (activation >= VKDNN_HELPER_SOFTMAX)
+    if (activation >= VKDNN_HELPER_SOFTMAX && activation <= VKDNN_HELPER_SOFTMAX_CHANNEL)
     {
         auto mode = activation == VKDNN_HELPER_SOFTMAX_CHANNEL ? VKDNN_SOFTMAX_MODE_CHANNEL : VKDNN_SOFTMAX_MODE_INSTANCE;
         auto algorithm = VKDNN_SOFTMAX_ACCURATE;
@@ -149,6 +149,7 @@ vkdnnStatus_t vkdnnActivationForwardEx(vkdnnHandle_t handle, vkdnnTensorView inp
         auto mode = VKDNN_ACTIVATION_RELU;
         if (activation == VKDNN_HELPER_SIGMOID) { mode = VKDNN_ACTIVATION_SIGMOID; }
         else if (activation == VKDNN_HELPER_TANH) { mode = VKDNN_ACTIVATION_TANH; }
+        else if (activation == VKDNN_HELPER_GELU_TANH) { mode = VKDNN_ACTIVATION_GELU_TANH; }
         VKDNN_HELPER_CHECK(vkdnnSetActivationDescriptor(descriptor.value, mode, VKDNN_NOT_PROPAGATE_NAN, 0));
         VKDNN_HELPER_CHECK(vkdnnActivationForward(handle, descriptor.value, &alpha, inputDesc.value, input.data, &beta, outputDesc.value, temporary.data));
     }
@@ -158,7 +159,7 @@ vkdnnStatus_t vkdnnActivationForwardEx(vkdnnHandle_t handle, vkdnnTensorView inp
 vkdnnStatus_t vkdnnActivationBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
     vkdnnActivationKind activation, float alpha, float beta)
 {
-    if (activation < VKDNN_HELPER_RELU || activation > VKDNN_HELPER_SOFTMAX_CHANNEL) { return VKDNN_STATUS_NOT_SUPPORTED; }
+    if (activation < VKDNN_HELPER_RELU || activation > VKDNN_HELPER_GELU_TANH) { return VKDNN_STATUS_NOT_SUPPORTED; }
     Tensor inputDesc, outputDesc;
     VKDNN_HELPER_CHECK(set(inputDesc, input));
     VKDNN_HELPER_CHECK(set(outputDesc, output));
@@ -167,7 +168,7 @@ vkdnnStatus_t vkdnnActivationBackwardEx(vkdnnHandle_t handle, vkdnnTensorView in
         && !overlaps(input.gradient, bytes(input), output.data, bytes(output))
         && !overlaps(input.gradient, bytes(input), output.gradient, bytes(output));
     VKDNN_HELPER_CHECK(temporary.initialize(input, input.gradient, beta, direct));
-    if (activation >= VKDNN_HELPER_SOFTMAX)
+    if (activation >= VKDNN_HELPER_SOFTMAX && activation <= VKDNN_HELPER_SOFTMAX_CHANNEL)
     {
         auto mode = activation == VKDNN_HELPER_SOFTMAX_CHANNEL ? VKDNN_SOFTMAX_MODE_CHANNEL : VKDNN_SOFTMAX_MODE_INSTANCE;
         auto algorithm = VKDNN_SOFTMAX_ACCURATE;
@@ -182,6 +183,7 @@ vkdnnStatus_t vkdnnActivationBackwardEx(vkdnnHandle_t handle, vkdnnTensorView in
         auto mode = VKDNN_ACTIVATION_RELU;
         if (activation == VKDNN_HELPER_SIGMOID) { mode = VKDNN_ACTIVATION_SIGMOID; }
         else if (activation == VKDNN_HELPER_TANH) { mode = VKDNN_ACTIVATION_TANH; }
+        else if (activation == VKDNN_HELPER_GELU_TANH) { mode = VKDNN_ACTIVATION_GELU_TANH; }
         VKDNN_HELPER_CHECK(vkdnnSetActivationDescriptor(descriptor.value, mode, VKDNN_NOT_PROPAGATE_NAN, 0));
         VKDNN_HELPER_CHECK(vkdnnActivationBackward(handle, descriptor.value, &alpha, outputDesc.value, output.data, outputDesc.value, output.gradient, inputDesc.value, input.data, &beta, inputDesc.value, temporary.data));
     }

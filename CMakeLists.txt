@@ -29,9 +29,39 @@ add_custom_command(OUTPUT "${CONVOLUTION_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_SPV}"
     DEPENDS src/ops/convolution.comp VERBATIM)
-add_library(vkdnn SHARED src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${BACKWARD_SPV}")
+set(CONVOLUTION_TILE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_tile_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_TILE_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_TILE_SPV}"
+    DEPENDS src/ops/convolution.comp VERBATIM)
+set(CONVOLUTION_DW_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_spv.inc")
+set(CONVOLUTION_WINOGRAD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_winograd_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_WINOGRAD_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_WINOGRAD_SPV}"
+    DEPENDS src/ops/convolution.comp VERBATIM)
+set(CONVOLUTION_PRECOMP_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_precomp_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_PRECOMP_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -DVKDNN_PRECOMP=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_PRECOMP_SPV}"
+    DEPENDS src/ops/convolution.comp VERBATIM)
+add_custom_command(OUTPUT "${CONVOLUTION_DW_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw.comp" -o "${CONVOLUTION_DW_SPV}"
+    DEPENDS src/ops/convolution_dw.comp VERBATIM)
+add_library(vkdnn SHARED src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
 target_include_directories(vkdnn PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_PRECOMP_SPV}")
+target_sources(vkdnn PRIVATE "${CONVOLUTION_WINOGRAD_SPV}")
+set(CONVOLUTION_IMPLICIT_BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_implicit_backward_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_implicit_backward.comp" -o "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
+    DEPENDS src/ops/convolution_implicit_backward.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}")
+set(CONVOLUTION_FFT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_fft_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_FFT_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_fft.comp" -o "${CONVOLUTION_FFT_SPV}"
+    DEPENDS src/ops/convolution_fft.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_FFT_SPV}")
 target_sources(vkdnn PRIVATE src/ops/helpers.cpp)
 target_compile_definitions(vkdnn PRIVATE VKDNN_BUILDING_LIBRARY)
 target_link_libraries(vkdnn PRIVATE Vulkan::Vulkan)

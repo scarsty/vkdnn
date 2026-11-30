@@ -21,7 +21,8 @@ typedef enum vkdnnActivationKind
     VKDNN_HELPER_SOFTMAX,
     VKDNN_HELPER_SOFTMAX_FAST,
     VKDNN_HELPER_SOFTMAX_LOG,
-    VKDNN_HELPER_SOFTMAX_CHANNEL
+    VKDNN_HELPER_SOFTMAX_CHANNEL,
+    VKDNN_HELPER_GELU_TANH
 } vkdnnActivationKind;
 
 VKDNN_API vkdnnStatus_t vkdnnActivationForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,

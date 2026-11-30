@@ -137,6 +137,12 @@ void activation(uint i)
         storeY(i, v);
         return;
     }
+    if (p.mode == 6)
+    {
+        float z = 0.7978845608 * (v + 0.044715 * v * v * v);
+        storeY(i, 0.5 * v * (1.0 + tanh(z)));
+        return;
+    }
     bool bad = isNanBits(v) && p.nan == 1;
     if (isNanBits(v)) { v = 0.0; }
     v = max(v, 0.0);
@@ -172,6 +178,11 @@ void main()
             vec4 e = exp(-2.0 * min(abs(v), vec4(80.0)));
             r = sign(v) * (1.0 - e) / (1.0 + e);
             r = mix(r, v, lessThan(abs(v), vec4(0.0001)));
+        }
+        else if (p.mode == 6)
+        {
+            vec4 z = 0.7978845608 * (v + 0.044715 * v * v * v);
+            r = 0.5 * v * (1.0 + tanh(z));
         }
         else
         {

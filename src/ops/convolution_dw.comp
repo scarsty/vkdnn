@@ -1,0 +1,136 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float inputTile[528];
+shared uint validPatch[528];
+shared float deltaTile[272];
+shared float tilePartial[1280];
+bool nanBits(float value) { return (floatBitsToUint(value) & 0x7fffffffu) > 0x7f800000u; }
+float product(float value, float delta)
+{
+    if (nanBits(value) || nanBits(delta)) { return uintBitsToFloat(0x7fc00000u); }
+    return value * delta;
+}
+void fiveTapRow(uint lane, uint split, uint tile)
+{
+    uint filterRow = tile % 5, channel = tile / 5 % p.fc, firstChannel = tile / (5 * p.fc) * 4;
+    float sums[20];
+    for (uint entry = 0; entry < 20; ++entry) { sums[entry] = 0.0; }
+    for (uint position = split * 64 + lane; position < p.n * p.oh * p.ow; position += 64 * p.nan)
+    {
+        uint spatial = p.oh * p.ow, batch = position / spatial, column = position % p.ow;
+        int inputRow = int(position / p.ow % p.oh * 2 + filterRow) - 2;
+        if (inputRow < 0 || inputRow >= int(p.h)) { continue; }
+        uint base = p.bOffset + (batch * p.k + firstChannel) * spatial + position % spatial;
+        vec4 deltas = vec4(gradient[base], 0.0, 0.0, 0.0);
+        if (firstChannel + 1 < p.k) { deltas.y = gradient[base + spatial]; }
+        if (firstChannel + 2 < p.k) { deltas.z = gradient[base + 2 * spatial]; }
+        if (firstChannel + 3 < p.k) { deltas.w = gradient[base + 3 * spatial]; }
+        for (uint tap = 0; tap < 5; ++tap)
+        {
+            int inputColumn = int(column * 2 + tap) - 2;
+            if (inputColumn < 0 || inputColumn >= int(p.w)) { continue; }
+            float value = x[p.aOffset + ((batch * p.c + channel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)];
+            sums[tap] += product(value, deltas.x);
+            sums[5 + tap] += product(value, deltas.y);
+            sums[10 + tap] += product(value, deltas.z);
+            sums[15 + tap] += product(value, deltas.w);
+        }
+    }
+    for (uint entry = 0; entry < 20; ++entry) { tilePartial[entry * 64 + lane] = sums[entry]; }
+    barrier();
+    for (uint step = 32; step > 0; step >>= 1)
+    {
+        if (lane < step)
+        {
+            for (uint entry = 0; entry < 20; ++entry) { tilePartial[entry * 64 + lane] += tilePartial[entry * 64 + lane + step]; }
+        }
+        barrier();
+    }
+    if (lane != 0) { return; }
+    for (uint outputChannel = 0; outputChannel < 4 && firstChannel + outputChannel < p.k; ++outputChannel)
+    {
+        uint weightIndex = ((firstChannel + outputChannel) * p.fc + channel) * 25 + filterRow * 5;
+        for (uint tap = 0; tap < 5; ++tap) { y[(weightIndex + tap) * p.nan + split] = tilePartial[(outputChannel * 5 + tap) * 64]; }
+    }
+}
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint split = gl_WorkGroupID.x % p.nan;
+    uint tile = gl_WorkGroupID.x / p.nan;
+    if (p.op == 16)
+    {
+        fiveTapRow(lane, split, tile);
+        return;
+    }
+    uint filterWidth = p.fc * 9;
+    uint columns = (filterWidth + 31) / 32;
+    uint firstColumn = tile % columns * 32;
+    uint firstChannel = tile / columns * 16;
+    float sums[8];
+    for (uint entry = 0; entry < 8; ++entry) { sums[entry] = 0.0; }
+    uint length = p.n * p.oh * p.ow;
+    for (uint firstPosition = split * 16; firstPosition < length; firstPosition += p.nan * 16)
+    {
+        for (uint entry = lane; entry < 512; entry += 64)
+        {
+            uint column = firstColumn + entry / 16;
+            uint position = firstPosition + entry % 16;
+            uint batch = position / (p.oh * p.ow);
+            uint row = position / p.ow % p.oh;
+            uint horizontal = position % p.ow;
+            int inputRow = int(row + column % 9 / 3) - int(p.ph);
+            int inputColumn = int(horizontal + column % 3) - int(p.pw);
+            bool valid = column < filterWidth && position < length && inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w);
+            uint sharedIndex = (entry % 16) * 33 + entry / 16;
+            inputTile[sharedIndex] = 0.0;
+            validPatch[sharedIndex] = uint(valid);
+            if (valid) { inputTile[sharedIndex] = x[p.aOffset + ((batch * p.c + column / 9) * p.h + uint(inputRow)) * p.w + uint(inputColumn)]; }
+            if (entry < 256)
+            {
+                uint channel = firstChannel + entry / 16;
+                uint gradientIndex = (entry % 16) * 17 + entry / 16;
+                deltaTile[gradientIndex] = 0.0;
+                if (channel < p.k && position < length) { deltaTile[gradientIndex] = gradient[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + position % (p.oh * p.ow)]; }
+            }
+        }
+        barrier();
+        for (uint reduction = 0; reduction < 16; ++reduction)
+        {
+            uint inputIndex = reduction * 33 + lane % 32;
+            if (validPatch[inputIndex] == 0) { continue; }
+            float inputValue = inputTile[inputIndex];
+            for (uint entry = 0; entry < 8; ++entry)
+            {
+                uint outputEntry = lane + entry * 64;
+                float gradientValue = deltaTile[reduction * 17 + outputEntry / 32];
+                if (nanBits(inputValue) || nanBits(gradientValue)) { sums[entry] = uintBitsToFloat(0x7fc00000u); }
+                else
+                {
+                    sums[entry] += inputValue * gradientValue;
+                }
+            }
+        }
+        barrier();
+    }
+    for (uint entry = 0; entry < 8; ++entry)
+    {
+        uint outputEntry = lane + entry * 64;
+        uint channel = firstChannel + outputEntry / 32;
+        uint column = firstColumn + outputEntry % 32;
+        if (channel < p.k && column < filterWidth) { y[(channel * filterWidth + column) * p.nan + split] = sums[entry]; }
+    }
+}

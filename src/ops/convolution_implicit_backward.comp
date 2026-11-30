@@ -1,0 +1,494 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
+layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Lookup { uint lookupData[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float matrixLeft[256];
+shared float matrixRight[256];
+shared uint matrixValid[256];
+float multiply(float first, float second)
+{
+    if (isnan(first) || isnan(second)) { return uintBitsToFloat(0x7fc00000u); }
+    return first * second;
+}
+uint inputOffset(uint tap, uint position)
+{
+    if (p.nan == 304) { return lookupData[p.count + tap * p.oh * p.ow + position]; }
+    uint rowTap = tap / p.kw, columnTap = tap % p.kw;
+    if (p.mode == 0)
+    {
+        rowTap = p.kh - 1 - rowTap;
+        columnTap = p.kw - 1 - columnTap;
+    }
+    int row = int(position / p.ow * p.sh + rowTap * p.dh) - int(p.ph);
+    int column = int(position % p.ow * p.sw + columnTap * p.dw) - int(p.pw);
+    if (row < 0 || column < 0 || row >= int(p.h) || column >= int(p.w)) { return 0xffffffffu; }
+    return uint(row) * p.w + uint(column);
+}
+void addResult(uint address, float value)
+{
+    uint previous = atomicAdd(outputData[address], 0);
+    for (;;)
+    {
+        uint expected = previous;
+        float sum = uintBitsToFloat(expected) + value;
+        if (isnan(sum)) { sum = uintBitsToFloat(0x7fc00000u); }
+        previous = atomicCompSwap(outputData[address], expected, floatBitsToUint(sum));
+        if (previous == expected) { break; }
+    }
+}
+void main()
+{
+    uint linear = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+    if (p.op == 24)
+    {
+        if (linear < p.count) { outputData[linear] = 0; }
+        return;
+    }
+    if (p.op == 27)
+    {
+        if (linear >= p.count) { return; }
+        float value = multiply(p.alpha, inputData[linear]);
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + linear])); }
+        if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+        outputData[p.cOffset + linear] = floatBitsToUint(value);
+        return;
+    }
+    if (p.op == 28)
+    {
+        if (linear >= p.kh * p.kw * p.oh * p.ow) { return; }
+        outputData[p.count + linear] = inputOffset(linear / (p.oh * p.ow), linear % (p.oh * p.ow));
+        return;
+    }
+    if (p.op == 29)
+    {
+        uint tileWidth = (p.ow + 1) / 2, tileHeight = (p.oh + 1) / 2;
+        uint tiles = tileWidth * tileHeight, inputTiles = p.n * p.c * tiles;
+        uint totalTiles = p.n * (p.c + p.k) * tiles;
+        if (linear >= totalTiles) { return; }
+        bool inputTransform = linear < inputTiles;
+        uint localIndex = linear;
+        uint channels = p.c;
+        if (!inputTransform)
+        {
+            localIndex -= inputTiles;
+            channels = p.k;
+        }
+        uint blockStart = (localIndex / channels) & ~31u;
+        uint blockSamples = min(32u, p.n * tiles - blockStart);
+        uint componentStride = blockSamples * channels;
+        uint withinBlock = localIndex - blockStart * channels;
+        uint channelStart = (withinBlock / blockSamples) & ~7u;
+        uint groupWidth = min(8u, channels - channelStart);
+        uint withinGroup = withinBlock - channelStart * blockSamples;
+        uint sampleIndex = blockStart + withinGroup / groupWidth, channel = channelStart + withinGroup % groupWidth;
+        uint blockAddress = blockStart * 16 * channels + withinBlock;
+        uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
+        uint row = tile / tileWidth * 2, column = tile % tileWidth * 2;
+        float values[16], temporary[16], transformed[16];
+        for (uint entry = 0; entry < 16; ++entry) { values[entry] = 0.0; }
+        if (inputTransform)
+        {
+            for (uint entry = 0; entry < 16; ++entry)
+            {
+                int inputRow = int(row + entry / 4) - int(p.ph), inputColumn = int(column + entry % 4) - int(p.pw);
+                if (inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w))
+                {
+                    values[entry] = inputData[p.aOffset + (batch * p.c + channel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)];
+                }
+            }
+            for (uint horizontal = 0; horizontal < 4; ++horizontal)
+            {
+                temporary[horizontal] = values[horizontal] - values[8 + horizontal];
+                temporary[4 + horizontal] = values[4 + horizontal] + values[8 + horizontal];
+                temporary[8 + horizontal] = values[8 + horizontal] - values[4 + horizontal];
+                temporary[12 + horizontal] = values[4 + horizontal] - values[12 + horizontal];
+            }
+            for (uint vertical = 0; vertical < 4; ++vertical)
+            {
+                uint base = vertical * 4;
+                transformed[base] = temporary[base] - temporary[base + 2];
+                transformed[base + 1] = temporary[base + 1] + temporary[base + 2];
+                transformed[base + 2] = temporary[base + 2] - temporary[base + 1];
+                transformed[base + 3] = temporary[base + 1] - temporary[base + 3];
+            }
+            for (uint entry = 0; entry < 16; ++entry) { outputData[blockAddress + entry * componentStride] = floatBitsToUint(transformed[entry]); }
+        }
+        else
+        {
+            for (uint entry = 0; entry < 4; ++entry)
+            {
+                uint outputRow = row + entry / 2, outputColumn = column + entry % 2;
+                if (outputRow < p.oh && outputColumn < p.ow) { values[entry] = gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn]; }
+            }
+            for (uint horizontal = 0; horizontal < 2; ++horizontal)
+            {
+                temporary[horizontal] = values[horizontal];
+                temporary[2 + horizontal] = values[horizontal] + values[2 + horizontal];
+                temporary[4 + horizontal] = values[horizontal] - values[2 + horizontal];
+                temporary[6 + horizontal] = -values[2 + horizontal];
+            }
+            for (uint vertical = 0; vertical < 4; ++vertical)
+            {
+                transformed[vertical * 4] = temporary[vertical * 2];
+                transformed[vertical * 4 + 1] = temporary[vertical * 2] + temporary[vertical * 2 + 1];
+                transformed[vertical * 4 + 2] = temporary[vertical * 2] - temporary[vertical * 2 + 1];
+                transformed[vertical * 4 + 3] = -temporary[vertical * 2 + 1];
+            }
+            for (uint entry = 0; entry < 16; ++entry) { outputData[16 * inputTiles + blockAddress + entry * componentStride] = floatBitsToUint(transformed[entry]); }
+        }
+        return;
+    }
+    if (p.op == 31)
+    {
+        if (linear >= p.count) { return; }
+        uint channel = linear / 9 / p.c, inputChannel = linear / 9 % p.c;
+        uint tapRow = linear % 9 / 3, tapColumn = linear % 3;
+        uint tileWidth = (p.ow + 1) / 2, tiles = tileWidth * ((p.oh + 1) / 2);
+        float sum = 0.0, sumCorrection = 0.0;
+        bool exceptional = false;
+        for (uint firstSample = 0; firstSample < p.n * tiles; firstSample += 32)
+        {
+            float products[16];
+            for (uint component = 0; component < 16; ++component) { products[component] = 0.0; }
+            for (uint sampleIndex = firstSample; sampleIndex < min(firstSample + 32, p.n * tiles); ++sampleIndex)
+            {
+                uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
+                uint row = tile / tileWidth * 2, column = tile % tileWidth * 2;
+                float values[16], temporary[16], transformed[16];
+                for (uint entry = 0; entry < 16; ++entry)
+                {
+                    values[entry] = 0.0;
+                    int inputRow = int(row + entry / 4) - int(p.ph), inputColumn = int(column + entry % 4) - int(p.pw);
+                    if (inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w)) { values[entry] = inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)]; }
+                }
+                for (uint horizontal = 0; horizontal < 4; ++horizontal)
+                {
+                    temporary[horizontal] = values[horizontal] - values[8 + horizontal];
+                    temporary[4 + horizontal] = values[4 + horizontal] + values[8 + horizontal];
+                    temporary[8 + horizontal] = values[8 + horizontal] - values[4 + horizontal];
+                    temporary[12 + horizontal] = values[4 + horizontal] - values[12 + horizontal];
+                }
+                for (uint vertical = 0; vertical < 4; ++vertical)
+                {
+                    uint base = vertical * 4;
+                    transformed[base] = temporary[base] - temporary[base + 2];
+                    transformed[base + 1] = temporary[base + 1] + temporary[base + 2];
+                    transformed[base + 2] = temporary[base + 2] - temporary[base + 1];
+                    transformed[base + 3] = temporary[base + 1] - temporary[base + 3];
+                }
+                for (uint entry = 0; entry < 4; ++entry)
+                {
+                    values[entry] = 0.0;
+                    uint outputRow = row + entry / 2, outputColumn = column + entry % 2;
+                    if (outputRow < p.oh && outputColumn < p.ow) { values[entry] = gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn]; }
+                }
+                for (uint horizontal = 0; horizontal < 2; ++horizontal)
+                {
+                    temporary[horizontal] = values[horizontal];
+                    temporary[2 + horizontal] = values[horizontal] + values[2 + horizontal];
+                    temporary[4 + horizontal] = values[horizontal] - values[2 + horizontal];
+                    temporary[6 + horizontal] = -values[2 + horizontal];
+                }
+                for (uint vertical = 0; vertical < 4; ++vertical)
+                {
+                    uint base = vertical * 4;
+                    products[base] += multiply(transformed[base], temporary[vertical * 2]);
+                    products[base + 1] += multiply(transformed[base + 1], temporary[vertical * 2] + temporary[vertical * 2 + 1]);
+                    products[base + 2] += multiply(transformed[base + 2], temporary[vertical * 2] - temporary[vertical * 2 + 1]);
+                    products[base + 3] += multiply(transformed[base + 3], -temporary[vertical * 2 + 1]);
+                }
+            }
+            float blockSum = 0.0;
+            for (uint component = 0; component < 16; ++component)
+            {
+                uint vertical = component / 4, horizontal = component % 4;
+                float rowFactor = 0.5, columnFactor = 0.5;
+                if (vertical == 0) { rowFactor = float(tapRow == 0); }
+                else if (vertical == 3) { rowFactor = float(tapRow == 2); }
+                else if (vertical == 2 && tapRow == 1) { rowFactor = -0.5; }
+                if (horizontal == 0) { columnFactor = float(tapColumn == 0); }
+                else if (horizontal == 3) { columnFactor = float(tapColumn == 2); }
+                else if (horizontal == 2 && tapColumn == 1) { columnFactor = -0.5; }
+                exceptional = exceptional || isnan(products[component]) || isinf(products[component]);
+                blockSum += products[component] * rowFactor * columnFactor;
+            }
+            float adjusted = blockSum - sumCorrection, next = sum + adjusted;
+            sumCorrection = (next - sum) - adjusted;
+            sum = next;
+        }
+        if (exceptional || isnan(sum) || isinf(sum))
+        {
+            sum = 0.0;
+            for (uint sampleIndex = 0; sampleIndex < p.n * p.oh * p.ow; ++sampleIndex)
+            {
+                uint offset = inputOffset(linear % 9, sampleIndex % (p.oh * p.ow));
+                if (offset == 0xffffffffu) { continue; }
+                uint batch = sampleIndex / (p.oh * p.ow);
+                sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+            }
+        }
+        float value = multiply(p.alpha, sum);
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + linear])); }
+        if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+        outputData[p.cOffset + linear] = floatBitsToUint(value);
+        return;
+    }
+    if (p.op == 30)
+    {
+        uint lane = gl_LocalInvocationID.x;
+        uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        uint inputBlocks = (p.c + 7) / 8, outputBlocks = (p.k + 7) / 8;
+        uint partitionIndex = groupIndex / (inputBlocks * outputBlocks);
+        if (partitionIndex >= p.groups) { return; }
+        uint channel = groupIndex / inputBlocks % outputBlocks * 8 + lane / 8;
+        uint inputChannel = groupIndex % inputBlocks * 8 + lane % 8;
+        uint pair = channel * p.c + inputChannel;
+        uint tiles = ((p.oh + 1) / 2) * ((p.ow + 1) / 2);
+        uint blocks = (p.n * tiles + 31) / 32;
+        uint partitionBlocks = (blocks + p.groups - 1) / p.groups;
+        uint firstBlock = partitionIndex * partitionBlocks;
+        uint endBlock = min(blocks, firstBlock + partitionBlocks);
+        float sums[9], corrections[9];
+        for (uint tap = 0; tap < 9; ++tap)
+        {
+            sums[tap] = 0.0;
+            corrections[tap] = 0.0;
+        }
+        bool exceptional = false;
+        for (uint firstSample = firstBlock * 32; firstSample < endBlock * 32; firstSample += 32)
+        {
+            float components[16];
+            [[unroll]]
+            for (uint component = 0; component < 16; ++component)
+            {
+                uint componentBase = firstSample * 16 + component * min(32u, p.n * tiles - firstSample);
+                for (uint entry = lane; entry < 256; entry += 64)
+                {
+                    uint sampleIndex = firstSample + entry / 8;
+                    uint sourceChannel = groupIndex % inputBlocks * 8 + entry % 8;
+                    uint gradientChannel = groupIndex / inputBlocks % outputBlocks * 8 + entry % 8;
+                    float first = 0.0, second = 0.0;
+                    uint blockSamples = min(32u, p.n * tiles - firstSample);
+                    uint sourceStart = sourceChannel & ~7u, gradientStart = gradientChannel & ~7u;
+                    uint sourceAddress = componentBase * p.c + sourceStart * blockSamples + entry / 8 * min(8u, p.c - sourceStart) + entry % 8;
+                    uint gradientAddress = 16 * p.n * p.c * tiles + componentBase * p.k + gradientStart * blockSamples + entry / 8 * min(8u, p.k - gradientStart) + entry % 8;
+                    if (sampleIndex < p.n * tiles && sourceChannel < p.c) { first = uintBitsToFloat(lookupData[sourceAddress]); }
+                    if (sampleIndex < p.n * tiles && gradientChannel < p.k) { second = uintBitsToFloat(lookupData[gradientAddress]); }
+                    matrixLeft[entry] = first;
+                    matrixRight[entry] = second;
+                }
+                barrier();
+                float reduced = 0.0;
+                float correction = 0.0;
+                for (uint sampleIndex = 0; sampleIndex < 32; ++sampleIndex)
+                {
+                    float first = matrixLeft[sampleIndex * 8 + lane % 8];
+                    float second = matrixRight[sampleIndex * 8 + lane / 8];
+                    float adjusted = first * second - correction;
+                    float next = reduced + adjusted;
+                    correction = (next - reduced) - adjusted;
+                    reduced = next;
+                }
+                exceptional = exceptional || isnan(reduced) || isinf(reduced);
+                components[component] = reduced;
+                barrier();
+            }
+            float verticalTransform[12];
+            for (uint column = 0; column < 4; ++column)
+            {
+                float combined = 0.5 * (components[4 + column] + components[8 + column]);
+                verticalTransform[column] = components[column] + combined;
+                verticalTransform[4 + column] = 0.5 * (components[4 + column] - components[8 + column]);
+                verticalTransform[8 + column] = components[12 + column] + combined;
+            }
+            for (uint tap = 0; tap < 9; ++tap)
+            {
+                uint base = tap / 3 * 4;
+                float blockSum = 0.5 * (verticalTransform[base + 1] + verticalTransform[base + 2]);
+                if (tap % 3 == 0) { blockSum += verticalTransform[base]; }
+                else if (tap % 3 == 1) { blockSum = 0.5 * (verticalTransform[base + 1] - verticalTransform[base + 2]); }
+                else
+                {
+                    blockSum += verticalTransform[base + 3];
+                }
+                float adjustedBlock = blockSum - corrections[tap];
+                float nextSum = sums[tap] + adjustedBlock;
+                corrections[tap] = (nextSum - sums[tap]) - adjustedBlock;
+                sums[tap] = nextSum;
+            }
+        }
+        if (channel >= p.k || inputChannel >= p.c) { return; }
+        for (uint tap = 0; tap < 9; ++tap)
+        {
+            float sum = sums[tap];
+            uint address = p.cOffset + partitionIndex * p.count + pair * 9 + tap;
+            if (p.groups > 1)
+            {
+                if (exceptional) { sum = uintBitsToFloat(0x7fc00000u); }
+                outputData[address] = floatBitsToUint(sum);
+                continue;
+            }
+            if (exceptional || isnan(sum) || isinf(sum))
+            {
+                sum = 0.0;
+                for (uint sampleIndex = 0; sampleIndex < p.n * p.oh * p.ow; ++sampleIndex)
+                {
+                    uint offset = inputOffset(tap, sampleIndex % (p.oh * p.ow));
+                    if (offset == 0xffffffffu) { continue; }
+                    uint batch = sampleIndex / (p.oh * p.ow);
+                    sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+                }
+            }
+            float value = multiply(p.alpha, sum);
+            if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[address])); }
+            if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+            outputData[address] = floatBitsToUint(value);
+        }
+        return;
+    }
+    if (p.op == 32)
+    {
+        if (linear >= p.count) { return; }
+        float sum = 0.0, correction = 0.0;
+        for (uint partitionIndex = 0; partitionIndex < p.groups; ++partitionIndex)
+        {
+            float adjusted = uintBitsToFloat(lookupData[p.n * ((p.oh + 1) / 2) * ((p.ow + 1) / 2) * (p.c + p.k) * 16 + partitionIndex * p.count + linear]) - correction;
+            float next = sum + adjusted;
+            correction = (next - sum) - adjusted;
+            sum = next;
+        }
+        if (isnan(sum) || isinf(sum))
+        {
+            sum = 0.0;
+            uint channel = linear / 9 / p.c, inputChannel = linear / 9 % p.c;
+            for (uint sampleIndex = 0; sampleIndex < p.n * p.oh * p.ow; ++sampleIndex)
+            {
+                uint offset = inputOffset(linear % 9, sampleIndex % (p.oh * p.ow));
+                if (offset == 0xffffffffu) { continue; }
+                uint batch = sampleIndex / (p.oh * p.ow);
+                sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+            }
+        }
+        float value = multiply(p.alpha, sum);
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + linear])); }
+        if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+        outputData[p.cOffset + linear] = floatBitsToUint(value);
+        return;
+    }
+    bool dataGradient = p.op == 25;
+    bool deterministic = p.nan == 301 || p.nan == 303;
+    uint partitions = 32;
+    if (dataGradient) { partitions = 8; }
+    uint lane = gl_LocalInvocationID.x;
+    uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint partitionIndex = groupIndex % partitions;
+    uint tileIndex = groupIndex / partitions;
+    uint columns = p.fc * p.kh * p.kw, rows = p.k;
+    uint reductionLength = p.n * p.oh * p.ow;
+    uint batch = 0;
+    if (dataGradient)
+    {
+        rows = p.c;
+        columns = p.h * p.w;
+        reductionLength = (p.k / p.groups) * p.kh * p.kw;
+    }
+    uint columnTiles = (columns + 15) / 16, rowTiles = (rows + 15) / 16;
+    uint tileCount = columnTiles * rowTiles;
+    if (dataGradient) { tileCount *= p.n; }
+    if (tileIndex >= tileCount) { return; }
+    uint firstColumn = tileIndex % columnTiles * 16;
+    uint firstRow = tileIndex / columnTiles % rowTiles * 16;
+    if (dataGradient) { batch = tileIndex / (columnTiles * rowTiles); }
+    uint firstReduction = ((reductionLength + partitions - 1) / partitions) * partitionIndex;
+    uint endReduction = min(reductionLength, firstReduction + (reductionLength + partitions - 1) / partitions);
+    float sums[4];
+    for (uint entry = 0; entry < 4; ++entry) { sums[entry] = 0.0; }
+    for (uint reductionBase = firstReduction; reductionBase < endReduction; reductionBase += 16)
+    {
+        for (uint entry = lane; entry < 256; entry += 64)
+        {
+            uint row = firstRow + entry / 16, reduction = reductionBase + entry % 16;
+            float left = 0.0;
+            bool valid = row < rows && reduction < endReduction;
+            if (dataGradient && valid)
+            {
+                uint channel = row / p.fc * (p.k / p.groups) + reduction / (p.kh * p.kw);
+                left = inputData[p.aOffset + (channel * p.fc + row % p.fc) * p.kh * p.kw + reduction % (p.kh * p.kw)];
+            }
+            else if (valid) { left = gradientData[p.bOffset + (reduction / (p.oh * p.ow) * p.k + row) * p.oh * p.ow + reduction % (p.oh * p.ow)]; }
+            matrixLeft[entry] = left;
+            uint column = firstColumn + entry % 16;
+            reduction = reductionBase + entry / 16;
+            float right = 0.0;
+            valid = column < columns && reduction < endReduction;
+            if (dataGradient && valid)
+            {
+                uint tap = reduction % (p.kh * p.kw), rowTap = tap / p.kw, columnTap = tap % p.kw;
+                if (p.mode == 0)
+                {
+                    rowTap = p.kh - 1 - rowTap;
+                    columnTap = p.kw - 1 - columnTap;
+                }
+                int rowPosition = int(column / p.w + p.ph) - int(rowTap * p.dh);
+                int columnPosition = int(column % p.w + p.pw) - int(columnTap * p.dw);
+                valid = rowPosition >= 0 && columnPosition >= 0 && rowPosition % int(p.sh) == 0 && columnPosition % int(p.sw) == 0;
+                uint outputRow = uint(max(rowPosition, 0)) / p.sh, outputColumn = uint(max(columnPosition, 0)) / p.sw;
+                valid = valid && outputRow < p.oh && outputColumn < p.ow;
+                if (valid)
+                {
+                    uint channel = firstRow / p.fc * (p.k / p.groups) + reduction / (p.kh * p.kw);
+                    right = gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn];
+                }
+            }
+            else if (valid)
+            {
+                uint offset = inputOffset(column % (p.kh * p.kw), reduction % (p.oh * p.ow));
+                valid = offset != 0xffffffffu;
+                if (valid)
+                {
+                    uint channel = firstRow / (p.k / p.groups) * p.fc + column / (p.kh * p.kw);
+                    right = inputData[p.aOffset + (reduction / (p.oh * p.ow) * p.c + channel) * p.h * p.w + offset];
+                }
+            }
+            matrixRight[entry] = right;
+            matrixValid[entry] = uint(valid);
+        }
+        barrier();
+        for (uint reduction = 0; reduction < 16; ++reduction)
+        {
+            uint rightIndex = reduction * 16 + lane % 16;
+            if (matrixValid[rightIndex] == 0) { continue; }
+            for (uint entry = 0; entry < 4; ++entry)
+            {
+                sums[entry] += multiply(matrixLeft[(lane / 16 + entry * 4) * 16 + reduction], matrixRight[rightIndex]);
+            }
+        }
+        barrier();
+    }
+    uint column = firstColumn + lane % 16;
+    for (uint entry = 0; entry < 4; ++entry)
+    {
+        uint row = firstRow + lane / 16 + entry * 4;
+        if (row >= rows || column >= columns) { continue; }
+        uint address = row * columns + column;
+        if (dataGradient) { address += batch * p.c * p.h * p.w; }
+        if (deterministic) { outputData[address * partitions + partitionIndex] = floatBitsToUint(sums[entry]); }
+        else
+        {
+            addResult(address, sums[entry]);
+        }
+    }
+}

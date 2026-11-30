@@ -36,27 +36,17 @@ vkdnnStatus_t vkdnnGetConvolutionBackwardDataAlgorithm_v7(vkdnnHandle_t handle,
     vkdnnFilterDescriptor_t w, vkdnnTensorDescriptor_t dy, vkdnnConvolutionDescriptor_t conv,
     vkdnnTensorDescriptor_t dx, int requested, int* returned, vkdnnConvolutionBwdDataAlgoPerf_t* results)
 {
-    return queryAlgorithm(requested, returned, results, VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, [&](size_t* bytes)
+    return queryAlgorithm(requested, returned, results, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, [&](size_t* bytes)
         {
-            return vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, w, dy, conv, dx, VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, bytes);
+            return vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, w, dy, conv, dx, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, bytes);
         });
 }
 vkdnnStatus_t vkdnnGetConvolutionBackwardFilterAlgorithm_v7(vkdnnHandle_t handle,
     vkdnnTensorDescriptor_t x, vkdnnTensorDescriptor_t dy, vkdnnConvolutionDescriptor_t conv,
     vkdnnFilterDescriptor_t dw, int requested, int* returned, vkdnnConvolutionBwdFilterAlgoPerf_t* results)
 {
-    return queryAlgorithm(requested, returned, results, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, [&](size_t* bytes)
+    return queryAlgorithm(requested, returned, results, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, [&](size_t* bytes)
         {
-            return vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, x, dy, conv, dw, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, bytes);
+            return vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, x, dy, conv, dw, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, bytes);
         });
-}
-vkdnnStatus_t vkdnnFindConvolutionForwardAlgorithmEx(vkdnnHandle_t handle,
-    vkdnnTensorDescriptor_t x, const void* xp, vkdnnFilterDescriptor_t w, const void* wp,
-    vkdnnConvolutionDescriptor_t conv, vkdnnTensorDescriptor_t y, void* yp,
-    int requested, int* returned, vkdnnConvolutionFwdAlgoPerf_t* results, void* workspace, size_t workspaceBytes)
-{
-    (void)workspace;
-    (void)workspaceBytes;
-    if (!xp || !wp || !yp) { return VKDNN_STATUS_BAD_PARAM; }
-    return vkdnnGetConvolutionForwardAlgorithm_v7(handle, x, w, conv, y, requested, returned, results);
 }

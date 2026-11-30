@@ -1,5 +1,7 @@
+#include "vkdnn/vkdnn_conv_query.h"
 #include "vkdnn/vkdnn_ops.h"
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -84,6 +86,473 @@ int main()
     OK(vkdnnCreateConvolutionDescriptor(&cd));
     OK(vkdnnCreatePoolingDescriptor(&pd));
     set(wrong, 1, 1, 1, 1);
+    {
+        set(xd, 2, 3, 5, 7);
+        set(yd, 2, 5, 5, 7);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 5, 3, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer input(210), weights(135), output(350), dx(210), dw(135);
+        std::vector<float> source(210), filter(135), gradient(350), initialDx(210, -3), initialDw(135, 7);
+        for (size_t index = 0; index < source.size(); ++index) { source[index] = float(int(index % 19) - 9) * 0.03f; }
+        for (size_t index = 0; index < filter.size(); ++index) { filter[index] = float(int(index % 13) - 6) * 0.02f; }
+        for (size_t index = 0; index < gradient.size(); ++index) { gradient[index] = float(int(index % 23) - 11) * 0.04f; }
+        auto checkResults = [](const auto* results, int count, int minimum)
+        {
+            REQUIRE(count >= minimum);
+            for (int index = 0; index < count; ++index)
+            {
+                REQUIRE(results[index].status == VKDNN_STATUS_SUCCESS);
+                REQUIRE(std::isfinite(results[index].time) && results[index].time > 0);
+                REQUIRE(results[index].memory == 0);
+                if (index) { REQUIRE(results[index - 1].time <= results[index].time); }
+                for (int previous = 0; previous < index; ++previous) { REQUIRE(results[index].algo != results[previous].algo); }
+            }
+        };
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            source[0] += 0.1f;
+            input.put(source);
+            weights.put(filter);
+            output.put(gradient);
+            dx.put(initialDx);
+            dw.put(initialDw);
+            vkdnnConvolutionFwdAlgoPerf_t forwardResults[16]{};
+            vkdnnConvolutionBwdDataAlgoPerf_t dataResults[16]{};
+            vkdnnConvolutionBwdFilterAlgoPerf_t filterResults[16]{};
+            int forwardCount = -1, dataCount = -1, filterCount = -1;
+            RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+            OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, input.p, fd, weights.p, cd, yd, output.p, 16, &forwardCount, forwardResults, nullptr, 0));
+            OK(vkdnnFindConvolutionBackwardDataAlgorithmEx(handle, fd, weights.p, yd, output.p, cd, xd, dx.p, 16, &dataCount, dataResults, nullptr, 0));
+            OK(vkdnnFindConvolutionBackwardFilterAlgorithmEx(handle, xd, input.p, yd, output.p, cd, fd, dw.p, 16, &filterCount, filterResults, nullptr, 0));
+            RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+            checkResults(forwardResults, forwardCount, 8);
+            checkResults(dataResults, dataCount, 9);
+            checkResults(filterResults, filterCount, 15);
+            for (int index = 0; index < dataCount; ++index)
+            {
+                bool atomic = dataResults[index].algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0;
+                REQUIRE(dataResults[index].determinism == (atomic ? VKDNN_NON_DETERMINISTIC : VKDNN_DETERMINISTIC));
+            }
+            for (int index = 0; index < filterCount; ++index)
+            {
+                bool atomic = filterResults[index].algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0 || filterResults[index].algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3;
+                REQUIRE(filterResults[index].determinism == (atomic ? VKDNN_NON_DETERMINISTIC : VKDNN_DETERMINISTIC));
+            }
+            REQUIRE(input.get() == source && weights.get() == filter && output.get() == gradient);
+            REQUIRE(dx.get() == initialDx && dw.get() == initialDw);
+            for (int index = 0; index < forwardCount; ++index) { std::printf("FIND_FORWARD,pass=%d,algo=%d,ms=%.6f\n", pass, int(forwardResults[index].algo), forwardResults[index].time); }
+            float one = 1, zero = 0;
+            for (int index = 0; index < forwardCount; ++index) { OK(vkdnnConvolutionForward(handle, &one, xd, input.p, fd, weights.p, cd, forwardResults[index].algo, nullptr, 0, &zero, yd, output.p)); }
+            output.put(gradient);
+            OK(vkdnnConvolutionBackwardData(handle, &one, fd, weights.p, yd, output.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &zero, xd, dx.p));
+            auto expectedDx = dx.get();
+            OK(vkdnnConvolutionBackwardFilter(handle, &one, xd, input.p, yd, output.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &zero, fd, dw.p));
+            auto expectedDw = dw.get();
+            for (int index = 0; index < dataCount; ++index)
+            {
+                OK(vkdnnConvolutionBackwardData(handle, &one, fd, weights.p, yd, output.p, cd, dataResults[index].algo, nullptr, 0, &zero, xd, dx.p));
+                auto actual = dx.get();
+                for (size_t element = 0; element < actual.size(); ++element) { REQUIRE(std::abs(actual[element] - expectedDx[element]) < 0.00001f); }
+            }
+            for (int index = 0; index < filterCount; ++index)
+            {
+                OK(vkdnnConvolutionBackwardFilter(handle, &one, xd, input.p, yd, output.p, cd, filterResults[index].algo, nullptr, 0, &zero, fd, dw.p));
+                auto actual = dw.get();
+                for (size_t element = 0; element < actual.size(); ++element) { REQUIRE(std::abs(actual[element] - expectedDw[element]) < 0.00001f); }
+            }
+            int truncated = -1;
+            OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, input.p, fd, weights.p, cd, yd, output.p, 1, &truncated, forwardResults, nullptr, 0));
+            REQUIRE(truncated == 1);
+            truncated = 123;
+            REQUIRE(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, nullptr, fd, weights.p, cd, yd, output.p, 1, &truncated, forwardResults, nullptr, 0) == VKDNN_STATUS_BAD_PARAM);
+            REQUIRE(truncated == 123);
+            REQUIRE(vkdnnFindConvolutionBackwardDataAlgorithmEx(handle, fd, nullptr, yd, output.p, cd, xd, dx.p, 1, &truncated, dataResults, nullptr, 0) == VKDNN_STATUS_BAD_PARAM);
+            REQUIRE(truncated == 123);
+            REQUIRE(vkdnnFindConvolutionBackwardFilterAlgorithmEx(handle, xd, nullptr, yd, output.p, cd, fd, dw.p, 1, &truncated, filterResults, nullptr, 0) == VKDNN_STATUS_BAD_PARAM);
+            REQUIRE(truncated == 123);
+            if (pass == 1)
+            {
+                filter[0] = NAN;
+                weights.put(filter);
+                OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, input.p, fd, weights.p, cd, yd, output.p, 16, &forwardCount, forwardResults, nullptr, 0));
+                OK(vkdnnFindConvolutionBackwardDataAlgorithmEx(handle, fd, weights.p, yd, output.p, cd, xd, dx.p, 16, &dataCount, dataResults, nullptr, 0));
+                checkResults(forwardResults, forwardCount, 5);
+                checkResults(dataResults, dataCount, 5);
+            }
+        }
+        std::puts("PASS: three Find functions execute real candidates, fresh calls, sorted timings, truncation, offsets, preserved buffers and asynchronous mode");
+    }
+    for (int shape = 0; shape < 6; ++shape)
+    {
+        int batch = 2, channels = 3, filters = 5, height = 11, width = 13, taps = 3, stride = 1, padding = 1;
+        if (shape == 1) { padding = 0; }
+        if (shape >= 2)
+        {
+            batch = 50;
+            channels = 50;
+            filters = 50;
+            height = width = 32 >> (shape - 2);
+            if (shape == 5)
+            {
+                channels = 3;
+                height = width = 128;
+                taps = 5;
+                stride = padding = 2;
+            }
+        }
+        int outputHeight = (height + 2 * padding - taps) / stride + 1;
+        int outputWidth = (width + 2 * padding - taps) / stride + 1;
+        set(xd, batch, channels, height, width);
+        set(yd, batch, filters, outputHeight, outputWidth);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, filters, channels, taps, taps));
+        OK(vkdnnSetConvolution2dDescriptor(cd, padding, padding, stride, stride, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer input(batch * channels * height * width), filter(filters * channels * taps * taps), output(batch * filters * outputHeight * outputWidth);
+        std::vector<float> source(input.size), weights(filter.size), initial(output.size, 2);
+        for (size_t index = 0; index < source.size(); ++index) { source[index] = float(int(index % 97) - 48) * 0.01f; }
+        for (size_t index = 0; index < weights.size(); ++index) { weights[index] = float(int(index % 29) - 14) * 0.01f; }
+        input.put(source);
+        filter.put(weights);
+        float alpha = 1.25f, beta = -0.5f;
+        output.put(initial);
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, output.p));
+        auto reference = output.get();
+        if (shape < 2)
+        {
+            for (auto algorithm : { VKDNN_CONVOLUTION_FWD_ALGO_FFT, VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING })
+            {
+                output.put(initial);
+                OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd, algorithm, nullptr, 0, &beta, yd, output.p));
+                auto actual = output.get();
+                for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - reference[index]) < 0.0001f); }
+            }
+            output.put(reference);
+            Buffer baselineDx(input.size), trialDx(input.size), baselineDw(filter.size), trialDw(filter.size);
+            baselineDx.put(std::vector<float>(input.size, 2));
+            baselineDw.put(std::vector<float>(filter.size, 2));
+            OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, filter.p, yd, output.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, baselineDx.p));
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, output.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, baselineDw.p));
+            auto expectedDx = baselineDx.get(), expectedDw = baselineDw.get();
+            for (auto algorithm : { VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT, VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING })
+            {
+                trialDx.put(std::vector<float>(input.size, 2));
+                OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, filter.p, yd, output.p, cd, algorithm, nullptr, 0, &beta, xd, trialDx.p));
+                auto actual = trialDx.get();
+                for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - expectedDx[index]) < 0.0001f); }
+            }
+            for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD })
+            {
+                trialDw.put(std::vector<float>(filter.size, 2));
+                OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, output.p, cd, algorithm, nullptr, 0, &beta, fd, trialDw.p));
+                auto actual = trialDw.get();
+                for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - expectedDw[index]) < 0.0005f); }
+            }
+        }
+        if (shape >= 2)
+        {
+            vkdnnConvolutionFwdAlgoPerf_t forwardResults[16]{};
+            vkdnnConvolutionBwdDataAlgoPerf_t dataResults[16]{};
+            vkdnnConvolutionBwdFilterAlgoPerf_t filterResults[16]{};
+            int count = 0;
+            OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, input.p, fd, filter.p, cd, yd, output.p, 16, &count, forwardResults, nullptr, 0));
+            REQUIRE(count >= 3);
+            for (int index = 0; index < count; ++index)
+            {
+                REQUIRE(std::isfinite(forwardResults[index].time) && forwardResults[index].time > 0);
+                std::printf("FIND_SHAPE,op=fwd,h=%d,algo=%d,ms=%.6f\n", height, int(forwardResults[index].algo), forwardResults[index].time);
+            }
+            OK(vkdnnFindConvolutionBackwardDataAlgorithmEx(handle, fd, filter.p, yd, output.p, cd, xd, input.p, 16, &count, dataResults, nullptr, 0));
+            REQUIRE(count >= 1);
+            for (int index = 0; index < count; ++index)
+            {
+                REQUIRE(std::isfinite(dataResults[index].time) && dataResults[index].time > 0);
+                std::printf("FIND_SHAPE,op=dx,h=%d,algo=%d,ms=%.6f\n", height, int(dataResults[index].algo), dataResults[index].time);
+            }
+            OK(vkdnnFindConvolutionBackwardFilterAlgorithmEx(handle, xd, input.p, yd, output.p, cd, fd, filter.p, 16, &count, filterResults, nullptr, 0));
+            REQUIRE(count >= 2);
+            for (int index = 0; index < count; ++index)
+            {
+                REQUIRE(std::isfinite(filterResults[index].time) && filterResults[index].time > 0);
+                std::printf("FIND_SHAPE,op=dw,h=%d,algo=%d,ms=%.6f\n", height, int(filterResults[index].algo), filterResults[index].time);
+            }
+            REQUIRE(input.get() == source && filter.get() == weights && output.get() == reference);
+        }
+        for (auto algorithm : { VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED })
+        {
+            if (taps != 3 && (algorithm == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algorithm == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED)) { continue; }
+            size_t workspace = SIZE_MAX;
+            OK(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, algorithm, &workspace));
+            REQUIRE(workspace == 0);
+            output.put(initial);
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd, algorithm, nullptr, 0, &beta, yd, output.p));
+            auto actual = output.get();
+            float maxError = 0;
+            for (size_t index = 0; index < actual.size(); ++index)
+            {
+                float error = std::abs(actual[index] - reference[index]);
+                REQUIRE(std::isfinite(actual[index]) && error < 0.0002f);
+                maxError = std::max(maxError, error);
+            }
+            if (shape >= 2)
+            {
+                float one = 1, zero = 0;
+                RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+                for (int warmup = 0; warmup < 5; ++warmup) { OK(vkdnnConvolutionForward(handle, &one, xd, input.p, fd, filter.p, cd, algorithm, nullptr, 0, &zero, yd, output.p)); }
+                RT(vkdnnDeviceSynchronize());
+                for (int repeat = 0; repeat < 3; ++repeat)
+                {
+                    auto start = std::chrono::steady_clock::now();
+                    for (int iteration = 0; iteration < 20; ++iteration) { OK(vkdnnConvolutionForward(handle, &one, xd, input.p, fd, filter.p, cd, algorithm, nullptr, 0, &zero, yd, output.p)); }
+                    RT(vkdnnDeviceSynchronize());
+                    double microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 20;
+                    std::printf("FORWARD_COMPARE,h=%d,c=%d,k=%d,algo=%d,repeat=%d,us=%.3f,max_error=%.8f\n", height, channels, filters, int(algorithm), repeat, microseconds, maxError);
+                }
+                RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+            }
+        }
+        if (shape >= 2 && shape <= 4)
+        {
+            float one = 1, zero = 0;
+            output.put(initial);
+            OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter.p, yd, output.p, cd,
+                VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3, nullptr, 0, &zero, xd, input.p));
+            auto expected = input.get();
+            for (auto algorithm : { VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED })
+            {
+                OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter.p, yd, output.p, cd, algorithm, nullptr, 0, &zero, xd, input.p));
+                auto actual = input.get();
+                float maxError = 0;
+                for (size_t index = 0; index < actual.size(); ++index)
+                {
+                    float error = std::abs(actual[index] - expected[index]);
+                    REQUIRE(std::isfinite(actual[index]) && error < 0.0002f);
+                    maxError = std::max(maxError, error);
+                }
+                RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+                for (int warmup = 0; warmup < 5; ++warmup) { OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter.p, yd, output.p, cd, algorithm, nullptr, 0, &zero, xd, input.p)); }
+                RT(vkdnnDeviceSynchronize());
+                for (int repeat = 0; repeat < 3; ++repeat)
+                {
+                    auto start = std::chrono::steady_clock::now();
+                    for (int iteration = 0; iteration < 20; ++iteration) { OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter.p, yd, output.p, cd, algorithm, nullptr, 0, &zero, xd, input.p)); }
+                    RT(vkdnnDeviceSynchronize());
+                    double microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 20;
+                    std::printf("DX_COMPARE,h=%d,c=%d,k=%d,algo=%d,repeat=%d,us=%.3f,max_error=%.8f\n", height, channels, filters, int(algorithm), repeat, microseconds, maxError);
+                }
+                RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+            }
+        }
+        if (shape < 2)
+        {
+            float one = 1, zero = 0;
+            for (float exceptional : { NAN, INFINITY })
+            {
+                weights[0] = exceptional;
+                filter.put(weights);
+                OK(vkdnnConvolutionForward(handle, &one, xd, input.p, fd, filter.p, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &zero, yd, output.p));
+                auto direct = output.get();
+                for (auto algorithm : { VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED })
+                {
+                    OK(vkdnnConvolutionForward(handle, &one, xd, input.p, fd, filter.p, cd, algorithm, nullptr, 0, &zero, yd, output.p));
+                    auto transformed = output.get();
+                    for (size_t index = 0; index < direct.size(); ++index)
+                    {
+                        if (std::isnan(direct[index])) { REQUIRE(std::isnan(transformed[index])); }
+                        else if (std::isinf(direct[index])) { REQUIRE(direct[index] == transformed[index]); }
+                        else
+                        {
+                            REQUIRE(std::isfinite(transformed[index]) && std::abs(direct[index] - transformed[index]) < 0.0002f);
+                        }
+                    }
+                }
+            }
+            for (auto algorithm : { VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED })
+            {
+                output.put(initial);
+                OK(vkdnnConvolutionForward(handle, &zero, xd, nullptr, fd, nullptr, cd, algorithm, nullptr, 0, &beta, yd, output.p));
+                for (float value : output.get()) { REQUIRE(value == -1); }
+            }
+        }
+        if (taps == 5)
+        {
+            size_t workspace = 123;
+            REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(workspace == 123);
+        }
+    }
+    {
+        set(xd, 2, 3, 9, 11);
+        set(yd, 2, 5, 5, 6);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 5, 3, 5, 5));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 2, 2, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        std::vector<float> source(594), weights(375), initial(300, 2);
+        for (size_t index = 0; index < source.size(); ++index) { source[index] = float(int(index % 17) - 8) * 0.03f; }
+        for (size_t index = 0; index < weights.size(); ++index) { weights[index] = float(int(index % 13) - 6) * 0.07f; }
+        Buffer input(594), filter(375), output(300);
+        input.put(source);
+        filter.put(weights);
+        output.put(initial);
+        float alpha = 1.25f, beta = -0.5f;
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, output.p));
+        auto actual = output.get();
+        output.put(initial);
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, output.p));
+        auto implicit = output.get();
+        for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - implicit[index]) < 0.00001); }
+        for (size_t index = 0; index < actual.size(); ++index)
+        {
+            int column = int(index % 6), row = int(index / 6 % 5);
+            int channel = int(index / 30 % 5), batch = int(index / 150);
+            double expected = 0;
+            for (int inputChannel = 0; inputChannel < 3; ++inputChannel)
+            {
+                for (int tap = 0; tap < 25; ++tap)
+                {
+                    int inputRow = row * 2 + tap / 5 - 2, inputColumn = column * 2 + tap % 5 - 2;
+                    if (inputRow < 0 || inputColumn < 0 || inputRow >= 9 || inputColumn >= 11) { continue; }
+                    expected += double(source[((batch * 3 + inputChannel) * 9 + inputRow) * 11 + inputColumn])
+                        * weights[(channel * 3 + inputChannel) * 25 + tap];
+                }
+            }
+            REQUIRE(std::abs(actual[index] - (alpha * expected + beta * 2)) < 0.00001);
+        }
+        weights[0] = NAN;
+        filter.put(weights);
+        alpha = 1;
+        beta = 0;
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, output.p));
+        actual = output.get();
+        REQUIRE(std::isfinite(actual[0]));
+        REQUIRE(std::isnan(actual[7]));
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, output.p));
+        implicit = output.get();
+        REQUIRE(std::isfinite(implicit[0]));
+        REQUIRE(std::isnan(implicit[7]));
+        alpha = 0;
+        beta = -0.5f;
+        output.put(initial);
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, output.p));
+        for (float value : output.get()) { REQUIRE(value == -1); }
+        output.put(initial);
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, nullptr, fd, nullptr, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, output.p));
+        for (float value : output.get()) { REQUIRE(value == -1); }
+    }
+    {
+        set(xd, 2, 3, 9, 11);
+        set(yd, 2, 5, 5, 6);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 5, 3, 5, 5));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 2, 2, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer input(594), gradient(300), baseline(375), specialized(375);
+        std::vector<float> source(594), dy(300), initial(375, 2);
+        for (size_t index = 0; index < source.size(); ++index) { source[index] = float(int(index % 13) - 6) * 0.03f; }
+        for (size_t index = 0; index < dy.size(); ++index) { dy[index] = float(int(index % 17) - 8) * 0.07f; }
+        input.put(source);
+        gradient.put(dy);
+        baseline.put(initial);
+        specialized.put(initial);
+        float alpha = 1.25f, beta = -0.5f;
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr, 0, &beta, fd, baseline.p));
+        auto expected = baseline.get();
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64 })
+        {
+            specialized.put(initial);
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+                algorithm, nullptr, 0, &beta, fd, specialized.p));
+            auto actual = specialized.get();
+            for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - expected[index]) < 0.00001f); }
+        }
+        source[0] = NAN;
+        input.put(source);
+        beta = 0;
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr, 0, &beta, fd, baseline.p));
+        expected = baseline.get();
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64 })
+        {
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+                algorithm, nullptr, 0, &beta, fd, specialized.p));
+            auto actual = specialized.get();
+            for (size_t index = 0; index < actual.size(); ++index)
+            {
+                if (std::isnan(expected[index])) { REQUIRE(std::isnan(actual[index])); }
+                else
+                {
+                    REQUIRE(std::abs(actual[index] - expected[index]) < 0.00001f);
+                }
+            }
+        }
+        alpha = 0;
+        beta = -0.5f;
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64 })
+        {
+            specialized.put(initial);
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+                algorithm, nullptr, 0, &beta, fd, specialized.p));
+            for (float value : specialized.get()) { REQUIRE(value == -1); }
+        }
+        set(yd, 2, 5, 9, 11);
+        OK(vkdnnSetConvolution2dDescriptor(cd, 2, 2, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64 })
+        {
+            size_t bytes = 123;
+            REQUIRE(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, algorithm, &bytes)
+                == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(bytes == 123);
+        }
+    }
+    {
+        set(xd, 2, 3, 16, 17);
+        set(yd, 2, 4, 16, 17);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 4, 3, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        std::vector<float> source(2 * 3 * 16 * 17), weights(108), initial(2 * 4 * 16 * 17, 2);
+        for (size_t index = 0; index < source.size(); ++index) { source[index] = float(int(index % 17) - 8) * 0.03f; }
+        for (size_t index = 0; index < weights.size(); ++index) { weights[index] = float(int(index % 13) - 6) * 0.07f; }
+        Buffer input(int(source.size())), filter(int(weights.size())), output(int(initial.size()));
+        input.put(source);
+        filter.put(weights);
+        output.put(initial);
+        float alpha = 1.25f, beta = -0.5f;
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, output.p));
+        auto actual = output.get();
+        for (size_t index = 0; index < actual.size(); ++index)
+        {
+            int column = int(index % 17), row = int(index / 17 % 16);
+            int channel = int(index / (16 * 17) % 4), batch = int(index / (16 * 17 * 4));
+            double expected = 0;
+            for (int inputChannel = 0; inputChannel < 3; ++inputChannel)
+            {
+                for (int tap = 0; tap < 9; ++tap)
+                {
+                    int inputRow = row + tap / 3 - 1, inputColumn = column + tap % 3 - 1;
+                    if (inputRow < 0 || inputColumn < 0 || inputRow >= 16 || inputColumn >= 17) { continue; }
+                    expected += double(source[((batch * 3 + inputChannel) * 16 + inputRow) * 17 + inputColumn])
+                        * weights[(channel * 3 + inputChannel) * 9 + tap];
+                }
+            }
+            REQUIRE(std::abs(actual[index] - (alpha * expected + beta * 2)) < 0.00001);
+        }
+        source[0] = NAN;
+        input.put(source);
+        output.put(initial);
+        alpha = 0;
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, output.p));
+        for (float value : output.get()) { REQUIRE(value == -1); }
+        alpha = 1;
+        beta = 0;
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, input.p, fd, filter.p, cd,
+            VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, output.p));
+        actual = output.get();
+        for (int channel = 0; channel < 4; ++channel) { REQUIRE(std::isnan(actual[channel * 16 * 17])); }
+    }
     const int cases[][14] = {
         { 2, 4, 4, 5, 6, 2, 3, 1, 2, 2, 1, 1, 2, 2 },
         { 2, 2, 3, 4, 4, 2, 2, 1, 1, 1, 2, 2, 1, 2 },
@@ -223,21 +692,21 @@ int main()
             bf.put(f);
             auto data = [&](const void* a, const void* weights, const void* gradient, void* output)
             {
-                return vkdnnConvolutionBackwardData(handle, a, fd, weights, yd, gradient, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, nullptr, 0, &beta, xd, output);
+                return vkdnnConvolutionBackwardData(handle, a, fd, weights, yd, gradient, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, output);
             };
             auto filter = [&](const void* a, const void* input, const void* gradient, void* output)
             {
-                return vkdnnConvolutionBackwardFilter(handle, a, xd, input, yd, gradient, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr, 0, &beta, fd, output);
+                return vkdnnConvolutionBackwardFilter(handle, a, xd, input, yd, gradient, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, output);
             };
             auto biasCall = [&](const void* a, const void* gradient, void* output)
             {
                 return vkdnnConvolutionBackwardBias(handle, a, yd, gradient, &beta, bd, output);
             };
             size_t bytes = 99;
-            OK(vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, fd, yd, cd, xd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, &bytes));
+            OK(vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, fd, yd, cd, xd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, &bytes));
             REQUIRE(bytes == 0);
             bytes = 99;
-            OK(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, &bytes));
+            OK(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, &bytes));
             REQUIRE(bytes == 0);
             for (float b : { 0.f, -0.5f })
             {
@@ -256,6 +725,21 @@ int main()
                 check(dx.get(), gx, alpha, b);
                 check(df.get(), gf, alpha, b);
                 check(db.get(), gb, alpha, b);
+                if (g == 1)
+                {
+                    for (auto algorithm : { VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, VKDNN_CONVOLUTION_BWD_DATA_ALGO_1 })
+                    {
+                        dx.put(std::vector<float>(xs, initial));
+                        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, bf.p, yd, by.p, cd, algorithm, nullptr, 0, &beta, xd, dx.p));
+                        check(dx.get(), gx, alpha, b);
+                    }
+                    for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3 })
+                    {
+                        df.put(std::vector<float>(fs, initial));
+                        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, bx.p, yd, by.p, cd, algorithm, nullptr, 0, &beta, fd, df.p));
+                        check(df.get(), gf, alpha, b);
+                    }
+                }
             }
             beta = 0;
             alpha = 0;
@@ -265,6 +749,32 @@ int main()
             check(dx.get(), gx, 0, 0);
             check(df.get(), gf, 0, 0);
             check(db.get(), gb, 0, 0);
+            for (auto algorithm : { VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, VKDNN_CONVOLUTION_BWD_DATA_ALGO_1 })
+            {
+                auto result = vkdnnConvolutionBackwardData(handle, &alpha, fd, nullptr, yd, nullptr, cd, algorithm, nullptr, 0, &beta, xd, dx.p);
+                if (g == 1)
+                {
+                    OK(result);
+                    check(dx.get(), gx, 0, 0);
+                }
+                else
+                {
+                    REQUIRE(result == VKDNN_STATUS_NOT_SUPPORTED);
+                }
+            }
+            for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3 })
+            {
+                auto result = vkdnnConvolutionBackwardFilter(handle, &alpha, xd, nullptr, yd, nullptr, cd, algorithm, nullptr, 0, &beta, fd, df.p);
+                if (g == 1)
+                {
+                    OK(result);
+                    check(df.get(), gf, 0, 0);
+                }
+                else
+                {
+                    REQUIRE(result == VKDNN_STATUS_NOT_SUPPORTED);
+                }
+            }
             alpha = 1;
             REQUIRE(data(nullptr, bf.p, by.p, dx.p) == VKDNN_STATUS_BAD_PARAM);
             REQUIRE(data(bf.p, bf.p, by.p, dx.p) == VKDNN_STATUS_BAD_PARAM);
@@ -332,6 +842,140 @@ int main()
                 REQUIRE(std::isnan(v));
             }
         }
+    }
+    {
+        set(xd, 2, 3, 5, 7);
+        set(yd, 2, 4, 5, 7);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 4, 3, 3, 3));
+        OK(vkdnnSetConvolutionGroupCount(cd, 1));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer weights(108), gradient(280), baseline(210), specialized(210);
+        std::vector<float> hostWeights(108), hostGradient(280), initial(210, 2);
+        for (size_t index = 0; index < hostWeights.size(); ++index) { hostWeights[index] = float(int(index % 13) - 6) * 0.03f; }
+        for (size_t index = 0; index < hostGradient.size(); ++index) { hostGradient[index] = float(int(index % 17) - 8) * 0.07f; }
+        weights.put(hostWeights);
+        gradient.put(hostGradient);
+        baseline.put(initial);
+        specialized.put(initial);
+        float alpha = 1.25f, beta = -0.5f;
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, nullptr, 0, &beta, xd, baseline.p));
+        auto expected = baseline.get();
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3, VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED })
+        {
+            specialized.put(initial);
+            OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, gradient.p, cd,
+                algorithm, nullptr, 0, &beta, xd, specialized.p));
+            auto actual = specialized.get();
+            for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - expected[index]) < 0.00001f); }
+        }
+        hostWeights[0] = NAN;
+        weights.put(hostWeights);
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, nullptr, 0, &beta, xd, baseline.p));
+        auto exceptionalReference = baseline.get();
+        specialized.put(expected);
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, specialized.p));
+        auto exceptionalActual = specialized.get();
+        for (size_t index = 0; index < exceptionalActual.size(); ++index)
+        {
+            if (std::isnan(exceptionalReference[index])) { REQUIRE(std::isnan(exceptionalActual[index])); }
+            else
+            {
+                REQUIRE(std::isfinite(exceptionalActual[index]) && std::abs(exceptionalActual[index] - exceptionalReference[index]) < 0.00001f);
+            }
+        }
+        alpha = 0;
+        specialized.put(initial);
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD, nullptr, 0, &beta, xd, specialized.p));
+        for (float value : specialized.get()) { REQUIRE(value == -1); }
+        set(yd, 2, 4, 3, 4);
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3, VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED })
+        {
+            size_t workspaceBytes = 123;
+            REQUIRE(vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, fd, yd, cd, xd,
+                        algorithm, &workspaceBytes)
+                == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(workspaceBytes == 123);
+        }
+    }
+    {
+        set(xd, 2, 3, 5, 7);
+        set(yd, 2, 5, 5, 7);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 5, 3, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer input(210), gradient(350), baseline(135), specialized(135);
+        std::vector<float> source(210), dy(350), initial(135, 2);
+        for (size_t index = 0; index < source.size(); ++index) { source[index] = float(int(index % 13) - 6) * 0.03f; }
+        for (size_t index = 0; index < dy.size(); ++index) { dy[index] = float(int(index % 17) - 8) * 0.07f; }
+        input.put(source);
+        gradient.put(dy);
+        float alpha = 1.25f, beta = -0.5f;
+        baseline.put(initial);
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr, 0, &beta, fd, baseline.p));
+        auto expected = baseline.get();
+        for (int algorithm : { 128, 256, 257, 258 })
+        {
+            specialized.put(initial);
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+                static_cast<vkdnnConvolutionBwdFilterAlgo_t>(algorithm), nullptr, 0, &beta, fd, specialized.p));
+            auto actual = specialized.get();
+            for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - expected[index]) < 0.00001f); }
+        }
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD })
+        {
+            specialized.put(initial);
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+                algorithm, nullptr, 0, &beta, fd, specialized.p));
+            auto actual = specialized.get();
+            for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - expected[index]) < 0.00001f); }
+        }
+        source[0] = NAN;
+        input.put(source);
+        beta = 0;
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+            VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr, 0, &beta, fd, baseline.p));
+        expected = baseline.get();
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD })
+        {
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+                algorithm, nullptr, 0, &beta, fd, specialized.p));
+            auto actual = specialized.get();
+            for (size_t index = 0; index < actual.size(); ++index)
+            {
+                if (std::isnan(expected[index])) { REQUIRE(std::isnan(actual[index])); }
+                else
+                {
+                    REQUIRE(std::abs(actual[index] - expected[index]) < 0.00001f);
+                }
+            }
+        }
+        alpha = 0;
+        beta = -0.5f;
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD })
+        {
+            specialized.put(initial);
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, nullptr, yd, nullptr, cd,
+                algorithm, nullptr, 0, &beta, fd, specialized.p));
+            for (float value : specialized.get()) { REQUIRE(value == -1); }
+        }
+        set(yd, 2, 5, 3, 4);
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD })
+        {
+            size_t bytes = 123;
+            REQUIRE(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, algorithm, &bytes) == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(bytes == 123);
+        }
+        size_t workspaceBytes = 123;
+        REQUIRE(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd,
+                    static_cast<vkdnnConvolutionBwdFilterAlgo_t>(128), &workspaceBytes)
+            == VKDNN_STATUS_NOT_SUPPORTED);
+        REQUIRE(workspaceBytes == 123);
     }
     // Tiny convolution isolates NaN products, alpha=0 scaling and failed-call output preservation.
     set(xd, 1, 1, 1, 2);

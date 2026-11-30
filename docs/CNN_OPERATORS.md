@@ -29,11 +29,81 @@ vkdnnFindConvolutionBackwardDataAlgorithmViewEx 和 vkdnnFindConvolutionBackward
 cccc 仅负责 Matrix 适配、首次或 batch 数变化时显式 Find，以及在各方向 method 中缓存结果。
 
 卷积选优只由显式 `FindConvolution*AlgorithmEx` 请求触发，普通执行直接使用调用方传入算法。
-前向目前只有 DIRECT 候选，Find 直接返回，time 为 NaN，且不执行或修改输出；
+三个 FindEx 每次使用传入的真实显存输入重新执行所有适用候选，不读取形状计时缓存。
+在临时输出上以直接算法作数值基准，通过后预热并计时，返回按实测毫秒升序排列的结果；
+每个候选测三组、每组四次取中位数，支持GPU时间戳时累计全部变换/merge dispatch时间，
+否则使用执行完成的主机时间。保留输入和调用方输出，不因requested较小就只测一个候选。
+无输入数据的GetAlgorithm_v7仍只返回基线算法，time为NaN，不能混同真实Find。
+显式执行另支持 IMPLICIT_GEMM（16x16输出tile、归约块16）和 WINOGRAD
+（融合F(2x2,3x3)，不是cuDNN的非融合实现）。两者为FP32、groups1、互相关、dilation1，
+Winograd额外要求3x3、stride1；外部workspace为0，Find纳入全部适用候选。
+Winograd改变舍入顺序，异常输入或非有限变换结果回退逐输出直接计算。
+显式BWD_DATA_ALGO_WINOGRAD（4）复用融合变换，通过通道转置、空间翻转的权重读取
+计算输入梯度。限制与专用3x3 dx相同（stride/dilation1、padding0/1、groups1、互相关），
+workspace0；已加入反向Find测速，不能认为它等价于非融合Winograd。
+显式FWD_ALGO_IMPLICIT_PRECOMP_GEMM（1）预计算KH*KW*OH*OW个空间uint索引，
+batch/channel共享，隐式GEMM直接读取原输入，不完整展开输入矩阵。
+FWD_ALGO_GEMM（2）保留原有窗口展开再分块GEMM；两者内部复用scratch，
+均不是cuDNN私有kernel的复刻。显式FWD_ALGO_WINOGRAD_NONFUSED（7）与
+BWD_DATA_ALGO_WINOGRAD_NONFUSED（5）执行独立输入变换、权重变换、归约与逆变换。
+采用分量主序/tile连续布局；原始4x4 patch也保留在scratch以支持异常值精确局部回退。
+非融合限制与对应融合候选相同，alpha0跳过变换。上述候选均纳入对应方向Find。
+workspace查询返回外部需求0，不代表无内部显存分配；首次执行可能增长共享scratch，
+计时时需预热。变换权重每次重新生成，不跨调用缓存，避免训练更新权重后使用旧数据。
 反向 Find 校验候选并测速，结果由 cccc 的 method 保存，后续调用不重新选优。
 当前 split scratch 仍由内部运行时管理，不能把这一实现描述为完全外部 workspace 管理。
 
+新增 FP32 连续 NCHW 反向候选：`BWD_FILTER_ALGO_TILE_5X5_32/64`（131/132）
+用于 5x5、stride2、pad2、dilation1、groups1、cross-correlation，固定复用五个横向 tap
+和两个输出通道，split32/64 后合并。支持奇数输出通道尾部，padding 跳过无效乘积，
+保留 alpha/beta、NaN 和缓冲偏移语义。`BWD_DATA_ALGO_PAIR_3X3`（103）用于
+3x3、stride1、dilation1、pad0/1、groups1、cross-correlation，同时计算两个输入通道，
+支持奇数输入通道尾部。Find 与原通用/专用候选做数值比较并测速，执行时使用显式算法；
+不支持形状返回 NOT_SUPPORTED。算法枚举为本库扩展，不代表 cuDNN 存在对应枚举。
+新增候选不扩大外部 workspace 契约，split scratch 仍由运行时管理；受工作组数量限制。
+
+`BWD_FILTER_ALGO_MATRIX_3X3_32/64`（259/260）是独立编译的共享内存矩阵分块候选，
+支持 FP32 连续 NCHW、3x3、stride1、dilation1、pad0/1、groups1、cross-correlation。
+每组计算16输出通道x32滤波器列，每次归约16个batch/空间样本，64线程各持有8个累加器。
+共享存储使用33/17行距，跳过无效padding乘积；支持通道、滤波器列和归约尾部。
+split32/64的partial由既有归约路径合并，保持alpha/beta、NaN和偏移语义；alpha0不读取输入。
+Find执行数值对照后测速，原算法保留，不保证每个形状或设备都选择矩阵候选。
+独立shader由CMake及原生MSBuild生成，不增加公共卷积shader的共享数组。
+
 ## 最小前向算子集
+
+### 隐式矩阵反向候选与编号迁移（2026-11-27）
+
+dx/dw ALGO_0 现为真实16x16分块隐式矩阵乘部分和加整数CAS浮点原子累加，
+Find标记NON_DETERMINISTIC；dx分8片、dw分32片。ALGO_1使用相同分块矩阵结构，
+部分和固定顺序合并，标记DETERMINISTIC。dw ALGO_3另生成空间索引表，仍为原子合并。
+所有候选先产生scratch梯度，再且仅再应用一次alpha/beta；alpha0走原有不读输入路径。
+新候选支持FP32连续NCHW、groups1、矩形核、stride/dilation、padding和核翻转；
+groups>1明确NOT_SUPPORTED，保留GATHER支持原有分组范围。
+旧确定性基线迁为dx/dw GATHER=100，dx DIRECT_3X3/PAIR_3X3迁为102/103，
+不再占用官方FFT的2/3；调用方须重编译并清除旧数字算法缓存。
+GetAlgorithm_v7返回未测量GATHER，time=NaN，不是完整启发式搜索。
+ALGO_1最终merge受工作组数量限制，超限明确拒绝，Find跳过不支持候选。
+外部workspace仍为0，内部scratch不为0；Find计入初始化、索引、主矩阵与merge。
+已实现三个方向FFT/FFT_TILING：前向4/5、dx2/3、dw2/6，dw非融合Winograd为5；均接入真实Find。
+FFT支持FP32连续NCHW、groups1、互相关、stride1/dilation1。完整FFT补零radix2面积不超过1024，
+前向输出/dx输入空间与dw核面积也不超过1024；分块FFT支持1至5矩形核、8x8空间分块。
+dw非融合Winograd支持3x3、padding0/1，先变换输入与梯度，再按32样本块逆映射并补偿累加。
+非有限变换恢复直接公式的局部异常语义。外部workspace0、内部scratch不为0，生命周期不等同cuDNN。
+两类新实现尚慢于已有专用算法，Find如实计时排序；未声明性能收益。Debug Validation与Release回归通过。
+历史记录中的ALGO_0基线指迁移前的GATHER。
+dw融合Winograd=4现已实现并接入Find，支持条件同非融合版本；单dispatch在寄存器内完成输入/梯度变换、
+32样本块归约与逆映射，不落地全局变换缓冲。alpha0不读输入、beta0不读旧输出，异常变换恢复直接公式语义。
+该枚举在参考cuDNN头文件中注明未实现，本库提供自有实现，不宣称对应cuDNN实现兼容。
+跨tile、scalars、NaN、空输入与不支持范围测试通过，Debug Validation、Release和原生VS构建通过。
+当前清单算法种类已补齐，但数据类型、布局、分组及大核等支持限制保持不变，尚未作性能优化。
+后续首轮优化已将dw非融合Winograd的scratch改为分量/样本/通道排列，
+每线程复用16分量归约输出九权重，使用可分离逆映射和K*C线程dispatch；32样本块及补偿累加保留。
+完整Debug Validation、两次Release数值回归和原生VS构建通过。H32仍约7.1ms，尚远慢于cuDNN同算法。
+参考CUTLASS隐式GEMM/优化iterator、Caffe im2col以及Chetlur等cuDNN论文，
+只参考算法结构，自行编写Vulkan shader，不引入其源码或CUDA运行依赖。
+Debug卷积、C ABI查询、TensorView回归在Validation配置下通过，Release卷积通过；
+新通用候选不保证胜出，RTX5090首层仍由旧DIRECT/GATHER/tile132更快。
 
 ### 已实现的精确范围
 

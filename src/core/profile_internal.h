@@ -21,7 +21,7 @@ namespace vkdnnProfile
 {
 inline std::string callerName(const std::string& name)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VKDNN_STAGE_PROFILE)
     if (name != "api.free" && name != "api.reduce" && name != "api.memcpy.3") { return name; }
     std::array<void*, 24> frames{};
     CaptureStackBackTrace(2, static_cast<DWORD>(frames.size()), frames.data(), nullptr);

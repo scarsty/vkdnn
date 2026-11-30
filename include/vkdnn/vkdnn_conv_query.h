@@ -64,11 +64,14 @@ VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardDataAlgorithm_v7(vkdnnHandle_
 VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardFilterAlgorithm_v7(vkdnnHandle_t handle,
     vkdnnTensorDescriptor_t xDesc, vkdnnTensorDescriptor_t dyDesc, vkdnnConvolutionDescriptor_t convDesc,
     vkdnnFilterDescriptor_t dwDesc, int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionBwdFilterAlgoPerf_t* perfResults);
-/* Forward Find returns the sole DIRECT candidate without execution; time is NaN (unmeasured).
- * Backward Find validates and benchmarks applicable local algorithms using temporary output,
+/* All three Find functions execute applicable algorithms on the supplied device data each call,
+ * validate candidates against the direct baseline using temporary output,
  * preserves the destination, and returns results sorted by measured milliseconds.
- * Backward timings use GPU timestamps when supported, otherwise completed host timings.
- * Successful results may be reused for the same device and descriptors; ordinary execution
+ * Timings are the median of three four-execution groups after warmup, using summed GPU dispatch
+ * timestamps when supported, otherwise completed host timings. Transform/merge dispatches count.
+ * No shape-only timing cache is used. Inputs and destination are preserved; temporary storage
+ * is internally managed (external workspace requirement is zero). Unsupported candidates are skipped.
+ * Callers may retain successful results for the same device and descriptors; ordinary execution
  * honors the explicit algorithm and never performs algorithm search.
  * Errors preserve count/results. Data ranges and aliasing follow the operator contract. */
 VKDNN_API vkdnnStatus_t vkdnnFindConvolutionForwardAlgorithmEx(vkdnnHandle_t handle,

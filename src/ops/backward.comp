@@ -27,6 +27,14 @@ void scalar(uint i)
             bad = bad || (isNanBits(v) && p.nan == 1);
             if (!isNanBits(v) && v > 0.0) { derivative = 1.0; }
         }
+        else if (p.mode == 6)
+        {
+            float v = x[p.xOffset + i];
+            float z = 0.7978845608 * (v + 0.044715 * v * v * v);
+            float t = tanh(z);
+            bad = bad || isNanBits(v);
+            derivative = 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608 * (1.0 + 3.0 * 0.044715 * v * v);
+        }
         else
         {
             float v = y[p.yOffset + i];
@@ -63,7 +71,7 @@ void main()
     {
         vec4 d = vec4(dy[p.dyOffset + i], dy[p.dyOffset + i + 1], dy[p.dyOffset + i + 2], dy[p.dyOffset + i + 3]);
         vec4 v;
-        if (p.mode == 1) { v = vec4(x[p.xOffset + i], x[p.xOffset + i + 1], x[p.xOffset + i + 2], x[p.xOffset + i + 3]); }
+        if (p.mode == 1 || p.mode == 6) { v = vec4(x[p.xOffset + i], x[p.xOffset + i + 1], x[p.xOffset + i + 2], x[p.xOffset + i + 3]); }
         else
         {
             v = vec4(y[p.yOffset + i], y[p.yOffset + i + 1], y[p.yOffset + i + 2], y[p.yOffset + i + 3]);
@@ -71,6 +79,12 @@ void main()
         vec4 derivative;
         if (p.mode == 1) { derivative = mix(vec4(0.0), vec4(1.0), greaterThan(v, vec4(0.0))); }
         else if (p.mode == 0) { derivative = v * (vec4(1.0) - v); }
+        else if (p.mode == 6)
+        {
+            vec4 z = 0.7978845608 * (v + 0.044715 * v * v * v);
+            vec4 t = tanh(z);
+            derivative = 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608 * (1.0 + 3.0 * 0.044715 * v * v);
+        }
         else
         {
             derivative = vec4(1.0) - v * v;
