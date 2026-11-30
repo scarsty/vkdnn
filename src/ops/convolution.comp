@@ -671,6 +671,7 @@ void main()
         uint weightBase = p.n * p.fc * tiles * (16 + 16 * p.groups);
         float sums[16];
         bool exceptional = false;
+        bvec4 microExceptional = bvec4(false);
         for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
         if (p.alpha != 0.0)
         {
@@ -695,16 +696,46 @@ void main()
                 barrier();
                 for (uint inputIndex = 0; inputIndex < min(8u, p.fc - firstInput); ++inputIndex)
                 {
-                    for (uint entry = 0; entry < 16; ++entry)
+                    for (uint entry = 0; entry < 4; ++entry)
                     {
-                        float inputValue = winogradSource[entry * 128 + inputIndex * 16 + lane % 16];
-                        float kernelValue = winogradKernel[entry * 32 + lane / 16 * 8 + inputIndex];
-                        exceptional = exceptional || isnan(inputValue) || isinf(inputValue) || isnan(kernelValue) || isinf(kernelValue);
-                        sums[entry] += inputValue * kernelValue;
+                        uint component = lane / 16 * 4 + entry;
+                        uint microTile = lane % 8 * 2, microChannel = lane % 16 / 8 * 2;
+                        float a0 = winogradSource[component * 128 + inputIndex * 16 + microTile];
+                        float a1 = winogradSource[component * 128 + inputIndex * 16 + microTile + 1];
+                        float b0 = winogradKernel[component * 32 + microChannel * 8 + inputIndex];
+                        float b1 = winogradKernel[component * 32 + (microChannel + 1) * 8 + inputIndex];
+                        bool badA0 = isnan(a0) || isinf(a0), badA1 = isnan(a1) || isinf(a1);
+                        bool badB0 = isnan(b0) || isinf(b0), badB1 = isnan(b1) || isinf(b1);
+                        microExceptional.x = microExceptional.x || badA0 || badB0;
+                        microExceptional.y = microExceptional.y || badA1 || badB0;
+                        microExceptional.z = microExceptional.z || badA0 || badB1;
+                        microExceptional.w = microExceptional.w || badA1 || badB1;
+                        sums[entry * 4] += a0 * b0;
+                        sums[entry * 4 + 1] += a1 * b0;
+                        sums[entry * 4 + 2] += a0 * b1;
+                        sums[entry * 4 + 3] += a1 * b1;
                     }
                 }
                 barrier();
             }
+        }
+        for (uint entry = 0; entry < 4; ++entry)
+        {
+            uint component = lane / 16 * 4 + entry;
+            for (uint slot = 0; slot < 4; ++slot)
+            {
+                uint outputLane = (lane % 16 / 8 * 2 + slot / 2) * 16 + lane % 8 * 2 + slot % 2;
+                winogradSource[component * 64 + outputLane] = sums[entry * 4 + slot];
+            }
+        }
+        for (uint slot = 0; slot < 4; ++slot) { winogradKernel[lane * 4 + slot] = microExceptional[slot] ? 1.0 : 0.0; }
+        barrier();
+        exceptional = false;
+        for (uint entry = 0; entry < 16; ++entry) { sums[entry] = winogradSource[entry * 64 + lane]; }
+        for (uint group = 0; group < 4; ++group)
+        {
+            uint owner = group * 16 + lane / 32 * 8 + lane % 16 / 2;
+            exceptional = exceptional || winogradKernel[owner * 4 + lane / 16 % 2 * 2 + lane % 2] != 0.0;
         }
         if (channel >= p.k || tile >= tiles) { return; }
         for (uint vertical = 0; vertical < 2; ++vertical)
