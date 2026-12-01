@@ -1,0 +1,55 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) writeonly buffer Partial { float partial[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+shared float largeA[32][33];
+shared float largeB[32][32];
+void main()
+{
+    uint tilesN = (p.n + 31) / 32;
+    uint split = gl_WorkGroupID.y / tilesN;
+    uint tileN = gl_WorkGroupID.y % tilesN;
+    uint begin = (p.k * split) / 4;
+    uint end = (p.k * (split + 1)) / 4;
+    uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
+    uint r = gl_WorkGroupID.x * 32 + x;
+    uint c0 = tileN * 32 + y;
+    vec4 sums = vec4(0.0);
+    for (uint base = begin; base < end; base += 32)
+    {
+        for (uint part = 0; part < 4; ++part)
+        {
+            uint slot = gl_LocalInvocationIndex + part * 256;
+            uint contiguous = slot % 32, major = slot / 32;
+            uint rr = gl_WorkGroupID.x * 32 + major;
+            float av = 0.0;
+            if (rr < p.m && base + contiguous < end) { av = a[p.aOffset + base + contiguous + rr * p.lda]; }
+            largeA[contiguous][major] = av;
+            uint cc = tileN * 32 + major;
+            float bv = 0.0;
+            if (cc < p.n && base + contiguous < end) { bv = b[p.bOffset + base + contiguous + cc * p.ldb]; }
+            largeB[major][contiguous] = bv;
+        }
+        barrier();
+        for (uint j = 0; j < 32; ++j)
+        {
+            vec2 av = vec2(largeA[j][x], largeA[j][x + 16]);
+            vec2 bv = vec2(largeB[y][j], largeB[y + 16][j]);
+            sums += av.xyxy * bv.xxyy;
+        }
+        barrier();
+    }
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint rr = r + (i % 2) * 16, cc = c0 + (i / 2) * 16;
+        if (rr < p.m && cc < p.n) { partial[split * p.m * p.n + rr + cc * p.m] = sums[i]; }
+    }
+}

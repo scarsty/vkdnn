@@ -89,6 +89,15 @@ typedef enum vkdnnExecutionMode
     vkdnnExecutionAsynchronous = 1
 } vkdnnExecutionMode;
 VKDNN_API vkdnnError_t vkdnnSetExecutionMode(enum vkdnnExecutionMode mode);
+#ifdef VKDNN_WINDOW_TIMING
+/* Diagnostic-only exports. One window per current device; caller must exclude
+ * other threads. Begin drains prior work. End submits one tail marker, waits,
+ * and returns GPU microseconds from first dispatch entry to queue tail.
+ * Empty/nested windows are invalid. Reset destroys the context-owned query pool.
+ * A failed End must not be retried: reset the device before further timing. */
+VKDNN_API vkdnnError_t vkdnnDiagnosticWindowBegin(void);
+VKDNN_API vkdnnError_t vkdnnDiagnosticWindowEnd(double* microseconds);
+#endif
 /* Frees all allocations on the current device. Caller must coordinate other
  * threads; all old pointers become invalid. Reset before unloading the library. */
 VKDNN_API vkdnnError_t vkdnnDeviceReset(void);
@@ -106,6 +115,11 @@ VKDNN_API vkdnnError_t vkdnnMemcpy(void* dst, const void* src, size_t count, enu
 /* Synchronous same-device D2D pitched copy. Offsets, pitches and width must be
  * multiples of four. Overlapping bounding ranges are rejected. */
 VKDNN_API vkdnnError_t vkdnnMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind);
+typedef struct vkdnnStream* vkdnnStream_t;
+/* Same alignment/range restrictions as Memcpy2D. Only the NULL default stream
+ * is supported. Ordered with compute; free/reset/synchronous copies wait for it.
+ * In synchronous execution mode the call completes before returning. */
+VKDNN_API vkdnnError_t vkdnnMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream);
 VKDNN_API vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count);
 
 #ifdef __cplusplus

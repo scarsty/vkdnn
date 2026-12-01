@@ -18,6 +18,9 @@ p;
 shared float matrixLeft[256];
 shared float matrixRight[256];
 shared uint matrixValid[256];
+shared float componentLeft[1024];
+shared float componentRight[1024];
+shared float componentResults[1024];
 float multiply(float first, float second)
 {
     if (isnan(first) || isnan(second)) { return uintBitsToFloat(0x7fc00000u); }
@@ -271,12 +274,13 @@ void main()
         for (uint firstSample = firstBlock * 32; firstSample < endBlock * 32; firstSample += 32)
         {
             float components[16];
-            [[unroll]]
-            for (uint component = 0; component < 16; ++component)
+            for (uint componentBlock = 0; componentBlock < 16; componentBlock += 4)
             {
-                uint componentBase = firstSample * 16 + component * min(32u, p.n * tiles - firstSample);
-                for (uint entry = lane; entry < 256; entry += 64)
+                for (uint load = lane; load < 1024; load += 64)
                 {
+                    uint component = componentBlock + load / 256;
+                    uint entry = load % 256;
+                    uint componentBase = firstSample * 16 + component * min(32u, p.n * tiles - firstSample);
                     uint sampleIndex = firstSample + entry / 8;
                     uint sourceChannel = groupIndex % inputBlocks * 8 + entry % 8;
                     uint gradientChannel = groupIndex / inputBlocks % outputBlocks * 8 + entry % 8;
@@ -287,25 +291,46 @@ void main()
                     uint gradientAddress = 16 * p.n * p.c * tiles + componentBase * p.k + gradientStart * blockSamples + entry / 8 * min(8u, p.k - gradientStart) + entry % 8;
                     if (sampleIndex < p.n * tiles && sourceChannel < p.c) { first = uintBitsToFloat(lookupData[sourceAddress]); }
                     if (sampleIndex < p.n * tiles && gradientChannel < p.k) { second = uintBitsToFloat(lookupData[gradientAddress]); }
-                    matrixLeft[entry] = first;
-                    matrixRight[entry] = second;
+                    componentLeft[load] = first;
+                    componentRight[load] = second;
                 }
                 barrier();
-                float reduced = 0.0;
-                float correction = 0.0;
+                uint component = componentBlock + lane / 16;
+                uint localInput = (lane % 4) * 2;
+                uint localOutput = (lane % 16 / 4) * 2;
+                float reduced[4], correction[4];
+                for (uint index = 0; index < 4; ++index)
+                {
+                    reduced[index] = 0.0;
+                    correction[index] = 0.0;
+                }
                 for (uint sampleIndex = 0; sampleIndex < 32; ++sampleIndex)
                 {
-                    float first = matrixLeft[sampleIndex * 8 + lane % 8];
-                    float second = matrixRight[sampleIndex * 8 + lane / 8];
-                    float adjusted = first * second - correction;
-                    float next = reduced + adjusted;
-                    correction = (next - reduced) - adjusted;
-                    reduced = next;
+                    uint base = lane / 16 * 256 + sampleIndex * 8;
+                    vec2 first = vec2(componentLeft[base + localInput], componentLeft[base + localInput + 1]);
+                    vec2 second = vec2(componentRight[base + localOutput], componentRight[base + localOutput + 1]);
+                    for (uint index = 0; index < 4; ++index)
+                    {
+                        float adjusted = first[index % 2] * second[index / 2] - correction[index];
+                        float next = reduced[index] + adjusted;
+                        correction[index] = (next - reduced[index]) - adjusted;
+                        reduced[index] = next;
+                    }
                 }
-                exceptional = exceptional || isnan(reduced) || isinf(reduced);
-                components[component] = reduced;
+                for (uint index = 0; index < 4; ++index)
+                {
+                    uint localPair = (localOutput + index / 2) * 8 + localInput + index % 2;
+                    componentResults[component * 64 + localPair] = reduced[index];
+                }
                 barrier();
             }
+            for (uint component = 0; component < 16; ++component)
+            {
+                float reduced = componentResults[component * 64 + lane];
+                exceptional = exceptional || isnan(reduced) || isinf(reduced);
+                components[component] = reduced;
+            }
+            barrier();
             float verticalTransform[12];
             for (uint column = 0; column < 4; ++column)
             {

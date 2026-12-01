@@ -31,6 +31,20 @@
 
 ## 变更与验证
 
+### 固定四路大FC TN Split-K（2026-12-01）
+
+仅TN且800<=m<=1024、32<=n<=64、1024<=k<=4096、shared>=8320B使用独立gemm_split/gemm_merge管线。保持32×32/256线程/K32布局，四段FP32 partial，第二dispatch合并并施加alpha/beta一次；beta0不读C。其余保留原路径，零alpha/K由原入口转k=0。门槛约束索引和scratch容量，首次命中分配固定1MiB context内部资源，不逐调用allocate/free或增长；复用原dispatch barrier、32批/64槽及reset/free完成边界，destroyContext按convolutionPartial标准销毁，错误直接返回。
+
+Debug/Release GEMM原4e-5判据、window validation及显式layer通过，新增尾部/ld/offset、门槛、同步模式、97次交替形状累计、pending free回读及reset/recreate覆盖。两套六项串行ABBA大dx约28→14µs完整路径，CUDA同组织四路/当前TN/严格cuBLAS亦同场验证；非目标短算子区间重叠，不宣称严格零回退或全网收益。完整范围、资源限制及身份见主工程`experiments\hxgd-splitk4-c999656fcb864a30a1d937ec31d775ed\report.md`。旧gemm/gemm_tn/copy及此前脏修改不覆盖，生产训练DLL未替换。
+
+### 独立大矩阵TN GEMM管线（2026-12-01）
+
+`gemm_tn.comp`独立编译与缓存，只用于TN且m>=128/n>=32/k>=32、shared容量>=8320B；容量不足沿用原GEMM。K32连续加载与32×32输出微块不改变alpha/beta、offset/ld及尾块语义；零alpha/K仍走原路径。原gemm.comp及SPIR-V保持不变，不能将TN shared资源重新合入通用shader而影响NT、小M或copy。复用compute缓存与原同步/reset生命周期。Debug/Release随机double、门槛边界、大TN pending-reset重建及validation通过；同场ABBA dx改善，非目标路径未见可分辨系统性回退，详细范围与限制见主工程 `experiments\hxgd-fc-round3-9c2fc5bcbad04b43b399ff83059b863a\report.md`。
+
+### 默认队列二维复制（2026-12-01）
+
+`vkdnnMemcpy2D` 保持同步；`vkdnnMemcpy2DAsync` 参考本机CUDA 13.2签名，仅支持NULL默认stream、同设备D2D、四字节对齐且不重叠的范围。复用计算队列顺序与执行模式，free/reset/同步复制仍为完成边界；不支持的stream返回NotSupported。框架可使用异步入口避免每次拼接都排空队列，不得把同步API静默改成异步。Debug/Release GEMM和window_validation、实际框架validation已验证，详细证据在主工程 `experiments\hxgd-fc-copy-2a0062babace461e8fe1d1d7f76ecb44\report.md`。
+
 - 优先做最小、完整的变更；公开 API 调整应同步更新实现、全部直接调用方、测试及文档。
 - 使用现有 CMake 构建与测试，验证 C 头文件调用、动态库导出和真实 GPU 行为；无可用设备时明确标记 GPU 测试跳过。
 - Vulkan 资源与同步改动应在 validation layers 下验证；错误参数、边界范围和资源生命周期需有针对性测试。

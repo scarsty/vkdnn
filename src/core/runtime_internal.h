@@ -21,6 +21,10 @@ vkdnnStatus_t createContext(vkdnnHandle_t*, int);
 vkdnnStatus_t destroyContext(vkdnnHandle_t);
 vkdnnStatus_t synchronizeContext(vkdnnHandle_t);
 vkdnnError_t setExecutionMode(vkdnnHandle_t, vkdnnExecutionMode);
+#ifdef VKDNN_WINDOW_TIMING
+vkdnnError_t windowBegin(vkdnnHandle_t);
+vkdnnError_t windowEnd(vkdnnHandle_t, double*);
+#endif
 vkdnnStatus_t allocateMemory(vkdnnHandle_t, vkdnnMemory_t*, size_t);
 vkdnnStatus_t freeMemory(vkdnnHandle_t, vkdnnMemory_t);
 vkdnnStatus_t copyHtoD(vkdnnHandle_t, vkdnnMemory_t, size_t, const void*, size_t);

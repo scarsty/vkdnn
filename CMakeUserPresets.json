@@ -1,0 +1,24 @@
+{
+    "version": 3,
+    "configurePresets": [
+        {
+            "name": "stage30-deferred",
+            "generator": "Visual Studio 18 2026",
+            "binaryDir": "${sourceDir}/build/stage30-deferred",
+            "architecture": "x64",
+            "cacheVariables": {
+                "BUILD_TESTING": "ON",
+                "Vulkan_INCLUDE_DIR": "C:/VulkanSDK/1.4.363.0/Include",
+                "Vulkan_LIBRARY": "C:/VulkanSDK/1.4.363.0/Lib/vulkan-1.lib",
+                "Vulkan_GLSLC_EXECUTABLE": "C:/VulkanSDK/1.4.363.0/Bin/glslc.exe"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "stage30-deferred-debug",
+            "configurePreset": "stage30-deferred",
+            "configuration": "Release"
+        }
+    ]
+}

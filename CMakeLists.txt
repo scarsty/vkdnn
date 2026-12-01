@@ -15,6 +15,11 @@ add_custom_command(OUTPUT "${FORWARD_SPV}"
     DEPENDS src/ops/forward.comp VERBATIM)
 
 set(GEMM_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_spv.inc")
+set(GEMM_TN_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_tn_spv.inc")
+add_custom_command(OUTPUT "${GEMM_TN_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_tn.comp" -o "${GEMM_TN_SPV}"
+    DEPENDS src/ops/gemm_tn.comp VERBATIM)
 set(BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/backward_spv.inc")
 add_custom_command(OUTPUT "${BACKWARD_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
@@ -50,6 +55,14 @@ add_custom_command(OUTPUT "${CONVOLUTION_DW_SPV}"
 add_library(vkdnn SHARED src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
 target_include_directories(vkdnn PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
+target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}")
+foreach(STAGE split merge)
+    set(SPLIT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_${STAGE}_spv.inc")
+    add_custom_command(OUTPUT "${SPLIT_SPV}"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_${STAGE}.comp" -o "${SPLIT_SPV}"
+        DEPENDS "src/ops/gemm_${STAGE}.comp" VERBATIM)
+    target_sources(vkdnn PRIVATE "${SPLIT_SPV}")
+endforeach()
 target_sources(vkdnn PRIVATE "${CONVOLUTION_PRECOMP_SPV}")
 target_sources(vkdnn PRIVATE "${CONVOLUTION_WINOGRAD_SPV}")
 set(CONVOLUTION_IMPLICIT_BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_implicit_backward_spv.inc")
@@ -64,6 +77,10 @@ add_custom_command(OUTPUT "${CONVOLUTION_FFT_SPV}"
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FFT_SPV}")
 target_sources(vkdnn PRIVATE src/ops/helpers.cpp)
 target_compile_definitions(vkdnn PRIVATE VKDNN_BUILDING_LIBRARY)
+option(VKDNN_WINDOW_TIMING "Enable isolated low-density GPU timing diagnostics" OFF)
+if(VKDNN_WINDOW_TIMING)
+    target_compile_definitions(vkdnn PRIVATE VKDNN_WINDOW_TIMING)
+endif()
 target_link_libraries(vkdnn PRIVATE Vulkan::Vulkan)
 target_include_directories(vkdnn PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(vkdnn PRIVATE cxx_std_17)

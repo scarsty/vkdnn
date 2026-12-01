@@ -324,6 +324,31 @@ vkdnnError_t vkdnnSetExecutionMode(vkdnnExecutionMode mode)
         });
 }
 
+#ifdef VKDNN_WINDOW_TIMING
+vkdnnError_t vkdnnDiagnosticWindowBegin(void)
+{
+    return guarded([](Runtime& state)
+        {
+            vkdnnHandle_t context = nullptr;
+            auto status = contextFor(state, context);
+            if (status != vkdnnSuccess) { return status; }
+            return windowBegin(context);
+        });
+}
+
+vkdnnError_t vkdnnDiagnosticWindowEnd(double* microseconds)
+{
+    if (!microseconds) { return vkdnnErrorInvalidValue; }
+    return guarded([&](Runtime& state)
+        {
+            vkdnnHandle_t context = nullptr;
+            auto status = contextFor(state, context);
+            if (status != vkdnnSuccess) { return status; }
+            return windowEnd(context, microseconds);
+        });
+}
+#endif
+
 vkdnnError_t vkdnnDeviceSynchronize(void)
 {
     VKDNN_PROFILE_SCOPE("api.synchronize");
@@ -471,7 +496,7 @@ vkdnnError_t vkdnnMemcpy(void* dst, const void* src, size_t count, enum vkdnnMem
         });
 }
 
-vkdnnError_t vkdnnMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind)
+static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, bool asynchronous)
 {
     if (kind != vkdnnMemcpyDeviceToDevice && kind != vkdnnMemcpyDefault) { return vkdnnErrorInvalidMemcpyDirection; }
     if (!width || !height) { return vkdnnSuccess; }
@@ -488,9 +513,35 @@ vkdnnError_t vkdnnMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spi
             if (destination.allocation->device != source.allocation->device) { return vkdnnErrorNotSupported; }
             if (destination.allocation == source.allocation && destination.offset < source.offset + srcBytes && source.offset < destination.offset + dstBytes) { return vkdnnErrorInvalidValue; }
             if ((destination.offset | source.offset | dpitch | spitch | width) % 4) { return vkdnnErrorNotSupported; }
+            if (asynchronous)
+            {
+                if ((destination.offset + dstBytes) / 4 > UINT32_MAX || (source.offset + srcBytes) / 4 > UINT32_MAX
+                    || dpitch / 4 > UINT32_MAX || spitch / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                GemmParams params{};
+                params.transa = 5;
+                params.m = static_cast<uint32_t>(width / 4);
+                params.n = static_cast<uint32_t>(height);
+                params.lda = static_cast<uint32_t>(spitch / 4);
+                params.ldc = static_cast<uint32_t>(dpitch / 4);
+                params.aOffset = static_cast<uint32_t>(source.offset / 4);
+                params.cOffset = static_cast<uint32_t>(destination.offset / 4);
+                return gemmBuffers(destination.allocation->context, source.allocation->memory,
+                    source.allocation->memory, destination.allocation->memory, params);
+            }
             return copyDtoD2D(destination.allocation->context, destination.allocation->memory, destination.offset, dpitch,
                 source.allocation->memory, source.offset, spitch, width, height);
         });
+}
+
+vkdnnError_t vkdnnMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind)
+{
+    return copy2D(dst, dpitch, src, spitch, width, height, kind, false);
+}
+
+vkdnnError_t vkdnnMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream)
+{
+    if (stream) { return vkdnnErrorNotSupported; }
+    return copy2D(dst, dpitch, src, spitch, width, height, kind, true);
 }
 
 vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count)

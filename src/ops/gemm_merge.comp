@@ -1,0 +1,24 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer Partial { float partial[]; };
+layout(binding = 1) buffer MatrixC { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    uint count = p.m * p.n;
+    if (index >= count) { return; }
+    float sum = partial[index] + partial[count + index];
+    sum += partial[2 * count + index];
+    sum += partial[3 * count + index];
+    uint outputIndex = p.cOffset + index % p.m + (index / p.m) * p.ldc;
+    float value = p.alpha * sum;
+    if (p.beta != 0.0) { value += p.beta * c[outputIndex]; }
+    c[outputIndex] = value;
+}

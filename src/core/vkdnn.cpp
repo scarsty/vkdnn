@@ -63,6 +63,15 @@ static const uint32_t backwardSpirv[] =
 static const uint32_t gemmSpirv[] =
 #include "gemm_spv.inc"
     ;
+static const uint32_t gemmTnSpirv[] =
+#include "gemm_tn_spv.inc"
+    ;
+static const uint32_t gemmSplitSpirv[] =
+#include "gemm_split_spv.inc"
+    ;
+static const uint32_t gemmMergeSpirv[] =
+#include "gemm_merge_spv.inc"
+    ;
 static const uint32_t convolutionSpirv[] =
 #include "convolution_spv.inc"
     ;
@@ -240,9 +249,16 @@ struct vkdnnContext
     uint64_t tuningTimestampMask = 0;
     double tuningMicroseconds = 0;
     bool tuning = false;
+#ifdef VKDNN_WINDOW_TIMING
+    VkQueryPool windowQueries = VK_NULL_HANDLE;
+    uint64_t windowMask = 0;
+    bool windowActive = false;
+    bool windowStarted = false;
+#endif
     vkdnnMemory staging;
     vkdnnMemory reduction;
     vkdnnMemory_t convolutionPartial = nullptr;
+    vkdnnMemory_t gemmPartial = nullptr;
     int index = -1;
     std::unordered_set<vkdnnMemory_t> allocations;
     // Runtime calls serialize and wait for the fence before reusing descriptors.
@@ -256,6 +272,9 @@ struct vkdnnContext
             for (auto& submission : submissions) { submission.reset(); }
             compute.clear();
             if (tuningQueries) { vkDestroyQueryPool(device, tuningQueries, nullptr); }
+#ifdef VKDNN_WINDOW_TIMING
+            if (windowQueries) { vkDestroyQueryPool(device, windowQueries, nullptr); }
+#endif
             if (staging.buffer) { vkDestroyBuffer(device, staging.buffer, nullptr); }
             if (staging.allocation) { vkFreeMemory(device, staging.allocation, nullptr); }
             if (reduction.buffer) { vkDestroyBuffer(device, reduction.buffer, nullptr); }
@@ -513,7 +532,7 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
                 + ";kw=" + std::to_string(shape.kw) + ";sh=" + std::to_string(shape.sh)
                 + ";sw=" + std::to_string(shape.sw) + ";groups=" + std::to_string(shape.groups);
         }
-        else if (code == gemmSpirv)
+        else if (code == gemmSpirv || code == gemmTnSpirv)
         {
             const auto& shape = *static_cast<const GemmParams*>(params);
             submission->category = "gpu.gemm." + std::to_string(shape.transa)
@@ -585,6 +604,7 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
     {
         convolutionShader = false;
         if (code == gemmSpirv) { shaderName = "gemm"; }
+        else if (code == gemmTnSpirv) { shaderName = "gemm_tn"; }
         else if (code == forwardSpirv) { shaderName = "compute"; }
         else if (code == backwardSpirv) { shaderName = "activation_backward"; }
     }
@@ -601,6 +621,14 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
     VkDebugUtilsLabelEXT label{ VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
     label.pLabelName = labelName.c_str();
     context->beginLabel(command, &label);
+#endif
+#ifdef VKDNN_WINDOW_TIMING
+    if (context->windowActive && !context->windowStarted)
+    {
+        vkCmdResetQueryPool(command, context->windowQueries, 0, 2);
+        vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, context->windowQueries, 0);
+        context->windowStarted = true;
+    }
 #endif
     VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -1434,14 +1462,43 @@ vkdnnError_t vkdnnRuntime::gemmBuffers(vkdnnHandle_t context, vkdnnMemory_t a, v
     const auto& properties = context->properties;
     if (properties.limits.maxComputeWorkGroupInvocations < 256
         || properties.limits.maxComputeWorkGroupSize[0] < 16 || properties.limits.maxComputeWorkGroupSize[1] < 16
-        || properties.limits.maxComputeSharedMemorySize < 2048)
+        || properties.limits.maxComputeSharedMemorySize < 7168)
     {
         return vkdnnErrorNotSupported;
     }
     vkdnnMemory_t buffers[] = { a, b, c };
+    if (params.transa == 1 && params.transb == 0 && params.m >= 800 && params.m <= 1024
+        && params.n >= 32 && params.n <= 64 && params.k >= 1024 && params.k <= 4096
+        && properties.limits.maxComputeSharedMemorySize >= 8320)
+    {
+        // Bounded shape gate permits one fixed-capacity allocation, never resize/free in flight.
+        constexpr size_t bytes = size_t(4) * 1024 * 64 * sizeof(float);
+        if (bytes > properties.limits.maxStorageBufferRange) { return vkdnnErrorNotSupported; }
+        if (!context->gemmPartial)
+        {
+            auto status = allocateMemory(context, &context->gemmPartial, bytes);
+            if (status != vkdnnSuccess) { return status; }
+        }
+        // The existing dispatch barriers serialize partial writes, merge reads and the next reuse.
+        vkdnnMemory_t partialBuffers[] = { a, b, context->gemmPartial };
+        auto status = dispatchBuffers(context, partialBuffers, 3, gemmSplitSpirv, sizeof(gemmSplitSpirv),
+            &params, sizeof(params), (params.m + 31u) / 32u, 4 * ((params.n + 31u) / 32u));
+        if (status != vkdnnSuccess) { return status; }
+        vkdnnMemory_t finalBuffers[] = { context->gemmPartial, c };
+        return dispatchBuffers(context, finalBuffers, 2, gemmMergeSpirv, sizeof(gemmMergeSpirv),
+            &params, sizeof(params), (params.m * params.n + 255u) / 256u, 1);
+    }
     if (params.transa <= 1 && params.transb <= 1 && params.m <= 16 && params.k >= 128)
     {
         return dispatchBuffers(context, buffers, 3, gemmSpirv, sizeof(gemmSpirv), &params, sizeof(params), (params.m + 3u) / 4u, params.n);
+    }
+    if (params.transa <= 1 && params.transb <= 1 && params.m >= 128 && params.n >= 32 && params.k >= 32)
+    {
+        if (params.transa == 1 && params.transb == 0 && properties.limits.maxComputeSharedMemorySize >= 8320)
+        {
+            return dispatchBuffers(context, buffers, 3, gemmTnSpirv, sizeof(gemmTnSpirv), &params, sizeof(params), (params.m + 31u) / 32u, (params.n + 31u) / 32u);
+        }
+        return dispatchBuffers(context, buffers, 3, gemmSpirv, sizeof(gemmSpirv), &params, sizeof(params), (params.m + 31u) / 32u, (params.n + 31u) / 32u);
     }
     return dispatchBuffers(context, buffers, 3, gemmSpirv, sizeof(gemmSpirv), &params, sizeof(params), (params.m + 15u) / 16u, (params.n + 15u) / 16u);
 }
@@ -2065,6 +2122,12 @@ vkdnnError_t vkdnnRuntime::reduceBuffers(vkdnnHandle_t handle, vkdnnMemory_t fir
 
 vkdnnStatus_t vkdnnRuntime::destroyContext(vkdnnHandle_t handle)
 {
+    if (handle && handle->gemmPartial)
+    {
+        auto status = freeMemory(handle, handle->gemmPartial);
+        if (status != vkdnnSuccess) { return status; }
+        handle->gemmPartial = nullptr;
+    }
     if (handle && handle->convolutionPartial)
     {
         auto status = freeMemory(handle, handle->convolutionPartial);
@@ -2102,6 +2165,65 @@ vkdnnStatus_t vkdnnRuntime::synchronizeContext(vkdnnHandle_t handle)
 #endif
     return resultStatus(result);
 }
+
+#ifdef VKDNN_WINDOW_TIMING
+vkdnnError_t vkdnnRuntime::windowBegin(vkdnnHandle_t handle)
+{
+    if (!handle || handle->windowActive) { return vkdnnErrorInvalidValue; }
+    auto status = synchronizeContext(handle);
+    if (status != vkdnnSuccess) { return status; }
+    if (!handle->windowQueries)
+    {
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(handle->physical, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(handle->physical, &count, families.data());
+        uint32_t bits = families[handle->family].timestampValidBits;
+        if (!bits || !handle->properties.limits.timestampComputeAndGraphics) { return vkdnnErrorNotSupported; }
+        handle->windowMask = UINT64_MAX >> (64 - bits);
+        VkQueryPoolCreateInfo info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 2;
+        auto result = vkCreateQueryPool(handle->device, &info, nullptr, &handle->windowQueries);
+        if (result != VK_SUCCESS) { return resultStatus(result); }
+    }
+    handle->windowStarted = false;
+    handle->windowActive = true;
+    return vkdnnSuccess;
+}
+
+vkdnnError_t vkdnnRuntime::windowEnd(vkdnnHandle_t handle, double* microseconds)
+{
+    if (!handle || !microseconds || !handle->windowActive) { return vkdnnErrorInvalidValue; }
+    handle->windowActive = false;
+    if (!handle->windowStarted) { return vkdnnErrorInvalidValue; }
+    auto status = flushSubmissions(handle);
+    if (status != vkdnnSuccess) { return status; }
+    auto result = vkResetCommandPool(handle->device, handle->pool, 0);
+    if (result != VK_SUCCESS) { return resultStatus(result); }
+    VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    result = vkBeginCommandBuffer(handle->command, &begin);
+    if (result != VK_SUCCESS) { return resultStatus(result); }
+    vkCmdWriteTimestamp(handle->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, handle->windowQueries, 1);
+    result = vkEndCommandBuffer(handle->command);
+    if (result != VK_SUCCESS) { return resultStatus(result); }
+    result = vkResetFences(handle->device, 1, &handle->fence);
+    if (result != VK_SUCCESS) { return resultStatus(result); }
+    VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &handle->command;
+    result = vkQueueSubmit(handle->queue, 1, &submit, handle->fence);
+    if (result != VK_SUCCESS) { return resultStatus(result); }
+    result = vkWaitForFences(handle->device, 1, &handle->fence, VK_TRUE, UINT64_MAX);
+    if (result != VK_SUCCESS) { return resultStatus(result); }
+    uint64_t ticks[2]{};
+    result = vkGetQueryPoolResults(handle->device, handle->windowQueries, 0, 2, sizeof(ticks), ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    if (result != VK_SUCCESS) { return resultStatus(result); }
+    *microseconds = double((ticks[1] - ticks[0]) & handle->windowMask) * handle->properties.limits.timestampPeriod / 1000;
+    return vkdnnSuccess;
+}
+#endif
 
 vkdnnStatus_t vkdnnRuntime::allocateMemory(vkdnnHandle_t handle, vkdnnMemory_t* memory, size_t bytes)
 {

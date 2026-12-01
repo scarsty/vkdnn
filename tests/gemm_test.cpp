@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <random>
 #include <vector>
 
 #define REQUIRE(condition) \
@@ -67,8 +68,10 @@ static void numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperati
     const size_t prefix = 3;
     std::vector<float> a(prefix + size_t(lda) * ac + 2), b(prefix + size_t(ldb) * bc + 2);
     std::vector<float> c(prefix + size_t(ldc) * n + 2, -123.0f);
-    for (size_t i = 0; i < a.size(); ++i) { a[i] = float(int(i % 17) - 8) / 9; }
-    for (size_t i = 0; i < b.size(); ++i) { b[i] = float(int(i % 13) - 6) / 7; }
+    std::mt19937 generator(20261201);
+    std::uniform_real_distribution<float> random(-0.125f, 0.125f);
+    for (auto& value : a) { value = random(generator); }
+    for (auto& value : b) { value = random(generator); }
     for (int col = 0; col < n; ++col)
     {
         for (int row = 0; row < m; ++row)
@@ -234,12 +237,50 @@ int main()
         }
     }
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 16, 32, 16, 1, 1);
+    for (int m : { 127, 128, 129 })
+    {
+        for (int n : { 31, 32, 33 })
+        {
+            for (int k : { 31, 32, 33 })
+            {
+                numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, m, n, k, 0.7f, -0.4f);
+            }
+        }
+    }
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 137, 1, 1);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 137, 0, -2);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 0, 1, 0);
+    for (int input : { 800, 1024 })
+    {
+        numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, input, 0.7f, -0.4f);
+        numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, input, 50, 1024, 1, 0);
+        numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 1024, input, 50, 1, 1);
+    }
+    for (int m : { 799, 800, 801, 1024, 1025 })
+    {
+        numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, m, 51, 1025, 0.7f, -0.4f);
+    }
+    for (int n : { 31, 32, 64, 65 })
+    {
+        numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 800, n, 1024, 1, 0);
+    }
+    for (int k : { 1023, 1024, 1027, 4096, 4097 })
+    {
+        numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 801, 33, k, 1, 0);
+    }
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 800, 50, 1024, 0, -2);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 800, 50, 0, 1, 0);
+    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 801, 51, 1027, 0.7f, -0.4f);
+    RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
     for (auto ta : { VKBLAS_OP_N, VKBLAS_OP_T })
     {
         for (auto tb : { VKBLAS_OP_N, VKBLAS_OP_T })
         {
             numerical(handle, ta, tb, 10, 100, 784, 0.7f, -0.4f);
             numerical(handle, ta, tb, 16, 23, 129, 1.f, 0.f);
+            numerical(handle, ta, tb, 129, 51, 137, 0.7f, -0.4f);
+            numerical(handle, ta, tb, 128, 50, 800, 1.f, 0.f);
         }
     }
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_C, 1, 1, 1, -1, 2);
