@@ -356,6 +356,62 @@ static void parallelForward(vkdnnHandle_t handle)
     OK(vkdnnDestroyTensorDescriptor(t));
     std::puts("PASS: parallel large/tail/channel/2D-dispatch softmax and offset vec4 activation");
 }
+static void localWinograd(vkdnnHandle_t handle)
+{
+    vkdnnTensorDescriptor_t t{};
+    vkdnnFilterDescriptor_t f{};
+    vkdnnConvolutionDescriptor_t conv{};
+    OK(vkdnnCreateTensorDescriptor(&t));
+    OK(vkdnnCreateFilterDescriptor(&f));
+    OK(vkdnnCreateConvolutionDescriptor(&conv));
+    OK(vkdnnSetTensor4dDescriptor(t, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 50, 50, 32, 32));
+    OK(vkdnnSetFilter4dDescriptor(f, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 50, 50, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(conv, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    const size_t count = 50 * 50 * 32 * 32;
+    std::vector<float> input(count), weights(50 * 50 * 9), actual(count), previous(count, .25f);
+    for (size_t i = 0; i < count; ++i) { input[i] = float(int(i % 29) - 14) / 16; }
+    for (size_t i = 0; i < weights.size(); ++i) { weights[i] = float(int(i % 13) - 6) / 16; }
+    void *x{}, *w{}, *y{};
+    RT(vkdnnMalloc(&x, count * 4));
+    RT(vkdnnMalloc(&w, weights.size() * 4));
+    RT(vkdnnMalloc(&y, count * 4));
+    RT(vkdnnMemcpy(x, input.data(), count * 4, vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(w, weights.data(), weights.size() * 4, vkdnnMemcpyHostToDevice));
+    std::vector<double> reference(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        int col = int(i % 32), row = int(i / 32 % 32);
+        size_t channel = i / 1024 % 50, batch = i / (50 * 1024);
+        double sum = 0;
+        for (size_t c = 0; c < 50; ++c)
+        {
+            for (int tap = 0; tap < 9; ++tap)
+            {
+                int r = row + tap / 3 - 1, s = col + tap % 3 - 1;
+                if (r >= 0 && s >= 0 && r < 32 && s < 32) { sum += double(input[((batch * 50 + c) * 32 + r) * 32 + s]) * weights[(channel * 50 + c) * 9 + tap]; }
+            }
+        }
+        reference[i] = sum;
+    }
+    for (float beta : { 0.f, -.4f })
+    {
+        float alpha = .7f;
+        RT(vkdnnMemcpy(y, previous.data(), count * 4, vkdnnMemcpyHostToDevice));
+        OK(vkdnnConvolutionForward(handle, &alpha, t, x, f, w, conv, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, t, y));
+        RT(vkdnnMemcpy(actual.data(), y, count * 4, vkdnnMemcpyDeviceToHost));
+        for (size_t i = 0; i < count; ++i)
+        {
+            double expected = double(alpha) * reference[i] + double(beta) * previous[i];
+            REQUIRE(std::abs(double(actual[i]) - expected) <= .0002 + .003 * std::abs(expected));
+        }
+    }
+    RT(vkdnnFree(x));
+    RT(vkdnnFree(w));
+    RT(vkdnnFree(y));
+    OK(vkdnnDestroyTensorDescriptor(t));
+    OK(vkdnnDestroyFilterDescriptor(f));
+    OK(vkdnnDestroyConvolutionDescriptor(conv));
+}
 int main()
 {
     int count = 0;
@@ -374,6 +430,7 @@ int main()
     vkdnnActivationDescriptor_t activation = nullptr;
     vkdnnPoolingDescriptor_t pool = nullptr;
     OK(vkdnnCreate(&handle));
+    localWinograd(handle);
     tensorAndSoftmax(handle);
     parallelForward(handle);
     OK(vkdnnCreateTensorDescriptor(&xd));

@@ -56,7 +56,7 @@ add_library(vkdnn SHARED src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stu
 target_include_directories(vkdnn PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
 target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}")
-foreach(STAGE split merge)
+foreach(STAGE split merge split_nn)
     set(SPLIT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_${STAGE}_spv.inc")
     add_custom_command(OUTPUT "${SPLIT_SPV}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_${STAGE}.comp" -o "${SPLIT_SPV}"
@@ -65,11 +65,26 @@ foreach(STAGE split merge)
 endforeach()
 target_sources(vkdnn PRIVATE "${CONVOLUTION_PRECOMP_SPV}")
 target_sources(vkdnn PRIVATE "${CONVOLUTION_WINOGRAD_SPV}")
+set(CONVOLUTION_FWD_LOCAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_fwd_local_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_FWD_LOCAL_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_fwd_local.comp" -o "${CONVOLUTION_FWD_LOCAL_SPV}"
+    DEPENDS src/ops/convolution_fwd_local.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_FWD_LOCAL_SPV}")
+set(CONVOLUTION_DX_LOCAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_local_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_DX_LOCAL_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_DX_LOCAL=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_fwd_local.comp" -o "${CONVOLUTION_DX_LOCAL_SPV}"
+    DEPENDS src/ops/convolution_fwd_local.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_DX_LOCAL_SPV}")
 set(CONVOLUTION_IMPLICIT_BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_implicit_backward_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_implicit_backward.comp" -o "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     DEPENDS src/ops/convolution_implicit_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}")
+set(CONVOLUTION_DW_FUSED_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_fused_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_DW_FUSED_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_fused.comp" -o "${CONVOLUTION_DW_FUSED_SPV}"
+    DEPENDS src/ops/convolution_dw_fused.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_FUSED_SPV}")
 set(CONVOLUTION_FFT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_fft_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_FFT_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_fft.comp" -o "${CONVOLUTION_FFT_SPV}"

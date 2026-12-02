@@ -76,7 +76,12 @@ static void numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperati
     {
         for (int row = 0; row < m; ++row)
         {
-            c[prefix + row + col * ldc] = beta == 0 ? std::numeric_limits<float>::quiet_NaN() : float(row - col) / 3;
+            if (beta == 0) { c[prefix + row + col * ldc] = std::numeric_limits<float>::quiet_NaN(); }
+            else if (ta == VKBLAS_OP_N && tb == VKBLAS_OP_N && (m == 128 || m == 1024) && n == 50) { c[prefix + row + col * ldc] = random(generator); }
+            else
+            {
+                c[prefix + row + col * ldc] = float(row - col) / 3;
+            }
         }
     }
     auto reference = c;
@@ -283,6 +288,27 @@ int main()
             numerical(handle, ta, tb, 128, 50, 800, 1.f, 0.f);
         }
     }
+    std::mt19937 scalarGenerator(20261201);
+    std::uniform_real_distribution<float> scalarRandom(-2, 2);
+    for (int m : { 128, 1024 })
+    {
+        for (int k : { 800, 1024 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, m, 50, k, scalarRandom(scalarGenerator), scalarRandom(scalarGenerator)); }
+    }
+    for (int m : { 127, 128, 129, 1023, 1024, 1025 })
+    {
+        numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, m, 50, 800, 0.7f, -0.4f);
+    }
+    for (int k : { 799, 800, 801, 1023, 1024, 1027, 1028 })
+    {
+        numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, k, 1, 0);
+    }
+    for (int n : { 49, 51 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, n, 1024, 1, 0); }
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1024, 0, -2);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 0, 1, 0);
+    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1024, 0.7f, -0.4f);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1027, 0.7f, -0.4f);
+    RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_C, 1, 1, 1, -1, 2);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 17, 9, 0, std::numeric_limits<float>::quiet_NaN(), 0);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 17, 9, 0, 1, -2);

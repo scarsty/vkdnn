@@ -977,6 +977,90 @@ int main()
             == VKDNN_STATUS_NOT_SUPPORTED);
         REQUIRE(workspaceBytes == 123);
     }
+    {
+        set(xd, 50, 50, 32, 32);
+        set(yd, 50, 50, 32, 32);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 50, 50, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer input(2560000), gradient(2560000), output(22500);
+        std::vector<float> source(2560000, 0), dy(2560000, 0), previous(22500, 0);
+        for (int channel = 0; channel < 50; ++channel)
+        {
+            source[channel * 1024 + 16 * 32 + 16] = float(channel - 23) * .003f;
+            dy[channel * 1024 + 16 * 32 + 16] = float(channel - 27) * .007f;
+        }
+        input.put(source);
+        gradient.put(dy);
+        output.put(previous);
+        float alpha = 1, beta = 0;
+        for (int step = 0; step < 97; ++step)
+        {
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
+                VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, fd, output.p));
+            auto actual = output.get();
+            for (size_t i = 0; i < actual.size(); ++i)
+            {
+                double contribution = 0;
+                if (i % 9 == 4) { contribution = double(source[(i / 9 % 50) * 1024 + 528]) * dy[(i / 450) * 1024 + 528]; }
+                // Each API call consumes the stored FP32 destination, not an unrounded history.
+                double expected = contribution + double(beta) * previous[i];
+                REQUIRE(std::abs(double(actual[i]) - expected) <= .0002 + .003 * std::abs(expected));
+            }
+            previous = actual;
+            beta = 1;
+        }
+    }
+    {
+        set(xd, 50, 50, 32, 32);
+        set(yd, 50, 50, 32, 32);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 50, 50, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer weights(22500), gradient(2560000), output(2560000);
+        std::vector<float> filter(22500), dy(2560000), old(2560000, .25f);
+        for (size_t i = 0; i < filter.size(); ++i) { filter[i] = float(int(i % 43) - 21) * .013f; }
+        for (size_t i = 0; i < dy.size(); ++i) { dy[i] = float(int(i % 97) - 48) * .017f; }
+        weights.put(filter);
+        gradient.put(dy);
+        std::vector<double> reference(dy.size());
+        for (int n = 0; n < 50; ++n)
+        {
+            for (int c = 0; c < 50; ++c)
+            {
+                for (int r = 0; r < 32; ++r)
+                {
+                    for (int col = 0; col < 32; ++col)
+                    {
+                        double sum = 0;
+                        for (int k = 0; k < 50; ++k)
+                        {
+                            for (int tap = 0; tap < 9; ++tap)
+                            {
+                                int rr = r + 1 - tap / 3, cc = col + 1 - tap % 3;
+                                if (rr >= 0 && rr < 32 && cc >= 0 && cc < 32)
+                                {
+                                    sum += double(dy[((n * 50 + k) * 32 + rr) * 32 + cc]) * filter[(k * 50 + c) * 9 + tap];
+                                }
+                            }
+                        }
+                        reference[((n * 50 + c) * 32 + r) * 32 + col] = sum;
+                    }
+                }
+            }
+        }
+        for (float beta : { 0.0f, .5f, 1.0f })
+        {
+            float alpha = .7f;
+            output.put(old);
+            OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, gradient.p, cd,
+                VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, output.p));
+            auto actual = output.get();
+            for (size_t i = 0; i < actual.size(); ++i)
+            {
+                double expected = double(alpha) * reference[i] + double(beta) * old[i];
+                REQUIRE(std::abs(double(actual[i]) - expected) <= .0002 + .003 * std::abs(expected));
+            }
+        }
+    }
     // Tiny convolution isolates NaN products, alpha=0 scaling and failed-call output preservation.
     set(xd, 1, 1, 1, 2);
     set(yd, 1, 1, 1, 2);

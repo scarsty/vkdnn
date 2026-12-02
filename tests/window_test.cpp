@@ -22,22 +22,22 @@ static bool tnReset()
         for (int i = 0; i < 97; ++i)
         {
             int m = i % 2 == 0 ? 1024 : 800;
+            auto transa = i % 2 == 0 ? VKBLAS_OP_N : VKBLAS_OP_T;
             float accumulated = i == 0 ? 0.f : 1.f;
-            if (vkblasSgemm(blas, VKBLAS_OP_T, VKBLAS_OP_N, m, 50, 1024, &alpha, a, 1024, b, 1024, &accumulated, c, 1024)) { return false; }
+            if (vkblasSgemm(blas, transa, VKBLAS_OP_N, m, 50, 1024, &alpha, a, 1024, b, 1024, &accumulated, c, 1024)) { return false; }
         }
         if (vkdnnMemcpy(host.data(), c, 1024 * 50 * 4, vkdnnMemcpyDeviceToHost)) { return false; }
         for (int i = 0; i < 1024 * 50; ++i)
         {
-            int row = i % 1024;
-            float expected = row < 800 ? 97.f * 16 : 49.f * 16;
+            float expected = i % 1024 < 800 ? 97.f * 16 : 49.f * 16;
             if (host[i] != expected) { return false; }
         }
         // Free an input while both stages are pending; free is a completion boundary.
-        if (vkblasSgemm(blas, VKBLAS_OP_T, VKBLAS_OP_N, 800, 50, 1024, &alpha, a, 1024, b, 1024, &beta, c, 1024)
+        if (vkblasSgemm(blas, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1024, &alpha, a, 1024, b, 1024, &beta, c, 1024)
             || vkdnnFree(b) || vkdnnMemcpy(host.data(), c, 1024 * 50 * 4, vkdnnMemcpyDeviceToHost)) { return false; }
         for (int col = 0; col < 50; ++col)
         {
-            for (int row = 0; row < 800; ++row)
+            for (int row = 0; row < 1024; ++row)
             {
                 if (host[row + col * 1024] != 16) { return false; }
             }
@@ -45,7 +45,8 @@ static bool tnReset()
         if (vkdnnMalloc(reinterpret_cast<void**>(&b), 1024 * 50 * 4)
             || vkdnnMemcpy(b, host.data(), 1024 * 50 * 4, vkdnnMemcpyHostToDevice)) { return false; }
         // Reset must also drain a pending dispatch before destroying its pipeline.
-        if (vkblasSgemm(blas, VKBLAS_OP_T, VKBLAS_OP_N, 1024, 50, 1024, &alpha, a, 1024, b, 1024, &beta, c, 1024)
+        auto finalTranspose = cycle == 0 ? VKBLAS_OP_N : VKBLAS_OP_T;
+        if (vkblasSgemm(blas, finalTranspose, VKBLAS_OP_N, 1024, 50, 1024, &alpha, a, 1024, b, 1024, &beta, c, 1024)
             || vkblasDestroy(blas) || vkdnnDeviceReset()) { return false; }
     }
     std::puts("PASS TN large pipeline cache, pending reset and recreation");
