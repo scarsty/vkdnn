@@ -85,6 +85,11 @@ add_custom_command(OUTPUT "${CONVOLUTION_DW_FUSED_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_fused.comp" -o "${CONVOLUTION_DW_FUSED_SPV}"
     DEPENDS src/ops/convolution_dw_fused.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_FUSED_SPV}")
+set(CONVOLUTION_DW_SHUFFLE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_shuffle_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_DW_SHUFFLE_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_shuffle.comp" -o "${CONVOLUTION_DW_SHUFFLE_SPV}"
+    DEPENDS src/ops/convolution_dw_shuffle.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_SHUFFLE_SPV}")
 set(CONVOLUTION_FFT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_fft_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_FFT_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_fft.comp" -o "${CONVOLUTION_FFT_SPV}"

@@ -84,6 +84,9 @@ static const uint32_t convolutionTileSpirv[] =
 static const uint32_t convolutionDwSpirv[] =
 #include "convolution_dw_spv.inc"
     ;
+static const uint32_t convolutionDwShuffleSpirv[] =
+#include "convolution_dw_shuffle_spv.inc"
+    ;
 static const uint32_t convolutionWinogradSpirv[] =
 #include "convolution_winograd_spv.inc"
     ;
@@ -240,6 +243,8 @@ struct vkdnnContext
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties properties{};
+    bool firstDwShuffleSupported = false;
+    bool firstDwShuffleReported = false;
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -945,6 +950,11 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
     if (params.op == 1 && splits == 103) { splits = 3; }
     bool tiledFilter = params.op == 2 && splits == 128;
     bool fiveChannelTile = params.op == 2 && (splits == 131 || splits == 132);
+    bool firstDwShuffle = params.op == 2 && splits == 132 && context->firstDwShuffleSupported
+        && params.n == 50 && params.c == 3 && params.fc == 3 && params.h == 128 && params.w == 128
+        && params.k == 50 && params.kh == 5 && params.kw == 5 && params.oh == 64 && params.ow == 64
+        && params.ph == 2 && params.pw == 2 && params.sh == 2 && params.sw == 2
+        && params.dh == 1 && params.dw == 1 && params.groups == 1 && params.mode == 1;
     bool fiveTapFilter = params.op == 2 && splits == 129;
     bool channelTile = params.op == 2 && splits >= 256 && splits <= 258;
     bool matrixTile = params.op == 2 && (splits == 259 || splits == 260);
@@ -1024,6 +1034,18 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
         {
             shader = convolutionDwSpirv;
             shaderBytes = sizeof(convolutionDwSpirv);
+        }
+        if (firstDwShuffle)
+        {
+#ifdef VKDNN_WINDOW_TIMING
+            if (!context->firstDwShuffleReported)
+            {
+                std::fprintf(stderr, "FIRST_DW_SHUFFLE explicit132 independent pipeline op16; original64split/64lane/20sum/merge\n");
+                context->firstDwShuffleReported = true;
+            }
+#endif
+            shader = convolutionDwShuffleSpirv;
+            shaderBytes = sizeof(convolutionDwShuffleSpirv);
         }
         auto status = dispatchBuffers(context, partialBuffers, 3, shader, shaderBytes,
             &partialParams, sizeof(partialParams), partialGroups, 1);
@@ -2019,6 +2041,16 @@ vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
             }
         }
         if (!context->physical) { return VKDNN_STATUS_NO_DEVICE; }
+        VkPhysicalDeviceSubgroupProperties subgroup{};
+        subgroup.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+        VkPhysicalDeviceProperties2 subgroupProperties{};
+        subgroupProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        subgroupProperties.pNext = &subgroup;
+        vkGetPhysicalDeviceProperties2(context->physical, &subgroupProperties);
+        constexpr VkSubgroupFeatureFlags requiredSubgroup = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        context->firstDwShuffleSupported = (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
+            && (subgroup.supportedOperations & requiredSubgroup) == requiredSubgroup
+            && subgroup.subgroupSize > 0 && subgroup.subgroupSize <= 64;
         uint32_t count = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(context->physical, &count, nullptr);
         std::vector<VkQueueFamilyProperties> queues(count);

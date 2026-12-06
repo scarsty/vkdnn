@@ -31,6 +31,30 @@
 
 ## 变更与验证
 
+### H32 dx单分量4×4消费候选实际失败（2026-12-03，未接回生产）
+
+主工程`experiments\hxgd-dx-consume4x4-20261203-1810\report.md`：隔离1708预变换dx核心，原256lane每lane四分量2×2=16sum→单分量4×4=16sum；工作组16channel×16tile×16分量、C8/C50顺序、24KiB shared与global生产布局不变，源码操作数读取减半但异常mask消费/输出所有权重排成本整体计入。原生产dx无-O，A/B同选项；串行ABBA每版两进程30热256连续10窗口，GPU117.081975→139.147075µs（慢18.8459%，范围分离）。全2560000独立double原阈值及原production bitwise均通过，Debug真实validation无VUID；只有限输入，不冒称预变换binding支持通用异常fallback。性能未过≥10%门槛，停止，不接回独立生产融合pipeline、不训练、不盲试第二候选。源码/SPIRV/exe/INI/40窗口/bin/恢复身份隔离保留；两保护40AF及CF709/Debug诊断DLL和生产源码不变，H32 fwd/dw、首层shuffle、FC/copy均不动，无部署/git diff/check/提交/提权/代理/并行GPU。
+
+### 首层dw packed同组织CUDA/Vulkan配对诊断已执行（2026-12-03）
+
+主工程`experiments\hxgd-packed-simt-pair-20261203-1722\report.md`：原packed shader、隔离core/generated及原merge保持，独立CUDA float SIMT移植64lane/64split/20sum/50position及两六级shared树。V/C/C/V各两进程30热256连续10窗口，核心V/C238.879/234.145µs，完整partial+merge241.899/237.086µs，范围重叠，无CUDA显著领先；历史strict92µs不作同算法证据。全部240000partial及3750输出独立double原阈值通过、跨端bitwise一致，Debug实际普通/同步validation无VUID。原SPIRV无NoContraction/denorm控制；CUDA fmad允许、FTZfalse而实际SASS为FMUL/FADD无FFMA，不宣称机器指令等价。CUDA core40寄存器/5120B声明shared/零spill，V资源未知，不推硬件归因。CPU pack及上传成本明确窗外单列，非生产优化。唯一下一建议为独立新的外积所有权组织研究，未实施；所有生产源、两40AF/当前CF709/Debug诊断DLL保持，无部署/提交/提权/并行GPU，旧优化全部保留。
+
+### 首层dw / H32dx 三层成本诊断（2026-12-03，非生产提速）
+
+主工程`experiments\hxgd-cost-decomposition-20261203-1708\report.md`：独立core原字节副本及诊断shader，两个串行反序进程30热256连续10窗口。首层dw预pack核心/原shuffle partial/完整partial+merge GPU266.040/259.588/263.006µs；H32dx同Winograd预变换核心/原localInput/stage21+核心118.869/121.042/122.854µs。核心范围重叠；每次prepare的完整替代307.713/136.888µs稳定更慢，不把packing免费或层差称exclusive加载成本。全3750/2560000独立double原阈值、变体前后全bitwise一致、Debug实际GPU明确加载validation无VUID。最终两layout SPIRV逐字节匹配生产；早期宏/绑定/编译模式错误留证并全部重跑。未取得寄存器/spill/SASS，不归因硬件；唯一下一建议仅首层packed同结构双后端移植诊断，未实施。生产源/两保护40AF/当前CF709及Debug诊断DLL均未改，无部署/提交或第二生产优化，保留首层shuffle与H32全部融合。
+
+### 正式卷积对照目标：strict FP32 cuDNN（2026-12-03）
+
+后续以固定FP32、不使用TF32/Tensor Core的cuDNN为卷积优化对照，旧默认CUDA结果不作strict基线。本轮仅基线，不改kernel/默认shape门槛/框架/cuBLAS默认。复用现有独立operator harness FMA路径，Find前CUDNN_FMA_MATH、仅成功math3候选、同descriptor实际execution及窗口前后math3/compute FLOAT查询，无fallback；配置非硬件指令trace，本轮无指令级证据。
+
+主工程`experiments\hxgd-strict-fp32-20261203-1638\report.md`保存全证据：当前CF709DFF…7EAE9、串行V/C/C/V两进程每版、30热256连续10窗口。V/strict C完整GPU均值µs首层dw259.857/92.319，H32 fwd121.119/102.113、dx121.299/69.356、dw152.233/122.500；首层fwd及H16/H8三方向/残差beta1完整表、算法差异、原始CSV/INI/hash保留。dw全权重及fwd/dx各513样本独立double原阈值0失败，非全量/长期累计/全训练证明；H32 dw与H8范围重叠不作稳定胜负结论。仅隔离harness和直接文档改变，两40AF保护DLL、诊断DLL、框架默认、原后端源码/首层shuffle/H32三融合均保持，无部署或kernel优化。
+
+### 首层dw subgroup shuffle空间复用已实施并保留（2026-12-03）
+
+主工程`experiments\hxgd-first-dw-shuffle-20261203-1604\report.md`：唯一独立shader/pipeline，仅精确首层132目标，运行时查询compute subgroup BASIC/BALLOT/SHUFFLE及size能力；ballot保证交换源活跃，shuffle真实logical lane身份验证邻接，不假定local lane等于subgroup invocation。E/O跨q复用及边缘direct halo，保持64lane/64split/20sum/50项、原树/partial/merge、padding跳乘、NaN规范化及alpha/beta，不改原dw shader和H32/FC/copy。
+
+本轮完整串行ABBA每版两进程30热256调用10窗口，GPU **347.5860125→260.4197375µs，下降25.077613%**，范围[341.0105,350.93125]/[251.08125,265.617375]分离，Find独立均选132。Debug优先全3750独立double原阈值、42 alpha/beta组合、padding/非有限/有限overflow、97beta0/逐调用beta1及独立变化X/dy、pending free/reset/同步、两配置显式validation通过，已比较快照全bitwise一致。六步本轮A/B轨迹、paired84项及独立replay（含最终DLL）全bitwise，非长期收敛或整网性能证明。两配置backward/forward/gemm/window_validation通过，新增首层双padding边缘稀疏double回归；历史累计数学和旧convolution断言未修。最终诊断Release CF709DFF…7EAE9 /Debug6C60210B…0E679，preset原字节恢复，两保护40AF库未写，无普通DLL部署。限制、所有原始窗口/源码/INI/DLL/训练/hash见报告；未测CUDA或声称整网稳定1.2。
+
 ### 首层dw唯一行环候选已实施，性能失败撤回（2026-12-02）
 
 主工程`experiments\hxgd-first-dw-execute-20261202-0800\report.md`：原132异步有界NGFX成功，960QMD/两个shader规范化SPIRV身份对应op16+8。partial占99.5524%采样，Wait33.4745%/Long Scoreboard28.9665%；实际register/shared分配、spill/bank/occupancy未取得，不作硬件根因结论。唯一独立75存80tap×K16/128lane/128连续片/行环候选包含指数guard及sticky、异常旧132拓扑重算，完整ABBA各两进程30热256连续10窗口，GPU **344.5087375→969.754075µs，回退181.488964%**，范围完全分离，已撤回，不扫描第二候选。

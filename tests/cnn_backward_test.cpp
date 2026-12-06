@@ -309,6 +309,35 @@ int main()
                 RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
             }
         }
+        if (shape == 5)
+        {
+            std::vector<float> gradient(output.size, 0.f);
+            gradient[0] = .5f;
+            gradient[(49 * 50 + 49) * 64 * 64 + 63 * 64 + 63] = -.25f;
+            output.put(gradient);
+            Buffer firstDw(filter.size);
+            float one = 1, zero = 0;
+            OK(vkdnnConvolutionBackwardFilter(handle, &one, xd, input.p, yd, output.p, cd,
+                VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64, nullptr, 0, &zero, fd, firstDw.p));
+            auto actual = firstDw.get();
+            for (int k = 0; k < 50; ++k)
+            {
+                for (int c = 0; c < 3; ++c)
+                {
+                    for (int r = 0; r < 5; ++r)
+                    {
+                        for (int s = 0; s < 5; ++s)
+                        {
+                            double expected = 0;
+                            if (k == 0 && r >= 2 && s >= 2) { expected = double(source[(c * 128 + r - 2) * 128 + s - 2]) * .5; }
+                            if (k == 49 && r < 4 && s < 4) { expected = double(source[((49 * 3 + c) * 128 + 124 + r) * 128 + 124 + s]) * -.25; }
+                            REQUIRE(std::abs(double(actual[(k * 3 + c) * 25 + r * 5 + s]) - expected) <= .0002 + .003 * std::abs(expected));
+                        }
+                    }
+                }
+            }
+            std::puts("PASS: first dw132 exact target sparse double, both padding edges, C3/K50 tail");
+        }
         if (shape >= 2 && shape <= 4)
         {
             float one = 1, zero = 0;
