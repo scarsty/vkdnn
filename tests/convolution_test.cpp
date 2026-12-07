@@ -64,8 +64,16 @@ int main()
             OK(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, &workspace));
             REQUIRE(workspace == 0);
             workspace = 123;
-            REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
-            REQUIRE(workspace == 123);
+            if (g == 1 && mode == VKDNN_CROSS_CORRELATION && dh == 1 && dw == 1)
+            {
+                OK(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, &workspace));
+                REQUIRE(workspace == 0);
+            }
+            else
+            {
+                REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
+                REQUIRE(workspace == 123);
+            }
             std::vector<float> x(xs), f(fs), initial(ys), actual(ys), expected(ys);
             for (int i = 0; i < xs; ++i) { x[i] = float(i % 19 - 9) * 0.11f; }
             for (int i = 0; i < fs; ++i) { f[i] = float(i % 13 - 6) * 0.13f; }

@@ -356,7 +356,7 @@ static void parallelForward(vkdnnHandle_t handle)
     OK(vkdnnDestroyTensorDescriptor(t));
     std::puts("PASS: parallel large/tail/channel/2D-dispatch softmax and offset vec4 activation");
 }
-static void localWinograd(vkdnnHandle_t handle)
+static void localWinograd(vkdnnHandle_t handle, int h)
 {
     vkdnnTensorDescriptor_t t{};
     vkdnnFilterDescriptor_t f{};
@@ -364,10 +364,10 @@ static void localWinograd(vkdnnHandle_t handle)
     OK(vkdnnCreateTensorDescriptor(&t));
     OK(vkdnnCreateFilterDescriptor(&f));
     OK(vkdnnCreateConvolutionDescriptor(&conv));
-    OK(vkdnnSetTensor4dDescriptor(t, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 50, 50, 32, 32));
+    OK(vkdnnSetTensor4dDescriptor(t, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 50, 50, h, h));
     OK(vkdnnSetFilter4dDescriptor(f, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 50, 50, 3, 3));
     OK(vkdnnSetConvolution2dDescriptor(conv, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
-    const size_t count = 50 * 50 * 32 * 32;
+    const size_t count = size_t(50 * 50) * h * h;
     std::vector<float> input(count), weights(50 * 50 * 9), actual(count), previous(count, .25f);
     for (size_t i = 0; i < count; ++i) { input[i] = float(int(i % 29) - 14) / 16; }
     for (size_t i = 0; i < weights.size(); ++i) { weights[i] = float(int(i % 13) - 6) / 16; }
@@ -380,15 +380,15 @@ static void localWinograd(vkdnnHandle_t handle)
     std::vector<double> reference(count);
     for (size_t i = 0; i < count; ++i)
     {
-        int col = int(i % 32), row = int(i / 32 % 32);
-        size_t channel = i / 1024 % 50, batch = i / (50 * 1024);
+        int col = int(i % h), row = int(i / h % h);
+        size_t channel = i / (h * h) % 50, batch = i / (50 * h * h);
         double sum = 0;
         for (size_t c = 0; c < 50; ++c)
         {
             for (int tap = 0; tap < 9; ++tap)
             {
                 int r = row + tap / 3 - 1, s = col + tap % 3 - 1;
-                if (r >= 0 && s >= 0 && r < 32 && s < 32) { sum += double(input[((batch * 50 + c) * 32 + r) * 32 + s]) * weights[(channel * 50 + c) * 9 + tap]; }
+                if (r >= 0 && s >= 0 && r < h && s < h) { sum += double(input[((batch * 50 + c) * h + r) * h + s]) * weights[(channel * 50 + c) * 9 + tap]; }
             }
         }
         reference[i] = sum;
@@ -430,7 +430,8 @@ int main()
     vkdnnActivationDescriptor_t activation = nullptr;
     vkdnnPoolingDescriptor_t pool = nullptr;
     OK(vkdnnCreate(&handle));
-    localWinograd(handle);
+    localWinograd(handle, 32);
+    localWinograd(handle, 16);
     tensorAndSoftmax(handle);
     parallelForward(handle);
     OK(vkdnnCreateTensorDescriptor(&xd));

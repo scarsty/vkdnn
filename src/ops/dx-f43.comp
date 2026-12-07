@@ -1,0 +1,236 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(set = 0, binding = 1, std430) readonly buffer Weights { float weights[]; };
+
+float originalWeight(uint channel, uint inputChannel, uint tap)
+{
+    return weights[p.bOffset + (inputChannel * 50 + channel) * 9 + 8 - tap];
+}
+
+#ifdef DX_F43_WEIGHTS
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 2, std430) writeonly buffer Transformed { float transformed[]; };
+
+void filterTransform(vec3 d, out float t[6])
+{
+    float sum = d.x + d.z;
+    float wide = d.x + 4.0 * d.z;
+    t[0] = d.x * 0.25;
+    t[1] = (sum + d.y) * (-1.0 / 6.0);
+    t[2] = (sum - d.y) * (-1.0 / 6.0);
+    t[3] = (wide + 2.0 * d.y) * (1.0 / 24.0);
+    t[4] = (wide - 2.0 * d.y) * (1.0 / 24.0);
+    t[5] = d.z;
+}
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= 2500) { return; }
+    uint inputChannel = index / 50, channel = index % 50;
+    float partial[3][6];
+    [[unroll]] for (uint column = 0; column < 3; ++column)
+    {
+        filterTransform(vec3(originalWeight(channel, inputChannel, column),
+                            originalWeight(channel, inputChannel, column + 3),
+                            originalWeight(channel, inputChannel, column + 6)),
+            partial[column]);
+    }
+    [[unroll]] for (uint row = 0; row < 6; ++row)
+    {
+        float t[6];
+        filterTransform(vec3(partial[0][row], partial[1][row], partial[2][row]), t);
+        [[unroll]] for (uint column = 0; column < 6; ++column) { transformed[(row * 6 + column) * 2500 + index] = t[column]; }
+    }
+}
+#else
+layout(local_size_x = 288) in;
+layout(set = 0, binding = 0, std430) readonly buffer Transformed { vec2 transformed[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float outputValues[]; };
+layout(set = 0, binding = 3, std430) readonly buffer OriginalInput { float originalInput[]; };
+
+shared vec2 source[2304];
+shared vec2 kernel[1152];
+shared uint badTiles, badChannels;
+
+bool nonfinite(float v) { return (floatBitsToUint(v) & 0x7f800000u) == 0x7f800000u; }
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+float product(float a, float b)
+{
+    if (nanBits(a) || nanBits(b)) { return uintBitsToFloat(0x7fc00000u); }
+    return a * b;
+}
+
+void inputTransform(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, vec4 f, out vec4 t[6])
+{
+    vec4 even1 = e - 4.0 * c, odd1 = d - 4.0 * b;
+    vec4 even2 = e - c, odd2 = 2.0 * (d - b);
+    t[0] = 4.0 * a - 5.0 * c + e;
+    t[1] = even1 + odd1;
+    t[2] = even1 - odd1;
+    t[3] = even2 + odd2;
+    t[4] = even2 - odd2;
+    t[5] = 4.0 * b - 5.0 * d + f;
+}
+
+float readColumn(uint base, int col)
+{
+    if (uint(col) >= 32) { return 0.0; }
+    return originalInput[base + uint(col)];
+}
+
+void stageInput(uint batch, uint firstTile, uint firstInput, uint lane, inout bool tileBad)
+{
+    uint inputChannel = firstInput + lane / 16;
+    uint tile = firstTile + lane % 16;
+    int col = int(tile % 8 * 4) - 1, row = int(tile / 8 * 4) - 1;
+    vec4 rows[6], trailing[6];
+    [[unroll]] for (int r = 0; r < 6; ++r)
+    {
+        rows[r] = vec4(0.0);
+        trailing[r] = vec4(0.0);
+        if (inputChannel < 50 && uint(row + r) < 32)
+        {
+            uint base = p.aOffset + ((batch * 50 + inputChannel) * 32 + uint(row + r)) * 32;
+            rows[r] = vec4(readColumn(base, col), originalInput[base + uint(col + 1)],
+                originalInput[base + uint(col + 2)], originalInput[base + uint(col + 3)]);
+            trailing[r] = vec4(originalInput[base + uint(col + 4)], readColumn(base, col + 5), 0.0, 0.0);
+        }
+    }
+    vec4 left[6], right[6];
+    inputTransform(rows[0], rows[1], rows[2], rows[3], rows[4], rows[5], left);
+    inputTransform(trailing[0], trailing[1], trailing[2], trailing[3], trailing[4], trailing[5], right);
+    [[unroll]] for (uint r = 0; r < 6; ++r)
+    {
+        vec4 t[6];
+        inputTransform(vec4(left[r].x), vec4(left[r].y), vec4(left[r].z), vec4(left[r].w), vec4(right[r].x), vec4(right[r].y), t);
+        [[unroll]] for (uint c = 0; c < 6; ++c)
+        {
+            uint offset = (r * 6 + c) * 64 + lane / 2;
+            source[offset][lane % 2] = t[c].x;
+            tileBad = tileBad || nonfinite(t[c].x);
+        }
+    }
+}
+
+void outputTransform(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, vec4 f, out vec4 r[4])
+{
+    vec4 s1 = b + c, s2 = d + e, d1 = b - c, d2 = d - e;
+    r[0] = a + s1 + s2;
+    r[1] = d1 + 2.0 * d2;
+    r[2] = s1 + 4.0 * s2;
+    r[3] = d1 + 8.0 * d2 + f;
+}
+
+float direct(uint batch, uint channel, uint row, uint col)
+{
+    float acc = 0.0;
+    for (uint inputChannel = 0; inputChannel < 50; ++inputChannel)
+    {
+        for (uint tap = 0; tap < 9; ++tap)
+        {
+            uint r = row + tap / 3 - 1, c = col + tap % 3 - 1;
+            if (r >= 32 || c >= 32) { continue; }
+            float inputValue = originalInput[p.aOffset + ((batch * 50 + inputChannel) * 32 + r) * 32 + c];
+            acc += product(inputValue, originalWeight(channel, inputChannel, tap));
+        }
+    }
+    return acc;
+}
+
+void main()
+{
+    uint gid = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+    uint batch = gid / 28, firstChannel = gid / 4 % 7 * 8, firstTile = gid % 4 * 16;
+    uint tilePair = lane % 8, channelPair = lane / 8 % 4, firstComponent = lane / 32 * 4;
+    uint sourceBase = firstComponent * 64 + tilePair, kernelBase = firstComponent * 32 + channelPair;
+    vec4 sums[4];
+    [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = vec4(0.0); }
+    bool tileBad = false;
+    uint channelMask = 0;
+    if (lane == 0)
+    {
+        badTiles = 0;
+        badChannels = 0;
+    }
+    for (uint firstInput = 0; firstInput < 50; firstInput += 8)
+    {
+        if (lane < 128) { stageInput(batch, firstTile, firstInput, lane, tileBad); }
+        if (lane >= 128)
+        {
+            for (uint entry = lane - 128; entry < 1152; entry += 160)
+            {
+                uint component = entry / 32, channel = firstChannel / 2 + entry % 4;
+                uint inputChannel = firstInput + entry / 4 % 8;
+                vec2 v = vec2(0.0);
+                if (inputChannel < 50 && channel < 25) { v = transformed[component * 1250 + inputChannel * 25 + channel]; }
+                kernel[entry] = v;
+                if (nonfinite(v.x)) { channelMask |= 1u << (entry % 4 * 2); }
+                if (nonfinite(v.y)) { channelMask |= 2u << (entry % 4 * 2); }
+            }
+        }
+        barrier();
+        for (uint i = 0; i < min(8u, 50 - firstInput); ++i)
+        {
+            uint sourceOffset = sourceBase + i * 8, kernelOffset = kernelBase + i * 4;
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                vec2 a = source[sourceOffset + j * 64];
+                vec2 b = kernel[kernelOffset + j * 32];
+                sums[j] = fma(a.xyxy, b.xxyy, sums[j]);
+            }
+        }
+        barrier();
+    }
+    if (tileBad) { atomicOr(badTiles, 1u << (lane % 16)); }
+    if (channelMask != 0) { atomicOr(badChannels, channelMask); }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        uint off = (firstComponent + j) * 64 + channelPair * 16 + tilePair;
+        source[off] = sums[j].xy;
+        source[off + 8] = sums[j].zw;
+    }
+    barrier();
+    uint tile = lane % 16, channel = firstChannel + lane / 16;
+    if (lane >= 128 || channel >= 50) { return; }
+    bool fallback = (badTiles & (1u << tile)) != 0 || (badChannels & (1u << (lane / 16))) != 0;
+    uint row = (firstTile + tile) / 8 * 4, col = tile % 8 * 4;
+    vec4 left[6], right[6], lr[4], rr[4];
+    [[unroll]] for (uint r = 0; r < 6; ++r)
+    {
+        uint off = r * 6 * 64 + lane / 2;
+        uint idx = lane % 2;
+        left[r] = vec4(source[off][idx], source[off + 64][idx], source[off + 128][idx], source[off + 192][idx]);
+        right[r] = vec4(source[off + 256][idx], source[off + 320][idx], 0.0, 0.0);
+    }
+    outputTransform(left[0], left[1], left[2], left[3], left[4], left[5], lr);
+    outputTransform(right[0], right[1], right[2], right[3], right[4], right[5], rr);
+    [[unroll]] for (uint r = 0; r < 4; ++r)
+    {
+        vec4 t[4];
+        outputTransform(vec4(lr[r].x), vec4(lr[r].y), vec4(lr[r].z), vec4(lr[r].w), vec4(rr[r].x), vec4(rr[r].y), t);
+        [[unroll]] for (uint c = 0; c < 4; ++c)
+        {
+            float result = t[c].x;
+            if (fallback || nonfinite(result)) { result = direct(batch, channel, row + r, col + c); }
+            uint outIndex = p.cOffset + ((batch * 50 + channel) * 32 + row + r) * 32 + col + c;
+            float value = product(p.alpha, result);
+            if (p.beta != 0.0) { value += product(p.beta, outputValues[outIndex]); }
+            if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+            outputValues[outIndex] = value;
+        }
+    }
+}
+#endif

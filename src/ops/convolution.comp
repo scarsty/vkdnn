@@ -295,11 +295,24 @@ void main()
         float sum = 0.0;
         if (p.alpha != 0.0)
         {
-            for (uint position = split * 64 + lane; position < p.n * p.oh * p.ow; position += 64 * splits)
+            if (p.op == 9 && splits == 32 && p.oh == 64 && p.ow == 64)
             {
-                uint batch = position / (p.oh * p.ow);
-                uint spatial = position % (p.oh * p.ow);
-                sum += x[p.aOffset + (batch * p.k + channel) * p.oh * p.ow + spatial];
+                uint index = p.aOffset + channel * 4096 + split * 64 + lane;
+                for (uint batch = 0; batch < p.n; ++batch)
+                {
+                    sum += x[index];
+                    sum += x[index + 2048];
+                    index += p.k * 4096;
+                }
+            }
+            else
+            {
+                for (uint position = split * 64 + lane; position < p.n * p.oh * p.ow; position += 64 * splits)
+                {
+                    uint batch = position / (p.oh * p.ow);
+                    uint spatial = position % (p.oh * p.ow);
+                    sum += x[p.aOffset + (batch * p.k + channel) * p.oh * p.ow + spatial];
+                }
             }
         }
         partial[lane] = sum;

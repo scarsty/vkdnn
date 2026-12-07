@@ -157,6 +157,27 @@ void main()
         return;
     }
     uint i = gl_GlobalInvocationID.x;
+    if (p.op == 7)
+    {
+        i = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
+        for (uint j = 0; j < 8; ++j)
+        {
+            uint index = i + 64 * j;
+            float value = loadX(index);
+            precise float scaled = p.alpha * value;
+            precise float result = p.beta + scaled;
+            y[p.yOffset + index] = isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
+        }
+        return;
+    }
+    if (p.op == 6)
+    {
+        i = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x;
+        float bias = 0.0;
+        if (p.alpha != 0.0) { bias = loadX((i / (p.oh * p.ow)) % p.outputC); }
+        for (uint j = 0; j < 4; ++j) { storeY(i + 64 * j, bias); }
+        return;
+    }
     if (p.op == 0)
     {
         i = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x;

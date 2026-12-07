@@ -1,0 +1,178 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Transformed { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weights { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(set = 0, binding = 3, std430) readonly buffer OriginalInput { float originalInput[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float source[4096];
+shared float kernel[2048];
+shared uint badTiles, badChannels;
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+float originalWeight(uint channel, uint inputChannel, uint tap)
+{
+#ifdef VKDNN_DX_LOCAL
+    return w[p.bOffset + (inputChannel * 50 + channel) * 9 + 8 - tap];
+#else
+    return w[p.bOffset + (channel * 50 + inputChannel) * 9 + tap];
+#endif
+}
+float product(float a, float b)
+{
+    if (nanBits(a) || nanBits(b)) { return uintBitsToFloat(0x7fc00000u); }
+    return a * b;
+}
+void inputTransform(in float data[16], out float transformed[16])
+{
+    float temp[16];
+    for (uint column = 0; column < 4; ++column)
+    {
+        temp[column] = data[column] - data[8 + column];
+        temp[4 + column] = data[4 + column] + data[8 + column];
+        temp[8 + column] = data[8 + column] - data[4 + column];
+        temp[12 + column] = data[4 + column] - data[12 + column];
+    }
+    for (uint row = 0; row < 4; ++row)
+    {
+        uint base = row * 4;
+        transformed[base] = temp[base] - temp[base + 2];
+        transformed[base + 1] = temp[base + 1] + temp[base + 2];
+        transformed[base + 2] = temp[base + 2] - temp[base + 1];
+        transformed[base + 3] = temp[base + 1] - temp[base + 3];
+    }
+}
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint groupIndex = gl_WorkGroupID.x;
+    uint batch = groupIndex / 16;
+    uint firstChannel = groupIndex / 4 % 4 * 16;
+    uint firstTile = groupIndex % 4 * 16;
+    uint channel = firstChannel + lane / 16, tile = firstTile + lane % 16;
+    uint row = tile / 8 * 2, column = tile % 8 * 2;
+    uint weightBase = 50 * 50 * 64 * 16;
+    if (lane == 0)
+    {
+        badTiles = 0;
+        badChannels = 0;
+    }
+    barrier();
+    bool tileBad = false, channelBad = false;
+    float sums[16];
+    for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
+    if (p.alpha != 0.0)
+    {
+        for (uint firstInput = 0; firstInput < 50; firstInput += 8)
+        {
+            if (lane < 128)
+            {
+                uint inputChannel = firstInput + lane / 16;
+                uint sourceTile = firstTile + lane % 16;
+                float data[16], transformed[16];
+                for (uint entry = 0; entry < 16; ++entry)
+                {
+                    int inputRow = int(sourceTile / 8 * 2 + entry / 4) - 1;
+                    int inputColumn = int(sourceTile % 8 * 2 + entry % 4) - 1;
+                    data[entry] = 0.0;
+                    if (inputChannel < 50 && inputRow >= 0 && inputColumn >= 0 && inputRow < 16 && inputColumn < 16)
+                    {
+                        data[entry] = originalInput[p.aOffset + ((batch * 50 + inputChannel) * 16 + uint(inputRow)) * 16 + uint(inputColumn)];
+                    }
+                }
+                inputTransform(data, transformed);
+                for (uint entry = 0; entry < 16; ++entry)
+                {
+                    source[entry * 128 + lane] = transformed[entry];
+                    tileBad = tileBad || (floatBitsToUint(transformed[entry]) & 0x7f800000u) == 0x7f800000u;
+                }
+            }
+            for (uint entry = lane; entry < 2048; entry += 256)
+            {
+                uint component = entry / 128, inputChannel = firstInput + entry % 8;
+                uint outputChannel = firstChannel + entry % 128 / 8;
+                float value = 0.0;
+                if (inputChannel < 50 && outputChannel < 50) { value = x[weightBase + component * 2500 + outputChannel * 50 + inputChannel]; }
+                kernel[entry] = value;
+                channelBad = channelBad || (floatBitsToUint(value) & 0x7f800000u) == 0x7f800000u;
+            }
+            barrier();
+            for (uint inputIndex = 0; inputIndex < min(8u, 50 - firstInput); ++inputIndex)
+            {
+                for (uint entry = 0; entry < 4; ++entry)
+                {
+                    uint component = lane / 64 * 4 + entry;
+                    uint microTile = lane % 8 * 2, microChannel = lane % 64 / 8 * 2;
+                    float a0 = source[component * 128 + inputIndex * 16 + microTile];
+                    float a1 = source[component * 128 + inputIndex * 16 + microTile + 1];
+                    float b0 = kernel[component * 128 + microChannel * 8 + inputIndex];
+                    float b1 = kernel[component * 128 + (microChannel + 1) * 8 + inputIndex];
+                    sums[entry * 4] += a0 * b0;
+                    sums[entry * 4 + 1] += a1 * b0;
+                    sums[entry * 4 + 2] += a0 * b1;
+                    sums[entry * 4 + 3] += a1 * b1;
+                }
+            }
+            barrier();
+        }
+    }
+    if (tileBad) { atomicOr(badTiles, 1u << (lane % 16)); }
+    if (channelBad) { atomicOr(badChannels, 1u << (lane % 128 / 8)); }
+    for (uint entry = 0; entry < 4; ++entry)
+    {
+        uint component = lane / 64 * 4 + entry;
+        for (uint slot = 0; slot < 4; ++slot)
+        {
+            uint outputLane = (lane % 64 / 8 * 2 + slot / 2) * 16 + lane % 8 * 2 + slot % 2;
+            source[component * 256 + outputLane] = sums[entry * 4 + slot];
+        }
+    }
+    barrier();
+    for (uint entry = 0; entry < 16; ++entry) { sums[entry] = source[entry * 256 + lane]; }
+    if (channel >= 50) { return; }
+    for (uint vertical = 0; vertical < 2; ++vertical)
+    {
+        float reduced[4];
+        for (uint horizontal = 0; horizontal < 4; ++horizontal)
+        {
+            if (vertical == 0) { reduced[horizontal] = sums[horizontal] + sums[4 + horizontal] + sums[8 + horizontal]; }
+            else
+            {
+                reduced[horizontal] = sums[4 + horizontal] - sums[8 + horizontal] - sums[12 + horizontal];
+            }
+        }
+        for (uint horizontal = 0; horizontal < 2; ++horizontal)
+        {
+            float result = reduced[0] + reduced[1] + reduced[2];
+            if (horizontal == 1) { result = reduced[1] - reduced[2] - reduced[3]; }
+            if ((badTiles & (1u << (lane % 16))) != 0 || (badChannels & (1u << (lane / 16))) != 0 || isnan(result) || isinf(result))
+            {
+                result = 0.0;
+                for (uint inputChannel = 0; inputChannel < 50; ++inputChannel)
+                {
+                    for (uint tap = 0; tap < 9; ++tap)
+                    {
+                        int inputRow = int(row + vertical + tap / 3) - 1;
+                        int inputColumn = int(column + horizontal + tap % 3) - 1;
+                        if (inputRow < 0 || inputColumn < 0 || inputRow >= 16 || inputColumn >= 16) { continue; }
+                        float inputValue = originalInput[p.aOffset + ((batch * 50 + inputChannel) * 16 + uint(inputRow)) * 16 + uint(inputColumn)];
+                        result += product(inputValue, originalWeight(channel, inputChannel, tap));
+                    }
+                }
+            }
+            uint outputIndex = p.cOffset + ((batch * 50 + channel) * 16 + row + vertical) * 16 + column + horizontal;
+            float value = product(p.alpha, result);
+            if (p.beta != 0.0) { value += product(p.beta, y[outputIndex]); }
+            if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+            y[outputIndex] = value;
+        }
+    }
+}

@@ -1039,13 +1039,14 @@ int main()
             beta = 1;
         }
     }
+    for (int h : { 32, 16 })
     {
-        set(xd, 50, 50, 32, 32);
-        set(yd, 50, 50, 32, 32);
+        set(xd, 50, 50, h, h);
+        set(yd, 50, 50, h, h);
         OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 50, 50, 3, 3));
         OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
-        Buffer weights(22500), gradient(2560000), output(2560000);
-        std::vector<float> filter(22500), dy(2560000), old(2560000, .25f);
+        Buffer weights(22500), gradient(size_t(2500) * h * h), output(size_t(2500) * h * h);
+        std::vector<float> filter(22500), dy(size_t(2500) * h * h), old(size_t(2500) * h * h, .25f);
         for (size_t i = 0; i < filter.size(); ++i) { filter[i] = float(int(i % 43) - 21) * .013f; }
         for (size_t i = 0; i < dy.size(); ++i) { dy[i] = float(int(i % 97) - 48) * .017f; }
         weights.put(filter);
@@ -1055,9 +1056,9 @@ int main()
         {
             for (int c = 0; c < 50; ++c)
             {
-                for (int r = 0; r < 32; ++r)
+                for (int r = 0; r < h; ++r)
                 {
-                    for (int col = 0; col < 32; ++col)
+                    for (int col = 0; col < h; ++col)
                     {
                         double sum = 0;
                         for (int k = 0; k < 50; ++k)
@@ -1065,13 +1066,13 @@ int main()
                             for (int tap = 0; tap < 9; ++tap)
                             {
                                 int rr = r + 1 - tap / 3, cc = col + 1 - tap % 3;
-                                if (rr >= 0 && rr < 32 && cc >= 0 && cc < 32)
+                                if (rr >= 0 && rr < h && cc >= 0 && cc < h)
                                 {
-                                    sum += double(dy[((n * 50 + k) * 32 + rr) * 32 + cc]) * filter[(k * 50 + c) * 9 + tap];
+                                    sum += double(dy[((n * 50 + k) * h + rr) * h + cc]) * filter[(k * 50 + c) * 9 + tap];
                                 }
                             }
                         }
-                        reference[((n * 50 + c) * 32 + r) * 32 + col] = sum;
+                        reference[((n * 50 + c) * h + r) * h + col] = sum;
                     }
                 }
             }

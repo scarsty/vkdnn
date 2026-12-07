@@ -1,0 +1,320 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer W { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Y { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float inputStripe[627], weightTile[256];
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+float product(float a, float b)
+{
+    if (nanBits(a) || nanBits(b)) { return uintBitsToFloat(0x7fc00000u); }
+    return a * b;
+}
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x, batch = group / 256, tile = group / 2 % 128, oc = group % 2 * 32;
+    uint oy = tile / 8 * 4, ox = tile % 8 * 8;
+    vec4 sums[4];
+    for (uint j = 0; j < 4; ++j) { sums[j] = vec4(0.0); }
+    if (p.alpha != 0.0)
+    {
+        if (oy >= 4 && oy <= 56 && ox >= 8 && ox <= 48)
+        {
+            for (uint i = lane; i < 627; i += 64)
+            {
+                int iy = int(oy * 2 + i % 209 / 19) - 2;
+                int ix = int(ox * 2 + i % 19) - 2;
+                inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * 128 + uint(iy)) * 128 + uint(ix)];
+            }
+            barrier();
+// Interior only: K8 publication and channel/row/column MAC order match the edge loop.
+#define FIRST_K8(first) \
+    { \
+        for (uint i = lane; i < 256; i += 64) \
+        { \
+            uint ch = oc + i / 8, tap = first + i % 8; \
+            weightTile[i] = 0.0; \
+            if (ch < 50 && tap < 75) { weightTile[i] = w[p.bOffset + ch * 75 + tap]; } \
+        } \
+        barrier();
+#define FIRST_TAP(t, offset) \
+    { \
+        uint b = lane / 8 * 8 + t; \
+        vec4 g = vec4(weightTile[b], weightTile[b + 64], weightTile[b + 128], weightTile[b + 192]); \
+        uint i = lane % 8 * 2 + offset; \
+        sums[0] += inputStripe[i + 0u] * g; \
+        sums[1] += inputStripe[i + 38u] * g; \
+        sums[2] += inputStripe[i + 76u] * g; \
+        sums[3] += inputStripe[i + 114u] * g; \
+    }
+#define FIRST_END() \
+    barrier(); \
+    }
+            FIRST_K8(0u)
+            FIRST_TAP(0u, 0u)
+            FIRST_TAP(1u, 1u)
+            FIRST_TAP(2u, 2u)
+            FIRST_TAP(3u, 3u)
+            FIRST_TAP(4u, 4u)
+            FIRST_TAP(5u, 19u)
+            FIRST_TAP(6u, 20u)
+            FIRST_TAP(7u, 21u)
+            FIRST_END()
+            FIRST_K8(8u)
+            FIRST_TAP(0u, 22u)
+            FIRST_TAP(1u, 23u)
+            FIRST_TAP(2u, 38u)
+            FIRST_TAP(3u, 39u)
+            FIRST_TAP(4u, 40u)
+            FIRST_TAP(5u, 41u)
+            FIRST_TAP(6u, 42u)
+            FIRST_TAP(7u, 57u)
+            FIRST_END()
+            FIRST_K8(16u)
+            FIRST_TAP(0u, 58u)
+            FIRST_TAP(1u, 59u)
+            FIRST_TAP(2u, 60u)
+            FIRST_TAP(3u, 61u)
+            FIRST_TAP(4u, 76u)
+            FIRST_TAP(5u, 77u)
+            FIRST_TAP(6u, 78u)
+            FIRST_TAP(7u, 79u)
+            FIRST_END()
+            FIRST_K8(24u)
+            FIRST_TAP(0u, 80u)
+            FIRST_TAP(1u, 209u)
+            FIRST_TAP(2u, 210u)
+            FIRST_TAP(3u, 211u)
+            FIRST_TAP(4u, 212u)
+            FIRST_TAP(5u, 213u)
+            FIRST_TAP(6u, 228u)
+            FIRST_TAP(7u, 229u)
+            FIRST_END()
+            FIRST_K8(32u)
+            FIRST_TAP(0u, 230u)
+            FIRST_TAP(1u, 231u)
+            FIRST_TAP(2u, 232u)
+            FIRST_TAP(3u, 247u)
+            FIRST_TAP(4u, 248u)
+            FIRST_TAP(5u, 249u)
+            FIRST_TAP(6u, 250u)
+            FIRST_TAP(7u, 251u)
+            FIRST_END()
+            FIRST_K8(40u)
+            FIRST_TAP(0u, 266u)
+            FIRST_TAP(1u, 267u)
+            FIRST_TAP(2u, 268u)
+            FIRST_TAP(3u, 269u)
+            FIRST_TAP(4u, 270u)
+            FIRST_TAP(5u, 285u)
+            FIRST_TAP(6u, 286u)
+            FIRST_TAP(7u, 287u)
+            FIRST_END()
+            FIRST_K8(48u)
+            FIRST_TAP(0u, 288u)
+            FIRST_TAP(1u, 289u)
+            FIRST_TAP(2u, 418u)
+            FIRST_TAP(3u, 419u)
+            FIRST_TAP(4u, 420u)
+            FIRST_TAP(5u, 421u)
+            FIRST_TAP(6u, 422u)
+            FIRST_TAP(7u, 437u)
+            FIRST_END()
+            FIRST_K8(56u)
+            FIRST_TAP(0u, 438u)
+            FIRST_TAP(1u, 439u)
+            FIRST_TAP(2u, 440u)
+            FIRST_TAP(3u, 441u)
+            FIRST_TAP(4u, 456u)
+            FIRST_TAP(5u, 457u)
+            FIRST_TAP(6u, 458u)
+            FIRST_TAP(7u, 459u)
+            FIRST_END()
+            FIRST_K8(64u)
+            FIRST_TAP(0u, 460u)
+            FIRST_TAP(1u, 475u)
+            FIRST_TAP(2u, 476u)
+            FIRST_TAP(3u, 477u)
+            FIRST_TAP(4u, 478u)
+            FIRST_TAP(5u, 479u)
+            FIRST_TAP(6u, 494u)
+            FIRST_TAP(7u, 495u)
+            FIRST_END()
+            FIRST_K8(72u)
+            FIRST_TAP(0u, 496u)
+            FIRST_TAP(1u, 497u)
+            FIRST_TAP(2u, 498u)
+            FIRST_END()
+#undef FIRST_TAP
+        }
+        else
+        {
+            for (uint i = lane; i < 627; i += 64)
+            {
+                int iy = int(oy * 2 + i % 209 / 19) - 2;
+                int ix = int(ox * 2 + i % 19) - 2;
+                if (iy >= 0 && iy < 128 && ix >= 0 && ix < 128)
+                {
+                    inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * 128 + uint(iy)) * 128 + uint(ix)];
+                }
+            }
+            barrier();
+            bool rowEdge = oy == 0u || oy == 60u, colEdge = ox == 0u || ox == 56u;
+            uint rowMask = (oy != 0u ? 1u : 0u) | (oy != 60u ? 2u : 0u);
+            uint colMask = ((ox != 0u || lane % 8u != 0u) ? 1u : 0u) | ((ox != 56u || lane % 8u != 7u) ? 2u : 0u);
+// Only the first two and the last tap can cross an axis boundary.
+#define EDGE_ALL(stmt) stmt
+#define EDGE_TOP(stmt) \
+    if ((rowMask & 1u) != 0u) { stmt }
+#define EDGE_BOTTOM(stmt) \
+    if ((rowMask & 2u) != 0u) { stmt }
+#define EDGE_LEFT(stmt) \
+    if ((colMask & 1u) != 0u) { stmt }
+#define EDGE_RIGHT(stmt) \
+    if ((colMask & 2u) != 0u) { stmt }
+#define EDGE_TAP(t, offset, top, bottom, col) \
+    { \
+        col( \
+            uint b = lane / 8u * 8u + t; \
+            vec4 g = vec4(weightTile[b], weightTile[b + 64], weightTile[b + 128], weightTile[b + 192]); \
+            uint i = lane % 8u * 2u + offset; \
+            top(sums[0] += inputStripe[i + 0u] * g;) \
+                sums[1] += inputStripe[i + 38u] * g; \
+            sums[2] += inputStripe[i + 76u] * g; \
+            bottom(sums[3] += inputStripe[i + 114u] * g;)) \
+    }
+#define EDGE_K75(TOP, BOTTOM, LEFT, RIGHT) \
+    FIRST_K8(0u) \
+    EDGE_TAP(0u, 0u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(1u, 1u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(2u, 2u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(3u, 3u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(4u, 4u, TOP, EDGE_ALL, RIGHT) \
+    EDGE_TAP(5u, 19u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(6u, 20u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(7u, 21u, TOP, EDGE_ALL, EDGE_ALL) \
+    FIRST_END() \
+    FIRST_K8(8u) \
+    EDGE_TAP(0u, 22u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(1u, 23u, TOP, EDGE_ALL, RIGHT) \
+    EDGE_TAP(2u, 38u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(3u, 39u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(4u, 40u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(5u, 41u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(6u, 42u, EDGE_ALL, EDGE_ALL, RIGHT) \
+    EDGE_TAP(7u, 57u, EDGE_ALL, EDGE_ALL, LEFT) \
+    FIRST_END() \
+    FIRST_K8(16u) \
+    EDGE_TAP(0u, 58u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(1u, 59u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(2u, 60u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(3u, 61u, EDGE_ALL, EDGE_ALL, RIGHT) \
+    EDGE_TAP(4u, 76u, EDGE_ALL, BOTTOM, LEFT) \
+    EDGE_TAP(5u, 77u, EDGE_ALL, BOTTOM, LEFT) \
+    EDGE_TAP(6u, 78u, EDGE_ALL, BOTTOM, EDGE_ALL) \
+    EDGE_TAP(7u, 79u, EDGE_ALL, BOTTOM, EDGE_ALL) \
+    FIRST_END() \
+    FIRST_K8(24u) \
+    EDGE_TAP(0u, 80u, EDGE_ALL, BOTTOM, RIGHT) \
+    EDGE_TAP(1u, 209u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(2u, 210u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(3u, 211u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(4u, 212u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(5u, 213u, TOP, EDGE_ALL, RIGHT) \
+    EDGE_TAP(6u, 228u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(7u, 229u, TOP, EDGE_ALL, LEFT) \
+    FIRST_END() \
+    FIRST_K8(32u) \
+    EDGE_TAP(0u, 230u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(1u, 231u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(2u, 232u, TOP, EDGE_ALL, RIGHT) \
+    EDGE_TAP(3u, 247u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(4u, 248u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(5u, 249u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(6u, 250u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(7u, 251u, EDGE_ALL, EDGE_ALL, RIGHT) \
+    FIRST_END() \
+    FIRST_K8(40u) \
+    EDGE_TAP(0u, 266u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(1u, 267u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(2u, 268u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(3u, 269u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(4u, 270u, EDGE_ALL, EDGE_ALL, RIGHT) \
+    EDGE_TAP(5u, 285u, EDGE_ALL, BOTTOM, LEFT) \
+    EDGE_TAP(6u, 286u, EDGE_ALL, BOTTOM, LEFT) \
+    EDGE_TAP(7u, 287u, EDGE_ALL, BOTTOM, EDGE_ALL) \
+    FIRST_END() \
+    FIRST_K8(48u) \
+    EDGE_TAP(0u, 288u, EDGE_ALL, BOTTOM, EDGE_ALL) \
+    EDGE_TAP(1u, 289u, EDGE_ALL, BOTTOM, RIGHT) \
+    EDGE_TAP(2u, 418u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(3u, 419u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(4u, 420u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(5u, 421u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(6u, 422u, TOP, EDGE_ALL, RIGHT) \
+    EDGE_TAP(7u, 437u, TOP, EDGE_ALL, LEFT) \
+    FIRST_END() \
+    FIRST_K8(56u) \
+    EDGE_TAP(0u, 438u, TOP, EDGE_ALL, LEFT) \
+    EDGE_TAP(1u, 439u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(2u, 440u, TOP, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(3u, 441u, TOP, EDGE_ALL, RIGHT) \
+    EDGE_TAP(4u, 456u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(5u, 457u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(6u, 458u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(7u, 459u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    FIRST_END() \
+    FIRST_K8(64u) \
+    EDGE_TAP(0u, 460u, EDGE_ALL, EDGE_ALL, RIGHT) \
+    EDGE_TAP(1u, 475u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(2u, 476u, EDGE_ALL, EDGE_ALL, LEFT) \
+    EDGE_TAP(3u, 477u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(4u, 478u, EDGE_ALL, EDGE_ALL, EDGE_ALL) \
+    EDGE_TAP(5u, 479u, EDGE_ALL, EDGE_ALL, RIGHT) \
+    EDGE_TAP(6u, 494u, EDGE_ALL, BOTTOM, LEFT) \
+    EDGE_TAP(7u, 495u, EDGE_ALL, BOTTOM, LEFT) \
+    FIRST_END() \
+    FIRST_K8(72u) \
+    EDGE_TAP(0u, 496u, EDGE_ALL, BOTTOM, EDGE_ALL) \
+    EDGE_TAP(1u, 497u, EDGE_ALL, BOTTOM, EDGE_ALL) \
+    EDGE_TAP(2u, 498u, EDGE_ALL, BOTTOM, RIGHT) \
+    FIRST_END()
+            if (!colEdge) { EDGE_K75(EDGE_TOP, EDGE_BOTTOM, EDGE_ALL, EDGE_ALL) }
+            else if (!rowEdge) { EDGE_K75(EDGE_ALL, EDGE_ALL, EDGE_LEFT, EDGE_RIGHT) }
+            else
+            {
+                EDGE_K75(EDGE_TOP, EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT)
+            }
+#undef EDGE_K75
+#undef EDGE_TAP
+#undef EDGE_ALL
+#undef EDGE_TOP
+#undef EDGE_BOTTOM
+#undef EDGE_LEFT
+#undef EDGE_RIGHT
+#undef FIRST_K8
+#undef FIRST_END
+        }
+    }
+    for (uint j = 0; j < 4; ++j)
+    {
+        for (uint k = 0; k < 4; ++k)
+        {
+            uint ch = oc + lane / 8 + 8 * k;
+            if (ch >= 50) { continue; }
+            uint idx = p.cOffset + (batch * 50 + ch) * 4096 + (oy + j) * 64 + ox + lane % 8;
+            float v = product(p.alpha, sums[j][k]);
+            if (p.beta != 0.0) { v += product(p.beta, y[idx]); }
+            if (nanBits(v) || nanBits(p.alpha) || nanBits(p.beta)) { v = uintBitsToFloat(0x7fc00000u); }
+            y[idx] = v;
+        }
+    }
+}

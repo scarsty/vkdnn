@@ -1,0 +1,117 @@
+#version 450
+layout(local_size_x = 384) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float strip[1536], dy[1024], part[1920];
+void main()
+{
+    uint id = gl_LocalInvocationID.x, lane = id % 128, col = lane % 64, owner = lane / 64, c = id / 128;
+    uint split = gl_WorkGroupID.x % 64, tile = gl_WorkGroupID.x / 64, fr = tile % 5, oc0 = tile / 5 * 4, oc = oc0 + owner * 2;
+    if (oc0 >= 50) { return; }
+    int ir = int(2 * split + fr) - 2;
+    float sums[10];
+    for (uint j = 0; j < 10; ++j) { sums[j] = 0.0; }
+    if (ir >= 0 && ir < 128)
+    {
+        uint sx = c * 512 + lane, dc = id / 64;
+        strip[sx] = x[p.aOffset + (c * 128 + uint(ir)) * 128 + lane];
+        strip[128 + sx] = x[p.aOffset + ((3 + c) * 128 + uint(ir)) * 128 + lane];
+        bool producer = dc < 4 && oc0 + dc < 50;
+        uint gy = p.bOffset + (oc0 + dc) * 4096 + split * 64 + col;
+        if (producer)
+        {
+            dy[id] = gradient[gy];
+            dy[256 + id] = gradient[gy + 50 * 4096];
+        }
+        barrier();
+        for (uint n = 0; n < 50; n += 2)
+        {
+            uint readOffset = (n & 2) * 128;
+            float next0 = 0.0, next1 = 0.0, ga = 0.0, gb = 0.0;
+            if (n + 2 < 50)
+            {
+                next0 = x[p.aOffset + (((n + 2) * 3 + c) * 128 + uint(ir)) * 128 + lane];
+                next1 = x[p.aOffset + (((n + 3) * 3 + c) * 128 + uint(ir)) * 128 + lane];
+                if (producer)
+                {
+                    ga = gradient[gy + (n + 2) * 50 * 4096];
+                    gb = gradient[gy + (n + 3) * 50 * 4096];
+                }
+            }
+            if (oc < 50)
+            {
+                for (uint k = 0; k < 2; ++k)
+                {
+                    uint base = readOffset * 2 + k * 256 + owner * 128 + col;
+                    float a = dy[base], b = dy[base + 64];
+                    uint mid = c * 512 + readOffset + 128 * k + col * 2;
+#define TAP(t, addr) \
+    { \
+        float v = strip[addr]; \
+        sums[t] += v * a; \
+        sums[t + 5] += v * b; \
+    }
+                    if (col != 0)
+                    {
+                        TAP(0, mid - 2)
+                        TAP(1, mid - 1)
+                    }
+                    TAP(2, mid)
+                    TAP(3, mid + 1)
+                    if (col != 63) { TAP(4, mid + 2) }
+#undef TAP
+                }
+            }
+            if (n + 2 < 50)
+            {
+                strip[(readOffset ^ 256) + sx] = next0;
+                strip[(readOffset ^ 256) + 128 + sx] = next1;
+                if (producer)
+                {
+                    uint dst = (readOffset ^ 256) * 2 + id;
+                    dy[dst] = ga;
+                    dy[dst + 256] = gb;
+                }
+                barrier();
+            }
+        }
+    }
+    uint slot = (id / 64) * 32 + col % 32;
+    if (col >= 32)
+    {
+        for (uint j = 0; j < 10; ++j) { part[j * 192 + slot] = sums[j]; }
+    }
+    barrier();
+    if (col < 32)
+    {
+        for (uint j = 0; j < 10; ++j) { part[j * 192 + slot] = sums[j] + part[j * 192 + slot]; }
+    }
+    barrier();
+    for (uint step = 16; step > 0; step >>= 1)
+    {
+        if (col < step)
+        {
+            for (uint j = 0; j < 10; ++j) { part[j * 192 + slot] += part[j * 192 + slot + step]; }
+        }
+        barrier();
+    }
+    if (col == 0 && oc < 50)
+    {
+        for (uint j = 0; j < 10; ++j)
+        {
+            uint w = ((oc + j / 5) * 3 + c) * 25 + fr * 5 + j % 5;
+            y[w * 64 + split] = part[j * 192 + slot];
+        }
+    }
+}

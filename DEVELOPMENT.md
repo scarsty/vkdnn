@@ -31,6 +31,111 @@
 
 ## 变更与验证
 
+### 首层 owners dw 双缓冲条带（2026-12-07）
+
+正式最新owners/stripe先非提权Nsight stage采样；owners真实每lane50batch×10sum，
+循环两屏障，不是4096长链。仅dw改双slot条带及shared门槛5632→6144B，
+保持128lane/64行partial/原求和树与FP32控制，普通寄存器预取不是真async。
+ABBA双beta完整调用下降6.364447%/7.251653%，全部窗口分离；同轮strict dw
+V/C=1.772161/1.789162，fwd=1.548256/1.427393，均未达1.10。
+候选double/异常partial、Debug sync、97步、固定训练84项及43bin replay通过；
+正式双配置重建、各三项相关CTest及各13公开验证完整退出0，27模块与候选一致。
+GPUAV旧阻塞未解决，未部署普通DLL/测整网吞吐。报告与实际源、trace、窗口见调用工程
+`experiments\hxgd-first-dw-pingpong-20261207-1635\report.md`。
+
+### 首层stripe收尾合入（2026-12-07）
+
+正式前向已从K8 patch供数改为4×8输出条带，仍K8权重及原tap归约次序；仅前向shader和
+core shared门槛3072→3532B改变，owners dw及非首层不动。ABBA两beta所有窗口分离，
+实测下降8.1100%/6.9155%，不因最终1.10目标未达而丢弃部分改善。
+同轮strict fwd V/C=1.545563/1.438724；owners dw=1.877511/1.924509，四项仍未达。
+正式Debug/Release CMake Tools构建及每配置相关五项测试通过，正式全量double/六异常/97步
+退出0，Debug普通+sync通过，格式校验通过；全部27个候选生成模块与正式SPIR-V字一致。
+GPUAV旧未退出测试为1510 Debug-fwd-sequence PID72556/shell18694，97行写完但无退出，
+最后日志executing public algo=3，已停止。普通sync完整退出0；只能记录GPUAV特定退出阻塞，
+不能证明具体析构/API根因或宣称全面通过。旧backward GPUAV Find device lost仍未解决。
+保护DLL未部署，完整收尾证据见调用工程
+`experiments\hxgd-first-fwd-stripe-20261207-1610\report.md`。
+
+### 首层 K8/owners 正式整合及新 SIMT GEMM 否决（2026-12-07）
+
+已在当前非首层组合上最小整合 `src/ops/convolution_first_fwd.comp`（2303 K8）和
+`src/ops/convolution_first_dw.comp`（1809 owners），core独立路由保留旧shader及能力回退。
+owners复用既有 PreserveFloatControls.cmake 的 NoContraction/preserve生成链，
+需FP32 preserve/128lane/5632B shared/12480组；前向精确目标需64lane/3072B。
+generated不手搬，九个非首层模块未改，普通保护DLL不部署。
+Debug CMake Tools 11项、Release相关5项通过；两配置全量double、异常/97步及固定六步
+84项和43bin replay通过。Debug普通+sync通过；前向GPUAV+sync 97步检查点写完但进程
+>40分钟不退出，已停止并留证，不报通过。既有完整backward GPUAV Find device lost未修。
+本轮strict完整fwd双β V/C=1.669/1.545、dw=1.895/1.928，均未达≤1.10。
+隔离新16×16/K32 dw SIMT GEMM完整ABBA慢344.55%/340.83%，失败不合入，不训练。
+完整源码身份、窗口、验证限制见调用工程
+`experiments\hxgd-first-production-20261207-1510\report.md`。
+
+### 1310 合入后测试收尾（2026-12-07）
+
+`experiments\hxgd-production-closeout-20261207-1450` 保存隔离复现及错误插桩证据。
+`vkdnn-before.cpp` SHA256 为 D85934F8…27A5，与合入前 before.csv 一致；
+before.csv 中除 core 外的全部现有源码均逐项哈希相同。复制工程至隔离目录，
+仅该目录恢复旧 core，fwd/dx generated 改回由原 convolution_fwd_local.comp 生成；
+相同 VS18/x64、Vulkan SDK 1.4.363、WINDOW_TIMING=ON，CMake Tools 实际构建
+Debug/Release，两配置旧 convolution_test.cpp:67 均复现。
+这是首个 shape 的 CROSS_CORRELATION、groups=1、dilation=1 已支持
+IMPLICIT_GEMM，却仍要求 NOT_SUPPORTED 的过时测试，不是 Find 排序问题。
+公共测试按已支持描述符检查 SUCCESS/零 workspace，其余检查 NOT_SUPPORTED/输出不变，
+不改实现或数值阈值。正式 Debug/Release 经 CMake Tools 显式列出全部测试，各 11/11 通过；
+空参数调用曾因工具额外空测试发现返回 -1，最终显式列表调用均返回 0。
+
+完整 backward GPUAV+sync 仍不能宣称通过：未插桩旧 core 同配置复现 Find:270；
+仅隔离错误路径插桩进一步证实旧版和现版同为 H32 dw selector=308、stage=31
+在 vkWaitForFences 返回 VK_ERROR_DEVICE_LOST(-4)，不是返回算法数量、排序或数值比较断言。
+对应 convolution_implicit_backward.comp 的 SHA256 699D03DD…37F9 与 before.csv 一致，
+该路径不涉及新 paired/fused shader。无 VUID 不能当作通过；这是同配置基线失败。
+额外逐候选打印的插桩两次通过，说明插桩会扰动复现，不能拿这两次覆盖原始失败。
+已确定设备丢失位置，但尚无驱动/设备故障转储，不能进一步断言是 TDR、驱动缺陷或
+shader 越界；未通过关闭候选、放宽断言或修改超时掩盖失败。
+正式 core/shader 未回退覆盖，设置/preset 原字节恢复，两保护 40AF DLL 未变；
+无部署、提交、git diff、提权或并发 GPU。
+
+### 1310 非首层组合正式源码合入（2026-12-07，未部署）
+
+按用户授权将 `C:\project\will-extension2\experiments\hxgd-h32-dx-index-final-20261207-1310\B`
+的已验收非首层组合合入：H32 fwd/dx producer 分类 F、H16 fwd/dx 局部融合、
+H32/H16 dw paired、H16 原 50 片 fallback，以及 H32 dx F(4,3) 最终整数地址提取。
+用户接受历史 strict algo5 H32 dx 约 1.11–1.13；不将其写成已达到 ≤1.10。
+合入前正式 git status 为空；按读取/脚本逐块对照，没有整份覆盖 core。
+隔离基线附带的首层 microtile、original_shuffle 和改写 shuffle 均未合入，
+正式首层前向及现有 subgroup shuffle dw 原文件/路由保留，故不宣称整个 DLL 与隔离 B 等价。
+
+所有新 include 均由 CMake 从 GLSL 生成，不搬运 generated。
+`cmake/PreserveFloatControls.cmake` 重现 F43 的 glslc -O、逐 OpFMul/FAdd/FSub
+NoContraction、FP32 SignedZeroInfNanPreserve、SPIR-V 1.5 重组及 Vulkan 1.2 验证。
+九个非首层生成模块逐字节匹配 1310 B，Debug/Release 共用该可复现生成链。
+`VKDNN_HXGD_F43=OFF` 可编译关闭 F43；设备不支持 FP32 preserve、288 lane、
+27656 B shared 或 1400 个 X 工作组时回原分类 F23，H16 和 paired 仍各按资源门槛回退。
+库不解析实验 INI；实验驱动使用绝对 INI 路径，编译控制不是运行时 INI 项。
+
+本轮使用现有 CMake Tools Build/CTest（Debug 优先），不是手动 MSBuild 替代。
+两配置各 10/11 测试通过；唯一失败仍为旧 convolution_test.cpp:67 的
+IMPLICIT_GEMM NotSupported 断言，未改阈值或修无关断言。
+新增正式前向/dx H16 全量 double/alpha-beta 回归。五目标 Debug/Release 完成
+全量独立 double、异常、97 步/累计及资源合同；Debug 实际加载 Khronos/GPUAV/sync，
+无 VUID/Validation Error/SYNC-HAZARD。旧 H16 fwd 驱动同时开 contracts+semantics 会在
+pending free 后使用空输入（error=3），保留失败证据；正确地将两种模式分进程重跑均通过。
+最终完整 backward 套件在额外 GPUAV 插桩下 Find:270 返回失败（无 VUID）；
+普通+同步 validation 完整套件通过，五目标独立 GPUAV+sync 合同通过，
+不将其写成完整 Find 套件 GPUAV 全通过。编译 OFF 已实际构建并通过全量 dx double，
+API dump 为 40/3200 分类 F23；恢复 ON 后由 CMake Tools 重建成功。
+Release API dump 核验实际新路由，非仅检查 DLL 中存在模块。
+
+复用 1310 固定 300 样本/初权/loss_weight，原 F23 参考与正式 Release 六步 trajectory、
+paired 共 84 项零超阈值/NaN/Inf；独立 replay 全 43 bin 哈希相同。
+首层不同明确限制为原阈值数值等价，不要求对隔离 1310 训练逐位相同。
+证据目录：`C:\project\will-extension2\experiments\hxgd-production-merge-20261207-1430`，
+包括 module-match.csv、route-*、两配置目标日志、fixed-training、格式及保护库身份。
+仅更新正式源码和诊断构建；两普通保护 40AF DLL 未替换，无部署、提交、提权、
+并发 GPU、整网吞吐测试或失败候选晋级。历史累计数学误差限制继续有效。
+
 ### H32 dx单分量4×4消费候选实际失败（2026-12-03，未接回生产）
 
 主工程`experiments\hxgd-dx-consume4x4-20261203-1810\report.md`：隔离1708预变换dx核心，原256lane每lane四分量2×2=16sum→单分量4×4=16sum；工作组16channel×16tile×16分量、C8/C50顺序、24KiB shared与global生产布局不变，源码操作数读取减半但异常mask消费/输出所有权重排成本整体计入。原生产dx无-O，A/B同选项；串行ABBA每版两进程30热256连续10窗口，GPU117.081975→139.147075µs（慢18.8459%，范围分离）。全2560000独立double原阈值及原production bitwise均通过，Debug真实validation无VUID；只有限输入，不冒称预变换binding支持通用异常fallback。性能未过≥10%门槛，停止，不接回独立生产融合pipeline、不训练、不盲试第二候选。源码/SPIRV/exe/INI/40窗口/bin/恢复身份隔离保留；两保护40AF及CF709/Debug诊断DLL和生产源码不变，H32 fwd/dw、首层shuffle、FC/copy均不动，无部署/git diff/check/提交/提权/代理/并行GPU。
@@ -153,3 +258,19 @@ Debug/Release GEMM原4e-5判据、window validation及显式layer通过，新增
 - GLSL 格式化必须覆盖 `RemoveSemicolon: false`（其余规则继承本机规则文件）：C++ 的分号移除会破坏 GLSL interface block 声明。使用 `--style="{BasedOnStyle: InheritParentConfig, RemoveSemicolon: false}"` 并将 `--assume-filename` 指向项目内的 `.cpp` 路径，使其继承 `C:\project\_clang-format`；格式化与严格校验使用相同参数。
 - C++ 禁止嵌套或连续串联三元条件表达式；多分支使用 `if/else` 或 `switch`。
 - 不静默吞掉错误，不更改与任务无关的行为，不覆盖他人的工作区变更。
+
+### 首层前向内部块（2026-12-07）
+
+固定 128×128 → 64×64、pad2、stride2 的 stripe 路径按工作组区分 84/128 个完全内部块；边缘仍跳过无效 tap，K8 与 alpha/beta 后处理不变。双 β ABBA 的 GPU 均值下降 10.89% / 8.91%；未部署默认 DLL。证据：主工程 experiments\hxgd-first-fwd-interior-r1\report.md。
+
+### 首层 dW 双 batch 条带（2026-12-07）
+
+首层 132 路径每次发布两条输入，共享内存门槛为 7168 字节；128 线程、10 sum、64 split 和归约顺序不变。完整入口 β0/β1 耗时分别下降 3.97%/4.62%，同场严格 FP32 cuDNN 比值仍为 1.6652×/1.7366×，未达到 1.10×，未部署普通 DLL。证明与回归见主工程 experiments\hxgd-first-dw-pairpub-r1\report.md。
+
+### 首层前向内部块常量 tap（2026-12-07）
+
+保留 K8、原累加顺序与边缘路径，只展开内部块寻址。完整前向双 β ABBA 下降 14.27% / 11.90%；同轮 strict FP32 均值比 1.165 / 1.130，仍未达到范围目标。横向 F(2,3) 候选因全 +Inf 输入失败未合入。证据：主工程 experiments\hxgd-first-fwd-constant-r1\report.md。
+
+### 首层 dW 三输入通道共享 dY（2026-12-07）
+
+精确形状的 132 路径将三个 C owner 合为 384 线程工作组，25,600 字节 shared、4160 组；保留每 lane 10 sum、双 batch 发布及原归约顺序。完整入口 β0/β1 比 pairpub 快 1.95%/6.73%，同轮 strict FP32 比值 1.645×/1.600×，仍高于 1.10×。不改常量前向、不部署普通 DLL。计数、尾组与同步证明、逐位检查与回归见主工程 experiments\hxgd-first-dw-c3pub-r1\report.md。
