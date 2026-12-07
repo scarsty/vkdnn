@@ -20,19 +20,20 @@ float product(float a, float b)
 }
 void main()
 {
-    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x, batch = group / 256, tile = group / 2 % 128, oc = group % 2 * 32;
-    uint oy = tile / 8 * 4, ox = tile % 8 * 8;
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x, channelTiles = (p.k + 31) / 32;
+    uint tile = group / channelTiles, oc = group % channelTiles * 32, columns = p.ow / 8;
+    uint ox = tile % columns * 8, oy = tile / columns % (p.oh / 4) * 4, batch = tile / columns / (p.oh / 4);
     vec4 sums[4];
     for (uint j = 0; j < 4; ++j) { sums[j] = vec4(0.0); }
     if (p.alpha != 0.0)
     {
-        if (oy >= 4 && oy <= 56 && ox >= 8 && ox <= 48)
+        if (oy != 0 && oy + 4 < p.oh && ox != 0 && ox + 8 < p.ow)
         {
             for (uint i = lane; i < 627; i += 64)
             {
                 int iy = int(oy * 2 + i % 209 / 19) - 2;
                 int ix = int(ox * 2 + i % 19) - 2;
-                inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * 128 + uint(iy)) * 128 + uint(ix)];
+                inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * p.h + uint(iy)) * p.w + uint(ix)];
             }
             barrier();
 // Interior only: K8 publication and channel/row/column MAC order match the edge loop.
@@ -42,7 +43,7 @@ void main()
         { \
             uint ch = oc + i / 8, tap = first + i % 8; \
             weightTile[i] = 0.0; \
-            if (ch < 50 && tap < 75) { weightTile[i] = w[p.bOffset + ch * 75 + tap]; } \
+            if (ch < p.k && tap < 75) { weightTile[i] = w[p.bOffset + ch * 75 + tap]; } \
         } \
         barrier();
 #define FIRST_TAP(t, offset) \
@@ -161,15 +162,15 @@ void main()
             {
                 int iy = int(oy * 2 + i % 209 / 19) - 2;
                 int ix = int(ox * 2 + i % 19) - 2;
-                if (iy >= 0 && iy < 128 && ix >= 0 && ix < 128)
+                if (iy >= 0 && uint(iy) < p.h && ix >= 0 && uint(ix) < p.w)
                 {
-                    inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * 128 + uint(iy)) * 128 + uint(ix)];
+                    inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * p.h + uint(iy)) * p.w + uint(ix)];
                 }
             }
             barrier();
-            bool rowEdge = oy == 0u || oy == 60u, colEdge = ox == 0u || ox == 56u;
-            uint rowMask = (oy != 0u ? 1u : 0u) | (oy != 60u ? 2u : 0u);
-            uint colMask = ((ox != 0u || lane % 8u != 0u) ? 1u : 0u) | ((ox != 56u || lane % 8u != 7u) ? 2u : 0u);
+            bool rowEdge = oy == 0u || oy + 4 == p.oh, colEdge = ox == 0u || ox + 8 == p.ow;
+            uint rowMask = (oy != 0u ? 1u : 0u) | (oy + 4 != p.oh ? 2u : 0u);
+            uint colMask = ((ox != 0u || lane % 8u != 0u) ? 1u : 0u) | ((ox + 8 != p.ow || lane % 8u != 7u) ? 2u : 0u);
 // Only the first two and the last tap can cross an axis boundary.
 #define EDGE_ALL(stmt) stmt
 #define EDGE_TOP(stmt) \
@@ -309,8 +310,8 @@ void main()
         for (uint k = 0; k < 4; ++k)
         {
             uint ch = oc + lane / 8 + 8 * k;
-            if (ch >= 50) { continue; }
-            uint idx = p.cOffset + (batch * 50 + ch) * 4096 + (oy + j) * 64 + ox + lane % 8;
+            if (ch >= p.k) { continue; }
+            uint idx = p.cOffset + ((batch * p.k + ch) * p.oh + oy + j) * p.ow + ox + lane % 8;
             float v = product(p.alpha, sums[j][k]);
             if (p.beta != 0.0) { v += product(p.beta, y[idx]); }
             if (nanBits(v) || nanBits(p.alpha) || nanBits(p.beta)) { v = uintBitsToFloat(0x7fc00000u); }

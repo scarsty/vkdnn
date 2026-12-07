@@ -295,14 +295,15 @@ void main()
         float sum = 0.0;
         if (p.alpha != 0.0)
         {
-            if (p.op == 9 && splits == 32 && p.oh == 64 && p.ow == 64)
+            if (p.op == 9 && p.mode != 0 && p.oh * p.ow == 128 * splits)
             {
-                uint index = p.aOffset + channel * 4096 + split * 64 + lane;
+                uint spatial = p.oh * p.ow;
+                uint index = p.aOffset + channel * spatial + split * 64 + lane;
                 for (uint batch = 0; batch < p.n; ++batch)
                 {
                     sum += x[index];
-                    sum += x[index + 2048];
-                    index += p.k * 4096;
+                    sum += x[index + 64 * splits];
+                    index += p.k * spatial;
                 }
             }
             else
@@ -1082,7 +1083,7 @@ void convolutionTail()
     bool pair5x5 = p.kh == 5 && p.kw == 5 && p.sh == 2 && p.sw == 2 && p.ph == 2 && p.pw == 2;
     if (p.op == 0 && (pair3x3 || pair5x5)
         && p.dh == 1 && p.dw == 1 && p.groups == 1
-        && p.mode == 1 && p.k % 2 == 0 && ((p.oh >= 16 && p.ow >= 16) || (pair3x3 && p.oh == 8 && p.ow == 8 && p.c == 50 && p.k == 50)))
+        && p.mode == 1 && p.k % 2 == 0 && p.gamma == 1)
     {
         uint spatial = p.oh * p.ow;
         if (i >= p.count / 2) { return; }
