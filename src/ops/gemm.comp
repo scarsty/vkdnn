@@ -8,6 +8,7 @@ layout(push_constant) uniform Parameters
     uint m, n, k, lda, ldb, ldc, transa, transb;
     uint aOffset, bOffset, cOffset;
     float alpha, beta;
+    uint strideA, strideB, strideC, batches;
 }
 p;
 shared float tileA[16][16];
@@ -19,6 +20,26 @@ void main()
 {
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
     uint row = gl_GlobalInvocationID.x, col = gl_GlobalInvocationID.y;
+    if (p.transa == 6)
+    {
+        row = gl_WorkGroupID.x * 64 + gl_LocalInvocationIndex % 64;
+        col = gl_WorkGroupID.y * 16 + (gl_LocalInvocationIndex / 64) * 4;
+        if (col >= p.n || row >= p.m) { return; }
+        vec4 sum = vec4(0);
+        for (uint j = 0; j < p.k; ++j)
+        {
+            float v = a[p.aOffset + row + j * p.lda];
+            for (uint t = 0; t < 4 && col + t < p.n; ++t) { sum[t] += b[p.bOffset + col + t + j * p.ldb] * v; }
+        }
+        for (uint t = 0; t < 4 && col + t < p.n; ++t)
+        {
+            uint outIndex = p.cOffset + row + (col + t) * p.ldc;
+            float v = p.alpha * sum[t];
+            if (p.beta != 0) { v += p.beta * c[outIndex]; }
+            c[outIndex] = v;
+        }
+        return;
+    }
     if (p.transa == 5)
     {
         if (row < p.m && col < p.n) { c[p.cOffset + row + col * p.ldc] = a[p.aOffset + row + col * p.lda]; }
@@ -57,7 +78,7 @@ void main()
         }
         return;
     }
-    if (p.m <= 16 && p.k >= 128)
+    if (p.batches <= 1 && p.m <= 16 && p.k >= 128)
     {
         uint lane = gl_LocalInvocationIndex % 64;
         uint rowLane = gl_LocalInvocationIndex / 64;
@@ -91,7 +112,7 @@ void main()
         }
         return;
     }
-    if (p.m >= 128 && p.n >= 32 && p.k >= 32)
+    if (p.batches <= 1 && p.m >= 128 && p.n >= 32 && p.k >= 32)
     {
         uint r = gl_WorkGroupID.x * 32 + x;
         uint c0 = gl_WorkGroupID.y * 32 + y;
@@ -140,6 +161,13 @@ void main()
         }
         return;
     }
+    uint batch = 0;
+    if (p.batches > 1)
+    {
+        uint tiles = (p.n + 15) / 16;
+        batch = gl_WorkGroupID.y / tiles;
+        col = (gl_WorkGroupID.y % tiles) * 16 + y;
+    }
     float sum = 0.0;
     for (uint base = 0; base < p.k; base += 16)
     {
@@ -149,13 +177,13 @@ void main()
         {
             uint index = row + ak * p.lda;
             if (p.transa != 0) { index = ak + row * p.lda; }
-            av = a[p.aOffset + index];
+            av = a[p.aOffset + batch * p.strideA + index];
         }
         if (bk < p.k && col < p.n)
         {
             uint index = bk + col * p.ldb;
             if (p.transb != 0) { index = col + bk * p.ldb; }
-            bv = b[p.bOffset + index];
+            bv = b[p.bOffset + batch * p.strideB + index];
         }
         tileA[x][y] = av;
         tileB[x][y] = bv;
@@ -165,7 +193,7 @@ void main()
     }
     if (row < p.m && col < p.n)
     {
-        uint index = p.cOffset + row + col * p.ldc;
+        uint index = p.cOffset + batch * p.strideC + row + col * p.ldc;
         float value = 0.0;
         if (p.k != 0) { value = p.alpha * sum; }
         if (p.beta != 0.0) { value += p.beta * c[index]; }

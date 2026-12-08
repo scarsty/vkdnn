@@ -24,17 +24,31 @@ struct ActivationBackwardParams
 vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y, const void* dy,
     void* dx, size_t bytes, ActivationBackwardParams params);
 
+struct RmsParams
+{
+    uint32_t rows, width, mode, offset[4];
+    float epsilon;
+};
+struct SpatialParams
+{
+    uint32_t op, count, w, h, c, n, position, interleaved, offset[4];
+    float beta, betaCls, epsilon;
+};
+vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams params);
+vkdnnError_t runtimeRms(int device, RmsParams params, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer = false, const void* extra = nullptr);
 struct GemmParams
 {
     uint32_t m, n, k, lda, ldb, ldc, transa, transb;
     uint32_t aOffset, bOffset, cOffset;
     float alpha, beta;
+    uint32_t strideA = 0, strideB = 0, strideC = 0, batches = 0;
 };
 vkdnnError_t runtimeHostScalar(const float* pointer, float& value);
 vkdnnError_t runtimeReduce(int device, const void* x, size_t xBytes, const void* y, size_t yBytes,
     float* result, GemmParams params);
 vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
     void* c, size_t cBytes, GemmParams params);
+vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* c, size_t cBytes, GemmParams params, uint32_t strideA, uint32_t strideB, uint32_t strideC, int batches);
 
 struct ConvolutionParams
 {

@@ -161,7 +161,7 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
             if (source.allocation->device != device || destination.allocation->device != device) { return vkdnnErrorInvalidDevice; }
             if (source.offset % 4 || destination.offset % 4) { return vkdnnErrorInvalidValue; }
             if ((source.offset + xBytes) / 4 > UINT32_MAX || (destination.offset + yBytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-            if (xBytes && source.allocation == destination.allocation)
+            if (xBytes && source.allocation == destination.allocation && !(params.op == 13 && source.offset == destination.offset && xBytes == yBytes))
             {
                 if (source.offset < destination.offset + yBytes && destination.offset < source.offset + xBytes)
                 {
@@ -212,6 +212,112 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
             params.dxOffset = static_cast<uint32_t>(output.offset / 4);
             return activationBackwardBuffers(output.allocation->context, inputs[0].allocation->memory,
                 inputs[1].allocation->memory, inputs[2].allocation->memory, output.allocation->memory, params);
+        });
+}
+
+vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra)
+{
+    return guarded([&](Runtime& state)
+        {
+            if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
+            const void* addresses[] = { x, scale, output, auxiliary, inverse, dy, extra };
+            size_t total = size_t(p.rows) * p.width;
+            size_t sizes[] = { total, p.width, total, backward ? p.width : p.rows, p.rows, total, p.width };
+            int slots = backward ? 6 : 4;
+            if (layer)
+            {
+                slots = 7;
+                if (!backward)
+                {
+                    sizes[3] = total;
+                    sizes[5] = 0;
+                }
+            }
+            Pointer ptr[7]{};
+            for (int i = 0; i < slots; ++i)
+            {
+                if (!sizes[i]) { continue; }
+                ptr[i] = locate(state, addresses[i]);
+                size_t bytes = sizes[i] * 4;
+                if (!fits(ptr[i], bytes) || ptr[i].offset % 4) { return vkdnnErrorInvalidValue; }
+                if (ptr[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
+                if ((ptr[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                for (int j = 0; j < i; ++j)
+                {
+                    if (ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + sizes[j] * 4 && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
+                }
+            }
+            auto dispatch = [&](uint32_t mode, uint32_t count, int a, int b, int c, int d)
+            {
+                int indices[] = { a, b, c, d };
+                vkdnnMemory_t buffers[4];
+                for (int i = 0; i < 4; ++i)
+                {
+                    p.offset[i] = uint32_t(ptr[indices[i]].offset / 4);
+                    buffers[i] = ptr[indices[i]].allocation->memory;
+                }
+                p.mode = mode;
+                return rmsBuffers(ptr[0].allocation->context, buffers, p, count);
+            };
+            if (layer)
+            {
+                if (!backward)
+                {
+                    auto result = dispatch(4, p.rows, 0, 0, 3, 4);
+                    if (result != vkdnnSuccess) { return result; }
+                    return dispatch(5, p.rows, 3, 1, 2, 6);
+                }
+                auto result = dispatch(6, p.width, 0, 5, 3, 6);
+                if (result != vkdnnSuccess) { return result; }
+                result = dispatch(2, p.rows, 5, 1, 2, 4);
+                if (result != vkdnnSuccess) { return result; }
+                return dispatch(7, p.rows, 0, 4, 2, 2);
+            }
+            if (!backward) { return dispatch(0, p.rows, 0, 1, 2, 3); }
+            auto result = dispatch(1, p.width, 0, 5, 3, 4);
+            if (result != vkdnnSuccess) { return result; }
+            result = dispatch(2, p.rows, 5, 1, 2, 4);
+            if (result != vkdnnSuccess) { return result; }
+            return dispatch(3, p.rows, 0, 4, 2, 2);
+        });
+}
+
+vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams p)
+{
+    return guarded([&](Runtime& state)
+        {
+            if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
+            Pointer ptr[4]{};
+            vkdnnMemory_t buffers[4];
+            for (int i = 0; i < 4; ++i)
+            {
+                if (!elements[i])
+                {
+                    buffers[i] = buffers[0];
+                    continue;
+                }
+                ptr[i] = locate(state, addresses[i]);
+                size_t bytes = elements[i] * 4;
+                if (!fits(ptr[i], bytes) || ptr[i].offset % 4) { return vkdnnErrorInvalidValue; }
+                if (ptr[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
+                if ((ptr[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                for (int j = 0; j < i; ++j)
+                {
+                    if (elements[j] && ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + elements[j] * 4 && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
+                }
+                buffers[i] = ptr[i].allocation->memory;
+                p.offset[i] = uint32_t(ptr[i].offset / 4);
+            }
+            auto ctx = ptr[0].allocation->context;
+            if (p.op == 2)
+            {
+                auto phase = p;
+                phase.op = 4;
+                phase.count = p.n;
+                auto s = spatialBuffers(ctx, buffers, phase);
+                if (s != vkdnnSuccess) { return s; }
+            }
+            return spatialBuffers(ctx, buffers, p);
         });
 }
 
@@ -266,6 +372,30 @@ vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b
 {
     VKDNN_PROFILE_SCOPE("api.gemm.transa." + std::to_string(params.transa));
     return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, gemmBuffers);
+}
+
+vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* c, size_t cBytes, GemmParams params, uint32_t strideA, uint32_t strideB, uint32_t strideC, int batches)
+{
+    return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, [&](auto context, auto first, auto second, auto output, GemmParams slice)
+        {
+            if (slice.m <= 256 && slice.n <= 256 && slice.k <= 256 && ((uint64_t(slice.n) + 15) / 16) * batches <= 65535)
+            {
+                slice.strideA = strideA;
+                slice.strideB = strideB;
+                slice.strideC = strideC;
+                slice.batches = batches;
+                return gemmBuffers(context, first, second, output, slice);
+            }
+            for (int i = 0; i < batches; ++i)
+            {
+                auto result = gemmBuffers(context, first, second, output, slice);
+                if (result != vkdnnSuccess) { return result; }
+                slice.aOffset += strideA;
+                slice.bOffset += strideB;
+                slice.cOffset += strideC;
+            }
+            return vkdnnSuccess;
+        });
 }
 
 vkdnnError_t runtimeReduce(int device, const void* x, size_t xBytes, const void* y, size_t yBytes,
@@ -563,3 +693,6 @@ vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count)
             return setMemory(pointer.allocation->context, pointer.allocation->memory, pointer.offset, value, count);
         });
 }
+
+#include "local_attention_runtime.inc"
+#include "moe_runtime.inc"

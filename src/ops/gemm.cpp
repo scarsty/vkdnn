@@ -123,7 +123,15 @@ vkblasStatus_t vkblasSgemm(vkblasHandle_t handle, vkblasOperation_t transa, vkbl
     int m, int n, int k, const float* alpha, const float* A, int lda,
     const float* B, int ldb, const float* beta, float* C, int ldc)
 {
+    return vkblasSgemmStridedBatched(handle, transa, transb, m, n, k, alpha, A, lda, 0, B, ldb, 0, beta, C, ldc, 0, 1);
+}
+
+vkblasStatus_t vkblasSgemmStridedBatched(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const float* alpha, const float* A, int lda, long long strideA, const float* B, int ldb, long long strideB, const float* beta, float* C, int ldc, long long strideC, int batchCount)
+{
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    if (batchCount < 0) { return VKBLAS_STATUS_INVALID_VALUE; }
+    if (strideA < 0 || strideB < 0 || strideC < 0) { return VKBLAS_STATUS_NOT_SUPPORTED; }
     if (!operation(transa) || !operation(transb) || m < 0 || n < 0 || k < 0
         || lda < std::max(1, transa == VKBLAS_OP_N ? m : k)
         || ldb < std::max(1, transb == VKBLAS_OP_N ? k : n)
@@ -132,7 +140,7 @@ vkblasStatus_t vkblasSgemm(vkblasHandle_t handle, vkblasOperation_t transa, vkbl
     auto result = vkdnnGetDevice(&device);
     if (result != vkdnnSuccess) { return status(result); }
     if (device != handle->device) { return VKBLAS_STATUS_INVALID_VALUE; }
-    if (!m || !n) { return VKBLAS_STATUS_SUCCESS; }
+    if (!m || !n || !batchCount) { return VKBLAS_STATUS_SUCCESS; }
     GemmParams p{};
     result = runtimeHostScalar(beta, p.beta);
     if (result != vkdnnSuccess) { return status(result); }
@@ -161,5 +169,15 @@ vkblasStatus_t vkblasSgemm(vkblasHandle_t handle, vkblasOperation_t transa, vkbl
     }
     uint64_t cBytes = extent(m, n, ldc);
     if (aBytes / 4 > UINT32_MAX || bBytes / 4 > UINT32_MAX || cBytes / 4 > UINT32_MAX) { return VKBLAS_STATUS_NOT_SUPPORTED; }
-    return status(runtimeGemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p));
+    if (batchCount == 1) { return status(runtimeGemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p)); }
+    if (uint64_t(strideC) < cBytes / 4) { return VKBLAS_STATUS_NOT_SUPPORTED; }
+    auto expand = [&](uint64_t& bytes, long long stride)
+    {
+        if (!bytes) { return true; }
+        if (uint64_t(stride) > (UINT32_MAX - bytes / 4) / uint32_t(batchCount - 1)) { return false; }
+        bytes += uint64_t(stride) * uint32_t(batchCount - 1) * 4;
+        return true;
+    };
+    if (!expand(aBytes, strideA) || !expand(bBytes, strideB) || !expand(cBytes, strideC)) { return VKBLAS_STATUS_NOT_SUPPORTED; }
+    return status(runtimeBatchedGemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p, aBytes ? uint32_t(strideA) : 0, bBytes ? uint32_t(strideB) : 0, uint32_t(strideC), batchCount));
 }

@@ -1,0 +1,543 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { float src[]; };
+layout(binding = 1, std430) buffer Output { float dst[]; };
+layout(binding = 2, std430) buffer Table { float tab[]; };
+layout(binding = 3, std430) readonly buffer Sines { float sn[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, w, h, c, n, position, interleaved, offsets[4];
+    float beta, betaCls, epsilon;
+}
+p;
+shared vec4 phaseSums[64];
+vec2 coord(uint j) { return vec2(src[p.offsets[0] + 2 * j], src[p.offsets[0] + 2 * j + 1]); }
+vec2 center(uint n)
+{
+    vec2 v = vec2(0);
+    uint count = 0;
+    for (uint j = n * p.h; j < (n + 1) * p.h; ++j)
+    {
+        if (tab[p.offsets[2] + j] > 0)
+        {
+            v += coord(j);
+            ++count;
+        }
+    }
+    return v / max(1u, count);
+}
+bool before(uint a, uint b, uint q)
+{
+    vec2 x = coord(a) - coord(q), y = coord(b) - coord(q);
+    float d = max(abs(x.x), abs(x.y)), e = max(abs(y.x), abs(y.y));
+    if (d != e) { return d < e; }
+    if (dot(x, x) != dot(y, y)) { return dot(x, x) < dot(y, y); }
+    if (x.x != y.x) { return x.x < y.x; }
+    if (x.y != y.y) { return x.y < y.y; }
+    vec2 ca = center(a / p.h), cb = center(b / p.h);
+    if (ca.x != cb.x) { return ca.x < cb.x; }
+    if (ca.y != cb.y) { return ca.y < cb.y; }
+    if (a % p.h != b % p.h) { return a % p.h < b % p.h; }
+    return a < b;
+}
+float tent(vec2 pixel)
+{
+    vec2 v = 1 - abs((2 * pixel + 1) / vec2(p.w, p.h) - 1);
+    return max(0.001, v.x * v.y);
+}
+void main()
+{
+    if (p.op == 21 || p.op == 22)
+    {
+        uint group = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+        vec4 sum = vec4(0);
+        if (p.op == 21)
+        {
+            uint batch = group / p.position, tile = group % p.position, halfW = p.w / 2, halfArea = halfW * (p.h / 2);
+            for (uint j = 0; j < 4; ++j)
+            {
+                uint cell = tile * 256 + lane + 64 * j;
+                if (cell >= halfArea * p.c) { break; }
+                uint yy = (cell % halfArea) / halfW, xx = cell % halfW;
+                uint base = p.offsets[0] + (batch * p.c + cell / halfArea) * p.h * p.w + 2 * yy * p.w + 2 * xx;
+                vec4 v = vec4(src[base], src[base + 1], src[base + p.w], src[base + p.w + 1]);
+                sum += v * v;
+            }
+        }
+        else
+        {
+            for (uint tile = lane; tile < p.position; tile += 64)
+            {
+                uint base = p.offsets[1] + 4 * (group * p.position + tile);
+                sum += vec4(dst[base], dst[base + 1], dst[base + 2], dst[base + 3]);
+            }
+        }
+        phaseSums[lane] = sum;
+        barrier();
+        for (uint step = 32; step > 0; step >>= 1)
+        {
+            if (lane < step) { phaseSums[lane] += phaseSums[lane + step]; }
+            barrier();
+        }
+        if (lane == 0)
+        {
+            vec4 total = phaseSums[0];
+            if (p.op == 21)
+            {
+                for (uint j = 0; j < 4; ++j) { dst[p.offsets[1] + group * 4 + j] = total[j]; }
+            }
+            else
+            {
+                uint best = 0;
+                for (uint j = 1; j < 4; ++j)
+                {
+                    if (total[j] > total[best]) { best = j; }
+                }
+                tab[p.offsets[2] + group] = float(best);
+            }
+        }
+        return;
+    }
+    uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
+    if (i >= p.count) { return; }
+    uint a = p.offsets[0], b = p.offsets[1], t = p.offsets[2];
+    if (p.op == 20)
+    {
+        uint base = b + i * p.w;
+        for (uint j = 0; j < p.w; ++j) { dst[base + j] = -1; }
+        if (tab[t + i] == 0) { return; }
+        dst[base] = float(i);
+        uint used = 1;
+        for (uint bucket = 0; bucket <= 16 && used < p.w; ++bucket)
+        {
+            uint quota = (p.w - 1) / 16 + uint(bucket < (p.w - 1) % 16);
+            if (bucket == 16) { quota = p.w - used; }
+            for (uint k = 0; k < quota && used < p.w; ++k)
+            {
+                uint best = p.count;
+                for (uint j = 0; j < p.count; ++j)
+                {
+                    if (j == i || tab[t + j] == 0 || sn[p.offsets[3] + j / p.h] != sn[p.offsets[3] + i / p.h]) { continue; }
+                    vec2 delta = coord(j) - coord(i);
+                    float r = max(abs(delta.x), abs(delta.y));
+                    if (r > p.beta) { continue; }
+                    if (bucket < 16)
+                    {
+                        float angle = 0;
+                        if (delta.y != 0) { angle = atan(delta.y, delta.x); }
+                        else if (delta.x < 0) { angle = 3.14159265; }
+                        uint direction = uint(floor(angle * (4.0 / 3.14159265) + 8.5)) % 8;
+                        if (direction + (r < p.beta * 0.5 ? 0 : 8) != bucket) { continue; }
+                    }
+                    bool seen = false;
+                    for (uint l = 1; l < used; ++l)
+                    {
+                        if (dst[base + l] == float(j))
+                        {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen && (best == p.count || before(j, best, i))) { best = j; }
+                }
+                if (best == p.count) { break; }
+                dst[base + used++] = float(best);
+            }
+        }
+        return;
+    }
+    if (p.op == 19)
+    {
+        float m = tab[t + i / p.w], v = 0;
+        if (m > 0) { v = src[a + i]; }
+        if (!(m >= 0) || isinf(m)) { v = uintBitsToFloat(0x7fc00000u); }
+        if (p.beta != 0) { v += p.beta * dst[b + i]; }
+        dst[b + i] = v;
+        return;
+    }
+    if (p.op == 17 || p.op == 18)
+    {
+        uint area = p.w * p.h, n = i / (area * p.c), ch = i / area % p.c, rec = p.offsets[3] + 5 * n;
+        ivec2 pixel = ivec2(i % p.w, i / p.w % p.h);
+        float value = 0;
+        if (pixel.x < int(sn[rec + 2]) && pixel.y < int(sn[rec + 3]) && tab[t + n * area + i % area] > 0)
+        {
+            ivec2 global = pixel + ivec2(sn[rec], sn[rec + 1]);
+            float sum = 0;
+            for (uint m = 0; m < p.n; ++m)
+            {
+                uint z = p.offsets[3] + 5 * m;
+                if (sn[z + 4] != sn[rec + 4]) { continue; }
+                ivec2 local = global - ivec2(sn[z], sn[z + 1]);
+                if (any(lessThan(local, ivec2(0))) || local.x >= min(int(sn[z + 2]), int(p.w)) || local.y >= min(int(sn[z + 3]), int(p.h))) { continue; }
+                uint pos = uint(local.y) * p.w + uint(local.x);
+                if (!(tab[t + m * area + pos] > 0)) { continue; }
+                float wt = tent(local);
+                sum += wt;
+                float v = src[a + (m * p.c + ch) * area + pos];
+                value += p.op == 17 ? wt * v : v;
+            }
+            if (p.op == 18) { value *= tent(pixel); }
+            value /= sum;
+        }
+        if (p.op == 18 && p.beta != 0) { value += p.beta * dst[b + i]; }
+        dst[b + i] = value;
+        return;
+    }
+    if (p.op == 15 || p.op == 16)
+    {
+        float weight = 0, total = 0, num = p.epsilon, den = p.epsilon;
+        bool invalid = false;
+        for (uint j = 0; j < p.w; ++j)
+        {
+            float w = sn[p.offsets[3] + j];
+            if (w == 0) { continue; }
+            float z = src[a + j], label = tab[t + j];
+            if (!(w >= 0 && !isinf(w) && label >= 0 && label <= 1 && !isinf(z) && !isnan(z)))
+            {
+                invalid = true;
+                break;
+            }
+            float e = exp(-abs(z)), prob = z >= 0 ? 1 / (1 + e) : e / (1 + e);
+            weight += w;
+            if (p.c == 0)
+            {
+                float tail = e < 0.0001 ? e : log(1 + e);
+                total += w * (max(z, 0) - z * label + tail);
+            }
+            else
+            {
+                num += 2 * w * prob * label;
+                den += w * (prob + label);
+            }
+        }
+        float nanVal = uintBitsToFloat(0x7fc00000u);
+        if (p.op == 15)
+        {
+            float v = 0;
+            if (weight > 0) { v = p.c == 0 ? total / weight : 1 - num / den; }
+            dst[b] = invalid ? nanVal : v;
+            return;
+        }
+        for (uint j = 0; j < p.w; ++j)
+        {
+            float w = sn[p.offsets[3] + j], v = 0;
+            if (w != 0 && !invalid)
+            {
+                float z = src[a + j], e = exp(-abs(z)), prob = z >= 0 ? 1 / (1 + e) : e / (1 + e), label = tab[t + j];
+                if (p.c == 0) { v = w * (prob - label) / weight; }
+                else
+                {
+                    v = w * ((num / den) - 2 * label) / den * prob * (1 - prob);
+                }
+                v *= p.betaCls;
+            }
+            if (p.beta != 0) { v += p.beta * dst[b + j]; }
+            dst[b + j] = invalid ? nanVal : v;
+        }
+        return;
+    }
+    if (p.op == 13)
+    {
+        float id = tab[t + i];
+        uint base = b + i * p.n;
+        if (!(id >= 0 && id < float(p.h) && floor(id) == id))
+        {
+            for (uint j = 0; j < p.n; ++j) { dst[base + j] = id == -1 ? 0 : uintBitsToFloat(0x7fc00000u); }
+            return;
+        }
+        uint q = i / p.w, k = uint(id);
+        for (uint axis = 0; axis < 2; ++axis)
+        {
+            float delta = (src[a + 2 * k + axis] - src[a + 2 * q + axis]) / p.betaCls;
+            dst[base + axis] = delta;
+            float freq = 3.141592653589793;
+            for (uint l = 0; l < p.c; ++l)
+            {
+                uint f = base + 2 + 4 * l + 2 * axis;
+                dst[f] = sin(freq * delta);
+                dst[f + 1] = cos(freq * delta);
+                freq *= 2;
+            }
+        }
+        return;
+    }
+    if (p.op == 14)
+    {
+        uint node = i / 2, axis = i % 2;
+        float sum = 0;
+        for (uint edge = 0; edge < p.h * p.w; ++edge)
+        {
+            float id = tab[t + edge];
+            if (id == -1) { continue; }
+            if (!(id >= 0 && id < float(p.h) && floor(id) == id))
+            {
+                sum = uintBitsToFloat(0x7fc00000u);
+                break;
+            }
+            uint k = uint(id), q = edge / p.w;
+            if (k == q || (node != q && node != k)) { continue; }
+            uint base = p.offsets[3] + edge * p.n;
+            float delta = (src[a + 2 * k + axis] - src[a + 2 * q + axis]) / p.betaCls, v = sn[base + axis], freq = 3.141592653589793;
+            for (uint l = 0; l < p.c; ++l)
+            {
+                uint f = base + 2 + 4 * l + 2 * axis;
+                v += freq * (sn[f] * cos(freq * delta) - sn[f + 1] * sin(freq * delta));
+                freq *= 2;
+            }
+            sum += node == k ? v : -v;
+        }
+        sum /= p.betaCls;
+        if (p.beta != 0) { sum += p.beta * dst[b + i]; }
+        dst[b + i] = sum;
+        return;
+    }
+    if (p.op == 11 || p.op == 12)
+    {
+        uvec2 small = uvec2(p.w, p.h), large = uvec2(p.c, p.n);
+        bool back = p.op == 12;
+        uvec2 dims = back ? small : large;
+        uint plane = i / (dims.x * dims.y);
+        uvec2 xy = uvec2(i % dims.x, i / dims.x % dims.y);
+        if (!back && all(equal(large, 2 * small)))
+        {
+            if (i >= p.count / 4) { return; }
+            uint x = i % p.w, y = i / p.w % p.h;
+            uint left = i - uint(x > 0), right = i + uint(x + 1 < p.w);
+            uint outputIndex = b + ((i / p.w) * 2 * large.x + 2 * x);
+            vec2 mid = 0.75 * src[a + i] + 0.25 * vec2(src[a + left], src[a + right]);
+            for (uint j = 0; j < 2; ++j)
+            {
+                uint offset = j == 0 ? 0u - p.w * uint(y > 0) : p.w * uint(y + 1 < p.h);
+                vec2 side = 0.75 * src[a + i + offset] + 0.25 * vec2(src[a + left + offset], src[a + right + offset]);
+                vec2 value = 0.75 * mid + 0.25 * side;
+                dst[outputIndex + j * large.x] = value.x;
+                dst[outputIndex + j * large.x + 1] = value.y;
+            }
+            return;
+        }
+        if (back && all(equal(large, 2 * small)))
+        {
+            // Clamping the four output taps folds their weights onto the boundary pixel.
+            ivec2 origin = 2 * ivec2(xy) - 1;
+            const float weights[4] = float[4](0.25, 0.75, 0.75, 0.25);
+            float v = 0;
+            for (int j = 0; j < 4; ++j)
+            {
+                uint y = uint(clamp(origin.y + j, 0, int(large.y) - 1));
+                float row = 0;
+                for (int k = 0; k < 4; ++k)
+                {
+                    uint x = uint(clamp(origin.x + k, 0, int(large.x) - 1));
+                    row += weights[k] * src[a + (plane * large.y + y) * large.x + x];
+                }
+                v += weights[j] * row;
+            }
+            if (p.beta != 0) { v += p.beta * dst[b + i]; }
+            dst[b + i] = v;
+            return;
+        }
+        ivec2 lo = ivec2(xy), hi = lo + 1;
+        if (back)
+        {
+            lo = max(ivec2(0), ivec2(floor((vec2(xy) - 0.5) * vec2(large) / vec2(small) - 0.5)) - 1);
+            hi = min(ivec2(large), ivec2(ceil((vec2(xy) + 1.5) * vec2(large) / vec2(small) - 0.5)) + 2);
+        }
+        float value = 0;
+        for (int yy = lo.y; yy < hi.y; ++yy)
+        {
+            for (int xx = lo.x; xx < hi.x; ++xx)
+            {
+                vec2 s = clamp((vec2(xx, yy) + 0.5) * vec2(small) / vec2(large) - 0.5, vec2(0), vec2(small - 1));
+                uvec2 start = uvec2(s);
+                vec2 f = s - vec2(start);
+                for (uint j = 0; j < 2; ++j)
+                {
+                    for (uint k = 0; k < 2; ++k)
+                    {
+                        uvec2 pixel = min(start + uvec2(k, j), small - 1);
+                        float weight = (k == 0 ? 1 - f.x : f.x) * (j == 0 ? 1 - f.y : f.y);
+                        if (!back) { value += weight * src[a + (plane * small.y + pixel.y) * small.x + pixel.x]; }
+                        else if (all(equal(pixel, xy)) && weight != 0) { value += weight * src[a + (plane * large.y + uint(yy)) * large.x + uint(xx)]; }
+                    }
+                }
+            }
+        }
+        if (back && p.beta != 0) { value += p.beta * dst[b + i]; }
+        dst[b + i] = value;
+        return;
+    }
+    if (p.op >= 7)
+    {
+        uint row = i / p.w, j = i % p.w;
+        if (p.op == 7)
+        {
+            uint pos = row % (p.h + 1);
+            if (pos == 0) { dst[b + i] = tab[t + j]; }
+            else
+            {
+                dst[b + i] = src[a + (row - row / (p.h + 1) - 1) * p.w + j];
+            }
+            return;
+        }
+        if (p.op == 9)
+        {
+            dst[b + i] = src[a + row * p.h * p.w + j];
+            return;
+        }
+        if (p.op == 8 && i < p.w && p.interleaved != 0)
+        {
+            float sum = 0;
+            for (uint n = 0; n < p.n; ++n) { sum += src[a + n * (p.h + 1) * p.w + i]; }
+            if (p.betaCls != 0) { sum += p.betaCls * tab[t + i]; }
+            tab[t + i] = sum;
+        }
+        if (p.position != 0)
+        {
+            float v = 0;
+            if (p.op == 8) { v = src[a + (row + row / p.h + 1) * p.w + j]; }
+            else if (row % p.h == 0) { v = src[a + row / p.h * p.w + j]; }
+            if (p.beta != 0) { v += p.beta * dst[b + i]; }
+            dst[b + i] = v;
+        }
+        return;
+    }
+    if (p.op >= 5)
+    {
+        uint halfWidth = p.w / 2, row = i / halfWidth, j = i % halfWidth, k = (row % p.h + p.position) * halfWidth + j, l = row * p.w + j, r = l + halfWidth;
+        if (p.interleaved != 0)
+        {
+            l = row * p.w + 2 * j;
+            r = l + 1;
+        }
+        float cs = tab[t + k], s = sn[p.offsets[3] + k];
+        if (p.op == 6) { s = -s; }
+        float x = src[a + l], y = src[a + r];
+        dst[b + l] = x * cs - y * s;
+        dst[b + r] = y * cs + x * s;
+        return;
+    }
+    uint ow = (p.w + 1) / 2, oh = (p.h + 1) / 2, area = p.w * p.h, small = ow * oh;
+    if (p.op == 0 && p.w % 2 == 0 && p.h % 2 == 0)
+    {
+        uint x = i % ow, y = i / ow % oh, base = a + (i / small) * area + 2 * y * p.w + 2 * x;
+        float sum = 0;
+        if (y != 0)
+        {
+            if (x != 0) { sum += src[base - p.w - 1] * 0.0625; }
+            sum += src[base - p.w] * 0.125 + src[base - p.w + 1] * 0.0625;
+        }
+        if (x != 0) { sum += src[base - 1] * 0.125; }
+        sum += src[base] * 0.25 + src[base + 1] * 0.125;
+        if (x != 0) { sum += src[base + p.w - 1] * 0.0625; }
+        sum += src[base + p.w] * 0.125 + src[base + p.w + 1] * 0.0625;
+        dst[b + i] = sum;
+        return;
+    }
+    if (p.op == 1 && p.w % 2 == 0 && p.h % 2 == 0)
+    {
+        if (i >= p.count / 4) { return; }
+        uint x = i % ow, y = i / ow % oh, base = b + (i / small) * area + 2 * y * p.w + 2 * x;
+        float mid = src[a + i], right = 0, down = 0, corner = 0;
+        if (x + 1 < ow) { right = src[a + i + 1]; }
+        if (y + 1 < oh)
+        {
+            down = src[a + i + ow];
+            if (x + 1 < ow) { corner = src[a + i + ow + 1]; }
+        }
+        vec4 v = vec4(mid * 0.25, mid * 0.125 + right * 0.125, mid * 0.125 + down * 0.125, (mid * 0.0625 + right * 0.0625) + (down * 0.0625 + corner * 0.0625));
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint pos = base + j / 2 * p.w + j % 2;
+            if (p.beta != 0) { v[j] += p.beta * dst[pos]; }
+            dst[pos] = v[j];
+        }
+        return;
+    }
+    if (p.op == 3 && p.w % 2 == 0 && p.h % 2 == 0)
+    {
+        if (i >= p.count / 4) { return; }
+        uint phase = uint(tab[t + i / (small * p.c)]), base = b + (i / small) * area + 2 * (i % small / ow) * p.w + 2 * (i % ow);
+        float g = src[a + i];
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint pos = base + (j / 2) * p.w + j % 2;
+            float r = j == phase ? g : 0;
+            if (p.beta != 0) { r += p.beta * dst[pos]; }
+            dst[pos] = r;
+        }
+        return;
+    }
+    if (p.op == 4)
+    {
+        float norm[4] = { 0, 0, 0, 0 };
+        for (uint c = 0; c < p.c; ++c)
+        {
+            for (uint y = 0; y < p.h; ++y)
+            {
+                for (uint x = 0; x < p.w; ++x)
+                {
+                    float v = src[a + (i * p.c + c) * area + y * p.w + x];
+                    norm[(y % 2) * 2 + x % 2] += v * v;
+                }
+            }
+        }
+        uint best = 0;
+        for (uint j = 1; j < 4; ++j)
+        {
+            if (norm[j] > norm[best]) { best = j; }
+        }
+        tab[t + i] = float(best);
+        return;
+    }
+    bool back = (p.op % 2) != 0;
+    uint w = back ? p.w : ow, h = back ? p.h : oh, xx = i % w, yy = i / w % h, plane = i / (w * h);
+    float v = 0;
+    if (p.op >= 2)
+    {
+        uint phase = uint(tab[t + plane / p.c]);
+        if (back)
+        {
+            if (phase == 2 * (yy % 2) + xx % 2) { v = src[a + plane * small + (yy / 2) * ow + xx / 2]; }
+        }
+        else
+        {
+            uint x = 2 * xx + phase % 2, y = 2 * yy + phase / 2;
+            if (x < p.w && y < p.h) { v = src[a + plane * area + y * p.w + x]; }
+        }
+    }
+    else
+    {
+        for (int j = -1; j <= 1; ++j)
+        {
+            for (int k = -1; k <= 1; ++k)
+            {
+                int x, y;
+                uint stride, base;
+                if (back)
+                {
+                    x = int(xx) - k;
+                    y = int(yy) - j;
+                    if (x < 0 || y < 0 || x % 2 != 0 || y % 2 != 0) { continue; }
+                    x /= 2;
+                    y /= 2;
+                    if (x >= int(ow) || y >= int(oh)) { continue; }
+                    stride = ow;
+                    base = plane * small;
+                }
+                else
+                {
+                    x = int(xx) * 2 + k;
+                    y = int(yy) * 2 + j;
+                    if (x < 0 || y < 0 || x >= int(p.w) || y >= int(p.h)) { continue; }
+                    stride = p.w;
+                    base = plane * area;
+                }
+                float wt = float((2 - abs(k)) * (2 - abs(j))) / 16;
+                v += src[a + base + uint(y) * stride + uint(x)] * wt;
+            }
+        }
+    }
+    if (back && p.beta != 0) { v += p.beta * dst[b + i]; }
+    dst[b + i] = v;
+}

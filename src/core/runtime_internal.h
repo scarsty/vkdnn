@@ -33,6 +33,8 @@ vkdnnStatus_t copyDtoD(vkdnnHandle_t, vkdnnMemory_t, size_t, vkdnnMemory_t, size
 vkdnnStatus_t copyDtoD2D(vkdnnHandle_t, vkdnnMemory_t, size_t, size_t, vkdnnMemory_t, size_t, size_t, size_t, size_t);
 vkdnnStatus_t setMemory(vkdnnHandle_t, vkdnnMemory_t, size_t, int, size_t);
 vkdnnError_t computeBuffers(vkdnnHandle_t, vkdnnMemory_t, vkdnnMemory_t, const ComputeParams&);
+vkdnnError_t spatialBuffers(vkdnnHandle_t, vkdnnMemory_t*, const SpatialParams&);
+vkdnnError_t rmsBuffers(vkdnnHandle_t, vkdnnMemory_t*, const RmsParams&, uint32_t);
 vkdnnError_t activationBackwardBuffers(vkdnnHandle_t, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const ActivationBackwardParams&);
 vkdnnError_t gemmBuffers(vkdnnHandle_t, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const GemmParams&);
 vkdnnError_t reduceBuffers(vkdnnHandle_t, vkdnnMemory_t, vkdnnMemory_t, float*, const GemmParams&);

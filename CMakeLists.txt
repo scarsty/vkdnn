@@ -21,6 +21,11 @@ add_custom_command(OUTPUT "${GEMM_TN_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_tn.comp" -o "${GEMM_TN_SPV}"
     DEPENDS src/ops/gemm_tn.comp VERBATIM)
 set(BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/backward_spv.inc")
+set(RMS_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/rms_spv.inc")
+add_custom_command(OUTPUT "${RMS_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/rms.comp" -o "${RMS_SPV}"
+    DEPENDS src/ops/rms.comp VERBATIM)
 add_custom_command(OUTPUT "${BACKWARD_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/backward.comp" -o "${BACKWARD_SPV}"
@@ -53,6 +58,13 @@ add_custom_command(OUTPUT "${CONVOLUTION_DW_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw.comp" -o "${CONVOLUTION_DW_SPV}"
     DEPENDS src/ops/convolution_dw.comp VERBATIM)
 add_library(vkdnn SHARED src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
+target_sources(vkdnn PRIVATE "${RMS_SPV}")
+set(SPATIAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/spatial_spv.inc")
+add_custom_command(OUTPUT "${SPATIAL_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/spatial.comp" -o "${SPATIAL_SPV}"
+    DEPENDS src/ops/spatial.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${SPATIAL_SPV}")
 target_include_directories(vkdnn PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
 target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}")
@@ -161,3 +173,5 @@ include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+include(cmake/local_attention.cmake)
+include(moe.cmake)

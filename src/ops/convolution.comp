@@ -76,6 +76,11 @@ float gradient(uint i)
     if (p.op == 4)
     {
         uint ix = i % p.w, iy = (i / p.w) % p.h, nc = i / (p.h * p.w);
+        if (p.mode != 0 && p.nan == 0 && p.pw == 0 && p.ph == 0 && p.kw == p.sw && p.kh == p.sh && p.ow * p.kw == p.w && p.oh * p.kh == p.h)
+        {
+            if (nanBits(x[p.aOffset + i])) { return 0; }
+            return w[p.bOffset + (nc * p.oh + iy / p.kh) * p.ow + ix / p.kw] / float(p.kw * p.kh);
+        }
         uint firstY = 0, firstX = 0;
         if (iy + p.ph >= p.kh) { firstY = (iy + p.ph - p.kh) / p.sh + 1; }
         if (ix + p.pw >= p.kw) { firstX = (ix + p.pw - p.kw) / p.sw + 1; }
@@ -157,6 +162,41 @@ float gradient(uint i)
         uint ix = i % p.w, iy = (i / p.w) % p.h;
         uint ic = (i / (p.h * p.w)) % p.c, bn = i / (p.h * p.w * p.c);
         uint group = ic / p.fc, kg = p.k / p.groups;
+        if (p.kh == p.sh && p.kw == p.sw && p.ph == 0 && p.pw == 0 && p.dh == 1 && p.dw == 1)
+        {
+            uint oy = iy / p.sh, ox = ix / p.sw;
+            if (oy >= p.oh || ox >= p.ow) { return sum; }
+            uint fy = iy % p.sh, fx = ix % p.sw;
+            if (p.mode == 0)
+            {
+                fy = p.kh - 1 - fy;
+                fx = p.kw - 1 - fx;
+            }
+            uint plane = p.oh * p.ow, filterPlane = p.fc * p.kh * p.kw;
+            uint first = group * kg;
+            uint a = p.aOffset + ((first * p.fc + ic % p.fc) * p.kh + fy) * p.kw + fx;
+            uint b = p.bOffset + (bn * p.k + first) * plane + oy * p.ow + ox;
+            for (uint j = 0; j < kg; ++j) { sum += product(x[a + j * filterPlane], w[b + j * plane]); }
+            return sum;
+        }
+        if (p.mode == 1 && p.dh == 1 && p.dw == 1 && p.sh == 2 && p.sw == 2 && p.kh == 3 && p.kw == 3)
+        {
+            uint py = iy + p.ph, px = ix + p.pw;
+            for (uint fy = py % 2; fy < 3 && fy <= py; fy += 2)
+            {
+                uint oy = (py - fy) / 2;
+                if (oy >= p.oh) { continue; }
+                for (uint fx = px % 2; fx < 3 && fx <= px; fx += 2)
+                {
+                    uint ox = (px - fx) / 2;
+                    if (ox >= p.ow) { continue; }
+                    uint a = p.aOffset + ((group * kg * p.fc + ic % p.fc) * 3 + fy) * 3 + fx;
+                    uint b = p.bOffset + ((bn * p.k + group * kg) * p.oh + oy) * p.ow + ox;
+                    for (uint j = 0; j < kg; ++j) { sum += product(x[a + j * p.fc * 9], w[b + j * p.oh * p.ow]); }
+                }
+            }
+            return sum;
+        }
         for (uint oc = group * kg; oc < (group + 1) * kg; ++oc)
         {
             for (uint fy = 0; fy < p.kh; ++fy)
@@ -207,6 +247,17 @@ float gradient(uint i)
 void convolutionTail();
 void main()
 {
+    if (p.op == 24)
+    {
+        uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
+        for (uint j = 0; j < 8; ++j)
+        {
+            uint idx = base + j * 64;
+            float v = x[p.aOffset + idx] + w[p.bOffset + idx];
+            y[p.cOffset + idx] = nanBits(v) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+        return;
+    }
     if (p.op == 33)
     {
         uint block = gl_GlobalInvocationID.x;
@@ -234,7 +285,7 @@ void main()
         }
         return;
     }
-    if (p.op == 4 && p.mode == 0 && p.kh == 2 && p.kw == 2 && p.sh == 2 && p.sw == 2 && p.ph == 0 && p.pw == 0)
+    if (p.op == 4 && (p.mode == 0 || p.nan == 0) && p.kh == 2 && p.kw == 2 && p.sh == 2 && p.sw == 2 && p.ph == 0 && p.pw == 0)
     {
         uint block = gl_GlobalInvocationID.x;
         uint columns = (p.w + 1) / 2, rows = (p.h + 1) / 2;
@@ -246,6 +297,21 @@ void main()
         float best = uintBitsToFloat(0xff800000u);
         bool bad = false;
         bool covered = row < p.oh && column < p.ow;
+        if (p.mode != 0)
+        {
+            float d = 0;
+            if (covered && p.alpha != 0) { d = w[p.bOffset + (nc * p.oh + row) * p.ow + column] * 0.25; }
+            for (uint j = 0; j < 4; ++j)
+            {
+                if (row * 2 + j / 2 >= p.h || column * 2 + j % 2 >= p.w) { continue; }
+                uint index = base + (j / 2) * p.w + j % 2;
+                float result = 0;
+                if (p.alpha != 0) { result = product(p.alpha, covered && !nanBits(x[p.aOffset + index]) ? d : 0); }
+                if (p.beta != 0) { result += product(p.beta, y[p.cOffset + index]); }
+                y[p.cOffset + index] = result;
+            }
+            return;
+        }
         if (p.alpha != 0.0 && covered)
         {
             for (uint tap = 0; tap < 4; ++tap)
@@ -964,6 +1030,55 @@ void main()
         }
         return;
     }
+    if (p.op == 34)
+    {
+        uint lane = gl_LocalInvocationID.x, length = p.fc * p.kh * p.kw;
+        uint tiles = (length + 15) / 16, col = gl_WorkGroupID.x % tiles * 16, row = gl_WorkGroupID.x / tiles * 16;
+        uint spatial = p.oh * p.ow;
+        vec4 sums = vec4(0.0);
+        for (uint base = 0; base < p.n * spatial; base += 16)
+        {
+            for (uint e = lane; e < 256; e += 64)
+            {
+                uint pos = base + e % 16, tap = col + e / 16, oc = row + e / 16;
+                float a = 0.0, b = 0.0;
+                if (pos < p.n * spatial)
+                {
+                    uint n = pos / spatial, offset = pos % spatial;
+                    if (tap < length)
+                    {
+                        uint index = (n * p.c + tap) * spatial + offset;
+                        if (p.kh != 1 || p.kw != 1)
+                        {
+                            uint iy = offset / p.ow * p.sh + tap / p.kw % p.kh, ix = offset % p.ow * p.sw + tap % p.kw;
+                            index = ((n * p.c + tap / (p.kh * p.kw)) * p.h + iy) * p.w + ix;
+                        }
+                        a = x[p.aOffset + index];
+                    }
+                    if (oc < p.k) { b = w[p.bOffset + (n * p.k + oc) * spatial + offset]; }
+                }
+                forwardInput[(e % 16) * 16 + e / 16] = a;
+                forwardWeight[e] = b;
+            }
+            barrier();
+            for (uint t = 0; t < 16; ++t)
+            {
+                float a = forwardInput[t * 16 + lane % 16];
+                for (uint j = 0; j < 4; ++j) { sums[j] += product(a, forwardWeight[(lane / 16 + j * 4) * 16 + t]); }
+            }
+            barrier();
+        }
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint oc = row + lane / 16 + j * 4, tap = col + lane % 16;
+            if (oc >= p.k || tap >= length) { continue; }
+            uint index = p.cOffset + oc * length + tap;
+            float value = product(p.alpha, sums[j]);
+            if (p.beta != 0.0) { value += product(p.beta, y[index]); }
+            y[index] = value;
+        }
+        return;
+    }
     if (p.op == 15)
     {
         uint lane = gl_LocalInvocationID.x;
@@ -1186,7 +1301,14 @@ void convolutionTail()
                 && p.dh == 1 && p.dw == 1 && p.ph <= 1 && p.pw <= 1
                 && p.mode == 1 && p.h >= 3 && p.w >= 3
                 && p.oh == p.h + 2 * p.ph - 2 && p.ow == p.w + 2 * p.pw - 2;
-            if (direct3x3)
+            if (p.kh == 1 && p.kw == 1 && p.sh == 1 && p.sw == 1 && p.ph == 0 && p.pw == 0)
+            {
+                uint plane = p.h * p.w;
+                uint a = p.aOffset + (batch * p.c + first) * plane + i % plane;
+                uint b = p.bOffset + oc * p.fc;
+                for (uint channel = 0; channel < p.fc; ++channel) { result += product(x[a + channel * plane], w[b + channel]); }
+            }
+            else if (direct3x3)
             {
                 for (uint channel = 0; channel < p.fc; ++channel)
                 {

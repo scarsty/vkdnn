@@ -1,0 +1,130 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { float a[]; };
+layout(std430, binding = 1) readonly buffer B { float b[]; };
+layout(std430, binding = 2) readonly buffer C { float c[]; };
+layout(std430, binding = 3) buffer O { uint o[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, tokens, width, slots, heads, edges, offset[4];
+    float beta;
+}
+p;
+void addValue(uint j, float v)
+{
+    uint old = atomicAdd(o[j], 0u);
+    for (;;)
+    {
+        uint got = atomicCompSwap(o[j], old, floatBitsToUint(uintBitsToFloat(old) + v));
+        if (got == old) { return; }
+        old = got;
+    }
+}
+void main()
+{
+    uint id = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationID.x;
+    if (id >= p.count) { return; }
+    uint aa = p.offset[0], bb = p.offset[1], cc = p.offset[2], oo = p.offset[3], dim = p.width / p.heads;
+    float scale = inversesqrt(float(dim));
+    if (p.op == 0 || p.op == 3)
+    {
+        uint edge = id / p.heads, h = id % p.heads;
+        float index = c[cc + edge], value = 0;
+        if (isnan(index) || isinf(index) || floor(index) != index || index < -1 || index > 16777216 || (index >= 0 && uint(index) >= p.tokens))
+        {
+            atomicOr(o[oo + 2 * p.edges], 1u);
+            return;
+        }
+        if (index >= 0)
+        {
+            uint q = (edge / p.slots) * p.width + h * dim, k = uint(index) * p.width + h * dim;
+            for (uint d = 0; d < dim; ++d)
+            {
+                float x = a[aa + q + d];
+                if (p.op == 0) { x *= scale; }
+                value += x * b[bb + k + d];
+            }
+        }
+        if (p.op == 3) { oo += p.edges; }
+        o[oo + id] = floatBitsToUint(value);
+        return;
+    }
+    if (p.op == 1 || p.op == 4)
+    {
+        uint row = id / p.heads, base = row * p.slots * p.heads + id % p.heads;
+        float mx = -uintBitsToFloat(0x7f800000u), sum = 0;
+        for (uint s = 0; s < p.slots; ++s)
+        {
+            uint j = base + s * p.heads;
+            if (!(b[bb + row * p.slots + s] >= 0)) { continue; }
+            if (p.op == 1)
+            {
+                float x = c[cc + j] + a[aa + j];
+                if (isnan(x) || isinf(x))
+                {
+                    atomicOr(o[oo + 2 * p.edges], 1u);
+                    return;
+                }
+                mx = max(mx, x);
+            }
+            else
+            {
+                sum += c[cc + j] * c[cc + p.edges + j];
+            }
+        }
+        if (p.op == 1)
+        {
+            for (uint s = 0; s < p.slots; ++s)
+            {
+                uint j = base + s * p.heads;
+                if (b[bb + row * p.slots + s] >= 0) { sum += exp(c[cc + j] + a[aa + j] - mx); }
+            }
+        }
+        for (uint s = 0; s < p.slots; ++s)
+        {
+            uint j = base + s * p.heads;
+            float x = 0;
+            if (b[bb + row * p.slots + s] >= 0)
+            {
+                if (p.op == 1) { x = exp(c[cc + j] + a[aa + j] - mx) / sum; }
+                else
+                {
+                    x = c[cc + j] * (c[cc + p.edges + j] - sum);
+                }
+            }
+            if (p.op == 4) { j += p.edges; }
+            o[oo + j] = floatBitsToUint(x);
+        }
+        return;
+    }
+    if (p.op == 5)
+    {
+        float x = 0;
+        if (p.beta != 0) { x = p.beta * a[aa + id]; }
+        o[oo + id] = floatBitsToUint(x);
+        return;
+    }
+    if (p.op == 9)
+    {
+        o[oo + id] = floatBitsToUint(uintBitsToFloat(o[oo + id]) + a[aa + p.edges + id]);
+        return;
+    }
+    uint row = id / p.width, d = id % p.width, h = d / dim;
+    float sum = 0;
+    for (uint s = 0; s < p.slots; ++s)
+    {
+        uint edge = row * p.slots + s;
+        float index = b[bb + edge];
+        if (index < 0) { continue; }
+        uint j = uint(index) * p.width + d, slot = edge * p.heads + h;
+        if (p.op == 2) { sum += c[cc + slot] * a[aa + j]; }
+        else if (p.op == 6) { sum += c[cc + p.edges + slot] * scale * a[aa + j]; }
+        else if (p.op == 7) { addValue(oo + j, c[cc + p.edges + slot] * scale * a[aa + id]); }
+        else
+        {
+            addValue(oo + j, c[cc + slot] * a[aa + id]);
+        }
+    }
+    if (p.op == 6) { sum += uintBitsToFloat(o[oo + id]); }
+    if (p.op == 2 || p.op == 6) { o[oo + id] = floatBitsToUint(sum); }
+}

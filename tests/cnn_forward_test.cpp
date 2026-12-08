@@ -1,4 +1,4 @@
-#include "vkdnn/vkdnn_ops.h"
+#include "vkdnn/vkdnn_helpers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -43,6 +43,383 @@ static void compare(const std::vector<float>& a, const std::vector<float>& b)
 }
 static void tensorAndSoftmax(vkdnnHandle_t handle)
 {
+    {
+        void* raw = nullptr;
+        RT(vkdnnMalloc(&raw, 128 * 4));
+        auto x = static_cast<float*>(raw), y = x + 24, m = y + 32, meta = m + 12, dx = meta + 16;
+        auto put = [](float* d, const std::vector<float>& v)
+        {
+            RT(vkdnnMemcpy(d, v.data(), v.size() * 4, vkdnnMemcpyHostToDevice));
+        };
+        auto check = [](float* d, const std::vector<float>& v)
+        {
+            std::vector<float> got(v.size());
+            RT(vkdnnMemcpy(got.data(), d, v.size() * 4, vkdnnMemcpyDeviceToHost));
+            compare(got, v);
+        };
+        vkdnnTensorView xy{ 2, 1, 3, 2, x, dx }, edges{ 2, 1, 3, 3, y, nullptr };
+        put(x, { 0, 0, 1, 0, -1, 0, 0, 0, 0, 1, 3, 0 });
+        put(meta, { 1, 2 });
+        put(m, { 1, 1, 1, 1, 1, 0 });
+        OK(vkdnnSpatialNeighborsEx(handle, xy, meta, m, 2, edges));
+        check(y, { 0, 2, 1, 1, 0, 2, 2, 0, 1, 3, 4, -1, 4, 3, -1, -1, -1, -1 });
+        vkdnnTensorView masked = xy;
+        masked.data = y;
+        put(m, { 1, 0, 1, 1, 0, 0 });
+        OK(vkdnnZeroInvalidEx(handle, xy, m, masked, 0));
+        check(y, { 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0 });
+        vkdnnTensorView image{ 2, 1, 1, 3, x, dx }, out = image;
+        out.data = y;
+        out.gradient = y;
+        put(x, { 1, 2, 3, 4, 5, 6 });
+        put(meta, { 0, 0, 3, 1, 7, 1, 0, 2, 1, 7 });
+        put(m, { 1, 1, 1, 1, 1, 1 });
+        OK(vkdnnOverlapFusionForwardEx(handle, image, meta, m, out));
+        check(y, { 1, 2.5f, 4.5f, 2.5f, 4.5f, 0 });
+        put(y, { 1, 2, 3, 4, 5, 6 });
+        OK(vkdnnOverlapFusionBackwardEx(handle, image, meta, m, out, 0));
+        check(dx, { 1, 4.5f, 2, 1.5f, 6, 0 });
+        RT(vkdnnFree(raw));
+    }
+    {
+        void* raw = nullptr;
+        RT(vkdnnMalloc(&raw, 16 * 4));
+        auto z = static_cast<float*>(raw), labels = z + 3, weights = labels + 3, dx = weights + 3, result = dx + 3;
+        float nan = std::numeric_limits<float>::quiet_NaN();
+        float data[] = { 0, 0, nan, 0, 1, nan, 1, 3, 0, 2, 2, 2 };
+        RT(vkdnnMemcpy(z, data, sizeof(data), vkdnnMemcpyHostToDevice));
+        vkdnnTensorView logits{ 1, 1, 1, 3, z, dx };
+        for (auto loss : { VKDNN_MASKED_BCE_WITH_LOGITS, VKDNN_MASKED_DICE })
+        {
+            OK(vkdnnMaskedLossForwardEx(handle, logits, labels, weights, loss, 1, result));
+            float v;
+            RT(vkdnnMemcpy(&v, result, 4, vkdnnMemcpyDeviceToHost));
+            compare({ v }, { loss == VKDNN_MASKED_DICE ? 1.f / 3 : float(std::log(2.0)) });
+            RT(vkdnnMemcpy(dx, data + 9, 12, vkdnnMemcpyHostToDevice));
+            OK(vkdnnMaskedLossBackwardEx(handle, logits, labels, weights, loss, 1, 2, 0.5f));
+            std::vector<float> grad(3);
+            RT(vkdnnMemcpy(grad.data(), dx, 12, vkdnnMemcpyDeviceToHost));
+            if (loss == VKDNN_MASKED_DICE) { compare(grad, { 1 + 1.f / 18, 1 - 1.f / 3, 1 }); }
+            else
+            {
+                compare(grad, { 1.25f, 0.25f, 1 });
+            }
+        }
+        RT(vkdnnMemset(weights, 0, 12));
+        OK(vkdnnMaskedLossForwardEx(handle, logits, labels, weights, VKDNN_MASKED_DICE, 1, result));
+        float zero;
+        RT(vkdnnMemcpy(&zero, result, 4, vkdnnMemcpyDeviceToHost));
+        REQUIRE(zero == 0);
+        RT(vkdnnFree(raw));
+    }
+    {
+        void* raw = nullptr;
+        RT(vkdnnMalloc(&raw, 64 * 4));
+        auto x = static_cast<float*>(raw), idx = x + 4, y = idx + 4, dx = y + 24;
+        vkdnnTensorView xy{ 2, 1, 1, 2, x, dx }, edges{ 2, 1, 1, 2, idx, nullptr }, features{ 2, 1, 2, 6, y, y };
+        float coords[] = { 0, 0, 1, 0 }, ids[] = { 1, -1, 0, 1 };
+        RT(vkdnnMemcpy(x, coords, 16, vkdnnMemcpyHostToDevice));
+        RT(vkdnnMemcpy(idx, ids, 16, vkdnnMemcpyHostToDevice));
+        OK(vkdnnRelativeFourierForwardEx(handle, xy, edges, features, 1, 2));
+        std::vector<float> actual(24);
+        RT(vkdnnMemcpy(actual.data(), y, 96, vkdnnMemcpyDeviceToHost));
+        compare(actual, { 0.5f, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, -0.5f, 0, -1, 0, 0, 1, 0, 0, 0, 1, 0, 1 });
+        std::fill(actual.begin(), actual.end(), 0.f);
+        actual[3] = 1;
+        actual[13] = 2;
+        RT(vkdnnMemcpy(y, actual.data(), 96, vkdnnMemcpyHostToDevice));
+        OK(vkdnnRelativeFourierBackwardEx(handle, xy, edges, features, 1, 2, 0));
+        actual.resize(4);
+        RT(vkdnnMemcpy(actual.data(), dx, 16, vkdnnMemcpyDeviceToHost));
+        compare(actual, { 1.5707963f, 1, -1.5707963f, -1 });
+        RT(vkdnnFree(raw));
+    }
+    {
+        void* raw = nullptr;
+        RT(vkdnnMalloc(&raw, 24 * 4));
+        auto x = static_cast<float*>(raw), y = x + 2;
+        vkdnnTensorView image{ 1, 1, 1, 2, x, x }, expanded{ 1, 1, 2, 4, y, y };
+        float input[] = { 0, 4 };
+        RT(vkdnnMemcpy(x, input, 8, vkdnnMemcpyHostToDevice));
+        OK(vkdnnBilinearForwardEx(handle, image, expanded));
+        std::vector<float> actual(8);
+        RT(vkdnnMemcpy(actual.data(), y, 32, vkdnnMemcpyDeviceToHost));
+        compare(actual, { 0, 1, 3, 4, 0, 1, 3, 4 });
+        OK(vkdnnBilinearBackwardEx(handle, image, expanded, 0.5f));
+        actual.resize(2);
+        RT(vkdnnMemcpy(actual.data(), x, 8, vkdnnMemcpyDeviceToHost));
+        compare(actual, { 3, 15 });
+        RT(vkdnnFree(raw));
+    }
+    {
+        void* raw = nullptr;
+        RT(vkdnnMalloc(&raw, 64 * 4));
+        auto x = static_cast<float*>(raw), cls = x + 8, y = cls + 2, dx = y + 12, ds = dx + 8, first = ds + 2;
+        vkdnnTensorView tokens{ 2, 1, 2, 2, x, dx }, sequence{ 2, 1, 3, 2, y, y }, head{ 2, 1, 1, 2, first, first };
+        auto put = [](float* d, const std::vector<float>& v)
+        {
+            RT(vkdnnMemcpy(d, v.data(), v.size() * 4, vkdnnMemcpyHostToDevice));
+        };
+        auto check = [](float* d, const std::vector<float>& v)
+        {
+            std::vector<float> actual(v.size());
+            RT(vkdnnMemcpy(actual.data(), d, v.size() * 4, vkdnnMemcpyDeviceToHost));
+            compare(actual, v);
+        };
+        put(x, { 1, 2, 3, 4, 5, 6, 7, 8 });
+        put(cls, { 9, 10 });
+        OK(vkdnnPrependTokenForwardEx(handle, tokens, cls, sequence));
+        check(y, { 9, 10, 1, 2, 3, 4, 9, 10, 5, 6, 7, 8 });
+        OK(vkdnnFirstTokenForwardEx(handle, tokens, head));
+        check(first, { 1, 2, 5, 6 });
+        put(dx, std::vector<float>(8, 2));
+        OK(vkdnnFirstTokenBackwardEx(handle, tokens, head, -0.5f));
+        check(dx, { 0, 1, -1, -1, 4, 5, -1, -1 });
+        put(y, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 });
+        put(ds, { 2, -2 });
+        OK(vkdnnPrependTokenBackwardEx(handle, tokens, ds, sequence, 1, -0.5f));
+        check(ds, { 7, 11 });
+        check(dx, { 3, 5, 4, 5, 13, 15, 10, 11 });
+        tokens.gradient = nullptr;
+        OK(vkdnnPrependTokenBackwardEx(handle, tokens, ds, sequence, 0, 0));
+        check(ds, { 8, 10 });
+        RT(vkdnnFree(raw));
+    }
+    {
+        void* raw = nullptr;
+        RT(vkdnnMalloc(&raw, 48 * 4));
+        auto x = static_cast<float*>(raw), s = x + 6, b = s + 3, y = b + 3, z = y + 6, inv = z + 6, g = inv + 2, dx = g + 6, ds = dx + 6, db = ds + 3;
+        std::vector<float> data = { 3, 3, 3, 1, 2, 3 }, scale = { 1, -1, 2 }, bias = { 1, 2, -1 }, dy = { 1, 2, 3, 4, 1, -1 };
+        auto put = [](float* dst, const std::vector<float>& v)
+        {
+            RT(vkdnnMemcpy(dst, v.data(), v.size() * 4, vkdnnMemcpyHostToDevice));
+        };
+        auto check = [](float* src, const std::vector<float>& v)
+        {
+            std::vector<float> got(v.size());
+            RT(vkdnnMemcpy(got.data(), src, got.size() * 4, vkdnnMemcpyDeviceToHost));
+            compare(got, v);
+        };
+        put(x, data);
+        put(s, scale);
+        put(b, bias);
+        put(g, dy);
+        OK(vkdnnLayerNormForwardEx(handle, 2, 3, x, s, b, 1.f / 3, y, z, inv));
+        OK(vkdnnLayerNormBackwardEx(handle, 2, 3, z, s, inv, g, dx, ds, db));
+        check(z, { 0, 0, 0, -1, 0, 1 });
+        check(y, { 1, 2, -1, 0, 2, 1 });
+        float root = std::sqrt(3.f);
+        check(inv, { root, 1 });
+        check(ds, { -4, 0, -1 });
+        check(db, { 5, 3, 2 });
+        check(dx, { root * (-2.f / 3), root * (-11.f / 3), root * (13.f / 3), 5.f / 3, -4.f / 3, -1.f / 3 });
+        RT(vkdnnFree(raw));
+    }
+    {
+        void* raw = nullptr;
+        RT(vkdnnMalloc(&raw, 256 * 4));
+        auto x = static_cast<float*>(raw), y = x + 60, dx = y + 24, dy = dx + 60, table = dy + 24, sines = table + 24;
+        vkdnnTensorView image{ 2, 2, 3, 5, x, dx }, pooled{ 2, 2, 2, 3, y, dy };
+        std::vector<float> input(60), grad(24), initial(60, 2), target(24), targetDx(60);
+        for (int i = 0; i < 60; ++i)
+        {
+            input[i] = 1;
+            if (i >= 30 && (i % 15 / 5) % 2 && i % 5 % 2) { input[i] = 7; }
+        }
+        for (int i = 0; i < 24; ++i) { grad[i] = float(i % 7 - 3); }
+        auto upload = [](float* dst, const std::vector<float>& v)
+        {
+            RT(vkdnnMemcpy(dst, v.data(), v.size() * 4, vkdnnMemcpyHostToDevice));
+        };
+        auto verify = [](float* src, const std::vector<float>& v)
+        {
+            std::vector<float> got(v.size());
+            RT(vkdnnMemcpy(got.data(), src, got.size() * 4, vkdnnMemcpyDeviceToHost));
+            compare(got, v);
+        };
+        upload(x, input);
+        upload(dy, grad);
+        for (int adaptive = 0; adaptive < 2; ++adaptive)
+        {
+            upload(dx, initial);
+            std::fill(target.begin(), target.end(), 0.f);
+            std::fill(targetDx.begin(), targetDx.end(), -1.f);
+            for (int i = 0; i < 24; ++i)
+            {
+                int plane = i / 6, ox = i % 3, oy = i / 3 % 2;
+                for (int j = -1; j <= 1; ++j)
+                {
+                    for (int k = -1; k <= 1; ++k)
+                    {
+                        float weight = float((2 - std::abs(j)) * (2 - std::abs(k))) / 16;
+                        if (adaptive)
+                        {
+                            int parity = plane / 2;
+                            if (j != parity || k != parity) { continue; }
+                            weight = 1;
+                        }
+                        int ix = 2 * ox + k, iy = 2 * oy + j;
+                        if (ix < 0 || iy < 0 || ix >= 5 || iy >= 3) { continue; }
+                        int idx = plane * 15 + iy * 5 + ix;
+                        target[i] += weight * input[idx];
+                        targetDx[idx] += weight * grad[i];
+                    }
+                }
+            }
+            if (adaptive)
+            {
+                OK(vkdnnApsForwardEx(handle, image, pooled, table));
+                verify(table, { 0, 3 });
+                OK(vkdnnApsBackwardEx(handle, image, pooled, table, -0.5f));
+            }
+            else
+            {
+                OK(vkdnnBlurPoolForwardEx(handle, image, pooled));
+                OK(vkdnnBlurPoolBackwardEx(handle, image, pooled, -0.5f));
+            }
+            verify(y, target);
+            verify(dx, targetDx);
+        }
+        vkdnnTensorView tokens{ 2, 1, 2, 4, x, nullptr }, rotated{ 2, 1, 2, 4, y, nullptr };
+        std::vector<float> values(16), cs = { 0, 0, 1, 0, 0, -1 }, sn = { 0, 0, 0, 1, -1, 0 };
+        for (int i = 0; i < 16; ++i) { values[i] = float(i - 4); }
+        upload(x, values);
+        upload(table, cs);
+        upload(sines, sn);
+        for (int inter = 0; inter <= 1; ++inter)
+        {
+            std::vector<float> result(16);
+            for (int row = 0; row < 4; ++row)
+            {
+                for (int j = 0; j < 2; ++j)
+                {
+                    int l = row * 4 + (inter ? 2 * j : j), r = l + (inter ? 1 : 2), k = (1 + row % 2) * 2 + j;
+                    result[l] = values[l] * cs[k] - values[r] * sn[k];
+                    result[r] = values[r] * cs[k] + values[l] * sn[k];
+                }
+            }
+            OK(vkdnnRopeEx(handle, tokens, rotated, table, sines, 1, inter, 0));
+            verify(y, result);
+            OK(vkdnnRopeEx(handle, rotated, tokens, table, sines, 1, inter, 1));
+            verify(x, values);
+        }
+        RT(vkdnnFree(raw));
+    }
+    {
+        constexpr int count = 48;
+        void *a = nullptr, *b = nullptr;
+        RT(vkdnnMalloc(&a, count * 4));
+        RT(vkdnnMalloc(&b, count * 4));
+        std::vector<float> input(count), expected(count), actual(count);
+        for (int i = 0; i < count; ++i) { input[i] = float(i + 1); }
+        vkdnnTensorView image{ 2, 2, 2, 6, a, a };
+        for (float power : { 3.f, -2.f, 0.5f, 0.f })
+        {
+            std::vector<float> bases(count);
+            for (int i = 0; i < count; ++i) { bases[i] = float(i % 9 - 5); }
+            bases[0] = std::numeric_limits<float>::quiet_NaN();
+            for (int i = 0; i < count; ++i) { expected[i] = std::pow(bases[i] + 1, power); }
+            RT(vkdnnMemcpy(a, bases.data(), count * 4, vkdnnMemcpyHostToDevice));
+            OK(vkdnnElementPowEx(handle, image, image, power, 1));
+            RT(vkdnnMemcpy(actual.data(), a, count * 4, vkdnnMemcpyDeviceToHost));
+            compare(actual, expected);
+        }
+        for (auto kind : { VKDNN_SPACE_TO_DEPTH, VKDNN_PATCH_TOKENS })
+        {
+            vkdnnTensorView packed{ 2, 8, 1, 3, b, b };
+            if (kind == VKDNN_PATCH_TOKENS) { packed = { 2, 1, 3, 8, b, b }; }
+            RT(vkdnnMemcpy(a, input.data(), count * 4, vkdnnMemcpyHostToDevice));
+            OK(vkdnnBlockLayoutForwardEx(handle, image, packed, 2, kind));
+            for (int n = 0; n < 2; ++n)
+            {
+                for (int f = 0; f < 8; ++f)
+                {
+                    for (int t = 0; t < 3; ++t)
+                    {
+                        int dest = n * 24 + (kind == VKDNN_PATCH_TOKENS ? t * 8 + f : f * 3 + t);
+                        expected[dest] = input[n * 24 + (f / 4) * 12 + (f % 4 / 2) * 6 + t * 2 + f % 2];
+                    }
+                }
+            }
+            RT(vkdnnMemcpy(actual.data(), b, count * 4, vkdnnMemcpyDeviceToHost));
+            compare(actual, expected);
+            OK(vkdnnBlockLayoutBackwardEx(handle, image, packed, 2, kind, -0.25f));
+            RT(vkdnnMemcpy(actual.data(), a, count * 4, vkdnnMemcpyDeviceToHost));
+            for (int i = 0; i < count; ++i) { expected[i] = input[i] * 0.75f; }
+            compare(actual, expected);
+        }
+        vkdnnTensorView permuted{ 2, 2, 6, 2, b, nullptr };
+        RT(vkdnnMemcpy(a, input.data(), count * 4, vkdnnMemcpyHostToDevice));
+        OK(vkdnnPermute4dEx(handle, image, permuted, 2, 0, 3, 1, 0));
+        for (int i = 0; i < count; ++i)
+        {
+            int w = i % 2, h = i / 2 % 6, c = i / 12 % 2, n = i / 24;
+            expected[i] = input[h + 6 * n + 12 * w + 24 * c];
+        }
+        RT(vkdnnMemcpy(actual.data(), b, count * 4, vkdnnMemcpyDeviceToHost));
+        compare(actual, expected);
+        OK(vkdnnPermute4dEx(handle, permuted, image, 1, 3, 0, 2, 0));
+        RT(vkdnnMemcpy(actual.data(), a, count * 4, vkdnnMemcpyDeviceToHost));
+        compare(actual, input);
+        REQUIRE(vkdnnPermute4dEx(handle, image, permuted, 2, 0, 2, 1, 0) == VKDNN_STATUS_BAD_PARAM);
+        RT(vkdnnFree(b));
+        RT(vkdnnFree(a));
+    }
+    {
+        constexpr int rows = 3, width = 5, count = rows * width;
+        void* memory = nullptr;
+        RT(vkdnnMalloc(&memory, 8 * count * sizeof(float)));
+        auto base = static_cast<float*>(memory);
+        auto scale = base + count, y = scale + count, inverse = y + count, dy = inverse + count, dx = dy + count, ds = dx + count;
+        std::vector<float> x(count), s(width), g(count), expectedY(count), expectedDx(count), expectedDs(width), expectedInv(rows);
+        for (int j = 0; j < width; ++j) { s[j] = float(j - 2) / 3; }
+        for (int i = 0; i < count; ++i)
+        {
+            if (i >= width) { x[i] = float(i % 7 - 3) / 4; }
+            g[i] = float(i % 4 - 2) / 5;
+        }
+        for (int r = 0; r < rows; ++r)
+        {
+            double sum = 0, dot = 0;
+            for (int j = 0; j < width; ++j)
+            {
+                double v = x[r * width + j];
+                sum += v * v;
+            }
+            double inv = 1 / std::sqrt(sum / width + 0.0625);
+            expectedInv[r] = float(inv);
+            for (int j = 0; j < width; ++j)
+            {
+                int i = r * width + j;
+                double norm = x[i] * inv;
+                expectedY[i] = float(norm * s[j]);
+                expectedDs[j] += float(norm * g[i]);
+                dot += norm * g[i] * s[j];
+            }
+            for (int j = 0; j < width; ++j)
+            {
+                int i = r * width + j;
+                expectedDx[i] = float(inv * (g[i] * s[j] - x[i] * inv * dot / width));
+            }
+        }
+        RT(vkdnnMemcpy(base, x.data(), count * 4, vkdnnMemcpyHostToDevice));
+        RT(vkdnnMemcpy(scale, s.data(), width * 4, vkdnnMemcpyHostToDevice));
+        RT(vkdnnMemcpy(dy, g.data(), count * 4, vkdnnMemcpyHostToDevice));
+        OK(vkdnnRmsNormForwardEx(handle, rows, width, base, scale, 0.0625f, y, inverse));
+        OK(vkdnnRmsNormBackwardEx(handle, rows, width, base, scale, inverse, dy, dx, ds));
+        REQUIRE(vkdnnRmsNormBackwardEx(handle, rows, width, base, scale, inverse, dy, dx, dx + 1) == VKDNN_STATUS_NOT_SUPPORTED);
+        auto verify = [&](float* data, const std::vector<float>& expected)
+        {
+            std::vector<float> actual(expected.size());
+            RT(vkdnnMemcpy(actual.data(), data, actual.size() * 4, vkdnnMemcpyDeviceToHost));
+            compare(actual, expected);
+        };
+        verify(y, expectedY);
+        verify(inverse, expectedInv);
+        verify(dx, expectedDx);
+        verify(ds, expectedDs);
+        RT(vkdnnFree(memory));
+    }
     vkdnnTensorDescriptor_t t = nullptr, b = nullptr;
     vkdnnOpTensorDescriptor_t op = nullptr;
     OK(vkdnnCreateTensorDescriptor(&t));
@@ -71,6 +448,39 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
     RT(vkdnnMemcpy(actual.data(), c, count * 4, vkdnnMemcpyDeviceToHost));
     compare(actual, std::vector<float>(count, fill));
     float alpha = 0.75f, second = -0.5f, beta = 0.25f, zero = 0, one = 1;
+    // Two batches, three query positions, four key positions (including a masked key).
+    vkdnnTensorView logits{ 6, 4, 1, 1, a, c }, probabilities{ 6, 4, 1, 1, a, grad };
+    auto scores = input;
+    for (int row = 0; row < 6; ++row)
+    {
+        scores[4 * row + 3] = -std::numeric_limits<float>::infinity();
+        double sum = 0;
+        for (int key = 0; key < 4; ++key) { sum += std::exp(double(scores[4 * row + key])); }
+        for (int key = 0; key < 4; ++key) { expected[4 * row + key] = float(std::exp(double(scores[4 * row + key])) / sum); }
+    }
+    RT(vkdnnMemcpy(a, scores.data(), count * 4, vkdnnMemcpyHostToDevice));
+    OK(vkdnnActivationForwardEx(handle, logits, probabilities, VKDNN_HELPER_SOFTMAX_CHANNEL, one, zero));
+    RT(vkdnnMemcpy(actual.data(), a, count * 4, vkdnnMemcpyDeviceToHost));
+    compare(actual, expected);
+    RT(vkdnnMemcpy(grad, dy.data(), count * 4, vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(c, input.data(), count * 4, vkdnnMemcpyHostToDevice));
+    OK(vkdnnActivationBackwardEx(handle, logits, probabilities, VKDNN_HELPER_SOFTMAX_CHANNEL, alpha, beta));
+    for (int row = 0; row < 6; ++row)
+    {
+        double dot = 0;
+        for (int key = 0; key < 4; ++key)
+        {
+            int i = 4 * row + key;
+            dot += double(expected[i]) * dy[i];
+        }
+        for (int key = 0; key < 4; ++key)
+        {
+            int i = 4 * row + key;
+            expected[i] = float(alpha * expected[i] * (dy[i] - dot) + beta * input[i]);
+        }
+    }
+    RT(vkdnnMemcpy(actual.data(), c, count * 4, vkdnnMemcpyDeviceToHost));
+    compare(actual, expected);
     const float bias[] = { 1, 2, -3 };
     RT(vkdnnMemcpy(a, input.data(), count * 4, vkdnnMemcpyHostToDevice));
     RT(vkdnnMemcpy(bp, bias, sizeof(bias), vkdnnMemcpyHostToDevice));

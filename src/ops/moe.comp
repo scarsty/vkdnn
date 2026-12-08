@@ -1,0 +1,438 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Arena { float a[]; };
+layout(push_constant) uniform Params
+{
+    uint base, stage, kind, w, h, c, n, g, e, grid, o, count;
+    float ema, identity, residual, balance, smoothness, ctxScale, bx, bc, brw, brb, bew, beb;
+}
+p;
+uint X, Y, GROUP, FEATURE, CENTER, SUM, COUNT, CONTEXT, ROUTER_W, ROUTER_B, EXPERT_W, EXPERT_B, ROUTE, PROB, PROB_SUM, HARD_COUNT, CROP, DY, DX, DCONTEXT, DRW, DRB, DEW, DEB, DELTA, LOGIT_GRAD;
+uint s, f, c, n, g, e, o;
+uint xi(uint t, uint ch) { return (t / s * c + ch) * s + t % s; }
+uint groupOf(uint t) { return uint(clamp(a[GROUP + t / s], 0., float(g - 1))); }
+uint route(uint t) { return uint(clamp(a[ROUTE + t], 0., float(g * e - 1))); }
+float act(float x, bool deriv)
+{
+    float v = tanh(.7978845608 * x * (1. + .044715 * x * x));
+    float u = .5 * (1. + v);
+    if (deriv)
+    {
+        return u + .5 * x * (1. - v * v) * .7978845608 * (1. + .134145 * x * x);
+    }
+    return x * u;
+}
+float proj(uint t, uint ex, uint j)
+{
+    uint row = ex * o + j;
+    float v = a[EXPERT_B + row];
+    for (uint k = 0; k < c; k++)
+    {
+        v += a[EXPERT_W + row * c + k] * a[X + xi(t, k)];
+    }
+    return v;
+}
+float similarity(uint t, uint j)
+{
+    float v = 0;
+    for (uint k = 0; k < f; k++)
+    {
+        v += a[FEATURE + t * f + k] * a[CENTER + j * f + k];
+    }
+    return v;
+}
+void storeGrad(uint dest, float beta, float val)
+{
+    if (beta != 0.)
+    {
+        val += beta * a[dest];
+    }
+    a[dest] = val;
+}
+void main()
+{
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationID.x;
+    if (i >= p.count)
+    {
+        return;
+    }
+    s = p.w * p.h;
+    c = p.c;
+    n = p.n;
+    g = p.g;
+    e = p.e;
+    o = p.o;
+    f = c;
+    if (p.grid == 4)
+    {
+        f *= 21;
+    }
+    else if (p.grid == 2)
+    {
+        f *= 5;
+    }
+    uint cursor = p.base, kind = p.kind;
+#define L(name, len) \
+    name = cursor; \
+    cursor += (len);
+#include "moe_layout.inc"
+#undef L
+    uint t = i / (s * c) * s + i % s;
+    uint ch = i / s % c;
+    switch (p.stage)
+    {
+    case 0:
+    {
+        a[Y + i] = a[X + i];
+        break;
+    }
+    case 1:
+    {
+        float norm = 0;
+        for (uint k = 0; k < f; k++)
+        {
+            uint block = k / c, grid = 1, b = 0;
+            if (block >= 5)
+            {
+                grid = 4;
+                b = block - 5;
+            }
+            else if (block >= 1)
+            {
+                grid = 2;
+                b = block - 1;
+            }
+            uint x0 = p.w * (b % grid) / grid, x1 = p.w * (b % grid + 1) / grid, y0 = p.h * (b / grid) / grid, y1 = p.h * (b / grid + 1) / grid;
+            float sum = 0;
+            for (uint y = y0; y < y1; y++)
+            {
+                for (uint x = x0; x < x1; x++)
+                {
+                    sum += a[X + (i * c + k % c) * s + y * p.w + x];
+                }
+            }
+            float v = sum / float((x1 - x0) * (y1 - y0));
+            a[FEATURE + i * f + k] = v;
+            norm += v * v;
+        }
+        float inv = inversesqrt(max(norm, 1e-12));
+        for (uint k = 0; k < f; k++)
+        {
+            a[FEATURE + i * f + k] *= inv;
+        }
+        break;
+    }
+    case 2: a[CENTER + i] = a[FEATURE + (i / f % n) * f + i % f]; break;
+    case 3:
+    {
+        uint best = 0;
+        float v = similarity(i, 0);
+        for (uint j = 1; j < g; j++)
+        {
+            float z = similarity(i, j);
+            if (z > v)
+            {
+                best = j;
+                v = z;
+            }
+        }
+        a[GROUP + i] = float(best);
+        break;
+    }
+    case 4:
+    {
+        for (uint k = 0; k < f; k++)
+        {
+            a[SUM + i * f + k] = 0;
+        }
+        uint count = 0;
+        for (uint j = 0; j < n; j++)
+        {
+            if (uint(a[GROUP + j]) == i)
+            {
+                count++;
+                for (uint k = 0; k < f; k++)
+                {
+                    a[SUM + i * f + k] += a[FEATURE + j * f + k];
+                }
+            }
+        }
+        a[COUNT + i] = float(count);
+        break;
+    }
+    case 5:
+    {    // Group order matters when replacing an empty centroid.
+        for (uint j = 0; j < g; j++)
+        {
+            float count = a[COUNT + j];
+            if (count > 0)
+            {
+                float norm = 0;
+                for (uint k = 0; k < f; k++)
+                {
+                    uint q = j * f + k;
+                    float v = (1. - p.ema) * a[CENTER + q] + p.ema * a[SUM + q] / count;
+                    a[CENTER + q] = v;
+                    norm += v * v;
+                }
+                float inv = inversesqrt(max(norm, 1e-12));
+                for (uint k = 0; k < f; k++)
+                {
+                    a[CENTER + j * f + k] *= inv;
+                }
+            }
+            else
+            {
+                float low = 3.402823e38;
+                uint far = 0;
+                for (uint z = 0; z < n; z++)
+                {
+                    float high = -3.402823e38;
+                    for (uint other = 0; other < g; other++)
+                    {
+                        if (other != j)
+                        {
+                            high = max(high, similarity(z, other));
+                        }
+                    }
+                    if (high < low)
+                    {
+                        low = high;
+                        far = z;
+                    }
+                }
+                for (uint k = 0; k < f; k++)
+                {
+                    a[CENTER + j * f + k] = a[FEATURE + far * f + k];
+                }
+            }
+        }
+        break;
+    }
+    case 6: storeGrad(DX + i, p.bx, a[DY + i]); break;
+    case 7:
+    {
+        uint base = groupOf(i) * e, best = 0;
+        float high = -3.402823e38;
+        for (uint j = 0; j < e; j++)
+        {
+            float v = a[ROUTER_B + base + j];
+            for (uint k = 0; k < c; k++)
+            {
+                v += a[ROUTER_W + base * c + k * e + j] * a[CONTEXT + xi(i, k)];
+            }
+            a[PROB + i * e + j] = v;
+            if (v > high)
+            {
+                high = v;
+                best = j;
+            }
+        }
+        float sum = 0;
+        for (uint j = 0; j < e; j++)
+        {
+            float v = exp(a[PROB + i * e + j] - high);
+            a[PROB + i * e + j] = v;
+            sum += v;
+        }
+        for (uint j = 0; j < e; j++)
+        {
+            a[PROB + i * e + j] /= sum;
+        }
+        a[ROUTE + i] = float(base + best);
+        break;
+    }
+    case 8:
+    {
+        float sum = 0;
+        uint hard = 0, count = 0;
+        for (uint z = 0; z < n * s; z++)
+        {
+            if (groupOf(z) == i / e)
+            {
+                sum += a[PROB + z * e + i % e];
+                if (route(z) == i)
+                {
+                    hard++;
+                }
+                count++;
+            }
+        }
+        a[PROB_SUM + i] = sum;
+        a[HARD_COUNT + i] = float(hard);
+        if (i % e == 0)
+        {
+            a[COUNT + i / e] = float(count);
+        }
+        break;
+    }
+    case 9:
+    {
+        uint best = 0, high = 0;
+        for (uint j = 0; j < e; j++)
+        {
+            uint ex = groupOf(i * s) * e + j, k = 0;
+            for (uint z = 0; z < s; z++)
+            {
+                if (route(i * s + z) == ex)
+                {
+                    k++;
+                }
+            }
+            if (k > high)
+            {
+                high = k;
+                best = ex;
+            }
+        }
+        a[CROP + i] = float(best);
+        break;
+    }
+    case 10: a[Y + i] = p.identity * a[X + i] + p.residual * act(proj(t, route(t), ch), false); break;
+    case 11: a[DELTA + i] = p.residual * a[DY + i] * act(proj(t, route(t), ch), true); break;
+    case 12:
+    {
+        uint group = groupOf(i);
+        float edges = float(n) * (float(p.w - 1) * p.h + float(p.h - 1) * p.w), count = max(1., a[COUNT + group]), dotval = 0;
+        for (uint j = 0; j < e; j++)
+        {
+            uint ex = group * e + j;
+            float task = 0;
+            for (uint k = 0; k < c; k++)
+            {
+                task += a[DY + xi(i, k)] * act(proj(i, ex, k), false);
+            }
+            uint q = i * e + j;
+            float v = a[PROB + q], smoothGrad = 0;
+            if (i % p.w > 0)
+            {
+                smoothGrad += v - a[PROB + q - e];
+            }
+            if (i % p.w + 1 < p.w)
+            {
+                smoothGrad += v - a[PROB + q + e];
+            }
+            if (i % s >= p.w)
+            {
+                smoothGrad += v - a[PROB + q - p.w * e];
+            }
+            if (i % s + p.w < s)
+            {
+                smoothGrad += v - a[PROB + q + p.w * e];
+            }
+            float grad = p.residual * task + p.balance * e * a[HARD_COUNT + ex] / (count * count);
+            if (edges > 0)
+            {
+                grad += 2. * p.smoothness * smoothGrad / edges;
+            }
+            a[LOGIT_GRAD + q] = grad;
+            dotval += v * grad;
+        }
+        for (uint j = 0; j < e; j++)
+        {
+            uint q = i * e + j;
+            a[LOGIT_GRAD + q] = a[PROB + q] * (a[LOGIT_GRAD + q] - dotval);
+        }
+        break;
+    }
+    case 13:
+    {
+        float dx = p.identity * a[DY + i], dc = 0;
+        for (uint j = 0; j < c; j++)
+        {
+            dx += a[DELTA + xi(t, j)] * a[EXPERT_W + (route(t) * c + j) * c + ch];
+        }
+        for (uint j = 0; j < e; j++)
+        {
+            dc += a[LOGIT_GRAD + t * e + j] * a[ROUTER_W + (groupOf(t) * c + ch) * e + j];
+        }
+        storeGrad(DX + i, p.bx, dx);
+        storeGrad(DCONTEXT + i, p.bc, p.ctxScale * dc);
+        break;
+    }
+    case 14:
+    {
+        float sum = 0;
+        for (uint z = 0; z < n * s; z++)
+        {
+            if (groupOf(z) == i / (e * c))
+            {
+                sum += a[LOGIT_GRAD + z * e + i % e] * a[CONTEXT + xi(z, i / e % c)];
+            }
+        }
+        storeGrad(DRW + i, p.brw, sum);
+        break;
+    }
+    case 15:
+    {
+        float sum = 0;
+        for (uint z = 0; z < n * s; z++)
+        {
+            if (groupOf(z) == i / e)
+            {
+                sum += a[LOGIT_GRAD + z * e + i % e];
+            }
+        }
+        storeGrad(DRB + i, p.brb, sum);
+        break;
+    }
+    case 16:
+    case 17:
+    {
+        bool weight = p.stage == 16;
+        uint row = weight ? i / c : i;
+        float sum = 0;
+        for (uint z = 0; z < n * s; z++)
+        {
+            uint ex;
+            if (kind == 1)
+            {
+                ex = route(z);
+            }
+            else
+            {
+                ex = groupOf(z);
+            }
+            if (ex != row / o)
+            {
+                continue;
+            }
+            float grad;
+            if (kind == 1)
+            {
+                grad = a[DELTA + xi(z, row % o)];
+            }
+            else
+            {
+                grad = a[DY + z * o + row % o];
+            }
+            if (weight)
+            {
+                grad *= a[X + xi(z, i % c)];
+            }
+            sum += grad;
+        }
+        if (weight)
+        {
+            storeGrad(DEW + i, p.bew, sum);
+        }
+        else
+        {
+            storeGrad(DEB + i, p.beb, sum);
+        }
+        break;
+    }
+    case 18: a[Y + i] = proj(i / o, groupOf(i / o), i % o); break;
+    case 19:
+    {
+        float sum = 0;
+        for (uint j = 0; j < o; j++)
+        {
+            sum += a[DY + i / c * o + j] * a[EXPERT_W + (groupOf(i / c) * o + j) * c + i % c];
+        }
+        storeGrad(DX + i, p.bx, sum);
+        break;
+    }
+    }
+}

@@ -36,7 +36,7 @@ typedef enum vkblasPointerMode_t
  * input/output ranges are NOT_SUPPORTED. A/B are unused for alpha=0 or k=0;
  * beta=0 does not read C. m=0 or n=0 needs no pointers (dimensions still checked).
  * k=0 does not read alpha. Nonempty C must always be valid, even for beta=1.
- * Destroyed handles must not be reused. No batched GEMM API. */
+ * Destroyed handles must not be reused. */
 VKDNN_API vkblasStatus_t vkblasCreate(vkblasHandle_t* handle);
 VKDNN_API vkblasStatus_t vkblasDestroy(vkblasHandle_t handle);
 VKDNN_API vkblasStatus_t vkblasSetPointerMode(vkblasHandle_t handle, vkblasPointerMode_t mode);
@@ -56,6 +56,12 @@ VKDNN_API vkblasStatus_t vkblasSdot(vkblasHandle_t handle, int n, const float* x
 VKDNN_API vkblasStatus_t vkblasSgemm(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
     int m, int n, int k, const float* alpha, const float* A, int lda,
     const float* B, int ldb, const float* beta, float* C, int ldc);
+/* Strides are nonnegative element counts. Zero input stride broadcasts a matrix.
+ * Output slices must be disjoint; allocation ranges spanning each batch are
+ * checked before dispatch. Negative strides are not supported. */
+VKDNN_API vkblasStatus_t vkblasSgemmStridedBatched(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const float* alpha, const float* A, int lda, long long strideA,
+    const float* B, int ldb, long long strideB, const float* beta, float* C, int ldc, long long strideC, int batchCount);
 #ifdef __cplusplus
 }
 #endif

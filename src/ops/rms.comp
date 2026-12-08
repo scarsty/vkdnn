@@ -1,0 +1,200 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer A { float a[]; };
+layout(binding = 1, std430) readonly buffer B { float b[]; };
+layout(binding = 2, std430) buffer C { float c[]; };
+layout(binding = 3, std430) buffer D { float d[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, width, mode, offsets[4];
+    float epsilon;
+}
+p;
+shared vec2 scratch[64];
+vec2 reducePair(vec2 local, uint lane)
+{
+    scratch[lane] = local;
+    barrier();
+    for (uint step = 32; step > 0; step >>= 1)
+    {
+        if (lane < step) { scratch[lane] += scratch[lane + step]; }
+        barrier();
+    }
+    vec2 result = scratch[0];
+    barrier();
+    return result;
+}
+void main()
+{
+    if (p.mode >= 8)
+    {
+        uint mode = p.mode - 8, lane = gl_LocalInvocationID.x, row = gl_WorkGroupID.x;
+        uint base = row * p.width;
+        vec2 sum = vec2(0);
+        if (mode == 1 || mode == 6)
+        {
+            for (uint r = lane; r < p.rows; r += 64)
+            {
+                uint i = r * p.width + row;
+                float dy = b[p.offsets[1] + i], v = a[p.offsets[0] + i];
+                if (mode == 1) { v *= d[p.offsets[3] + r]; }
+                sum += vec2(v * dy, dy);
+            }
+            sum = reducePair(sum, lane);
+            if (lane == 0)
+            {
+                c[p.offsets[2] + row] = sum.x;
+                if (mode == 6) { d[p.offsets[3] + row] = sum.y; }
+            }
+            return;
+        }
+        if (mode == 2 || mode == 5)
+        {
+            for (uint j = lane; j < p.width; j += 64)
+            {
+                float v = a[p.offsets[0] + base + j] * b[p.offsets[1] + j];
+                if (mode == 5) { v += d[p.offsets[3] + j]; }
+                c[p.offsets[2] + base + j] = v;
+            }
+            return;
+        }
+        if (mode == 0 || mode == 4)
+        {
+            float mean = 0;
+            if (mode == 4)
+            {
+                for (uint j = lane; j < p.width; j += 64) { sum.x += a[p.offsets[0] + base + j]; }
+                mean = reducePair(sum, lane).x / p.width;
+                sum.x = 0;
+            }
+            for (uint j = lane; j < p.width; j += 64)
+            {
+                float v = a[p.offsets[0] + base + j] - mean;
+                sum.x += v * v;
+            }
+            float inv = inversesqrt(reducePair(sum, lane).x / p.width + p.epsilon);
+            if (lane == 0) { d[p.offsets[3] + row] = inv; }
+            for (uint j = lane; j < p.width; j += 64)
+            {
+                float v = (a[p.offsets[0] + base + j] - mean) * inv;
+                if (mode == 0) { v *= b[p.offsets[1] + j]; }
+                c[p.offsets[2] + base + j] = v;
+            }
+            return;
+        }
+        float inv = b[p.offsets[1] + row];
+        for (uint j = lane; j < p.width; j += 64)
+        {
+            uint i = base + j;
+            float v = c[p.offsets[2] + i], norm = a[p.offsets[0] + i];
+            if (mode == 3) { norm *= inv; }
+            sum += vec2(v, v * norm);
+        }
+        sum = reducePair(sum, lane) / p.width;
+        for (uint j = lane; j < p.width; j += 64)
+        {
+            uint i = base + j;
+            float norm = a[p.offsets[0] + i], v = c[p.offsets[2] + i];
+            if (mode == 3) { norm *= inv; }
+            else
+            {
+                v -= sum.x;
+            }
+            c[p.offsets[2] + i] = inv * (v - norm * sum.y);
+        }
+        return;
+    }
+    uint g = gl_GlobalInvocationID.x;
+    if (p.mode == 6)
+    {
+        if (g >= p.width) { return; }
+        float ds = 0, db = 0;
+        for (uint r = 0; r < p.rows; ++r)
+        {
+            uint i = r * p.width + g;
+            float dy = b[p.offsets[1] + i];
+            ds += a[p.offsets[0] + i] * dy;
+            db += dy;
+        }
+        c[p.offsets[2] + g] = ds;
+        d[p.offsets[3] + g] = db;
+        return;
+    }
+    if (p.mode == 1)
+    {
+        if (g >= p.width) { return; }
+        float sum = 0;
+        for (uint r = 0; r < p.rows; ++r)
+        {
+            uint i = r * p.width + g;
+            sum += (a[p.offsets[0] + i] * d[p.offsets[3] + r]) * b[p.offsets[1] + i];
+        }
+        c[p.offsets[2] + g] = sum;
+        return;
+    }
+    if (g >= p.rows) { return; }
+    uint base = g * p.width;
+    float sum = 0;
+    if (p.mode == 0)
+    {
+        for (uint j = 0; j < p.width; ++j)
+        {
+            float v = a[p.offsets[0] + base + j];
+            sum += v * v;
+        }
+        float inv = inversesqrt(sum / float(p.width) + p.epsilon);
+        d[p.offsets[3] + g] = inv;
+        for (uint j = 0; j < p.width; ++j) { c[p.offsets[2] + base + j] = a[p.offsets[0] + base + j] * inv * b[p.offsets[1] + j]; }
+        return;
+    }
+    if (p.mode == 4)
+    {
+        float mean = 0;
+        for (uint j = 0; j < p.width; ++j) { mean += a[p.offsets[0] + base + j]; }
+        mean /= p.width;
+        for (uint j = 0; j < p.width; ++j)
+        {
+            float v = a[p.offsets[0] + base + j] - mean;
+            sum += v * v;
+        }
+        float inv = inversesqrt(sum / p.width + p.epsilon);
+        d[p.offsets[3] + g] = inv;
+        for (uint j = 0; j < p.width; ++j) { c[p.offsets[2] + base + j] = (a[p.offsets[0] + base + j] - mean) * inv; }
+        return;
+    }
+    if (p.mode == 5)
+    {
+        for (uint j = 0; j < p.width; ++j) { c[p.offsets[2] + base + j] = a[p.offsets[0] + base + j] * b[p.offsets[1] + j] + d[p.offsets[3] + j]; }
+        return;
+    }
+    if (p.mode == 7)
+    {
+        float dot = 0;
+        for (uint j = 0; j < p.width; ++j)
+        {
+            float v = c[p.offsets[2] + base + j];
+            sum += v;
+            dot += v * a[p.offsets[0] + base + j];
+        }
+        float inv = b[p.offsets[1] + g];
+        for (uint j = 0; j < p.width; ++j)
+        {
+            uint i = base + j;
+            c[p.offsets[2] + i] = inv * (c[p.offsets[2] + i] - (sum + a[p.offsets[0] + i] * dot) / p.width);
+        }
+        return;
+    }
+    if (p.mode == 2)
+    {
+        for (uint j = 0; j < p.width; ++j) { c[p.offsets[2] + base + j] = a[p.offsets[0] + base + j] * b[p.offsets[1] + j]; }
+        return;
+    }
+    float inv = b[p.offsets[1] + g];
+    for (uint j = 0; j < p.width; ++j) { sum += a[p.offsets[0] + base + j] * inv * c[p.offsets[2] + base + j]; }
+    sum /= float(p.width);
+    for (uint j = 0; j < p.width; ++j)
+    {
+        uint i = base + j;
+        c[p.offsets[2] + i] = inv * (c[p.offsets[2] + i] - a[p.offsets[0] + i] * inv * sum);
+    }
+}

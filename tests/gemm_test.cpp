@@ -381,6 +381,21 @@ int main()
     RT(vkdnnMemcpy(packed.data(), shared, packed.size() * 4, vkdnnMemcpyDeviceToHost));
     REQUIRE(packed[14] == 23 && packed[15] == 34 && packed[19] == 31 && packed[20] == 46);
     REQUIRE(packed[16] == -99 && packed[17] == -99 && packed[18] == -99);
+    auto batched = [&](float* out, long long stride)
+    {
+        return vkblasSgemmStridedBatched(handle, VKBLAS_OP_T, VKBLAS_OP_N, 1, 2, 2, &one, view, 2, 0, view + 7, 5, 1, &one, out, 5, stride, 2);
+    };
+    REQUIRE(batched(view + 14, 6) == VKBLAS_STATUS_INVALID_VALUE);
+    REQUIRE(batched(view + 14, 1) == VKBLAS_STATUS_NOT_SUPPORTED);
+    RT(vkdnnMemcpy(packed.data(), shared, packed.size() * 4, vkdnnMemcpyDeviceToHost));
+    REQUIRE(packed[14] == 23 && packed[19] == 31);
+    float inputs[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    float outputs[] = { 1, 2, 3, 4 };
+    RT(vkdnnMemcpy(b, inputs, sizeof(inputs), vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(c, outputs, sizeof(outputs), vkdnnMemcpyHostToDevice));
+    OK(vkblasSgemmStridedBatched(handle, VKBLAS_OP_T, VKBLAS_OP_N, 1, 2, 2, &one, view, 2, 0, static_cast<float*>(b), 2, 4, &one, static_cast<float*>(c), 1, 2, 2));
+    RT(vkdnnMemcpy(outputs, c, sizeof(outputs), vkdnnMemcpyDeviceToHost));
+    REQUIRE(outputs[0] == 6 && outputs[1] == 13 && outputs[2] == 20 && outputs[3] == 27);
     RT(vkdnnFree(shared));
     REQUIRE(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1, 4, 1, &one, static_cast<float*>(a), 1,
                 static_cast<float*>(b), 1, &one, static_cast<float*>(c), std::numeric_limits<int>::max())
