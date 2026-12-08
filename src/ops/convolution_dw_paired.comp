@@ -23,9 +23,16 @@ void main()
     uint outputHalf = gl_LocalInvocationID.x / 64;
     uint rightOffset = outputHalf * 4096;
     uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint partitionIndex = groupIndex / 28;
+#ifdef VKDNN_DYNAMIC_PAD
+    uint sourceWidth = p.w, sourceHeight = p.h, gradientWidth = p.ow, gradientHeight = p.oh, inputs = p.c, outputs = p.k, padH = p.ph, padW = p.pw;
+    uint tileWidth = (gradientWidth + 1) / 2, tiles = tileWidth * ((gradientHeight + 1) / 2), samples = p.n * tiles;
+#else
+    const uint sourceWidth = 32, sourceHeight = 32, gradientWidth = 32, gradientHeight = 32, inputs = 50, outputs = 50, padH = 1, padW = 1, tileWidth = 16, tiles = 256, samples = 12800;
+#endif
+    uint inputBlocks = (inputs + 7) / 8, outputBlocks = (outputs + 15) / 16;
+    uint partitionIndex = groupIndex / (inputBlocks * outputBlocks);
     if (partitionIndex >= p.groups) { return; }
-    uint inputStart = groupIndex % 7 * 8, outputStart = groupIndex / 7 % 4 * 16 + outputHalf * 8;
+    uint inputStart = groupIndex % inputBlocks * 8, outputStart = groupIndex / inputBlocks % outputBlocks * 16 + outputHalf * 8;
     bool activeOutputBlock = outputStart < p.k;
     uint channel = outputStart + lane / 8, inputChannel = inputStart + lane % 8;
     uint pair = channel * p.c + inputChannel;
@@ -36,15 +43,15 @@ void main()
         corrections[tap] = 0.0;
     }
     bool exceptional = false;
-    for (uint firstSample = partitionIndex * 128; firstSample < (partitionIndex + 1) * 128; firstSample += 32)
+    for (uint firstSample = partitionIndex * 128; firstSample < min(samples, (partitionIndex + 1) * 128); firstSample += 32)
     {
         // Adjacent lanes cover adjacent spatial tiles of one NCHW channel.
         for (uint tileGroup = 0; tileGroup < 4; ++tileGroup)
         {
             uint localSample = tileGroup * 8 + lane % 8;
             uint sampleIndex = firstSample + localSample;
-            uint batch = sampleIndex / 256, tile = sampleIndex % 256;
-            uint row = tile / 16 * 2, column = tile % 16 * 2;
+            uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
+            uint row = tile / tileWidth * 2, column = tile % tileWidth * 2;
             uint sourceChannel = inputStart + lane / 8;
             uint gradientChannel = outputStart + lane / 8;
             float values[16], temporary[16], transformed[16];
@@ -53,10 +60,10 @@ void main()
                 for (uint entry = 0; entry < 16; ++entry)
                 {
                     values[entry] = 0.0;
-                    int inputRow = int(row + entry / 4) - 1, inputColumn = int(column + entry % 4) - 1;
-                    if (sourceChannel < 50 && inputRow >= 0 && inputColumn >= 0 && inputRow < 32 && inputColumn < 32)
+                    int inputRow = int(row + entry / 4) - int(padH), inputColumn = int(column + entry % 4) - int(padW);
+                    if (sampleIndex < samples && sourceChannel < inputs && inputRow >= 0 && inputColumn >= 0 && inputRow < int(sourceHeight) && inputColumn < int(sourceWidth))
                     {
-                        values[entry] = inputData[p.aOffset + (batch * 50 + sourceChannel) * 1024 + uint(inputRow) * 32 + uint(inputColumn)];
+                        values[entry] = inputData[p.aOffset + ((batch * inputs + sourceChannel) * sourceHeight + uint(inputRow)) * sourceWidth + uint(inputColumn)];
                     }
                 }
                 for (uint horizontal = 0; horizontal < 4; ++horizontal)
@@ -81,7 +88,7 @@ void main()
                 for (uint entry = 0; entry < 4; ++entry)
                 {
                     values[entry] = 0.0;
-                    if (gradientChannel < 50) { values[entry] = gradientData[p.bOffset + (batch * 50 + gradientChannel) * 1024 + (row + entry / 2) * 32 + column + entry % 2]; }
+                    if (sampleIndex < samples && gradientChannel < outputs && row + entry / 2 < gradientHeight && column + entry % 2 < gradientWidth) { values[entry] = gradientData[p.bOffset + ((batch * outputs + gradientChannel) * gradientHeight + row + entry / 2) * gradientWidth + column + entry % 2]; }
                 }
                 for (uint horizontal = 0; horizontal < 2; ++horizontal)
                 {

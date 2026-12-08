@@ -1,5 +1,5 @@
 #include "vkdnn/vkblas.h"
-#include "vkdnn/vkdnn_ops.h"
+#include "vkdnn/vkdnn_helpers.h"
 #include <stdio.h>
 
 #define CHECK_STATUS(call, expected) \
@@ -24,6 +24,14 @@ int main(void)
     size_t workspace = 123;
     int n = -1, c = -1, h = -1, w = -1;
     float data = 17.0f;
+    vkdnnTensorView view = { 1, 1, 1, 1, &data, &data };
+    CHECK_STATUS(vkdnnAdamUpdateEx(NULL, view, view, view, view, 0.9f, 0.999f, 1e-8f, 1), VKDNN_STATUS_NOT_INITIALIZED);
+    CHECK_STATUS(vkdnnCreate(&handle), VKDNN_STATUS_SUCCESS);
+    CHECK_STATUS(vkdnnReversePoolingForwardEx(handle, view, view, 2, 2, 2, 2, 0, 0, 1, 0), VKDNN_STATUS_BAD_PARAM);
+    CHECK_STATUS(vkdnnReversePoolingBackwardEx(handle, view, view, 2, 2, 2, 2, 0, 0, 1, 0), VKDNN_STATUS_BAD_PARAM);
+    CHECK_STATUS(vkdnnAdamUpdateEx(handle, view, view, view, view, 0.9f, 0.999f, 1e-8f, 1), VKDNN_STATUS_BAD_PARAM);
+    CHECK_STATUS(vkdnnDestroy(handle), VKDNN_STATUS_SUCCESS);
+    handle = NULL;
     CHECK_STATUS(vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, filter, tensor, conv, tensor, VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, &workspace), VKDNN_STATUS_NOT_INITIALIZED);
     CHECK_STATUS(vkdnnConvolutionBackwardData(handle, &data, filter, &data, tensor, &data, conv, VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, &data, sizeof(data), &data, tensor, &data), VKDNN_STATUS_NOT_INITIALIZED);
     CHECK_STATUS(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, tensor, tensor, conv, filter, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, &workspace), VKDNN_STATUS_NOT_INITIALIZED);

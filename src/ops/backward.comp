@@ -1,13 +1,14 @@
 #version 450
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
-layout(set = 0, binding = 1, std430) readonly buffer Activated { float y[]; };
-layout(set = 0, binding = 2, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 1, std430) buffer Activated { float y[]; };
+layout(set = 0, binding = 2, std430) buffer Gradient { float dy[]; };
 layout(set = 0, binding = 3, std430) buffer Output { float dx[]; };
 layout(push_constant) uniform Params
 {
     uint count, mode, nan, xOffset, yOffset, dyOffset, dxOffset;
     float alpha, beta;
+    float epsilon, correction1, correction2;
 }
 p;
 bool isNanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
@@ -59,6 +60,21 @@ void scalar(uint i)
 void main()
 {
     uint i = gl_GlobalInvocationID.x * 4;
+    if (p.mode == 7)
+    {
+        for (uint part = 0; part < 4; ++part)
+        {
+            uint j = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x + 64 * part;
+            if (j >= p.count) { break; }
+            float g = x[p.xOffset + j];
+            float m = y[p.yOffset + j] * p.alpha + g * (1 - p.alpha);
+            float v = dy[p.dyOffset + j] * p.beta + g * g * (1 - p.beta);
+            y[p.yOffset + j] = m;
+            dy[p.dyOffset + j] = v;
+            dx[p.dxOffset + j] = (m / p.correction1) / (sqrt(v / p.correction2) + p.epsilon);
+        }
+        return;
+    }
     if (i >= p.count) { return; }
     if (p.count - i < 4)
     {

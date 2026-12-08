@@ -44,9 +44,9 @@ void main()
     [[unroll]] for (uint column = 0; column < 3; ++column)
     {
         filterTransform(vec3(originalWeight(channel, inputChannel, column),
-                            originalWeight(channel, inputChannel, column + 3),
-                            originalWeight(channel, inputChannel, column + 6)),
-            partial[column]);
+                             originalWeight(channel, inputChannel, column + 3),
+                             originalWeight(channel, inputChannel, column + 6)),
+                        partial[column]);
     }
     [[unroll]] for (uint row = 0; row < 6; ++row)
     {
@@ -105,7 +105,7 @@ void stageInput(uint batch, uint firstTile, uint firstInput, uint lane, inout bo
         {
             uint base = p.aOffset + ((batch * 50 + inputChannel) * 32 + uint(row + r)) * 32;
             rows[r] = vec4(readColumn(base, col), originalInput[base + uint(col + 1)],
-                originalInput[base + uint(col + 2)], originalInput[base + uint(col + 3)]);
+                           originalInput[base + uint(col + 2)], originalInput[base + uint(col + 3)]);
             trailing[r] = vec4(originalInput[base + uint(col + 4)], readColumn(base, col + 5), 0.0, 0.0);
         }
     }
@@ -221,7 +221,19 @@ void main()
     {
         vec4 t[4];
         outputTransform(vec4(lr[r].x), vec4(lr[r].y), vec4(lr[r].z), vec4(lr[r].w), vec4(rr[r].x), vec4(rr[r].y), t);
-        [[unroll]] for (uint c = 0; c < 4; ++c)
+        uint base = p.cOffset + ((batch * 50 + channel) * 32 + row + r) * 32 + col;
+        vec4 fast = vec4(t[0].x, t[1].x, t[2].x, t[3].x);
+        if (!fallback && p.alpha == 1.0 && (p.beta == 0.0 || p.beta == 1.0) && all(lessThan(floatBitsToUint(fast) & uvec4(0x7fffffffu), uvec4(0x7f800000u))))
+        {
+            if (p.beta == 1.0)
+            {
+                fast += vec4(outputValues[base], outputValues[base + 1], outputValues[base + 2], outputValues[base + 3]);
+                fast = mix(fast, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(fast) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
+            }
+            [[unroll]] for (uint c = 0; c < 4; ++c) { outputValues[base + c] = fast[c]; }
+            continue;
+        }
+        [[dont_unroll]] for (uint c = 0; c < 4; ++c)
         {
             float result = t[c].x;
             if (fallback || nonfinite(result)) { result = direct(batch, channel, row + r, col + c); }

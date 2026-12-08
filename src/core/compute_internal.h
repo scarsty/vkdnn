@@ -19,6 +19,7 @@ struct ActivationBackwardParams
 {
     uint32_t count, mode, nan, xOffset, yOffset, dyOffset, dxOffset;
     float alpha, beta;
+    float epsilon, correction1, correction2;
 };
 vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y, const void* dy,
     void* dx, size_t bytes, ActivationBackwardParams params);

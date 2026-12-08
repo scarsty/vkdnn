@@ -91,8 +91,17 @@ static const uint32_t convolutionDwShuffleSpirv[] =
 static const uint32_t convolutionFirstDwSpirv[] =
 #include "convolution_first_dw_spv.inc"
     ;
+static const uint32_t convolutionDwPadPairedSpirv[] =
+#include "convolution_dw_pad_paired_spv.inc"
+    ;
 static const uint32_t convolutionFirstFwdSpirv[] =
 #include "convolution_first_fwd_spv.inc"
+    ;
+static const uint32_t padLocalSpirv[] =
+#include "pad_local_spv.inc"
+    ;
+static const uint32_t padFiveSpirv[] =
+#include "pad_five_spv.inc"
     ;
 static const uint32_t convolutionWinogradSpirv[] =
 #include "convolution_winograd_spv.inc"
@@ -253,6 +262,7 @@ struct vkdnnContext
         const uint32_t* code;
         size_t codeSize;
         uint32_t bufferCount, paramSize;
+        std::array<uint32_t, 11> specialization{};
         VkShaderModule shader = VK_NULL_HANDLE;
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -295,7 +305,7 @@ struct vkdnnContext
     uint64_t tuningTimestampMask = 0;
     double tuningMicroseconds = 0;
     bool tuning = false;
-    using RouteKey = std::array<uint32_t, 12>;
+    using RouteKey = std::array<uint32_t, 14>;
     std::map<RouteKey, int> measuredRoutes;
 #ifdef VKDNN_WINDOW_TIMING
     VkQueryPool windowQueries = VK_NULL_HANDLE;
@@ -401,10 +411,21 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
         return vkdnnErrorUnknown;
     };
     vkdnnContext::ComputeResources* cached = nullptr;
+    std::array<uint32_t, 11> spec{};
+    if (code == convolutionDwPadPairedSpirv || code == padLocalSpirv || code == padFiveSpirv)
+    {
+        const auto& p = *static_cast<const ConvolutionParams*>(params);
+        spec = { p.w, p.h, p.ow, p.oh, p.c, p.k, p.ph, p.pw, p.n };
+        if (code == padFiveSpirv)
+        {
+            spec[9] = p.op;
+            spec[10] = p.sh;
+        }
+    }
     for (const auto& entry : context->compute)
     {
         if (entry->code == code && entry->codeSize == codeSize
-            && entry->bufferCount == bufferCount && entry->paramSize == paramSize)
+            && entry->bufferCount == bufferCount && entry->paramSize == paramSize && entry->specialization == spec)
         {
             cached = entry.get();
             break;
@@ -420,6 +441,7 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
         r.codeSize = codeSize;
         r.bufferCount = bufferCount;
         r.paramSize = paramSize;
+        r.specialization = spec;
         VkShaderModuleCreateInfo shader{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
         shader.codeSize = codeSize;
         shader.pCode = code;
@@ -461,6 +483,14 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
         pipeline.stage.module = r.shader;
         pipeline.stage.pName = "main";
         pipeline.layout = r.layout;
+        VkSpecializationMapEntry map[11]{};
+        VkSpecializationInfo info{};
+        if (code == convolutionDwPadPairedSpirv || code == padLocalSpirv || code == padFiveSpirv)
+        {
+            for (uint32_t i = 0; i < spec.size(); ++i) { map[i] = { i, i * 4u, sizeof(uint32_t) }; }
+            info = { uint32_t(spec.size()), map, sizeof(spec), spec.data() };
+            pipeline.stage.pSpecializationInfo = &info;
+        }
         result = vkCreateComputePipelines(r.device, VK_NULL_HANDLE, 1, &pipeline, nullptr, &r.pipeline);
         if (result != VK_SUCCESS)
         {
@@ -783,8 +813,8 @@ static vkdnnError_t measuredRoute(vkdnnHandle_t context, const vkdnnContext::Rou
     auto status = allocateMemory(context, &scratch, bytes);
     if (status == vkdnnErrorMemoryAllocation) { return dispatch(0, output, offset); }
     if (status != vkdnnSuccess) { return status; }
-    double samples[3][3]{};
-    bool eligible[3] = { true, true, true };
+    std::vector<std::array<double, 3>> samples(variants);
+    std::vector<bool> eligible(variants, true);
     for (int round = -1; round < 3 && status == vkdnnSuccess; ++round)
     {
         for (int i = 0; i < variants && status == vkdnnSuccess; ++i)
@@ -818,7 +848,7 @@ static vkdnnError_t measuredRoute(vkdnnHandle_t context, const vkdnnContext::Rou
     if (selected < 0) { return dispatch(0, output, offset); }
     context->measuredRoutes.emplace(key, selected);
 #ifdef VKDNN_WINDOW_TIMING
-    std::fprintf(stderr, "VKROUTE,op=%u,dims=%u:%u:%u:%u,base_us=%.4f,alternative_us=%.4f,third_us=%.4f,selected=%d\n", key[0], key[1], key[2], key[3], key[4], samples[0][1], samples[1][1], samples[2][1], selected);
+    std::fprintf(stderr, "VKROUTE,op=%u,dims=%u:%u:%u:%u,base_us=%.4f,alternative_us=%.4f,third_us=%.4f,fourth_us=%.4f,selected=%d\n", key[0], key[1], key[2], key[3], key[4], samples[0][1], samples[1][1], variants > 2 ? samples[2][1] : 0.0, variants > 3 ? samples[3][1] : 0.0, selected);
 #endif
     return dispatch(selected, output, offset);
 }
@@ -829,6 +859,13 @@ vkdnnError_t vkdnnRuntime::computeBuffers(vkdnnHandle_t context, vkdnnMemory_t x
     uint32_t groups = (params.count + 63u) / 64u;
     uint32_t groupsY = 1;
     if (params.op == 0) { groups = (params.count + 255u) / 256u; }
+    if (params.op == 10) { groups = (params.count / 4 + 63) / 64; }
+    if ((params.op == 8 || params.op == 9 || params.op == 10) && groups > context->properties.limits.maxComputeWorkGroupCount[0])
+    {
+        auto limit = context->properties.limits.maxComputeWorkGroupCount[0];
+        groupsY = (groups - 1) / limit + 1;
+        groups = limit;
+    }
     if (params.op == 4 && params.alpha == 1 && params.beta == 1 && params.n == 1 && params.c == params.outputC && params.h == 1 && params.w == 1 && (params.oh * params.ow) % 256 == 0 && params.count / 256 <= context->properties.limits.maxComputeWorkGroupCount[0])
     {
         auto run = [&](bool specialized, vkdnnMemory_t out, size_t offset)
@@ -860,7 +897,7 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
 {
     auto chooseImplementation = [&](int variants = 2)
     {
-        return measuredRoute(context, { 100 + params.op, params.n, params.c, params.h, params.w, params.k, params.nan, splits, uint32_t(params.beta != 0), params.ph, params.pw, params.kh }, y, params.cOffset, size_t(params.count) * 4, params.beta != 0, [&](int specialized, vkdnnMemory_t out, size_t offset)
+        return measuredRoute(context, { 100 + params.op, params.n, params.c, params.h, params.w, params.k, params.nan, splits, uint32_t(params.beta != 0), params.ph, params.pw, params.kh, params.sh, params.sw }, y, params.cOffset, size_t(params.count) * 4, params.beta != 0, [&](int specialized, vkdnnMemory_t out, size_t offset)
             {
                 auto p = params;
                 p.cOffset = uint32_t(offset);
@@ -869,6 +906,50 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
             variants);
     };
     vkdnnMemory_t buffers[] = { x, w, y };
+    bool fullFive = params.groups == 1 && params.mode == 1 && params.kh == 5 && params.kw == 5 && params.ph == 4 && params.pw == 4 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.alpha != 0;
+    bool sameFive = params.groups == 1 && params.mode == 1 && params.kh == 5 && params.kw == 5 && params.ph == 2 && params.pw == 2 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.alpha != 0;
+    bool strideTwoFive = params.groups == 1 && params.mode == 1 && params.kh == 5 && params.kw == 5 && params.ph == 2 && params.pw == 2 && params.sh == 2 && params.sw == 2 && params.dh == 1 && params.dw == 1 && params.alpha != 0;
+    if ((sameFive || strideTwoFive) && params.op == 1 && (params.nan == 1 || params.nan == 100))
+    {
+        uint64_t groups = uint64_t(params.n) * ((params.c + 3) / 4) * ((params.w + 31) / 32) * ((params.h + 7) / 8);
+        if (strideTwoFive) { groups = uint64_t(params.n) * params.c * ((params.ow + 31) / 32) * ((params.oh + 1) / 2); }
+        uint32_t limit = context->properties.limits.maxComputeWorkGroupCount[0];
+        uint64_t rows = (groups - 1) / limit + 1;
+        if (rows <= context->properties.limits.maxComputeWorkGroupCount[1])
+        {
+            if (implementation < 0) { return chooseImplementation(); }
+            if (implementation == 1) { return dispatchBuffers(context, buffers, 3, padFiveSpirv, sizeof(padFiveSpirv), &params, sizeof(params), uint32_t(std::min<uint64_t>(groups, limit)), uint32_t(rows)); }
+        }
+    }
+    if (params.op == 0 && params.nan <= 1 && params.kh == 5 && params.kw == 5 && params.ph == 2 && params.pw == 2 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.groups == 1 && params.mode == 1 && params.alpha != 0)
+    {
+        uint64_t tiles = uint64_t(params.n) * ((params.k + 15) / 16) * ((params.ow + 31) / 32) * ((params.oh + 1) / 2);
+        uint32_t limit = context->properties.limits.maxComputeWorkGroupCount[0];
+        uint64_t rows = (tiles - 1) / limit + 1;
+        if (rows <= context->properties.limits.maxComputeWorkGroupCount[1])
+        {
+            if (implementation < 0) { return chooseImplementation(); }
+            if (implementation == 1) { return dispatchBuffers(context, buffers, 3, padFiveSpirv, sizeof(padFiveSpirv), &params, sizeof(params), uint32_t(std::min<uint64_t>(tiles, limit)), uint32_t(rows)); }
+        }
+    }
+    uint64_t fiveGroups = uint64_t(params.n) * params.k * params.oh * ((uint64_t(params.ow) + 15) / 16);
+    if (fullFive && params.op == 0 && (params.nan == 1 || params.nan == 0) && fiveGroups <= context->properties.limits.maxComputeWorkGroupCount[0])
+    {
+        if (implementation < 0) { return chooseImplementation(); }
+        if (implementation == 1) { return dispatchBuffers(context, buffers, 3, padFiveSpirv, sizeof(padFiveSpirv), &params, sizeof(params), uint32_t(fiveGroups), 1); }
+    }
+    if (params.op == 1 && (params.nan == 1 || params.nan == 100) && params.k == 1 && params.groups == 1 && params.mode == 1
+        && params.kh == 5 && params.kw == 5 && params.ph == 4 && params.pw == 4 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1
+        && params.w % 4 == 0 && params.alpha != 0 && (uint64_t(params.count) + 63) / 64 <= context->properties.limits.maxComputeWorkGroupCount[0])
+    {
+        if (implementation < 0) { return chooseImplementation(); }
+        if (implementation != 0)
+        {
+            auto direct = params;
+            direct.op = 33;
+            return dispatchBuffers(context, buffers, 3, convolutionSpirv, sizeof(convolutionSpirv), &direct, sizeof(direct), ((params.count / 4 - 1) / 64) + 1, 1);
+        }
+    }
     if (params.nan == 308 && params.alpha != 0)
     {
         auto stage = params;
@@ -925,12 +1006,23 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
         uint32_t partitions = 32;
         if (tiles * params.n >= 2048) { partitions = 128; }
         uint64_t blocks = (tiles * params.n + 31) / 32;
+        const auto& limits = context->properties.limits;
+        bool padPaired = (params.ph == 2 || params.pw == 2) && blocks >= 32 && limits.maxComputeSharedMemorySize >= 49152 && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128;
+        if ((params.ph == 2 || params.pw == 2) && blocks >= 32)
+        {
+            if (implementation < 0) { return chooseImplementation(3); }
+            if (implementation == 1) { partitions = padPaired ? uint32_t((blocks + 3) / 4) : 16; }
+            if (implementation == 2) { partitions = 32; }
+        }
         if (blocks > 0)
         {
             uint64_t blocksPerPartition = (blocks + partitions - 1) / partitions;
             partitions = uint32_t(std::max<uint64_t>(2, (blocks + blocksPerPartition - 1) / blocksPerPartition));
         }
-        uint64_t elements = transformedTiles * 16 + uint64_t(params.count) * partitions;
+        bool extraPaired = params.ph < 2 && params.pw < 2 && blocks >= 32 && limits.maxComputeSharedMemorySize >= 49152 && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128;
+        uint64_t storagePartitions = partitions;
+        if (extraPaired && implementation > 0) { storagePartitions = std::max(storagePartitions, (blocks + 3) / 4); }
+        uint64_t elements = transformedTiles * 16 + uint64_t(params.count) * storagePartitions;
         if (elements > UINT32_MAX) { return vkdnnErrorNotSupported; }
         size_t bytes = size_t(elements) * sizeof(float);
         if (!context->convolutionPartial || context->convolutionPartial->size < bytes)
@@ -951,12 +1043,18 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
             && params.ph == 1 && params.pw == 1 && params.dh == 1 && params.dw == 1
             && params.mode == 1 && partitions == 100
             && context->properties.limits.maxComputeSharedMemorySize >= 36864;
-        const auto& limits = context->properties.limits;
         bool paired = fused && limits.maxComputeSharedMemorySize >= 49152
             && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128;
-        if (fused && implementation < 0) { return chooseImplementation(paired ? 3 : 2); }
-        fused = fused && implementation != 0;
+        int extraIndex = 1 + int(fused) + int(paired);
+        if ((fused || extraPaired) && implementation < 0) { return chooseImplementation(extraIndex + int(extraPaired)); }
+        extraPaired = extraPaired && implementation == extraIndex;
+        if (extraPaired)
+        {
+            partitions = uint32_t((blocks + 3) / 4);
+        }
+        fused = fused && implementation != 0 && !extraPaired;
         paired = paired && implementation == 2;
+        padPaired = (padPaired && implementation == 1) || extraPaired;
         if (fused && params.h == 16) { partitions = 50; }
         vkdnnMemory_t transformedBuffers[] = { x, w, context->convolutionPartial, context->convolutionPartial };
         uint32_t limit = context->properties.limits.maxComputeWorkGroupCount[0];
@@ -966,6 +1064,11 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
             if (rows > context->properties.limits.maxComputeWorkGroupCount[1]) { return vkdnnErrorNotSupported; }
             const uint32_t* code = convolutionImplicitBackwardSpirv;
             size_t codeSize = sizeof(convolutionImplicitBackwardSpirv);
+            if (padPaired && stage.op == 30)
+            {
+                code = convolutionDwPadPairedSpirv;
+                codeSize = sizeof(convolutionDwPadPairedSpirv);
+            }
             if (fused && stage.op == 30)
             {
                 code = params.h == 16 ? h16dwSpirv : convolutionDwFusedSpirv;
@@ -980,12 +1083,12 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
         };
         stage.op = 29;
         auto status = vkdnnSuccess;
-        if (!fused) { status = dispatchStage(transformedTiles); }
+        if (!fused && !padPaired) { status = dispatchStage(transformedTiles); }
         if (status != vkdnnSuccess) { return status; }
         stage.op = 30;
         stage.groups = partitions;
         stage.cOffset = uint32_t(transformedTiles * 16);
-        const uint32_t outputBlocks = paired ? (params.k + 15) / 16 : (params.k + 7) / 8;
+        const uint32_t outputBlocks = (paired || padPaired) ? (params.k + 15) / 16 : (params.k + 7) / 8;
         status = dispatchStage(uint64_t((params.c + 7) / 8) * outputBlocks * partitions * 64);
         if (status != vkdnnSuccess) { return status; }
         stage = params;
@@ -1127,6 +1230,27 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
     }
     if (splits > 1 && params.alpha != 0 && !(params.op == 1 && (params.nan == 4 || params.nan == 5)))
     {
+        bool pairedFive = sameFive && params.op == 2 && (splits == 8 || splits == 32 || splits == 64) && !fiveTapFilter && !fiveChannelTile && !tiledFilter && !channelTile && !matrixTile;
+        uint64_t fiveBlocks = uint64_t((params.k + 3) / 4) * params.c * 5;
+        pairedFive = pairedFive && fiveBlocks * splits <= context->properties.limits.maxComputeWorkGroupCount[0];
+        uint64_t owners = uint64_t((params.k + 3) / 4) * params.c;
+        bool batchSpan = sameFive && params.op == 2 && (params.nan == 8 || params.nan == 32 || params.nan == 64) && owners * params.n <= context->properties.limits.maxComputeWorkGroupCount[0] && uint64_t(params.count) * params.n <= UINT32_MAX;
+        bool wideSpan = pairedFive && fiveBlocks * 256 <= context->properties.limits.maxComputeWorkGroupCount[0] && uint64_t(params.count) * 256 <= UINT32_MAX;
+        int batchVariant = 1 + int(pairedFive) + int(wideSpan);
+        if ((pairedFive || batchSpan) && implementation < 0) { return chooseImplementation(batchVariant + int(batchSpan)); }
+        if (wideSpan && implementation == 2) { splits = 256; }
+        bool useBatchSpan = batchSpan && implementation == batchVariant;
+        if (useBatchSpan)
+        {
+            splits = params.n;
+            fiveBlocks = owners;
+        }
+        uint64_t strideTwoBlocks = uint64_t((params.k + 3) / 4) * params.c;
+        bool pairedStrideTwo = strideTwoFive && params.op == 2 && (params.nan == 8 || params.nan == 32 || params.nan == 64)
+            && strideTwoBlocks * std::max(splits, 32u) <= context->properties.limits.maxComputeWorkGroupCount[0]
+            && uint64_t(params.count) * std::max(splits, 32u) <= UINT32_MAX;
+        if (pairedStrideTwo && implementation < 0) { return chooseImplementation(); }
+        if (pairedStrideTwo && implementation == 1) { splits = std::max(splits, 32u); }
         size_t bytes = size_t(params.count) * splits * sizeof(float);
         if (!context->convolutionPartial || context->convolutionPartial->size < bytes)
         {
@@ -1157,6 +1281,28 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
         if (matrixTile) { partialGroups = ((params.k + 15) / 16) * ((params.fc * 9 + 31) / 32) * splits; }
         const uint32_t* shader = convolutionSpirv;
         size_t shaderBytes = sizeof(convolutionSpirv);
+        if (pairedStrideTwo && implementation == 1)
+        {
+            partialGroups = uint32_t(strideTwoBlocks * splits);
+            shader = padFiveSpirv;
+            shaderBytes = sizeof(padFiveSpirv);
+        }
+        if ((pairedFive && implementation > 0) || useBatchSpan)
+        {
+            if (useBatchSpan) { partialParams.op = 41; }
+            partialGroups = uint32_t(fiveBlocks * splits);
+            shader = padFiveSpirv;
+            shaderBytes = sizeof(padFiveSpirv);
+        }
+        if (fullFive && params.op == 2 && (splits == 8 || splits == 32 || splits == 64) && partialParams.op == 7)
+        {
+            if (implementation < 0) { return chooseImplementation(); }
+            if (implementation == 1)
+            {
+                shader = padFiveSpirv;
+                shaderBytes = sizeof(padFiveSpirv);
+            }
+        }
         if (matrixTile || fiveChannelTile)
         {
             shader = convolutionDwSpirv;
@@ -1240,6 +1386,9 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
                 && context->properties.limits.maxComputeWorkGroupInvocations >= 256
                 && context->properties.limits.maxComputeWorkGroupSize[0] >= 256;
             transformed.groups = snapshotInput ? 1 : 0;
+            uint64_t padTiles = ((uint64_t(transformed.ow) + 1) / 2) * ((uint64_t(transformed.oh) + 1) / 2);
+            uint64_t padGroups = batches * ((transformed.k + 15) / 16) * ((padTiles + 15) / 16);
+            bool padLocal = !snapshotInput && padGroups <= context->properties.limits.maxComputeWorkGroupCount[0] && context->properties.limits.maxComputeSharedMemorySize >= 24584 && context->properties.limits.maxComputeWorkGroupInvocations >= 256 && context->properties.limits.maxComputeWorkGroupSize[0] >= 256;
             bool dxF43 = false;
 #ifdef VKDNN_HXGD_F43
             dxF43 = localInput && !h16 && params.op == 1 && context->preserveFloat32
@@ -1248,8 +1397,10 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
                 && context->properties.limits.maxComputeWorkGroupSize[0] >= 288
                 && context->properties.limits.maxComputeWorkGroupCount[0] >= 1400;
 #endif
-            if (localInput && implementation < 0) { return chooseImplementation(dxF43 ? 3 : 2); }
-            localInput = localInput && implementation != 0;
+            int padIndex = 1 + int(localInput) + int(dxF43);
+            if ((localInput || padLocal) && implementation < 0) { return chooseImplementation(padIndex + int(padLocal)); }
+            padLocal = padLocal && implementation == padIndex;
+            localInput = padLocal || (localInput && implementation != 0);
             dxF43 = dxF43 && implementation == 2;
             uint64_t elements = dxF43 ? kernelTiles * 36 : inputTiles * (snapshotInput ? 32 : 16) + kernelTiles * 16;
             uint32_t limit = context->properties.limits.maxComputeWorkGroupCount[0];
@@ -1289,6 +1440,7 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
             vkdnnMemory_t productBuffers[] = { context->convolutionPartial, buffers[1], buffers[2], buffers[0] };
             if (localInput)
             {
+                if (padLocal) { return dispatchBuffers(context, productBuffers, 4, padLocalSpirv, sizeof(padLocalSpirv), &transformed, sizeof(transformed), uint32_t(padGroups), 1); }
                 if (h16 && params.op == 1) { return dispatchBuffers(context, productBuffers, 4, h16DxSpirv, sizeof(h16DxSpirv), &transformed, sizeof(transformed), 800, 1); }
                 if (params.op == 1) { return dispatchBuffers(context, productBuffers, 4, convolutionDxLocalSpirv, sizeof(convolutionDxLocalSpirv), &transformed, sizeof(transformed), 3200, 1); }
                 if (h16) { return dispatchBuffers(context, productBuffers, 4, h16Spirv, sizeof(h16Spirv), &transformed, sizeof(transformed), 800, 1); }
@@ -1534,9 +1686,9 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(vkdnnHandle_t context, vkdnnMemory
     uint64_t length = params.n * uint64_t(params.oh) * params.ow;
     uint32_t splits = 1;
     if (params.count <= 256 && (params.op == 2 || params.op == 3) && length >= 8192) { splits = 32; }
-    bool specializedData = params.op == 1 && params.kh == 3 && params.kw == 3
+    bool winogradBackward = (params.op == 1 || params.op == 2) && params.kh == 3 && params.kw == 3
         && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1
-        && params.ph <= 1 && params.pw <= 1 && params.groups == 1 && params.mode == 1
+        && params.ph <= 2 && params.pw <= 2 && params.groups == 1 && params.mode == 1
         && params.h >= 3 && params.w >= 3 && params.oh == params.h + 2 * params.ph - 2 && params.ow == params.w + 2 * params.pw - 2;
     if (params.op <= 3 && params.alpha != 0)
     {
@@ -1571,7 +1723,8 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(vkdnnHandle_t context, vkdnnMemory
             double fastest = std::numeric_limits<double>::max();
             std::vector<uint32_t> candidates{ 1, 8, 32, 64 };
             if (params.op == 1) { candidates = { 1 }; }
-            if (specializedData) { candidates = { 1, 102, 103, 4, 5 }; }
+            if (winogradBackward && (params.ph == 2 || params.pw == 2)) { candidates.push_back(params.op == 1 ? 5 : 305); }
+            else if (winogradBackward && params.op == 1) { candidates = { 1, 102, 103, 4, 5 }; }
             if ((params.op == 1 || params.op == 2) && params.groups == 1)
             {
                 if (params.op == 1)

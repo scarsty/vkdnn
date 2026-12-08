@@ -187,7 +187,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
             if ((output.offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
             const void* addresses[] = { x, y, dy };
             Pointer inputs[] = { output, output, output };
-            if (params.alpha != 0)
+            if (params.alpha != 0 || params.mode == 7)
             {
                 for (int i = 0; i < 3; ++i)
                 {
@@ -197,6 +197,13 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
                     if ((inputs[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
                     if (inputs[i].allocation == output.allocation && inputs[i].offset < output.offset + bytes
                         && output.offset < inputs[i].offset + bytes) { return vkdnnErrorNotSupported; }
+                    if (params.mode == 7)
+                    {
+                        for (int j = 0; j < i; ++j)
+                        {
+                            if (inputs[i].allocation == inputs[j].allocation && inputs[i].offset < inputs[j].offset + bytes && inputs[j].offset < inputs[i].offset + bytes) { return vkdnnErrorNotSupported; }
+                        }
+                    }
                 }
             }
             params.xOffset = static_cast<uint32_t>(inputs[0].offset / 4);

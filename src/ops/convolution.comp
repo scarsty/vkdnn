@@ -207,6 +207,33 @@ float gradient(uint i)
 void convolutionTail();
 void main()
 {
+    if (p.op == 33)
+    {
+        uint block = gl_GlobalInvocationID.x;
+        if (block >= p.count / 4) { return; }
+        uint index = block * 4, plane = index / (p.h * p.w), col = index % p.w, row = (index / p.w) % p.h;
+        uint weight = p.aOffset + (plane % p.c) * 25;
+        uint start = p.bOffset + ((plane / p.c) * p.oh + row + 4) * p.ow + col;
+        vec4 sums = vec4(0.0);
+        for (uint r = 0; r < 5; ++r)
+        {
+            uint base = start - r * p.ow;
+            vec4 window = vec4(w[base + 4], w[base + 5], w[base + 6], w[base + 7]);
+            for (uint c = 0; c < 5; ++c)
+            {
+                sums += window * x[weight + r * 5 + c];
+                if (c < 4) { window = vec4(w[base + 3 - c], window.xyz); }
+            }
+        }
+        for (uint lane = 0; lane < 4; ++lane)
+        {
+            uint dst = p.cOffset + index + lane;
+            float value = product(p.alpha, sums[lane]);
+            if (p.beta != 0.0) { value += product(p.beta, y[dst]); }
+            y[dst] = value;
+        }
+        return;
+    }
     if (p.op == 4 && p.mode == 0 && p.kh == 2 && p.kw == 2 && p.sh == 2 && p.sw == 2 && p.ph == 0 && p.pw == 0)
     {
         uint block = gl_GlobalInvocationID.x;

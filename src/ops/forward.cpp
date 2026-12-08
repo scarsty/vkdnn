@@ -1,5 +1,5 @@
 #include "../core/compute_internal.h"
-#include "vkdnn/vkdnn_ops.h"
+#include "vkdnn/vkdnn_helpers.h"
 #include <climits>
 #include <cmath>
 #include <mutex>
@@ -262,10 +262,10 @@ vkdnnStatus_t backwardExecute(vkdnnHandle_t handle, const void* alpha, const voi
     }
     return mapStatus(runtimeConvolution(handle->device, a, ab, b, bb, out, bytes, q, extra, extraBytes, timings));
 }
-bool specializedConvolution(vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p)
+bool specializedConvolution(vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p, int maxPadding = 1)
 {
     return f->h == 3 && f->w == 3 && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1
-        && p->ph <= 1 && p->pw <= 1 && p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && x->h >= 3 && x->w >= 3;
+        && p->ph <= maxPadding && p->pw <= maxPadding && p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && x->h >= 3 && x->w >= 3;
 }
 bool dataAlgorithm(vkdnnConvolutionBwdDataAlgo_t algo, vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p)
 {
@@ -278,8 +278,7 @@ bool dataAlgorithm(vkdnnConvolutionBwdDataAlgo_t algo, vkdnnTensorDescriptor_t x
         while (height < outputHeight + f->h - 1) { height *= 2; }
         return p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1 && width * height <= 1024 && uint64_t(x->h) * x->w <= 1024;
     }
-    bool specialized = f->h == 3 && f->w == 3 && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1
-        && p->ph <= 1 && p->pw <= 1 && p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && x->h >= 3 && x->w >= 3;
+    bool specialized = specializedConvolution(x, f, p, algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED ? 2 : 1);
     return algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER || ((algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_1) && p->groups == 1) || ((algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED) && specialized);
 }
 bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p)
@@ -295,7 +294,7 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
         while (height < uint64_t(x->h) + outputHeight - 1) { height *= 2; }
         return p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1 && width * height <= 1024 && uint64_t(f->h) * f->w <= 1024;
     }
-    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD) { return specializedConvolution(x, f, p); }
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD) { return specializedConvolution(x, f, p, algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED ? 2 : 1); }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3) { return p->groups == 1; }
     if (algo == 8 || algo == 32 || algo == 64) { return groups <= 65535; }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64)
@@ -943,6 +942,74 @@ vkdnnStatus_t vkdnnGetPooling2dForwardOutputDim(vkdnnPoolingDescriptor_t p, vkdn
             return VKDNN_STATUS_SUCCESS;
         });
 }
+static uint32_t viewCount(vkdnnTensorView v)
+{
+    uint32_t n = 1;
+    for (int d : { v.n, v.c, v.h, v.w })
+    {
+        if (d <= 0 || n > uint32_t(INT_MAX / 4) / uint32_t(d)) { return 0; }
+        n *= d;
+    }
+    return n;
+}
+
+static vkdnnStatus_t reversePool(vkdnnHandle_t handle, vkdnnTensorView low, vkdnnTensorView high, int kh, int kw, int sh, int sw, int ph, int pw, float a, float b, bool backward)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            auto l = viewCount(low), h = viewCount(high);
+            if (!l || !h || low.n != high.n || low.c != high.c || kh <= 0 || kw <= 0 || sh <= 0 || sw <= 0 || ph < 0 || pw < 0 || ph >= kh || pw >= kw || int64_t(kh) * kw > INT_MAX || int64_t(high.h) + 2LL * ph > INT_MAX || int64_t(high.w) + 2LL * pw > INT_MAX) { return VKDNN_STATUS_BAD_PARAM; }
+            auto shape = [](int d, int pad, int window, int stride, int target)
+            {
+                int64_t available = int64_t(d) + 2LL * pad - window;
+                return available >= 0 && available / stride + 1 == target && int64_t(target - 1) * stride - pad < d;
+            };
+            if (!shape(high.h, ph, kh, sh, low.h) || !shape(high.w, pw, kw, sw, low.w)) { return VKDNN_STATUS_BAD_PARAM; }
+            ComputeParams p{};
+            p.op = backward ? 9 : 8;
+            if (!backward && kh == 2 && kw == 2 && sh == 2 && sw == 2 && !ph && !pw && high.h == 2 * low.h && high.w == 2 * low.w) { p.op = 10; }
+            p.count = backward ? l : h;
+            p.h = low.h;
+            p.w = low.w;
+            p.oh = high.h;
+            p.ow = high.w;
+            p.kh = kh;
+            p.kw = kw;
+            p.sh = sh;
+            p.sw = sw;
+            p.ph = ph;
+            p.pw = pw;
+            p.alpha = a;
+            p.beta = b;
+            return mapStatus(runtimeCompute(handle->device, backward ? high.gradient : low.data, a != 0 ? size_t(backward ? h : l) * 4 : 0, backward ? low.gradient : high.data, size_t(p.count) * 4, p));
+        });
+}
+vkdnnStatus_t vkdnnReversePoolingForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, int kh, int kw, int sh, int sw, int ph, int pw, float a, float b) { return reversePool(h, x, y, kh, kw, sh, sw, ph, pw, a, b, false); }
+vkdnnStatus_t vkdnnReversePoolingBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, int kh, int kw, int sh, int sw, int ph, int pw, float a, float b) { return reversePool(h, x, y, kh, kw, sh, sw, ph, pw, a, b, true); }
+vkdnnStatus_t vkdnnAdamUpdateEx(vkdnnHandle_t handle, vkdnnTensorView g, vkdnnTensorView m, vkdnnTensorView v, vkdnnTensorView d, float b1, float b2, float eps, float step)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            auto n = viewCount(g);
+            auto same = [&](vkdnnTensorView t)
+            {
+                return g.n == t.n && g.c == t.c && g.h == t.h && g.w == t.w;
+            };
+            if (!n || !same(m) || !same(v) || !same(d) || !(b1 >= 0 && b1 < 1 && b2 >= 0 && b2 < 1 && eps > 0 && step >= 1 && std::isfinite(eps) && std::isfinite(step))) { return VKDNN_STATUS_BAD_PARAM; }
+            ActivationBackwardParams p{};
+            p.count = n;
+            p.mode = 7;
+            p.alpha = b1;
+            p.beta = b2;
+            p.epsilon = eps;
+            p.correction1 = 1 - std::pow(b1, step);
+            p.correction2 = 1 - std::pow(b2, step);
+            return mapStatus(runtimeActivationBackward(handle->device, g.data, m.data, v.data, d.data, size_t(n) * 4, p));
+        });
+}
+
 vkdnnStatus_t vkdnnPoolingForward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_t pool, const void* alpha,
     vkdnnTensorDescriptor_t xd, const void* x, const void* beta, vkdnnTensorDescriptor_t yd, void* y)
 {

@@ -157,6 +157,101 @@ void main()
         return;
     }
     uint i = gl_GlobalInvocationID.x;
+    if (p.op == 10)
+    {
+        i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
+        if (i >= p.count / 4) { return; }
+        uint row = i / p.w;
+        uint start = (row / p.h * p.oh + 2 * (row % p.h)) * p.ow + 2 * (i % p.w);
+        precise float value = 0;
+        if (p.alpha != 0) { value = (loadX(i) * 0.25) * p.alpha; }
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint idx = p.yOffset + start + (j / 2) * p.ow + j % 2;
+            precise float r = value;
+            if (p.beta != 0) { r += p.beta * y[idx]; }
+            y[idx] = 4 * r;
+        }
+        return;
+    }
+    if ((p.op == 8 || p.op == 9) && p.kw == 2 && p.kh == 2 && p.sw == 2 && p.sh == 2 && p.ph == 0 && p.pw == 0 && p.oh == 2 * p.h && p.ow == 2 * p.w)
+    {
+        i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
+        if (i >= p.count) { return; }
+        precise float v = 0;
+        if (p.alpha != 0)
+        {
+            if (p.op == 8)
+            {
+                uint source = (i / (p.oh * p.ow) * p.h + (i / p.ow % p.oh) / 2) * p.w + (i % p.ow) / 2;
+                v = loadX(source) * 0.25;
+            }
+            else
+            {
+                uint source = (i / (p.h * p.w) * p.oh + (i / p.w % p.h) * 2) * p.ow + (i % p.w) * 2;
+                for (uint j = 0; j < 4; ++j)
+                {
+                    float s = loadX(source + (j / 2) * p.ow + j % 2);
+                    if (!isNanBits(s)) { v += s; }
+                }
+                v *= 0.25;
+            }
+        }
+        v *= p.alpha;
+        if (p.beta != 0) { v += p.beta * y[p.yOffset + i]; }
+        y[p.yOffset + i] = v * (p.op == 8 ? 4.0 : 0.25);
+        return;
+    }
+    if (p.op == 8 || p.op == 9)
+    {
+        i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
+        if (i >= p.count) { return; }
+        float sum = 0;
+        float area = float(p.kh * p.kw);
+        if (p.alpha != 0)
+        {
+            if (p.op == 8)
+            {
+                uint xx = i % p.ow, yy = i / p.ow % p.oh, plane = i / (p.ow * p.oh);
+                int px = int(xx + p.pw), py = int(yy + p.ph);
+                for (int ly = max(0, (py - int(p.kh)) / int(p.sh) + int(py >= int(p.kh))); ly <= min(int(p.h) - 1, py / int(p.sh)); ++ly)
+                {
+                    int top = ly * int(p.sh) - int(p.ph);
+                    for (int lx = max(0, (px - int(p.kw)) / int(p.sw) + int(px >= int(p.kw))); lx <= min(int(p.w) - 1, px / int(p.sw)); ++lx)
+                    {
+                        int left = lx * int(p.sw) - int(p.pw);
+                        int valid = (min(int(p.oh), top + int(p.kh)) - max(0, top)) * (min(int(p.ow), left + int(p.kw)) - max(0, left));
+                        sum += loadX((plane * p.h + ly) * p.w + lx) / float(valid);
+                    }
+                }
+            }
+            else
+            {
+                uint xx = i % p.w, yy = i / p.w % p.h, plane = i / (p.w * p.h);
+                int top = int(yy * p.sh) - int(p.ph), left = int(xx * p.sw) - int(p.pw);
+                int count = 0;
+                for (int row = max(0, top); row < min(int(p.oh), top + int(p.kh)); ++row)
+                {
+                    for (int col = max(0, left); col < min(int(p.ow), left + int(p.kw)); ++col)
+                    {
+                        float value = loadX((plane * p.oh + row) * p.ow + col);
+                        if (!isNanBits(value)) { sum += value; }
+                        ++count;
+                    }
+                }
+                sum /= float(count);
+            }
+        }
+        precise float result = p.alpha * sum;
+        if (p.beta != 0) { result += p.beta * y[p.yOffset + i]; }
+        if (p.op == 8) { result *= area; }
+        else
+        {
+            result /= area;
+        }
+        y[p.yOffset + i] = result;
+        return;
+    }
     if (p.op == 7)
     {
         i = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
