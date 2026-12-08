@@ -1,0 +1,60 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
+layout(binding = 1, std430) readonly buffer B { vec4 b[]; };
+layout(binding = 2, std430) buffer C { float c[]; };
+layout(push_constant) uniform Params
+{
+    uint m, n, k, lda, ldb, ldc, ta, tb, ao, bo, co;
+    float alpha, beta;
+}
+p;
+shared float partial[8][64];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint width = p.k == 128 ? 32 : 64;
+    uint row = gl_WorkGroupID.x * (64 / width) + lane / width;
+    float acc[8];
+    for (uint j = 0; j < 8; ++j) { acc[j] = 0; }
+    for (uint k = lane % width; k < p.k / 4 && row < p.m; k += width)
+    {
+        vec4 av = a[(p.ao + row * p.lda) / 4 + k];
+        for (uint j = 0; j < 8; ++j) { acc[j] += dot(av, b[(p.bo + j * p.ldb) / 4 + k]); }
+    }
+    for (uint j = 0; j < 8; ++j) { partial[j][lane] = acc[j]; }
+    barrier();
+    if (width == 32)
+    {
+        uint col = lane % 8, base = lane / 32 * 32, quarter = lane % 32 / 8;
+        float v = 0;
+        for (uint k = 0; k < 8; ++k) { v += partial[col][base + quarter * 8 + k]; }
+        barrier();
+        partial[col][base + quarter] = v;
+        barrier();
+        if (lane % 32 < 8 && row < p.m)
+        {
+            v = (partial[col][base] + partial[col][base + 1]) + (partial[col][base + 2] + partial[col][base + 3]);
+            uint dst = p.co + col * p.ldc + row;
+            v *= p.alpha;
+            if (p.beta != 0) { v += p.beta * c[dst]; }
+            c[dst] = v;
+        }
+        return;
+    }
+    for (uint step = width / 2; step > 0; step /= 2)
+    {
+        if (lane % width < step)
+        {
+            for (uint j = 0; j < 8; ++j) { partial[j][lane] += partial[j][lane + step]; }
+        }
+        barrier();
+    }
+    if (lane % width < 8 && row < p.m)
+    {
+        uint dst = p.co + (lane % width) * p.ldc + row;
+        float v = p.alpha * partial[lane % width][lane / width * width];
+        if (p.beta != 0) { v += p.beta * c[dst]; }
+        c[dst] = v;
+    }
+}

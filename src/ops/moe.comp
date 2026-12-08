@@ -349,7 +349,23 @@ void main()
     }
     case 10: a[Y + i] = p.identity * a[X + i] + p.residual * act(proj(t, route(t), ch), false); break;
     case 11: a[DELTA + i] = p.residual * a[DY + i] * act(proj(t, route(t), ch), true); break;
+    case 22:
+    {
+        uint q = i / 64, lane = i % 64, z = q / e, ex = groupOf(z) * e + q % e;
+        float v = 0;
+        if (lane < c) { v = a[DY + xi(z, lane)] * act(proj(z, ex, lane), false); }
+        part[lane] = v;
+        barrier();
+        for (uint step = 32; step > 0; step >>= 1)
+        {
+            if (lane < step) { part[lane] += part[lane + step]; }
+            barrier();
+        }
+        if (lane == 0) { a[LOGIT_GRAD + q] = part[0]; }
+        break;
+    }
     case 12:
+    case 23:
     {
         uint group = groupOf(i);
         float edges = float(n) * (float(p.w - 1) * p.h + float(p.h - 1) * p.w), count = max(1., a[COUNT + group]), dotval = 0;
@@ -357,9 +373,13 @@ void main()
         {
             uint ex = group * e + j;
             float task = 0;
-            for (uint k = 0; k < c; k++)
+            if (p.stage == 23) { task = a[LOGIT_GRAD + i * e + j]; }
+            else
             {
-                task += a[DY + xi(i, k)] * act(proj(i, ex, k), false);
+                for (uint k = 0; k < c; k++)
+                {
+                    task += a[DY + xi(i, k)] * act(proj(i, ex, k), false);
+                }
             }
             uint q = i * e + j;
             float v = a[PROB + q], smoothGrad = 0;
@@ -409,6 +429,39 @@ void main()
         storeGrad(DCONTEXT + i, p.bc, p.ctxScale * dc);
         break;
     }
+    case 26:
+    case 27:
+    {
+        uint lane = i % 64, idx = i / 64;
+        bool weight = p.stage == 26;
+        uint ex = weight ? idx / (e * c) * e + idx % e : idx;
+        float v = 0;
+        for (uint z = lane; z < n * s; z += 64)
+        {
+            if (groupOf(z) == ex / e)
+            {
+                float grad = a[LOGIT_GRAD + z * e + ex % e];
+                if (weight) { grad *= a[CONTEXT + xi(z, idx / e % c)]; }
+                v += grad;
+            }
+        }
+        part[lane] = v;
+        barrier();
+        for (uint step = 32; step > 0; step >>= 1)
+        {
+            if (lane < step) { part[lane] += part[lane + step]; }
+            barrier();
+        }
+        if (lane == 0)
+        {
+            if (weight) { storeGrad(DRW + idx, p.brw, part[0]); }
+            else
+            {
+                storeGrad(DRB + idx, p.brb, part[0]);
+            }
+        }
+        break;
+    }
     case 14:
     {
         float sum = 0;
@@ -436,12 +489,16 @@ void main()
         break;
     }
     case 16:
+    case 24:
+    case 25:
     case 17:
     {
-        bool weight = p.stage == 16;
+        bool coop = p.stage >= 24, weight = p.stage == 16 || p.stage == 24;
+        uint lane = i % 64;
+        if (coop) { i /= 64; }
         uint row = weight ? i / c : i;
         float sum = 0;
-        for (uint z = 0; z < n * s; z++)
+        for (uint z = coop ? lane : 0; z < n * s; z += coop ? 64 : 1)
         {
             uint ex;
             if (kind == 1)
@@ -470,6 +527,18 @@ void main()
                 grad *= a[X + xi(z, i % c)];
             }
             sum += grad;
+        }
+        if (coop)
+        {
+            part[lane] = sum;
+            barrier();
+            for (uint step = 32; step > 0; step >>= 1)
+            {
+                if (lane < step) { part[lane] += part[lane + step]; }
+                barrier();
+            }
+            if (lane != 0) { break; }
+            sum = part[0];
         }
         if (weight)
         {

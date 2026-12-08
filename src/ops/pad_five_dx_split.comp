@@ -1,0 +1,59 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint W = 32;
+layout(constant_id = 1) const uint H = 32;
+layout(constant_id = 2) const uint OW = 16;
+layout(constant_id = 3) const uint OH = 16;
+layout(constant_id = 5) const uint K = 64;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared vec4 partial[64];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    const uint strips = OW / 16;
+    uint plane = group / (strips * OH), batch = plane / 3, ic = plane % 3;
+    uint col = group % strips * 16 + lane % 16, row = group / strips % OH;
+    vec4 sums = vec4(0);
+    uint firstChannel = lane / 16 * ((K + 3) / 4);
+    for (uint oc = firstChannel; oc < min(K, firstChannel + (K + 3) / 4); ++oc)
+    {
+        [[unroll]] for (uint ry = 0; ry < 3; ++ry)
+        {
+            uint iy = row + 1 - ry;
+            if (iy >= OH) { continue; }
+            [[unroll]] for (uint rx = 0; rx < 3; ++rx)
+            {
+                uint ix = col + 1 - rx;
+                if (ix >= OW) { continue; }
+                float dy = w[p.bOffset + ((batch * K + oc) * OH + iy) * OW + ix];
+                uint addr = p.aOffset + (oc * 3 + ic) * 25 + ry * 10 + rx * 2;
+                sums.x += dy * x[addr];
+                if (rx < 2) { sums.y += dy * x[addr + 1]; }
+                if (ry < 2) { sums.z += dy * x[addr + 5]; }
+                if (ry < 2 && rx < 2) { sums.w += dy * x[addr + 6]; }
+            }
+        }
+    }
+    partial[lane] = sums;
+    barrier();
+    if (lane >= 16) { return; }
+    sums = (sums + partial[lane + 16]) + (partial[lane + 32] + partial[lane + 48]);
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        uint dst = p.cOffset + (plane * H + row * 2 + i / 2) * W + col * 2 + i % 2;
+        float v = p.alpha * sums[i];
+        if (p.beta != 0) { v += p.beta * y[dst]; }
+        y[dst] = v;
+    }
+}

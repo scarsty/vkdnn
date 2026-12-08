@@ -37,6 +37,49 @@ int main()
     int on = -1, oc = -1, oh = -1, ow = -1;
     REQUIRE(vkdnnGetConvolution2dForwardOutputDim(cd, xd, fd, &on, &oc, &oh, &ow) == VKDNN_STATUS_BAD_PARAM);
     REQUIRE(on == -1 && oc == -1 && oh == -1 && ow == -1);
+    {
+        constexpr int n = 8, c = 32, k = 64, size = 32, out = 16;
+        OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, size, size));
+        OK(vkdnnSetTensor4dDescriptor(yd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, k, out, out));
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        std::vector<float> input(n * c * size * size, 1), filter(k * c * 9, 1), output(n * k * out * out);
+        input[0] = NAN;
+        filter[c * 9] = NAN;
+        void *x, *f, *y;
+        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
+        RT(vkdnnMalloc(&f, filter.size() * sizeof(float)));
+        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
+        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkdnnMemcpy(f, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        const float alpha = 1;
+        for (float beta : { 0.f, 1.f })
+        {
+            std::fill(output.begin(), output.end(), beta == 0 ? NAN : 2.f);
+            RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, f, cd, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, y));
+            RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+            for (int batch = 0; batch < n; ++batch)
+            {
+                for (int channel = 0; channel < k; ++channel)
+                {
+                    for (int row = 0; row < out; ++row)
+                    {
+                        for (int col = 0; col < out; ++col)
+                        {
+                            float actual = output[((batch * k + channel) * out + row) * out + col];
+                            bool bad = (batch == 0 && row == 0 && col == 0) || (channel == 1 && row > 0 && col > 0);
+                            float expected = float(c * (row == 0 ? 2 : 3) * (col == 0 ? 2 : 3)) + 2 * beta;
+                            REQUIRE(bad ? std::isnan(actual) : actual == expected);
+                        }
+                    }
+                }
+            }
+        }
+        RT(vkdnnFree(y));
+        RT(vkdnnFree(f));
+        RT(vkdnnFree(x));
+    }
     // N,C,H,W,K,KH,KW,PH,PW,SH,SW,DH,DW,G (includes a depthwise multiplier).
     const int cases[][14] = {
         { 2, 3, 16, 48, 35, 5, 5, 2, 2, 2, 2, 1, 1, 1 },

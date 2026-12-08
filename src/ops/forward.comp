@@ -187,13 +187,33 @@ void main()
         }
         float sum = 0;
         uint bad = 0;
-        for (uint j = lane; j < area; j += 64)
+        if (area % 256 == 0)
         {
-            float v = loadX(plane * area + j);
-            if (isNanBits(v)) { bad |= p.nan; }
-            else
+            vec4 sums = vec4(0);
+            for (uint j = lane * 4; j < area; j += 256)
             {
-                sum += v;
+                for (uint k = 0; k < 4; ++k)
+                {
+                    float v = loadX(plane * area + j + k);
+                    if (isNanBits(v)) { bad |= p.nan; }
+                    else
+                    {
+                        sums[k] += v;
+                    }
+                }
+            }
+            sum = (sums.x + sums.y) + (sums.z + sums.w);
+        }
+        else
+        {
+            for (uint j = lane; j < area; j += 64)
+            {
+                float v = loadX(plane * area + j);
+                if (isNanBits(v)) { bad |= p.nan; }
+                else
+                {
+                    sum += v;
+                }
             }
         }
         reduction[lane] = sum;
@@ -221,6 +241,24 @@ void main()
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i < p.count) { y[p.yOffset + i] = realPower(loadX(i) + p.beta, p.alpha); }
+        return;
+    }
+    if (p.op == 15)
+    {
+        uint tiles = p.ow * p.oh;
+        uint tile = i % tiles, plane = i / tiles;
+        if (i >= p.count / 4) { return; }
+        uint packed = plane * 4 * tiles + tile;
+        uint image = plane * 4 * tiles + (tile / p.ow) * 2 * p.w + (tile % p.ow) * 2;
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint left = image + j / 2 * p.w + j % 2, right = packed + j * tiles;
+            if (p.sh != 0) { storeY(left, loadX(right)); }
+            else
+            {
+                storeY(right, loadX(left));
+            }
+        }
         return;
     }
     if (p.op == 11 || p.op == 12)

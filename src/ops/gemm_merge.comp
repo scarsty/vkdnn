@@ -17,6 +17,10 @@ void main()
     float sum = partial[index] + partial[count + index];
     sum += partial[2 * count + index];
     sum += partial[3 * count + index];
+    if (p.transa == 7)
+    {
+        for (uint s = 4; s < 32; ++s) { sum += partial[s * count + index]; }
+    }
     uint outputIndex = p.cOffset + index % p.m + (index / p.m) * p.ldc;
     float value = p.alpha * sum;
     if (p.beta != 0.0) { value += p.beta * c[outputIndex]; }

@@ -148,12 +148,36 @@ static vkdnnStatus_t moeExecute(vkdnnHandle_t handle, vkdnnMoeKind kind, const v
                 if (backward)
                 {
                     slot(11, MOE_X);
-                    slot(12, MOE_ROUTE);
+                    if (p.c >= 16 && p.c <= 64 && l.elements[MOE_PROB] <= UINT32_MAX / 64)
+                    {
+                        add(22, l.elements[MOE_PROB] * 64);
+                        slot(23, MOE_ROUTE);
+                    }
+                    else
+                    {
+                        slot(12, MOE_ROUTE);
+                    }
                     slot(13, MOE_X);
-                    slot(14, MOE_DRW);
-                    slot(15, MOE_DRB);
-                    slot(16, MOE_DEW);
-                    slot(17, MOE_DEB);
+                    if (l.elements[MOE_ROUTE] >= 512 && l.elements[MOE_DRW] <= UINT32_MAX / 64)
+                    {
+                        add(26, l.elements[MOE_DRW] * 64);
+                        add(27, l.elements[MOE_DRB] * 64);
+                    }
+                    else
+                    {
+                        slot(14, MOE_DRW);
+                        slot(15, MOE_DRB);
+                    }
+                    if (l.elements[MOE_ROUTE] >= 512 && l.elements[MOE_DEW] <= UINT32_MAX / 64)
+                    {
+                        add(24, l.elements[MOE_DEW] * 64);
+                        add(25, l.elements[MOE_DEB] * 64);
+                    }
+                    else
+                    {
+                        slot(16, MOE_DEW);
+                        slot(17, MOE_DEB);
+                    }
                 }
                 else
                 {

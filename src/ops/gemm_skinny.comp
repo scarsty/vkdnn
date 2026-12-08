@@ -1,0 +1,126 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer A { vec2 a[]; };
+layout(binding = 1, std430) readonly buffer B { float b[]; };
+layout(binding = 2, std430) buffer C { vec2 c[]; };
+layout(push_constant) uniform Params
+{
+    uint m, n, k, lda, ldb, ldc, ta, tb, ao, bo, co;
+    float alpha, beta;
+    uint sa, sb, sc, batches;
+}
+p;
+shared vec2 aa[16][8];
+shared float bb[32][17];
+shared vec2 longA[32][8];
+shared float longB[8][33];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, tile = gl_WorkGroupID.y % (p.n / 32), batch = gl_WorkGroupID.y / (p.n / 32), row = gl_WorkGroupID.x * 8 + lane % 8, col = tile * 32 + lane / 8;
+    if (p.k % 32 == 0 && p.k >= 128 && p.batches > 1)
+    {
+        batch = gl_WorkGroupID.y / (p.n / 8);
+        uint column = gl_WorkGroupID.y % (p.n / 8) * 8;
+        if (p.tb != 0)
+        {
+            vec2 sums[8];
+            for (uint j = 0; j < 8; ++j) { sums[j] = vec2(0); }
+            for (uint k = lane / 8; k < p.k; k += 8)
+            {
+                vec2 av = vec2(0);
+                if (row < p.m / 2) { av = a[(p.ao + batch * p.sa + k * p.lda) / 2 + row]; }
+                for (uint j = 0; j < 8; ++j) { sums[j] += av * b[p.bo + batch * p.sb + k * p.ldb + column + j]; }
+            }
+            for (uint j = 0; j < 8; ++j)
+            {
+                longA[(j % 4) * 8 + lane / 8][lane % 8] = sums[j];
+                if (j % 4 != 3) { continue; }
+                barrier();
+                uint dstCol = lane / 8;
+                if (dstCol / 4 == j / 4 && row < p.m / 2)
+                {
+                    vec2 total = vec2(0);
+                    for (uint s = 0; s < 8; ++s) { total += longA[(dstCol % 4) * 8 + s][lane % 8]; }
+                    uint dst = (p.co + batch * p.sc + (column + dstCol) * p.ldc) / 2 + row;
+                    vec2 v = p.alpha * total;
+                    if (p.beta != 0) { v += p.beta * c[dst]; }
+                    c[dst] = v;
+                }
+                barrier();
+            }
+            return;
+        }
+        vec2 sum = vec2(0);
+        vec2 odd = vec2(0), even2 = vec2(0), odd2 = vec2(0);
+        for (uint base = 0; base < p.k; base += 32)
+        {
+            for (uint t = lane; t < 256; t += 64)
+            {
+                uint kk = t / 8, r = gl_WorkGroupID.x * 8 + t % 8;
+                longA[kk][t % 8] = r < p.m / 2 ? a[(p.ao + batch * p.sa + (base + kk) * p.lda) / 2 + r] : vec2(0);
+                uint j = t / 32, k = t % 32;
+                if (p.tb != 0)
+                {
+                    j = t % 8;
+                    k = t / 8;
+                }
+                uint idx = p.tb == 0 ? (column + j) * p.ldb + base + k : (base + k) * p.ldb + column + j;
+                longB[j][k] = b[p.bo + batch * p.sb + idx];
+            }
+            barrier();
+            for (uint k = 0; k < 32; k += 4)
+            {
+                sum += longA[k][lane % 8] * longB[lane / 8][k];
+                odd += longA[k + 1][lane % 8] * longB[lane / 8][k + 1];
+                even2 += longA[k + 2][lane % 8] * longB[lane / 8][k + 2];
+                odd2 += longA[k + 3][lane % 8] * longB[lane / 8][k + 3];
+            }
+            barrier();
+        }
+        if (row < p.m / 2)
+        {
+            uint dst = (p.co + batch * p.sc + (column + lane / 8) * p.ldc) / 2 + row;
+            vec2 v = p.alpha * ((sum + even2) + (odd + odd2));
+            if (p.beta != 0) { v += p.beta * c[dst]; }
+            c[dst] = v;
+        }
+        return;
+    }
+    vec2 acc[4];
+    for (uint j = 0; j < 4; ++j) { acc[j] = vec2(0); }
+    for (uint base = 0; base < p.k; base += 16)
+    {
+        for (uint t = lane; t < 128; t += 64)
+        {
+            uint r = gl_WorkGroupID.x * 8 + t % 8, k = base + t / 8;
+            aa[t / 8][t % 8] = r < p.m / 2 && k < p.k ? a[(p.ao + batch * p.sa + k * p.lda) / 2 + r] : vec2(0);
+        }
+        for (uint t = lane; t < 512; t += 64)
+        {
+            uint j = t / 16, k = t % 16;
+            if (p.tb != 0)
+            {
+                j = t % 32;
+                k = t / 32;
+            }
+            uint colB = tile * 32 + j;
+            uint pos = p.tb == 0 ? colB * p.ldb + base + k : (base + k) * p.ldb + colB;
+            bb[j][k] = base + k < p.k ? b[p.bo + batch * p.sb + pos] : 0;
+        }
+        barrier();
+        for (uint k = 0; k < 16; ++k)
+        {
+            vec2 av = aa[k][lane % 8];
+            for (uint j = 0; j < 4; ++j) { acc[j] += av * bb[lane / 8 + j * 8][k]; }
+        }
+        barrier();
+    }
+    if (row >= p.m / 2) { return; }
+    for (uint j = 0; j < 4; ++j)
+    {
+        uint dst = (p.co + batch * p.sc + (col + j * 8) * p.ldc) / 2 + row;
+        vec2 v = p.alpha * acc[j];
+        if (p.beta != 0) { v += p.beta * c[dst]; }
+        c[dst] = v;
+    }
+}

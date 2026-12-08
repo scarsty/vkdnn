@@ -1,0 +1,30 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
+layout(binding = 1, std430) readonly buffer B { float b[]; };
+layout(binding = 2, std430) buffer C { vec4 c[]; };
+layout(push_constant) uniform Params
+{
+    uint m, n, k, lda, ldb, ldc, ta, tb, ao, bo, co;
+    float alpha, beta;
+}
+p;
+void main()
+{
+    uint row = gl_GlobalInvocationID.x, col = gl_WorkGroupID.y * 4;
+    if (row >= p.m / 4) { return; }
+    vec4 acc[4];
+    for (uint j = 0; j < 4; ++j) { acc[j] = vec4(0); }
+    for (uint k = 0; k < 8; ++k)
+    {
+        vec4 av = a[(p.ao + k * p.lda) / 4 + row];
+        for (uint j = 0; j < 4; ++j) { acc[j] += av * b[p.bo + k * p.ldb + col + j]; }
+    }
+    for (uint j = 0; j < 4; ++j)
+    {
+        uint dst = (p.co + (col + j) * p.ldc) / 4 + row;
+        vec4 v = p.alpha * acc[j];
+        if (p.beta != 0) { v += p.beta * c[dst]; }
+        c[dst] = v;
+    }
+}

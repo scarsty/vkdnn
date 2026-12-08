@@ -64,6 +64,16 @@ add_custom_command(OUTPUT "${CONVOLUTION_DW_SPV}"
     DEPENDS src/ops/convolution_dw.comp VERBATIM)
 add_library(vkdnn SHARED src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
 target_sources(vkdnn PRIVATE "${RMS_SPV}")
+set(POOL_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/pool_pair_spv.inc")
+add_custom_command(OUTPUT "${POOL_PAIR_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/pool_pair.comp" -o "${POOL_PAIR_SPV}"
+    DEPENDS src/ops/pool_pair.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${POOL_PAIR_SPV}")
+foreach(module gemm_eight_tn gemm_eight_nt gemm_eight_nn gemm_skinny)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
+    add_custom_command(OUTPUT "${output}" COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp" -o "${output}" DEPENDS "src/ops/${module}.comp" VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
 set(SPATIAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/spatial_spv.inc")
 add_custom_command(OUTPUT "${SPATIAL_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
@@ -99,7 +109,7 @@ find_program(VKDNN_SPIRV_VAL NAMES spirv-val HINTS "${VKDNN_VULKAN_BIN}" REQUIRE
 if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
-foreach(module h16 h16dx h16dw convolution_dw_paired convolution_dw_pad_paired convolution_dw_h16_paired dx_f43 dx_f43_weights pad_local pad_five)
+foreach(module h16 h16dx h16dw convolution_dw_paired convolution_dw_pad_paired convolution_dw_h16_paired dx_f43 dx_f43_weights pad_local pad_five pad_five_dx_split)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     if(module MATCHES "^dx_f43")
         set(weights OFF)

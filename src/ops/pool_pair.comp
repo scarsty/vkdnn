@@ -1,0 +1,42 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer X { vec4 x[]; };
+layout(binding = 1, std430) readonly buffer D { vec2 d[]; };
+layout(binding = 2, std430) buffer Y { vec2 y[]; };
+layout(push_constant) uniform Params { uint pairs, width, a, b, c, back, maximum; }
+p;
+bool bad(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.pairs) { return; }
+    uint row = i / (p.width / 4), base = row * (p.width / 2) + i % (p.width / 4);
+    vec4 top = x[p.a + base], bottom = x[p.a + base + p.width / 4];
+    if (p.back != 0)
+    {
+        vec2 delta = d[p.b + i] * 0.25;
+        for (uint j = 0; j < 2; ++j)
+        {
+            uint dest = p.c + 2 * base + j;
+            y[dest] = vec2(bad(top[2 * j]) ? 0 : delta[j], bad(top[2 * j + 1]) ? 0 : delta[j]);
+            y[dest + p.width / 2] = vec2(bad(bottom[2 * j]) ? 0 : delta[j], bad(bottom[2 * j + 1]) ? 0 : delta[j]);
+        }
+        return;
+    }
+    vec2 result;
+    for (uint j = 0; j < 2; ++j)
+    {
+        vec4 v = vec4(top[2 * j], top[2 * j + 1], bottom[2 * j], bottom[2 * j + 1]);
+        float neutral = p.maximum != 0 ? uintBitsToFloat(0xff800000u) : 0;
+        for (uint k = 0; k < 4; ++k)
+        {
+            if (bad(v[k])) { v[k] = neutral; }
+        }
+        if (p.maximum != 0) { result[j] = max(max(v.x, v.y), max(v.z, v.w)); }
+        else
+        {
+            result[j] = ((v.x + v.y) + v.z + v.w) * 0.25;
+        }
+    }
+    y[p.c + i] = result;
+}

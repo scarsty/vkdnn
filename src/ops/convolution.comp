@@ -247,6 +247,21 @@ float gradient(uint i)
 void convolutionTail();
 void main()
 {
+    if (p.op == 41)
+    {
+        uint area = p.h * p.w, base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
+        float scaled = 0;
+        if (p.alpha != 0) { scaled = w[p.bOffset + base / area] / float(area); }
+        for (uint j = 0; j < 8; ++j)
+        {
+            uint idx = base + j * 64;
+            float v = 0;
+            if (p.alpha != 0) { v = product(nanBits(x[p.aOffset + idx]) ? 0 : scaled, p.alpha); }
+            if (p.beta != 0) { v += product(y[p.cOffset + idx], p.beta); }
+            y[p.cOffset + idx] = nanBits(v) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+        return;
+    }
     if (p.op == 24)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
@@ -343,12 +358,33 @@ void main()
         }
         return;
     }
-    if (p.op == 8)
+    if (p.op == 8 || p.op == 54)
     {
-        uint index = gl_GlobalInvocationID.x;
+        uint index = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         uint lane = gl_LocalInvocationID.x;
         float sum = 0.0;
-        if (p.nan < 32)
+        if (p.op == 54)
+        {
+            uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+            uint slot = lane / 16, local = lane % 16;
+            index = group * 4 + slot;
+            uint base = p.aOffset + index * p.nan + local;
+            if (index < p.count)
+            {
+                sum = x[base] + x[base + 16];
+                if (p.nan == 64) { sum = (x[base] + x[base + 32]) + (x[base + 16] + x[base + 48]); }
+            }
+            tilePartial[lane] = sum;
+            barrier();
+            if (local != 0 || index >= p.count) { return; }
+            uint root = slot * 16;
+            float a = (tilePartial[root] + tilePartial[root + 8]) + (tilePartial[root + 4] + tilePartial[root + 12]);
+            float b = (tilePartial[root + 2] + tilePartial[root + 10]) + (tilePartial[root + 6] + tilePartial[root + 14]);
+            float c = (tilePartial[root + 1] + tilePartial[root + 9]) + (tilePartial[root + 5] + tilePartial[root + 13]);
+            float d = (tilePartial[root + 3] + tilePartial[root + 11]) + (tilePartial[root + 7] + tilePartial[root + 15]);
+            sum = (a + b) + (c + d);
+        }
+        else if (p.nan < 32)
         {
             if (index >= p.count) { return; }
             for (uint split = 0; split < p.nan; ++split) { sum += x[p.aOffset + index * p.nan + split]; }
@@ -388,7 +424,18 @@ void main()
         float sum = 0.0;
         if (p.alpha != 0.0)
         {
-            if (p.op == 9 && p.mode != 0 && p.oh * p.ow == 128 * splits)
+            if (p.op == 9 && p.oh * p.ow == 512 * splits && p.n == 8)
+            {
+                uint spatial = p.oh * p.ow;
+                vec4 sums = vec4(0);
+                for (uint bn = 0; bn < 8; ++bn)
+                {
+                    uint base = p.aOffset + (bn * p.k + channel) * spatial + split * 512 + lane * 4;
+                    for (uint j = 0; j < 4; ++j) { sums[j] += x[base + j] + x[base + 256 + j]; }
+                }
+                sum = (sums.x + sums.y) + (sums.z + sums.w);
+            }
+            else if (p.op == 9 && p.mode != 0 && p.oh * p.ow == 128 * splits)
             {
                 uint spatial = p.oh * p.ow;
                 uint index = p.aOffset + channel * spatial + split * 64 + lane;

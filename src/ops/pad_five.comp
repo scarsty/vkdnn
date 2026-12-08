@@ -30,12 +30,17 @@ void main()
     if (PH == 2 && OP == 1 && STRIDE == 2)
     {
         group += gl_WorkGroupID.y * gl_NumWorkGroups.x;
-        uint cols = (OW + 31) / 32, rows = (OH + 1) / 2;
+        bool splitChannels = p.c == 3 && (p.k == 50 || p.k == 64) && p.width == p.h
+            && p.ow == p.oh && p.width == 2 * p.ow && (p.ow == 32 || p.ow == 64);
+        uint cols = (OW + 31) / 32, rows = splitChannels ? OH : (OH + 1) / 2;
         uint plane = group / cols / rows, batch = plane / C, ic = plane % C;
         uint col = group % cols * 32 + lane % 32, row = group / cols % rows * 2 + lane / 32;
+        if (splitChannels) { row = group / cols % rows; }
         if (batch >= N || col >= OW || row >= OH) { return; }
         vec4 sums = vec4(0);
-        for (uint oc = 0; oc < K; ++oc)
+        uint firstChannel = splitChannels ? (lane / 32) * (p.k / 2) : 0;
+        uint lastChannel = splitChannels ? firstChannel + p.k / 2 : K;
+        for (uint oc = firstChannel; oc < lastChannel; ++oc)
         {
             [[unroll]] for (uint ry = 0; ry < 3; ++ry)
             {
@@ -53,6 +58,16 @@ void main()
                     if (ry < 2 && rx < 2) { sums.w += dy * x[addr + 6]; }
                 }
             }
+        }
+        if (splitChannels)
+        {
+            if (lane >= 32)
+            {
+                [[unroll]] for (uint i = 0; i < 4; ++i) { weights[(lane - 32) * 4 + i] = sums[i]; }
+            }
+            barrier();
+            if (lane >= 32) { return; }
+            [[unroll]] for (uint i = 0; i < 4; ++i) { sums[i] += weights[lane * 4 + i]; }
         }
         for (uint i = 0; i < 4; ++i)
         {
@@ -137,12 +152,19 @@ void main()
         }
         return;
     }
-    if (PH == 2 && ((OP == 7 && STRIDE == 2) || OP == 41))
+    if (PH == 2 && ((OP == 7 && STRIDE == 2) || OP == 41 || OP == 52))
     {
+        const uint kernelRows = OP == 52 ? 1 : 5;
+        uint firstRow = 0;
+        if (OP == 52)
+        {
+            firstRow = group % 5;
+            group /= 5;
+        }
         uint owners = ((K + 3) / 4) * C;
         uint part = group / owners, key = group % owners, ic = key % C, oc = key / C * 4;
-        vec4 sums[25];
-        for (uint j = 0; j < 25; ++j) { sums[j] = vec4(0); }
+        vec4 sums[kernelRows * 5];
+        for (uint j = 0; j < kernelRows * 5; ++j) { sums[j] = vec4(0); }
         uint columns = (OW + 1) / 2, pairs = N * OH * columns;
         uint blocks = (pairs + 63) / 64, span = (blocks + p.nan - 1) / p.nan;
         uint begin = part * span * 64, end = min(pairs, (part + 1) * span * 64);
@@ -164,9 +186,9 @@ void main()
                     if (col + 1 < OW) { dy2[k] = w[at + 1]; }
                 }
             }
-            [[unroll]] for (uint fy = 0; fy < 5; ++fy)
+            [[unroll]] for (uint fy = 0; fy < kernelRows; ++fy)
             {
-                uint iy = row * STRIDE + fy - 2;
+                uint iy = row * STRIDE + firstRow + fy - 2;
                 if (iy >= H) { continue; }
                 uint src = p.aOffset + ((batch * C + ic) * H + iy) * W;
                 float xs[5 + STRIDE];
@@ -183,22 +205,43 @@ void main()
                 }
             }
         }
-        [[unroll]] for (uint fy = 0; fy < 5; ++fy)
+        [[unroll]] for (uint fy = 0; fy < kernelRows; ++fy)
         {
             [[unroll]] for (uint k = 0; k < 4; ++k)
             {
                 if (oc + k >= K) { continue; }
                 [[unroll]] for (uint j = 0; j < 5; ++j) { weights[j * 64 + lane] = sums[fy * 5 + j][k]; }
                 barrier();
-                for (uint step = 32; step > 0; step /= 2)
+                if (OP == 52)
                 {
-                    if (lane < step)
+                    if (lane < 40)
                     {
-                        for (uint j = 0; j < 5; ++j) { weights[j * 64 + lane] += weights[j * 64 + lane + step]; }
+                        uint at = lane / 8 * 64 + lane % 8;
+                        float a = (weights[at] + weights[at + 32]) + (weights[at + 16] + weights[at + 48]);
+                        float b = (weights[at + 8] + weights[at + 40]) + (weights[at + 24] + weights[at + 56]);
+                        sub[lane] = a + b;
                     }
                     barrier();
+                    if (lane < 5)
+                    {
+                        uint at = lane * 8;
+                        float a = (sub[at] + sub[at + 4]) + (sub[at + 2] + sub[at + 6]);
+                        float b = (sub[at + 1] + sub[at + 5]) + (sub[at + 3] + sub[at + 7]);
+                        y[(((oc + k) * C + ic) * 25 + firstRow * 5 + lane) * p.nan + part] = a + b;
+                    }
                 }
-                if (lane < 5) { y[(((oc + k) * C + ic) * 25 + fy * 5 + lane) * p.nan + part] = weights[lane * 64]; }
+                else
+                {
+                    for (uint step = 32; step > 0; step /= 2)
+                    {
+                        if (lane < step)
+                        {
+                            for (uint j = 0; j < 5; ++j) { weights[j * 64 + lane] += weights[j * 64 + lane + step]; }
+                        }
+                        barrier();
+                    }
+                    if (lane < 5) { y[(((oc + k) * C + ic) * 25 + fy * 5 + lane) * p.nan + part] = weights[lane * 64]; }
+                }
                 barrier();
             }
         }

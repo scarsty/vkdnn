@@ -55,6 +55,486 @@ void addResult(uint address, float value)
 void main()
 {
     uint linear = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+    if (p.op == 51)
+    {
+        uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.oh * p.ow, tiles = area / 64;
+        uint pos = g % tiles * 64 + lane, block = g / tiles % (p.k / 8) * 8, n = g / tiles / (p.k / 8), plane = p.h * p.w;
+        for (uint i = lane; i < 768; i += 64)
+        {
+            uint c = i / 24, tap = i % 3, oc = i / 3 % 8;
+            uint src = p.bOffset + ((block + oc) * 32 + c) * 9 + tap;
+            uint dst = (tap * 32 + c) * 8 + oc;
+            componentLeft[dst] = gradientData[src];
+            componentRight[dst] = gradientData[src + 3];
+            componentResults[dst] = gradientData[src + 6];
+        }
+        barrier();
+        for (uint i = lane; i < 72; i += 64)
+        {
+            uint row = i / 24, tap = i / 8 % 3, oc = i % 8;
+            bool invalid = false;
+            for (uint c = 0; c < 32; ++c)
+            {
+                uint idx = (tap * 32 + c) * 8 + oc;
+                float w;
+                if (row == 0) { w = componentLeft[idx]; }
+                else if (row == 1) { w = componentRight[idx]; }
+                else
+                {
+                    w = componentResults[idx];
+                }
+                invalid = invalid || isnan(w);
+            }
+            matrixValid[i] = uint(invalid);
+        }
+        barrier();
+        float sums[8];
+        bool badInput = false;
+        uint badWeights = 0;
+        for (uint j = 0; j < 8; ++j) { sums[j] = 0; }
+        [[unroll]] for (uint row = 0; row < 3; ++row)
+        {
+            for (uint tap = 0; tap < 3; ++tap)
+            {
+                uint off = inputOffset(row * 3 + tap, pos);
+                if (off == 0xffffffffu) { continue; }
+                [[unroll]] for (uint j = 0; j < 8; ++j) { badWeights |= matrixValid[(row * 3 + tap) * 8 + j] << j; }
+                uint start = p.aOffset + n * 32 * plane + off;
+                for (uint c = 0; c < 32; ++c)
+                {
+                    float x = inputData[start + c * plane];
+                    badInput = badInput || isnan(x);
+                    [[unroll]] for (uint j = 0; j < 8; ++j)
+                    {
+                        uint idx = (tap * 32 + c) * 8 + j;
+                        float w;
+                        if (row == 0) { w = componentLeft[idx]; }
+                        else if (row == 1) { w = componentRight[idx]; }
+                        else
+                        {
+                            w = componentResults[idx];
+                        }
+                        sums[j] = fma(x, w, sums[j]);
+                    }
+                }
+            }
+        }
+        for (uint j = 0; j < 8; ++j)
+        {
+            uint dst = p.cOffset + (n * p.k + block + j) * area + pos;
+            float v = multiply(p.alpha, badInput || (badWeights & (1u << j)) != 0 ? uintBitsToFloat(0x7fc00000u) : sums[j]);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
+            outputData[dst] = floatBitsToUint(v);
+        }
+        return;
+    }
+    if (p.op == 48)
+    {
+        uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.oh * p.ow, tiles = area / 64, pos = g % tiles * 64, block = g / tiles % (p.k / 8) * 8, n = g / tiles / (p.k / 8);
+        float sums[8];
+        for (uint j = 0; j < 8; ++j) { sums[j] = 0; }
+        for (uint tap = 0; tap < 9; ++tap)
+        {
+            uint off = inputOffset(tap, pos + lane);
+            for (uint base = 0; base < p.c; base += 8)
+            {
+                for (uint c = 0; c < 8; ++c)
+                {
+                    float x = 0;
+                    if (off != 0xffffffffu) { x = inputData[p.aOffset + ((n * p.c + base + c) * p.h * p.w) + off]; }
+                    componentLeft[c * 64 + lane] = x;
+                }
+                matrixRight[lane] = gradientData[p.bOffset + ((block + lane / 8) * p.c + base + lane % 8) * 9 + tap];
+                barrier();
+                if (off != 0xffffffffu)
+                {
+                    for (uint c = 0; c < 8; ++c)
+                    {
+                        float x = componentLeft[c * 64 + lane];
+                        for (uint j = 0; j < 8; ++j) { sums[j] += multiply(x, matrixRight[j * 8 + c]); }
+                    }
+                }
+                barrier();
+            }
+        }
+        for (uint j = 0; j < 8; ++j)
+        {
+            uint dst = p.cOffset + (n * p.k + block + j) * area + pos + lane;
+            float v = multiply(p.alpha, sums[j]);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
+            outputData[dst] = floatBitsToUint(v);
+        }
+        return;
+    }
+    if (p.op == 47)
+    {
+        uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.h * p.w, tiles = area / 128, pos = g % tiles * 128, block = g / tiles % ((p.k + 7) / 8) * 8, n = g / tiles / ((p.k + 7) / 8);
+        vec4 sums[4];
+        bvec4 nanX = bvec4(false), nanW = bvec4(false);
+        for (uint j = 0; j < 4; ++j) { sums[j] = vec4(0); }
+        for (uint base = 0; base < p.c; base += 8)
+        {
+            for (uint i = lane; i < 1024; i += 64) { componentLeft[i] = inputData[p.aOffset + ((n * p.c + base + i / 128) * area) + pos + i % 128]; }
+            uint oc = block + lane / 8;
+            matrixRight[lane] = oc < p.k ? gradientData[p.bOffset + oc * p.c + base + lane % 8] : 0;
+            barrier();
+            for (uint c = 0; c < 8; ++c)
+            {
+                vec4 xs;
+                for (uint j = 0; j < 4; ++j)
+                {
+                    xs[j] = componentLeft[c * 128 + lane % 32 + j * 32];
+                    nanX[j] = nanX[j] || isnan(xs[j]);
+                }
+                for (uint j = 0; j < 4; ++j)
+                {
+                    float w = matrixRight[(lane / 32 + j * 2) * 8 + c];
+                    nanW[j] = nanW[j] || isnan(w);
+                    sums[j] += xs * w;
+                }
+            }
+            barrier();
+        }
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint oc = block + lane / 32 + j * 2;
+            if (oc >= p.k) { continue; }
+            for (uint i = 0; i < 4; ++i)
+            {
+                uint dst = p.cOffset + (n * p.k + oc) * area + pos + lane % 32 + i * 32;
+                float v = multiply(p.alpha, sums[j][i]);
+                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
+                outputData[dst] = nanX[i] || nanW[j] ? 0x7fc00000u : floatBitsToUint(v);
+            }
+        }
+        return;
+    }
+    if (p.op == 46)
+    {
+        uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        if (group >= p.count / 256) { return; }
+        uint base = group * 256;
+        uint area = p.h * p.w, plane = base / area, batch = plane / p.c, channel = plane % p.c;
+        float weight = inputData[p.aOffset + channel];
+        for (uint q = 0; q < 4; ++q)
+        {
+            uint i = gl_LocalInvocationID.x + 64 * q;
+            float dy = gradientData[p.bOffset + batch * area + base % area + i];
+            float v = multiply(p.alpha, multiply(weight, dy));
+            uint dst = p.cOffset + base + i;
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
+            outputData[dst] = floatBitsToUint(v);
+        }
+        return;
+    }
+    if (p.op == 50)
+    {
+        uint g = linear / 64, lane = gl_LocalInvocationID.x, n = g / (p.h * p.w / 16);
+        if (n >= p.n) { return; }
+        uint x = g % (p.w / 16) * 16 + 2 * (lane % 8), y = g / (p.w / 16) % p.h;
+        vec3 acc = vec3(0), next = vec3(0);
+        for (uint k = lane / 8; k < p.k; k += 8)
+        {
+            for (uint ky = 0; ky < 5; ++ky)
+            {
+                uint oy = y + 2 - ky;
+                if (oy >= p.h) { continue; }
+                uint start = p.bOffset + ((n * p.k + k) * p.h + oy) * p.w;
+                float right = 0;
+                if (x + 3 < p.w) { right = gradientData[start + x + 3]; }
+                for (uint kx = 0; kx < 5; ++kx)
+                {
+                    uint ox = x + 2 - kx;
+                    float left = 0;
+                    if (ox < p.w) { left = gradientData[start + ox]; }
+                    [[unroll]] for (uint c = 0; c < 3; ++c)
+                    {
+                        float wt = inputData[p.aOffset + k * 75 + c * 25 + ky * 5 + kx];
+                        if (ox < p.w) { acc[c] += multiply(left, wt); }
+                        if (ox + 1 < p.w) { next[c] += multiply(right, wt); }
+                    }
+                    right = left;
+                }
+            }
+        }
+        for (uint c = 0; c < 3; ++c)
+        {
+            matrixLeft[c * 64 + lane] = acc[c];
+            matrixRight[c * 64 + lane] = next[c];
+        }
+        barrier();
+        if (lane < 24)
+        {
+            uint c = lane / 8;
+            vec2 sum = vec2(0);
+            for (uint s = 0; s < 8; ++s)
+            {
+                uint index = c * 64 + 8 * s + lane % 8;
+                sum += vec2(matrixLeft[index], matrixRight[index]);
+            }
+            uint dst = p.cOffset + ((n * 3 + c) * p.h + y) * p.w + x;
+            for (uint s = 0; s < 2; ++s)
+            {
+                float v = multiply(p.alpha, sum[s]);
+                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst + s])); }
+                outputData[dst + s] = floatBitsToUint(v);
+            }
+        }
+        return;
+    }
+    if (p.op == 45)
+    {
+        uint g = linear / 64, lane = gl_LocalInvocationID.x, n = g / (p.h * p.w / 8);
+        if (n >= p.n) { return; }
+        uint x = g % (p.w / 8) * 8 + lane % 8, y = g / (p.w / 8) % p.h;
+        vec3 acc = vec3(0);
+        for (uint k = lane / 8; k < p.k; k += 8)
+        {
+            for (uint ky = 0; ky < 5; ++ky)
+            {
+                uint oy = y + 2 - ky;
+                if (oy >= p.h) { continue; }
+                for (uint kx = 0; kx < 5; ++kx)
+                {
+                    uint ox = x + 2 - kx;
+                    if (ox >= p.w) { continue; }
+                    float dy = gradientData[p.bOffset + ((n * p.k + k) * p.h + oy) * p.w + ox];
+                    for (uint c = 0; c < 3; ++c) { acc[c] += multiply(dy, inputData[p.aOffset + k * 75 + c * 25 + ky * 5 + kx]); }
+                }
+            }
+        }
+        for (uint c = 0; c < 3; ++c) { matrixLeft[c * 64 + lane] = acc[c]; }
+        barrier();
+        if (lane < 24)
+        {
+            uint c = lane / 8;
+            float sum = 0;
+            for (uint s = 0; s < 8; ++s) { sum += matrixLeft[c * 64 + 8 * s + lane % 8]; }
+            uint dst = p.cOffset + ((n * 3 + c) * p.h + y) * p.w + x;
+            float v = multiply(p.alpha, sum);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
+            outputData[dst] = floatBitsToUint(v);
+        }
+        return;
+    }
+    if (p.op == 44)
+    {
+        uint group = linear / 64, lane = gl_LocalInvocationID.x, parts = p.cOffset, part = group % parts, tile = group / parts, tap = tile % 9, oc = tile / 9 * 4;
+        if (oc >= p.k) { return; }
+        uint area = p.oh * 64, span = p.n * area / parts;
+        float acc[12];
+        for (uint j = 0; j < 12; ++j) { acc[j] = 0; }
+        for (uint base = part * span; base < (part + 1) * span; base += 64)
+        {
+            uint n = base / area, pos = base % area + lane, off = inputOffset(tap, pos);
+            if (off == 0xffffffffu) { continue; }
+            float a[3];
+            for (uint j = 0; j < 3; ++j) { a[j] = inputData[p.aOffset + (n * 3 + j) * p.h * p.w + off]; }
+            for (uint k = 0; k < 4; ++k)
+            {
+                float dy = gradientData[p.bOffset + (n * p.k + oc + k) * area + pos];
+                for (uint j = 0; j < 3; ++j) { acc[k * 3 + j] += multiply(a[j], dy); }
+            }
+        }
+        for (uint j = 0; j < 12; ++j) { componentLeft[j * 64 + lane] = acc[j]; }
+        barrier();
+        for (uint j = lane; j < 96; j += 64)
+        {
+            float sum = 0;
+            for (uint s = j % 8; s < 64; s += 8) { sum += componentLeft[j / 8 * 64 + s]; }
+            matrixRight[j] = sum;
+        }
+        barrier();
+        if (lane < 12)
+        {
+            float sum = 0;
+            for (uint s = 0; s < 8; ++s) { sum += matrixRight[lane * 8 + s]; }
+            outputData[(((oc + lane / 3) * 3 + lane % 3) * 9 + tap) * parts + part] = floatBitsToUint(sum);
+        }
+        return;
+    }
+    if (p.op == 43)
+    {
+        uint group = linear / 64, lane = gl_LocalInvocationID.x, parts = p.cOffset, part = group % parts, tile = group / parts, ic = tile % (p.c / 4) * 4, oc = tile / (p.c / 4) * 2;
+        if (oc >= p.k) { return; }
+        uint area = p.oh * p.ow, span = p.n * area / parts;
+        float acc[8];
+        for (uint j = 0; j < 8; ++j) { acc[j] = 0; }
+        for (uint t = part * span + lane; t < (part + 1) * span; t += 64)
+        {
+            uint n = t / area, pos = t % area;
+            float a[4];
+            for (uint j = 0; j < 4; ++j) { a[j] = inputData[p.aOffset + ((n * p.c + ic + j) * area) + pos]; }
+            for (uint r = 0; r < 2; ++r)
+            {
+                float dy = gradientData[p.bOffset + ((n * p.k + oc + r) * area) + pos];
+                for (uint j = 0; j < 4; ++j) { acc[r * 4 + j] += multiply(dy, a[j]); }
+            }
+        }
+        for (uint j = 0; j < 8; ++j) { componentLeft[j * 64 + lane] = acc[j]; }
+        barrier();
+        uint weight = lane / 8, stripe = lane % 8;
+        float sum = 0;
+        for (uint j = stripe; j < 64; j += 8) { sum += componentLeft[weight * 64 + j]; }
+        matrixRight[lane] = sum;
+        barrier();
+        if (stripe == 0)
+        {
+            sum = 0;
+            for (uint j = 0; j < 8; ++j) { sum += matrixRight[lane + j]; }
+            outputData[((oc + weight / 4) * p.c + ic + weight % 4) * parts + part] = floatBitsToUint(sum);
+        }
+        return;
+    }
+    if (p.op == 42)
+    {
+        uint group = linear / 64, lane = gl_LocalInvocationID.x, parts = p.cOffset, part = group % parts, tile = group / parts, tap = tile % 9, ic = tile / 9 % (p.c / 32) * 32, oc = tile / 9 / (p.c / 32) * 32;
+        if (oc >= p.k) { return; }
+        uint area = p.oh * p.ow, span = p.n * area / parts;
+        float acc[16];
+        bvec4 invalidRow = bvec4(false), invalidCol = bvec4(false);
+        for (uint j = 0; j < 16; ++j) { acc[j] = 0; }
+        for (uint base = part * span; base < (part + 1) * span; base += 16)
+        {
+            uint t = base + lane % 16, pos = t % area, batch = t / area;
+            uint offset = inputOffset(tap, pos);
+            uint gradientStart = (batch * p.k + oc) * area + pos;
+            uint inputArea = p.h * p.w, inputStart = (batch * p.c + ic) * inputArea;
+            for (uint i = lane; i < 512; i += 64)
+            {
+                uint chan = i / 16;
+                componentLeft[i] = gradientData[p.bOffset + gradientStart + chan * area];
+                float v = 0;
+                if (offset != 0xffffffffu) { v = inputData[p.aOffset + inputStart + chan * inputArea + offset]; }
+                componentRight[i] = v;
+            }
+            if (lane < 16) { matrixValid[lane] = uint(offset != 0xffffffffu); }
+            barrier();
+            for (uint j = 0; j < 16; ++j)
+            {
+                if (matrixValid[j] == 0) { continue; }
+                vec4 xs;
+                for (uint c = 0; c < 4; ++c)
+                {
+                    xs[c] = componentRight[(lane % 8 + c * 8) * 16 + j];
+                    invalidCol[c] = invalidCol[c] || isnan(xs[c]);
+                }
+                for (uint r = 0; r < 4; ++r)
+                {
+                    float dy = componentLeft[(lane / 8 + r * 8) * 16 + j];
+                    invalidRow[r] = invalidRow[r] || isnan(dy);
+                    for (uint c = 0; c < 4; ++c) { acc[r * 4 + c] = fma(dy, xs[c], acc[r * 4 + c]); }
+                }
+            }
+            barrier();
+        }
+        for (uint r = 0; r < 4; ++r)
+        {
+            for (uint c = 0; c < 4; ++c)
+            {
+                uint idx = ((oc + lane / 8 + r * 8) * p.c + ic + lane % 8 + c * 8) * 9 + tap;
+                outputData[idx * parts + part] = invalidRow[r] || invalidCol[c] ? 0x7fc00000u : floatBitsToUint(acc[r * 4 + c]);
+            }
+        }
+        return;
+    }
+    if (p.op == 49)
+    {
+        uint group = linear / 64, lane = gl_LocalInvocationID.x, area = p.oh * p.ow;
+        if (group >= p.count / 512) { return; }
+        uint phase = group % 4, tile = group / 4, tiles = area / 32;
+        uint pos = tile % tiles * 32 + lane % 16, block = tile / tiles % (p.c / 16) * 16, batch = tile / tiles / (p.c / 16);
+        uvec2 positions = uvec2(pos, pos + 16);
+        uvec2 iy = positions / p.ow * 2 + phase / 2, ix = positions % p.ow * 2 + phase % 2;
+        vec2 acc[4] = vec2[4](vec2(0), vec2(0), vec2(0), vec2(0));
+        for (uint ky = 1 - phase / 2; ky < 3; ky += 2)
+        {
+            for (uint kx = 1 - phase % 2; kx < 3; kx += 2)
+            {
+                ivec2 oy = (ivec2(iy) + 1 - int(ky)) / 2, ox = (ivec2(ix) + 1 - int(kx)) / 2;
+                bvec2 valid = bvec2(oy.x >= 0 && ox.x >= 0 && oy.x < int(p.oh) && ox.x < int(p.ow), oy.y >= 0 && ox.y >= 0 && oy.y < int(p.oh) && ox.y < int(p.ow));
+                for (uint k = 0; k < p.k; k += 64)
+                {
+                    uint depth = min(64u, p.k - k);
+                    for (uint j = lane; j < depth * 16; j += 64) { componentLeft[j] = inputData[p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx]; }
+                    for (uint j = lane / 16; j < depth; j += 4)
+                    {
+                        uint start = p.bOffset + (batch * p.k + k + j) * area;
+                        if (valid.x) { componentRight[j * 16 + lane % 16] = gradientData[start + uint(oy.x) * p.ow + uint(ox.x)]; }
+                        if (valid.y) { componentResults[j * 16 + lane % 16] = gradientData[start + uint(oy.y) * p.ow + uint(ox.y)]; }
+                    }
+                    barrier();
+                    for (uint j = 0; j < depth; ++j)
+                    {
+                        float first = 0, second = 0;
+                        if (valid.x) { first = componentRight[j * 16 + lane % 16]; }
+                        if (valid.y) { second = componentResults[j * 16 + lane % 16]; }
+                        [[unroll]] for (uint q = 0; q < 4; ++q)
+                        {
+                            float wt = componentLeft[j * 16 + lane / 16 + q * 4];
+                            if (valid.x) { acc[q].x += multiply(wt, first); }
+                            if (valid.y) { acc[q].y += multiply(wt, second); }
+                        }
+                    }
+                    barrier();
+                }
+            }
+        }
+        for (uint q = 0; q < 4; ++q)
+        {
+            uvec2 dst = p.cOffset + ((batch * p.c + block + lane / 16 + q * 4) * p.h + iy) * p.w + ix;
+            for (uint s = 0; s < 2; ++s)
+            {
+                float v = multiply(p.alpha, acc[q][s]);
+                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst[s]])); }
+                outputData[dst[s]] = floatBitsToUint(v);
+            }
+        }
+        return;
+    }
+    if (p.op == 40)
+    {
+        uint group = linear / 64, lane = gl_LocalInvocationID.x, area = p.oh * p.ow;
+        if (group >= p.count / 256) { return; }
+        uint phase = group % 4, tile = group / 4, pos = tile % (area / 16) * 16 + lane % 16, block = tile / (area / 16) % (p.c / 16) * 16, batch = tile / (area / 16) / (p.c / 16);
+        uint iy = pos / p.ow * 2 + phase / 2, ix = pos % p.ow * 2 + phase % 2;
+        float acc[4] = float[4](0, 0, 0, 0);
+        for (uint ky = 1 - phase / 2; ky < 3; ky += 2)
+        {
+            for (uint kx = 1 - phase % 2; kx < 3; kx += 2)
+            {
+                int oy = (int(iy) + 1 - int(ky)) / 2, ox = (int(ix) + 1 - int(kx)) / 2;
+                bool valid = oy >= 0 && ox >= 0 && oy < int(p.oh) && ox < int(p.ow);
+                for (uint k = 0; k < p.k; k += 64)
+                {
+                    uint depth = min(64u, p.k - k);
+                    for (uint j = lane; j < depth * 16; j += 64) { componentLeft[j] = inputData[p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx]; }
+                    if (valid)
+                    {
+                        for (uint j = lane / 16; j < depth; j += 4) { componentRight[j * 16 + lane % 16] = gradientData[p.bOffset + ((batch * p.k + k + j) * p.oh + uint(oy)) * p.ow + uint(ox)]; }
+                    }
+                    barrier();
+                    if (valid)
+                    {
+                        for (uint j = 0; j < depth; ++j)
+                        {
+                            float dy = componentRight[j * 16 + lane % 16];
+                            for (uint q = 0; q < 4; ++q) { acc[q] += multiply(componentLeft[j * 16 + lane / 16 + q * 4], dy); }
+                        }
+                    }
+                    barrier();
+                }
+            }
+        }
+        for (uint q = 0; q < 4; ++q)
+        {
+            uint dst = p.cOffset + ((batch * p.c + block + lane / 16 + q * 4) * p.h + iy) * p.w + ix;
+            float v = multiply(p.alpha, acc[q]);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
+            outputData[dst] = floatBitsToUint(v);
+        }
+        return;
+    }
     if (p.op == 24)
     {
         if (linear < p.count) { outputData[linear] = 0; }
@@ -415,7 +895,7 @@ void main()
     }
     bool dataGradient = p.op == 25;
     bool deterministic = p.nan == 301 || p.nan == 303;
-    uint partitions = 32;
+    uint partitions = p.cOffset;
     if (dataGradient) { partitions = 8; }
     uint lane = gl_LocalInvocationID.x;
     uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
