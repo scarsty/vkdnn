@@ -1,5 +1,14 @@
 #version 450
 layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint sourceWidth = 1;
+layout(constant_id = 1) const uint sourceHeight = 1;
+layout(constant_id = 2) const uint gradientWidth = 1;
+layout(constant_id = 3) const uint gradientHeight = 1;
+layout(constant_id = 4) const uint inputs = 1;
+layout(constant_id = 5) const uint outputs = 1;
+layout(constant_id = 6) const uint padH = 1;
+layout(constant_id = 7) const uint padW = 1;
+layout(constant_id = 8) const uint batches = 1;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
 layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };
@@ -23,12 +32,7 @@ void main()
     uint outputHalf = gl_LocalInvocationID.x / 64;
     uint rightOffset = outputHalf * 4096;
     uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-#ifdef VKDNN_DYNAMIC_PAD
-    uint sourceWidth = p.w, sourceHeight = p.h, gradientWidth = p.ow, gradientHeight = p.oh, inputs = p.c, outputs = p.k, padH = p.ph, padW = p.pw;
-    uint tileWidth = (gradientWidth + 1) / 2, tiles = tileWidth * ((gradientHeight + 1) / 2), samples = p.n * tiles;
-#else
-    const uint sourceWidth = 32, sourceHeight = 32, gradientWidth = 32, gradientHeight = 32, inputs = 50, outputs = 50, padH = 1, padW = 1, tileWidth = 16, tiles = 256, samples = 12800;
-#endif
+    uint tileWidth = (gradientWidth + 1) / 2, tiles = tileWidth * ((gradientHeight + 1) / 2), samples = batches * tiles;
     uint inputBlocks = (inputs + 7) / 8, outputBlocks = (outputs + 15) / 16;
     uint partitionIndex = groupIndex / (inputBlocks * outputBlocks);
     if (partitionIndex >= p.groups) { return; }

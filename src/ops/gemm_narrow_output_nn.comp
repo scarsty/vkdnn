@@ -1,5 +1,6 @@
 #version 450
 layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint columns = 1;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) readonly buffer B { float b[]; };
 layout(binding = 2, std430) buffer C { vec4 c[]; };
@@ -12,20 +13,25 @@ p;
 shared vec4 partial[4][64];
 void main()
 {
-    uint lane = gl_LocalInvocationID.x, row = gl_WorkGroupID.x * 8 + lane % 8, seg = lane / 8, col = (gl_WorkGroupID.y % 2) * 4, split = gl_WorkGroupID.y / 2;
+    const uint columnTiles = (columns + 3) / 4;
+    uint lane = gl_LocalInvocationID.x, row = gl_WorkGroupID.x * 8 + lane % 8, seg = lane / 8;
+    uint col = (gl_WorkGroupID.y % columnTiles) * 4, split = gl_WorkGroupID.y / columnTiles;
     vec4 acc[4];
     for (uint j = 0; j < 4; ++j) { acc[j] = vec4(0); }
     for (uint k = split * 8 + seg; k < p.k; k += 256)
     {
         vec4 av = a[(p.ao + k * p.lda) / 4 + row];
-        for (uint j = 0; j < 4; ++j) { acc[j] += av * b[p.bo + (col + j) * p.ldb + k]; }
+        for (uint j = 0; j < 4; ++j)
+        {
+            if (columns % 4 == 0 || col + j < columns) { acc[j] += av * b[p.bo + (col + j) * p.ldb + k]; }
+        }
     }
     for (uint j = 0; j < 4; ++j) { partial[j][lane] = acc[j]; }
     barrier();
-    if (seg < 4)
+    if (seg < 4 && (columns % 4 == 0 || col + seg < columns))
     {
         vec4 sum = partial[seg][lane % 8];
         for (uint s = 1; s < 8; ++s) { sum += partial[seg][s * 8 + lane % 8]; }
-        c[((split * 8 + col + seg) * p.m) / 4 + row] = sum;
+        c[((split * columns + col + seg) * p.m) / 4 + row] = sum;
     }
 }

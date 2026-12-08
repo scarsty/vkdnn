@@ -60,12 +60,18 @@ static void asynchronous(vkblasHandle_t handle)
 }
 
 static void numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperation_t tb,
-    int m, int n, int k, float alpha, float beta)
+    int m, int n, int k, float alpha, float beta, bool aligned = false)
 {
     int ar = ta == VKBLAS_OP_N ? m : k, ac = ta == VKBLAS_OP_N ? k : m;
     int br = tb == VKBLAS_OP_N ? k : n, bc = tb == VKBLAS_OP_N ? n : k;
     int lda = ar + 3, ldb = br + 5, ldc = m + 7;
-    const size_t prefix = 3;
+    if (aligned)
+    {
+        lda = (lda + 3) / 4 * 4;
+        ldb = (ldb + 3) / 4 * 4;
+        ldc = (ldc + 3) / 4 * 4;
+    }
+    const size_t prefix = aligned ? 4 : 3;
     std::vector<float> a(prefix + size_t(lda) * ac + 2), b(prefix + size_t(ldb) * bc + 2);
     std::vector<float> c(prefix + size_t(ldc) * n + 2, -123.0f);
     std::mt19937 generator(20261201);
@@ -287,6 +293,12 @@ int main()
             numerical(handle, ta, tb, 129, 51, 137, 0.7f, -0.4f);
             numerical(handle, ta, tb, 128, 50, 800, 1.f, 0.f);
         }
+    }
+    for (float beta : { 0.f, -0.4f })
+    {
+        for (int n : { 7, 8, 9, 17 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, n, 513, 0.7f, beta, true); }
+        for (int k : { 124, 128, 132 }) { numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 65, 7, k, 0.7f, beta, true); }
+        for (int k : { 7, 8, 9 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 68, 68, k, 0.7f, beta, true); }
     }
     std::mt19937 scalarGenerator(20261201);
     std::uniform_real_distribution<float> scalarRandom(-2, 2);

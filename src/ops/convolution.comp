@@ -424,11 +424,11 @@ void main()
         float sum = 0.0;
         if (p.alpha != 0.0)
         {
-            if (p.op == 9 && p.oh * p.ow == 512 * splits && p.n == 8)
+            if (p.op == 9 && p.oh * p.ow == 512 * splits)
             {
                 uint spatial = p.oh * p.ow;
                 vec4 sums = vec4(0);
-                for (uint bn = 0; bn < 8; ++bn)
+                for (uint bn = 0; bn < p.n; ++bn)
                 {
                     uint base = p.aOffset + (bn * p.k + channel) * spatial + split * 512 + lane * 4;
                     for (uint j = 0; j < 4; ++j) { sums[j] += x[base + j] + x[base + 256 + j]; }

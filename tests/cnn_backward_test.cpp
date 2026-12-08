@@ -1195,6 +1195,28 @@ int main()
         check(result.get(), { 0 }, alpha, beta);
         std::puts("PASS: split dW CPU reference, offsets, repeated calls, alpha/beta and NaN");
     }
+    for (int batch : { 8, 9 })
+    {
+        constexpr int channels = 3, height = 128, width = 256;
+        set(yd, batch, channels, height, width);
+        set(bd, 1, channels, 1, 1);
+        std::vector<float> values(batch * channels * height * width);
+        std::vector<double> reference(channels);
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            values[i] = float(int(i % 29) - 11) / 32;
+            reference[i / (height * width) % channels] += values[i];
+        }
+        Buffer gradient(values.size()), result(channels);
+        gradient.put(values);
+        const float alpha = 0.75f;
+        for (float beta : { 0.0f, 0.5f })
+        {
+            result.put({ 2, 2, 2 });
+            OK(vkdnnConvolutionBackwardBias(handle, &alpha, yd, gradient.p, &beta, bd, result.p));
+            check(result.get(), reference, alpha, beta);
+        }
+    }
     std::puts("PASS: convolution dx/dw/db CPU reference, CPU/GPU finite differences, groups/depthwise/flip/stride/dilation/padding, scalars, overflow and ranges");
     for (int mode = 0; mode < 3; ++mode)
     {

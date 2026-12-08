@@ -1,6 +1,7 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint residentChannels = 8;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
 layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };
@@ -59,11 +60,11 @@ void main()
     {
         uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.oh * p.ow, tiles = area / 64;
         uint pos = g % tiles * 64 + lane, block = g / tiles % (p.k / 8) * 8, n = g / tiles / (p.k / 8), plane = p.h * p.w;
-        for (uint i = lane; i < 768; i += 64)
+        for (uint i = lane; i < residentChannels * 24; i += 64)
         {
             uint c = i / 24, tap = i % 3, oc = i / 3 % 8;
-            uint src = p.bOffset + ((block + oc) * 32 + c) * 9 + tap;
-            uint dst = (tap * 32 + c) * 8 + oc;
+            uint src = p.bOffset + ((block + oc) * residentChannels + c) * 9 + tap;
+            uint dst = (tap * residentChannels + c) * 8 + oc;
             componentLeft[dst] = gradientData[src];
             componentRight[dst] = gradientData[src + 3];
             componentResults[dst] = gradientData[src + 6];
@@ -73,9 +74,9 @@ void main()
         {
             uint row = i / 24, tap = i / 8 % 3, oc = i % 8;
             bool invalid = false;
-            for (uint c = 0; c < 32; ++c)
+            for (uint c = 0; c < residentChannels; ++c)
             {
-                uint idx = (tap * 32 + c) * 8 + oc;
+                uint idx = (tap * residentChannels + c) * 8 + oc;
                 float w;
                 if (row == 0) { w = componentLeft[idx]; }
                 else if (row == 1) { w = componentRight[idx]; }
@@ -99,14 +100,14 @@ void main()
                 uint off = inputOffset(row * 3 + tap, pos);
                 if (off == 0xffffffffu) { continue; }
                 [[unroll]] for (uint j = 0; j < 8; ++j) { badWeights |= matrixValid[(row * 3 + tap) * 8 + j] << j; }
-                uint start = p.aOffset + n * 32 * plane + off;
-                for (uint c = 0; c < 32; ++c)
+                uint start = p.aOffset + n * residentChannels * plane + off;
+                for (uint c = 0; c < residentChannels; ++c)
                 {
                     float x = inputData[start + c * plane];
                     badInput = badInput || isnan(x);
                     [[unroll]] for (uint j = 0; j < 8; ++j)
                     {
-                        uint idx = (tap * 32 + c) * 8 + j;
+                        uint idx = (tap * residentChannels + c) * 8 + j;
                         float w;
                         if (row == 0) { w = componentLeft[idx]; }
                         else if (row == 1) { w = componentRight[idx]; }
@@ -321,7 +322,7 @@ void main()
     {
         uint group = linear / 64, lane = gl_LocalInvocationID.x, parts = p.cOffset, part = group % parts, tile = group / parts, tap = tile % 9, oc = tile / 9 * 4;
         if (oc >= p.k) { return; }
-        uint area = p.oh * 64, span = p.n * area / parts;
+        uint area = p.oh * p.ow, span = p.n * area / parts;
         float acc[12];
         for (uint j = 0; j < 12; ++j) { acc[j] = 0; }
         for (uint base = part * span; base < (part + 1) * span; base += 64)

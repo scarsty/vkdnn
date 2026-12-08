@@ -1,5 +1,6 @@
 #version 450
 layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint columns = 1;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) readonly buffer B { vec4 b[]; };
 layout(binding = 2, std430) buffer C { float c[]; };
@@ -13,14 +14,14 @@ shared float partial[8][64];
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
-    uint width = p.k == 128 ? 32 : 64;
+    uint width = p.k / 4 <= 32 ? 32 : 64;
     uint row = gl_WorkGroupID.x * (64 / width) + lane / width;
     float acc[8];
     for (uint j = 0; j < 8; ++j) { acc[j] = 0; }
     for (uint k = lane % width; k < p.k / 4 && row < p.m; k += width)
     {
         vec4 av = a[(p.ao + row * p.lda) / 4 + k];
-        for (uint j = 0; j < 8; ++j) { acc[j] += dot(av, b[(p.bo + j * p.ldb) / 4 + k]); }
+        for (uint j = 0; j < columns; ++j) { acc[j] += dot(av, b[(p.bo + j * p.ldb) / 4 + k]); }
     }
     for (uint j = 0; j < 8; ++j) { partial[j][lane] = acc[j]; }
     barrier();
@@ -32,7 +33,7 @@ void main()
         barrier();
         partial[col][base + quarter] = v;
         barrier();
-        if (lane % 32 < 8 && row < p.m)
+        if (lane % 32 < columns && row < p.m)
         {
             v = (partial[col][base] + partial[col][base + 1]) + (partial[col][base + 2] + partial[col][base + 3]);
             uint dst = p.co + col * p.ldc + row;
@@ -50,7 +51,7 @@ void main()
         }
         barrier();
     }
-    if (lane % width < 8 && row < p.m)
+    if (lane % width < columns && row < p.m)
     {
         uint dst = p.co + (lane % width) * p.ldc + row;
         float v = p.alpha * partial[lane % width][lane / width * width];

@@ -40,7 +40,7 @@ void fiveTapRow(uint lane, uint split, uint tile)
     for (uint entry = 0; entry < 20; ++entry) { sums[entry] = 0.0; }
     for (uint position = split * 64 + lane; position < p.n * p.oh * p.ow; position += 64 * p.nan)
     {
-        // The host gate fixes ow=64 and the stride=4096: batch/row and this skip are workgroup-uniform.
+        // The host requires full aligned rows of 64-lane chunks, so this skip is workgroup-uniform.
         uint spatial = p.oh * p.ow, batch = position / spatial, column = position % p.ow;
         int inputRow = int(position / p.ow % p.oh * 2 + filterRow) - 2;
         if (inputRow < 0 || inputRow >= int(p.h)) { continue; }

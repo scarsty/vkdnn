@@ -18,43 +18,48 @@ void main()
 {
     uint id = gl_LocalInvocationID.x, lane = id % 128, col = lane % 64, owner = lane / 64, c = id / 128;
     uint split = gl_WorkGroupID.x % 64, tile = gl_WorkGroupID.x / 64, fr = tile % 5, oc0 = tile / 5 * 4, oc = oc0 + owner * 2;
-    if (oc0 >= 50) { return; }
+    if (oc0 >= p.k) { return; }
     int ir = int(2 * split + fr) - 2;
     float sums[10];
     for (uint j = 0; j < 10; ++j) { sums[j] = 0.0; }
-    if (ir >= 0 && ir < 128)
+    if (split < p.oh && ir >= 0 && ir < int(p.h))
     {
         uint sx = c * 512 + lane, dc = id / 64;
-        strip[sx] = x[p.aOffset + (c * 128 + uint(ir)) * 128 + lane];
-        strip[128 + sx] = x[p.aOffset + ((3 + c) * 128 + uint(ir)) * 128 + lane];
-        bool producer = dc < 4 && oc0 + dc < 50;
-        uint gy = p.bOffset + (oc0 + dc) * 4096 + split * 64 + col;
+        uint inputPlane = p.h * p.w, gradientPlane = p.oh * p.ow;
+        uint gx = p.aOffset + c * inputPlane + uint(ir) * p.w + lane;
+        strip[sx] = lane < p.w ? x[gx] : 0.0;
+        strip[128 + sx] = lane < p.w && p.n > 1 ? x[gx + 3 * inputPlane] : 0.0;
+        bool producer = dc < 4 && oc0 + dc < p.k && col < p.ow;
+        uint gy = p.bOffset + (oc0 + dc) * gradientPlane + split * p.ow + col;
         if (producer)
         {
             dy[id] = gradient[gy];
-            dy[256 + id] = gradient[gy + 50 * 4096];
+            dy[256 + id] = p.n > 1 ? gradient[gy + p.k * gradientPlane] : 0.0;
         }
         barrier();
-        for (uint n = 0; n < 50; n += 2)
+        for (uint n = 0; n < p.n; n += 2)
         {
             uint readOffset = (n & 2) * 128;
             float next0 = 0.0, next1 = 0.0, ga = 0.0, gb = 0.0;
-            if (n + 2 < 50)
+            if (n + 2 < p.n)
             {
-                next0 = x[p.aOffset + (((n + 2) * 3 + c) * 128 + uint(ir)) * 128 + lane];
-                next1 = x[p.aOffset + (((n + 3) * 3 + c) * 128 + uint(ir)) * 128 + lane];
+                if (lane < p.w)
+                {
+                    next0 = x[gx + (n + 2) * 3 * inputPlane];
+                    if (n + 3 < p.n) { next1 = x[gx + (n + 3) * 3 * inputPlane]; }
+                }
                 if (producer)
                 {
-                    ga = gradient[gy + (n + 2) * 50 * 4096];
-                    gb = gradient[gy + (n + 3) * 50 * 4096];
+                    ga = gradient[gy + (n + 2) * p.k * gradientPlane];
+                    if (n + 3 < p.n) { gb = gradient[gy + (n + 3) * p.k * gradientPlane]; }
                 }
             }
-            if (oc < 50)
+            if (oc < p.k && col < p.ow)
             {
                 for (uint k = 0; k < 2; ++k)
                 {
                     uint base = readOffset * 2 + k * 256 + owner * 128 + col;
-                    float a = dy[base], b = dy[base + 64];
+                    float a = dy[base], b = oc + 1 < p.k ? dy[base + 64] : 0.0;
                     uint mid = c * 512 + readOffset + 128 * k + col * 2;
 #define TAP(t, addr) \
     { \
@@ -69,11 +74,11 @@ void main()
                     }
                     TAP(2, mid)
                     TAP(3, mid + 1)
-                    if (col != 63) { TAP(4, mid + 2) }
+                    if (col + 1 < p.ow) { TAP(4, mid + 2) }
 #undef TAP
                 }
             }
-            if (n + 2 < 50)
+            if (n + 2 < p.n)
             {
                 strip[(readOffset ^ 256) + sx] = next0;
                 strip[(readOffset ^ 256) + 128 + sx] = next1;
@@ -106,10 +111,11 @@ void main()
         }
         barrier();
     }
-    if (col == 0 && oc < 50)
+    if (col == 0 && oc < p.k)
     {
         for (uint j = 0; j < 10; ++j)
         {
+            if (oc + j / 5 >= p.k) { break; }
             uint w = ((oc + j / 5) * 3 + c) * 25 + fr * 5 + j % 5;
             y[w * 64 + split] = part[j * 192 + slot];
         }

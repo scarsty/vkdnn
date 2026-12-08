@@ -1,5 +1,6 @@
 #version 450
 layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint reduction = 1;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) readonly buffer B { float b[]; };
 layout(binding = 2, std430) buffer C { vec4 c[]; };
@@ -15,7 +16,7 @@ void main()
     if (row >= p.m / 4) { return; }
     vec4 acc[4];
     for (uint j = 0; j < 4; ++j) { acc[j] = vec4(0); }
-    for (uint k = 0; k < 8; ++k)
+    for (uint k = 0; k < reduction; ++k)
     {
         vec4 av = a[(p.ao + k * p.lda) / 4 + row];
         for (uint j = 0; j < 4; ++j) { acc[j] += av * b[p.bo + k * p.ldb + col + j]; }
