@@ -10,6 +10,8 @@ layout(push_constant) uniform Params
 p;
 uint X, Y, GROUP, FEATURE, CENTER, SUM, COUNT, CONTEXT, ROUTER_W, ROUTER_B, EXPERT_W, EXPERT_B, ROUTE, PROB, PROB_SUM, HARD_COUNT, CROP, DY, DX, DCONTEXT, DRW, DRB, DEW, DEB, DELTA, LOGIT_GRAD;
 uint s, f, c, n, g, e, o;
+shared float part[64];
+shared uvec2 votes[64];
 uint xi(uint t, uint ch) { return (t / s * c + ch) * s + t % s; }
 uint groupOf(uint t) { return uint(clamp(a[GROUP + t / s], 0., float(g - 1))); }
 uint route(uint t) { return uint(clamp(a[ROUTE + t], 0., float(g * e - 1))); }
@@ -82,6 +84,62 @@ void main()
     uint ch = i / s % c;
     switch (p.stage)
     {
+    case 20:
+    {
+        uint crop = i / 64, lane = i % 64;
+        float v = 0;
+        if (lane < c)
+        {
+            uint base = X + (crop * c + lane) * s;
+            for (uint z = 0; z < s; ++z) { v += a[base + z]; }
+            v /= float(s);
+        }
+        part[lane] = v * v;
+        barrier();
+        if (lane == 0)
+        {
+            float norm = 0;
+            for (uint k = 0; k < c; ++k) { norm += part[k]; }
+            part[0] = inversesqrt(max(norm, 1e-12));
+        }
+        barrier();
+        if (lane < c) { a[FEATURE + crop * c + lane] = v * part[0]; }
+        break;
+    }
+    case 21:
+    {
+        uint ex = i / 64, lane = i % 64;
+        float sum = 0;
+        uvec2 counts = uvec2(0);
+        for (uint z = lane; z < n * s; z += 64)
+        {
+            if (groupOf(z) == ex / e)
+            {
+                sum += a[PROB + z * e + ex % e];
+                counts.x += uint(route(z) == ex);
+                counts.y++;
+            }
+        }
+        part[lane] = sum;
+        votes[lane] = counts;
+        barrier();
+        for (uint step = 32; step > 0; step >>= 1)
+        {
+            if (lane < step)
+            {
+                part[lane] += part[lane + step];
+                votes[lane] += votes[lane + step];
+            }
+            barrier();
+        }
+        if (lane == 0)
+        {
+            a[PROB_SUM + ex] = part[0];
+            a[HARD_COUNT + ex] = float(votes[0].x);
+            if (ex % e == 0) { a[COUNT + ex / e] = float(votes[0].y); }
+        }
+        break;
+    }
     case 0:
     {
         a[Y + i] = a[X + i];

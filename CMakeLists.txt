@@ -16,6 +16,11 @@ add_custom_command(OUTPUT "${FORWARD_SPV}"
 
 set(GEMM_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_spv.inc")
 set(GEMM_TN_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_tn_spv.inc")
+set(GEMM_BATCH_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_batch_spv.inc")
+add_custom_command(OUTPUT "${GEMM_BATCH_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_BATCH_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_tn.comp" -o "${GEMM_BATCH_SPV}"
+    DEPENDS src/ops/gemm_tn.comp VERBATIM)
 add_custom_command(OUTPUT "${GEMM_TN_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_tn.comp" -o "${GEMM_TN_SPV}"
@@ -67,7 +72,7 @@ add_custom_command(OUTPUT "${SPATIAL_SPV}"
 target_sources(vkdnn PRIVATE "${SPATIAL_SPV}")
 target_include_directories(vkdnn PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
-target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}")
+target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}" "${GEMM_BATCH_SPV}")
 foreach(STAGE split merge split_nn)
     set(SPLIT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_${STAGE}_spv.inc")
     add_custom_command(OUTPUT "${SPLIT_SPV}"

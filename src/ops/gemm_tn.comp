@@ -8,6 +8,9 @@ layout(push_constant) uniform Parameters
     uint m, n, k, lda, ldb, ldc, transa, transb;
     uint aOffset, bOffset, cOffset;
     float alpha, beta;
+#ifdef VKDNN_BATCH_TILE
+    uint strideA, strideB, strideC, batches;
+#endif
 }
 p;
 shared float largeA[32][33];
@@ -16,7 +19,16 @@ void main()
 {
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
     uint r = gl_WorkGroupID.x * 32 + x;
-    uint c0 = gl_WorkGroupID.y * 32 + y;
+    uint tile = gl_WorkGroupID.y;
+    uint aBase = p.aOffset, bBase = p.bOffset, cBase = p.cOffset;
+#ifdef VKDNN_BATCH_TILE
+    uint tiles = (p.n + 31) / 32, batch = tile / tiles;
+    tile %= tiles;
+    aBase += batch * p.strideA;
+    bBase += batch * p.strideB;
+    cBase += batch * p.strideC;
+#endif
+    uint c0 = tile * 32 + y;
     vec4 sums = vec4(0.0);
     for (uint base = 0; base < p.k; base += 32)
     {
@@ -26,12 +38,38 @@ void main()
             uint contiguous = slot % 32, major = slot / 32;
             uint rr = gl_WorkGroupID.x * 32 + major;
             float av = 0.0;
-            if (rr < p.m && base + contiguous < p.k) { av = a[p.aOffset + base + contiguous + rr * p.lda]; }
-            largeA[contiguous][major] = av;
-            uint cc = gl_WorkGroupID.y * 32 + major;
+            uint ak = base + contiguous;
+#ifdef VKDNN_BATCH_TILE
+            if (p.transa == 0)
+            {
+                rr = gl_WorkGroupID.x * 32 + contiguous;
+                ak = base + major;
+                if (rr < p.m && ak < p.k) { av = a[aBase + rr + ak * p.lda]; }
+                largeA[major][contiguous] = av;
+            }
+            else
+#endif
+            {
+                if (rr < p.m && ak < p.k) { av = a[aBase + ak + rr * p.lda]; }
+                largeA[contiguous][major] = av;
+            }
+            uint cc = tile * 32 + major;
             float bv = 0.0;
-            if (cc < p.n && base + contiguous < p.k) { bv = b[p.bOffset + base + contiguous + cc * p.ldb]; }
-            largeB[major][contiguous] = bv;
+#ifdef VKDNN_BATCH_TILE
+            if (p.transb == 0)
+#endif
+            {
+                if (cc < p.n && base + contiguous < p.k) { bv = b[bBase + base + contiguous + cc * p.ldb]; }
+                largeB[major][contiguous] = bv;
+            }
+#ifdef VKDNN_BATCH_TILE
+            else
+            {
+                cc = tile * 32 + contiguous;
+                if (cc < p.n && base + major < p.k) { bv = b[bBase + cc + (base + major) * p.ldb]; }
+                largeB[contiguous][major] = bv;
+            }
+#endif
         }
         barrier();
         for (uint j = 0; j < 32; ++j)
@@ -47,7 +85,7 @@ void main()
         uint rr = r + (i % 2) * 16, cc = c0 + (i / 2) * 16;
         if (rr < p.m && cc < p.n)
         {
-            uint index = p.cOffset + rr + cc * p.ldc;
+            uint index = cBase + rr + cc * p.ldc;
             float value = p.alpha * sums[i];
             if (p.beta != 0.0) { value += p.beta * c[index]; }
             c[index] = value;

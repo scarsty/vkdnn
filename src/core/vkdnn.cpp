@@ -73,6 +73,9 @@ static const uint32_t gemmSpirv[] =
 static const uint32_t gemmTnSpirv[] =
 #include "gemm_tn_spv.inc"
     ;
+static const uint32_t gemmBatchSpirv[] =
+#include "gemm_batch_spv.inc"
+    ;
 static const uint32_t gemmSplitNnSpirv[] =
 #include "gemm_split_nn_spv.inc"
     ;
@@ -616,7 +619,7 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
                 + ";kw=" + std::to_string(shape.kw) + ";sh=" + std::to_string(shape.sh)
                 + ";sw=" + std::to_string(shape.sw) + ";groups=" + std::to_string(shape.groups);
         }
-        else if (code == gemmSpirv || code == gemmTnSpirv)
+        else if (code == gemmSpirv || code == gemmTnSpirv || code == gemmBatchSpirv)
         {
             const auto& shape = *static_cast<const GemmParams*>(params);
             submission->category = "gpu.gemm." + std::to_string(shape.transa)
@@ -689,6 +692,7 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
         convolutionShader = false;
         if (code == gemmSpirv) { shaderName = "gemm"; }
         else if (code == gemmTnSpirv) { shaderName = "gemm_tn"; }
+        else if (code == gemmBatchSpirv) { shaderName = "gemm_batch_tile32"; }
         else if (code == forwardSpirv) { shaderName = "compute"; }
         else if (code == backwardSpirv) { shaderName = "activation_backward"; }
     }
@@ -1963,6 +1967,10 @@ vkdnnError_t vkdnnRuntime::gemmBuffers(vkdnnHandle_t context, vkdnnMemory_t a, v
     if (params.batches > 1)
     {
         vkdnnMemory_t buffers[] = { a, b, c };
+        if (params.n >= 128 && params.m >= 32 && params.k >= 32 && properties.limits.maxComputeSharedMemorySize >= 8320)
+        {
+            return dispatchBuffers(context, buffers, 3, gemmBatchSpirv, sizeof(gemmBatchSpirv), &params, sizeof(params), (params.m + 31) / 32, ((params.n + 31) / 32) * params.batches);
+        }
         return dispatchBuffers(context, buffers, 3, gemmSpirv, sizeof(gemmSpirv), &params, sizeof(params), (params.m + 15) / 16, ((params.n + 15) / 16) * params.batches);
     }
     auto run = [&](bool split, vkdnnMemory_t out, size_t offset)

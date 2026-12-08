@@ -126,7 +126,11 @@ static vkdnnStatus_t moeExecute(vkdnnHandle_t handle, vkdnnMoeKind kind, const v
                 else
                 {
                     slot(0, MOE_X);
-                    add(1, p.n);
+                    if (p.grid == 1 && p.c <= 64 && p.n <= UINT32_MAX / 64) { add(20, p.n * 64); }
+                    else
+                    {
+                        add(1, p.n);
+                    }
                     if (v->initialize)
                     {
                         slot(2, MOE_CENTER);
@@ -154,7 +158,11 @@ static vkdnnStatus_t moeExecute(vkdnnHandle_t handle, vkdnnMoeKind kind, const v
                 else
                 {
                     slot(7, MOE_ROUTE);
-                    slot(8, MOE_HARD_COUNT);
+                    if (l.elements[MOE_ROUTE] >= 64 && l.elements[MOE_HARD_COUNT] <= UINT32_MAX / 64) { add(21, l.elements[MOE_HARD_COUNT] * 64); }
+                    else
+                    {
+                        slot(8, MOE_HARD_COUNT);
+                    }
                     add(9, p.n);
                     slot(10, MOE_Y);
                 }

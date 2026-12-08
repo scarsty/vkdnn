@@ -668,6 +668,11 @@ static void parallelForward(vkdnnHandle_t handle)
             }
             RT(vkdnnMemcpy(actual.data(), yp, count * 4, vkdnnMemcpyDeviceToHost));
             compare(actual, expected);
+            RT(vkdnnMemcpy(yp, input.data(), count * 4, vkdnnMemcpyHostToDevice));
+            OK(vkdnnSoftmaxForward(handle, vkdnnSoftmaxAlgorithm_t(algo), smode, &alpha, t, yp, &beta, t, yp));
+            RT(vkdnnMemcpy(actual.data(), yp, count * 4, vkdnnMemcpyDeviceToHost));
+            for (size_t k = 0; k < count; ++k) { expected[k] += beta * (input[k] - old[k]); }
+            compare(actual, expected);
         }
         void *gradientAllocation = nullptr, *outputAllocation = nullptr;
         RT(vkdnnMalloc(&gradientAllocation, (count + 2) * 4));

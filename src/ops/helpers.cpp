@@ -132,9 +132,10 @@ vkdnnStatus_t vkdnnActivationForwardEx(vkdnnHandle_t handle, vkdnnTensorView inp
     VKDNN_HELPER_CHECK(set(inputDesc, input));
     VKDNN_HELPER_CHECK(set(outputDesc, output));
     Output temporary;
-    bool direct = !overlaps(output.data, bytes(output), input.data, bytes(input));
+    bool softmax = activation >= VKDNN_HELPER_SOFTMAX && activation <= VKDNN_HELPER_SOFTMAX_CHANNEL;
+    bool direct = (softmax && input.data == output.data) || !overlaps(output.data, bytes(output), input.data, bytes(input));
     VKDNN_HELPER_CHECK(temporary.initialize(output, output.data, beta, direct));
-    if (activation >= VKDNN_HELPER_SOFTMAX && activation <= VKDNN_HELPER_SOFTMAX_CHANNEL)
+    if (softmax)
     {
         auto mode = activation == VKDNN_HELPER_SOFTMAX_CHANNEL ? VKDNN_SOFTMAX_MODE_CHANNEL : VKDNN_SOFTMAX_MODE_INSTANCE;
         auto algorithm = VKDNN_SOFTMAX_ACCURATE;
