@@ -1,5 +1,4 @@
-#include "vkdnn/vkblas.h"
-#include "vkdnn/vkdnn_helpers.h"
+#include "vkdnn/vkdnn.h"
 #include <stdio.h>
 
 #define CHECK_STATUS(call, expected) \

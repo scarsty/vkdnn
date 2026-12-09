@@ -1,4 +1,4 @@
-#include "vkdnn/vkblas.h"
+#include "vkdnn/vkdnn.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

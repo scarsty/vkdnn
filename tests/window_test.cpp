@@ -1,4 +1,3 @@
-#include "vkdnn/vkblas.h"
 #include "vkdnn/vkdnn.h"
 #include <cmath>
 #include <cstdio>

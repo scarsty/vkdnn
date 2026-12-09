@@ -1,4 +1,4 @@
-#include "vkdnn/local_attention.h"
+#include "vkdnn/vkdnn.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

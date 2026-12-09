@@ -4,7 +4,7 @@ static const uint32_t localAttentionSpirv[] =
     ;
 namespace vkdnnRuntime
 {
-vkdnnError_t localAttentionDispatch(vkdnnHandle_t ctx, vkdnnMemory_t* memory, const LocalAttentionParams& p)
+vkdnnError_t localAttentionDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const LocalAttentionParams& p)
 {
     auto groups = (p.count - 1) / 64 + 1;
     auto limit = ctx->properties.limits.maxComputeWorkGroupCount[0];

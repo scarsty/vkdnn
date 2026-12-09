@@ -23,7 +23,7 @@ namespace
 {
 struct Allocation
 {
-    vkdnnHandle_t context;
+    ContextHandle context;
     vkdnnMemory_t memory;
     size_t size;
     size_t reserved;
@@ -33,7 +33,7 @@ struct Allocation
 struct Runtime
 {
     std::mutex mutex;
-    std::map<int, vkdnnHandle_t> contexts;
+    std::map<int, ContextHandle> contexts;
     std::map<uintptr_t, Allocation> allocations;
 };
 
@@ -70,7 +70,7 @@ vkdnnError_t validateDevice(int device)
     return vkdnnSuccess;
 }
 
-vkdnnError_t contextFor(Runtime& state, vkdnnHandle_t& context)
+vkdnnError_t contextFor(Runtime& state, ContextHandle& context)
 {
     auto found = state.contexts.find(currentDevice);
     if (found != state.contexts.end())
@@ -456,7 +456,7 @@ vkdnnError_t vkdnnSetExecutionMode(vkdnnExecutionMode mode)
     if (mode != vkdnnExecutionSynchronous && mode != vkdnnExecutionAsynchronous) { return vkdnnErrorInvalidValue; }
     return guarded([&](Runtime& state)
         {
-            vkdnnHandle_t context = nullptr;
+            ContextHandle context = nullptr;
             auto status = contextFor(state, context);
             if (status != vkdnnSuccess) { return status; }
             return setExecutionMode(context, mode);
@@ -468,7 +468,7 @@ vkdnnError_t vkdnnDiagnosticWindowBegin(void)
 {
     return guarded([](Runtime& state)
         {
-            vkdnnHandle_t context = nullptr;
+            ContextHandle context = nullptr;
             auto status = contextFor(state, context);
             if (status != vkdnnSuccess) { return status; }
             return windowBegin(context);
@@ -480,7 +480,7 @@ vkdnnError_t vkdnnDiagnosticWindowEnd(double* microseconds)
     if (!microseconds) { return vkdnnErrorInvalidValue; }
     return guarded([&](Runtime& state)
         {
-            vkdnnHandle_t context = nullptr;
+            ContextHandle context = nullptr;
             auto status = contextFor(state, context);
             if (status != vkdnnSuccess) { return status; }
             return windowEnd(context, microseconds);
@@ -493,7 +493,7 @@ vkdnnError_t vkdnnDeviceSynchronize(void)
     VKDNN_PROFILE_SCOPE("api.synchronize");
     return guarded([](Runtime& state)
         {
-            vkdnnHandle_t context = nullptr;
+            ContextHandle context = nullptr;
             auto status = contextFor(state, context);
             if (status != vkdnnSuccess) { return status; }
             return synchronizeContext(context);
@@ -543,7 +543,7 @@ vkdnnError_t vkdnnMalloc(void** devPtr, size_t size)
     }
     return guarded([&](Runtime& state)
         {
-            vkdnnHandle_t context = nullptr;
+            ContextHandle context = nullptr;
             auto status = contextFor(state, context);
             if (status != vkdnnSuccess) { return status; }
             size_t reserved = size + 65536;

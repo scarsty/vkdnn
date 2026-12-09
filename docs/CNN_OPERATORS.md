@@ -4,8 +4,7 @@
 
 目标是先支持类似 LeNet 的链式二维分类 CNN：卷积 → 偏置 → 激活 → 池化 → 全连接 → Softmax。目前实现 FP32 SGEMM、直接卷积、AddTensor、ReLU/Sigmoid/tanh、Pooling、Softmax 的真实 Vulkan 前向，以及激活、池化、卷积输入/权重/bias 和 Softmax 反向。新增 SetTensor 和 OpTensor ADD/MUL。组网、损失及参数更新由 cccc 等上层负责；本库不提供完整训练框架。
 
-- DNN 接口见 [vkdnn_ops.h](../include/vkdnn/vkdnn_ops.h)，使用 `vkdnn` 前缀与独立的 `vkdnnStatus_t`。
-- BLAS 接口见 [vkblas.h](../include/vkdnn/vkblas.h)，使用 `vkblas` 前缀与 `vkblasStatus_t`，避免 Create/Destroy/Handle 与 DNN 层冲突。
+- DNN 和 BLAS 接口均见 [vkdnn.h](../include/vkdnn/vkdnn.h)。DNN 使用 `vkdnn` 前缀与独立的 `vkdnnStatus_t`；BLAS 使用 `vkblas` 前缀与 `vkblasStatus_t`，避免 Create/Destroy/Handle 与 DNN 层冲突。
 - 底层设备与内存仍由 [vkdnn.h](../include/vkdnn/vkdnn.h) 的 CUDA Runtime 风格接口提供，返回 `vkdnnError_t`。
 - 不支持的算法、精度及布局返回对应层错误，不伪装成功。
 - 初步面向 FP32、二维张量/卷积。枚举只是参考接口子集，声明 DOUBLE/HALF、算法或布局并不代表支持。

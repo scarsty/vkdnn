@@ -1,4 +1,4 @@
-#include "vkdnn/vkdnn_conv_query.h"
+#include "vkdnn/vkdnn.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>

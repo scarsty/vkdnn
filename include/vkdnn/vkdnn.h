@@ -122,7 +122,550 @@ typedef struct vkdnnStream* vkdnnStream_t;
 VKDNN_API vkdnnError_t vkdnnMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream);
 VKDNN_API vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count);
 
+typedef struct vkblasContext* vkblasHandle_t;
+typedef enum vkblasStatus_t
+{
+    VKBLAS_STATUS_SUCCESS = 0,
+    VKBLAS_STATUS_NOT_INITIALIZED = 1,
+    VKBLAS_STATUS_ALLOC_FAILED = 3,
+    VKBLAS_STATUS_INVALID_VALUE = 7,
+    VKBLAS_STATUS_EXECUTION_FAILED = 13,
+    VKBLAS_STATUS_INTERNAL_ERROR = 14,
+    VKBLAS_STATUS_NOT_SUPPORTED = 15
+} vkblasStatus_t;
+typedef enum vkblasOperation_t
+{
+    VKBLAS_OP_N = 0,
+    VKBLAS_OP_T = 1,
+    VKBLAS_OP_C = 2
+} vkblasOperation_t;
+typedef enum vkblasPointerMode_t
+{
+    VKBLAS_POINTER_MODE_HOST = 0,
+    VKBLAS_POINTER_MODE_DEVICE = 1
+} vkblasPointerMode_t;
+/* cuBLAS-style column-major matrices; scalar pointer mode defaults to HOST.
+ * FP32 Vulkan GEMM; completion follows vkdnnSetExecutionMode (asynchronous by default).
+ * Real OP_C is OP_T. Leading dimensions include padding.
+ * DEVICE pointer mode returns NOT_SUPPORTED and leaves HOST mode unchanged.
+ * Handles bind the current device. Caller serializes handle access/destruction.
+ * Matrices must be runtime allocations (aligned offsets allowed); overlapping
+ * input/output ranges are NOT_SUPPORTED. A/B are unused for alpha=0 or k=0;
+ * beta=0 does not read C. m=0 or n=0 needs no pointers (dimensions still checked).
+ * k=0 does not read alpha. Nonempty C must always be valid, even for beta=1.
+ * Destroyed handles must not be reused. */
+VKDNN_API vkblasStatus_t vkblasCreate(vkblasHandle_t* handle);
+VKDNN_API vkblasStatus_t vkblasDestroy(vkblasHandle_t handle);
+VKDNN_API vkblasStatus_t vkblasSetPointerMode(vkblasHandle_t handle, vkblasPointerMode_t mode);
+/* In-place FP32 scaling: x[i*incx] *= *alpha (0 <= i < n).
+ * Completion follows vkdnnSetExecutionMode.
+ * n<=0 or incx<=0 is a successful no-op without accessing alpha/x, after
+ * handle/current-device validation. Otherwise alpha is HOST and x must be an
+ * aligned runtime allocation/view spanning (n-1)*incx+1 floats on that device.
+ * Gaps are preserved; multiplication reads x even when alpha is zero. */
+VKDNN_API vkblasStatus_t vkblasSscal(vkblasHandle_t handle, int n, const float* alpha, float* x, int incx);
+/* Synchronous FP32 GPU reductions with a HOST result pointer, matching CUDA 13.2
+ * cuBLAS signatures. n<=0 or nonpositive increments write zero without reading
+ * inputs. Positive increments and aligned runtime views are supported. Only the
+ * final scalar is copied to HOST; inputs are never reduced on the CPU. */
+VKDNN_API vkblasStatus_t vkblasSasum(vkblasHandle_t handle, int n, const float* x, int incx, float* result);
+VKDNN_API vkblasStatus_t vkblasSdot(vkblasHandle_t handle, int n, const float* x, int incx, const float* y, int incy, float* result);
+VKDNN_API vkblasStatus_t vkblasSgemm(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const float* alpha, const float* A, int lda,
+    const float* B, int ldb, const float* beta, float* C, int ldc);
+/* Strides are nonnegative element counts. Zero input stride broadcasts a matrix.
+ * Output slices must be disjoint; allocation ranges spanning each batch are
+ * checked before dispatch. Negative strides are not supported. */
+VKDNN_API vkblasStatus_t vkblasSgemmStridedBatched(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const float* alpha, const float* A, int lda, long long strideA,
+    const float* B, int ldb, long long strideB, const float* beta, float* C, int ldc, long long strideC, int batchCount);
+
+typedef struct vkdnnDnnContext* vkdnnHandle_t;
+typedef struct vkdnnTensorStruct* vkdnnTensorDescriptor_t;
+typedef struct vkdnnFilterStruct* vkdnnFilterDescriptor_t;
+typedef struct vkdnnConvolutionStruct* vkdnnConvolutionDescriptor_t;
+typedef struct vkdnnActivationStruct* vkdnnActivationDescriptor_t;
+typedef struct vkdnnPoolingStruct* vkdnnPoolingDescriptor_t;
+typedef struct vkdnnOpTensorStruct* vkdnnOpTensorDescriptor_t;
+typedef enum vkdnnOpTensorOp_t
+{
+    VKDNN_OP_TENSOR_ADD = 0,
+    VKDNN_OP_TENSOR_MUL = 1
+} vkdnnOpTensorOp_t;
+typedef enum vkdnnStatus_t
+{
+    VKDNN_STATUS_SUCCESS = 0,
+    VKDNN_STATUS_NOT_INITIALIZED = 1,
+    VKDNN_STATUS_ALLOC_FAILED = 2,
+    VKDNN_STATUS_BAD_PARAM = 3,
+    VKDNN_STATUS_INTERNAL_ERROR = 4,
+    VKDNN_STATUS_EXECUTION_FAILED = 8,
+    VKDNN_STATUS_NOT_SUPPORTED = 9
+} vkdnnStatus_t;
+typedef enum vkdnnDataType_t
+{
+    VKDNN_DATA_FLOAT = 0,
+    VKDNN_DATA_DOUBLE = 1,
+    VKDNN_DATA_HALF = 2
+} vkdnnDataType_t;
+typedef enum vkdnnTensorFormat_t
+{
+    VKDNN_TENSOR_NCHW = 0,
+    VKDNN_TENSOR_NHWC = 1
+} vkdnnTensorFormat_t;
+typedef enum vkdnnConvolutionMode_t
+{
+    VKDNN_CONVOLUTION = 0,
+    VKDNN_CROSS_CORRELATION = 1
+} vkdnnConvolutionMode_t;
+typedef enum vkdnnNanPropagation_t
+{
+    VKDNN_NOT_PROPAGATE_NAN = 0,
+    VKDNN_PROPAGATE_NAN = 1
+} vkdnnNanPropagation_t;
+typedef enum vkdnnActivationMode_t
+{
+    VKDNN_ACTIVATION_SIGMOID = 0,
+    VKDNN_ACTIVATION_RELU = 1,
+    VKDNN_ACTIVATION_TANH = 2,
+    VKDNN_ACTIVATION_CLIPPED_RELU = 3,
+    VKDNN_ACTIVATION_ELU = 4,
+    VKDNN_ACTIVATION_IDENTITY = 5,
+    VKDNN_ACTIVATION_GELU_TANH = 6
+} vkdnnActivationMode_t;
+typedef enum vkdnnPoolingMode_t
+{
+    VKDNN_POOLING_MAX = 0,
+    VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING = 1,
+    VKDNN_POOLING_AVERAGE_COUNT_EXCLUDE_PADDING = 2,
+    VKDNN_POOLING_MAX_DETERMINISTIC = 3
+} vkdnnPoolingMode_t;
+typedef enum vkdnnSoftmaxAlgorithm_t
+{
+    VKDNN_SOFTMAX_FAST = 0,
+    VKDNN_SOFTMAX_ACCURATE = 1,
+    VKDNN_SOFTMAX_LOG = 2
+} vkdnnSoftmaxAlgorithm_t;
+typedef enum vkdnnSoftmaxMode_t
+{
+    VKDNN_SOFTMAX_MODE_INSTANCE = 0,
+    VKDNN_SOFTMAX_MODE_CHANNEL = 1
+} vkdnnSoftmaxMode_t;
+/* Initial algorithm subset, not a promise of implemented algorithms. */
+typedef enum vkdnnConvolutionFwdAlgo_t
+{
+    VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM = 0,
+    VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM = 1,
+    VKDNN_CONVOLUTION_FWD_ALGO_GEMM = 2,
+    VKDNN_CONVOLUTION_FWD_ALGO_DIRECT = 3,
+    VKDNN_CONVOLUTION_FWD_ALGO_FFT = 4,
+    VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING = 5,
+    VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD = 6,
+    VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED = 7
+} vkdnnConvolutionFwdAlgo_t;
+typedef enum vkdnnConvolutionBwdDataAlgo_t
+{
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 = 0,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_1 = 1,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT = 2,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING = 3,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER = 100,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 = 102,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3 = 103,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD = 4,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED = 5
+} vkdnnConvolutionBwdDataAlgo_t;
+typedef enum vkdnnConvolutionBwdFilterAlgo_t
+{
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0 = 0,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1 = 1,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT = 2,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING = 6,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3 = 3,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED = 5,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD = 4,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER = 100,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8 = 8,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32 = 32,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64 = 64,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_3X3 = 128,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32 = 129,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32 = 131,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64 = 132,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_32 = 256,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_8 = 257,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_64 = 258,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32 = 259,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64 = 260
+} vkdnnConvolutionBwdFilterAlgo_t;
+
+/* Implemented: handle/tensor/filter/convolution/ReLU/sigmoid/tanh/pooling descriptors and their forward calls,
+ * AddTensor broadcasting, ACCURATE/LOG softmax, activation/pooling and convolution dx/dw/db backward.
+ * FP32 contiguous NCHW only; see CNN_OPERATORS.md.
+ * SetTensor, OpTensor ADD/MUL and FAST/ACCURATE/LOG softmax backward are implemented. */
+VKDNN_API vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* handle);
+VKDNN_API vkdnnStatus_t vkdnnDestroy(vkdnnHandle_t handle);
+VKDNN_API vkdnnStatus_t vkdnnCreateTensorDescriptor(vkdnnTensorDescriptor_t* tensorDesc);
+VKDNN_API vkdnnStatus_t vkdnnDestroyTensorDescriptor(vkdnnTensorDescriptor_t tensorDesc);
+VKDNN_API vkdnnStatus_t vkdnnSetTensor4dDescriptor(vkdnnTensorDescriptor_t tensorDesc,
+    vkdnnTensorFormat_t format, vkdnnDataType_t dataType, int n, int c, int h, int w);
+VKDNN_API vkdnnStatus_t vkdnnCreateFilterDescriptor(vkdnnFilterDescriptor_t* filterDesc);
+VKDNN_API vkdnnStatus_t vkdnnDestroyFilterDescriptor(vkdnnFilterDescriptor_t filterDesc);
+VKDNN_API vkdnnStatus_t vkdnnSetFilter4dDescriptor(vkdnnFilterDescriptor_t filterDesc,
+    vkdnnDataType_t dataType, vkdnnTensorFormat_t format, int k, int c, int h, int w);
+VKDNN_API vkdnnStatus_t vkdnnCreateConvolutionDescriptor(vkdnnConvolutionDescriptor_t* convDesc);
+VKDNN_API vkdnnStatus_t vkdnnDestroyConvolutionDescriptor(vkdnnConvolutionDescriptor_t convDesc);
+VKDNN_API vkdnnStatus_t vkdnnSetConvolution2dDescriptor(vkdnnConvolutionDescriptor_t convDesc,
+    int pad_h, int pad_w, int u, int v, int dilation_h, int dilation_w,
+    vkdnnConvolutionMode_t mode, vkdnnDataType_t computeType);
+VKDNN_API vkdnnStatus_t vkdnnSetConvolutionGroupCount(vkdnnConvolutionDescriptor_t convDesc, int groupCount);
+VKDNN_API vkdnnStatus_t vkdnnGetConvolution2dForwardOutputDim(vkdnnConvolutionDescriptor_t convDesc,
+    vkdnnTensorDescriptor_t inputTensorDesc, vkdnnFilterDescriptor_t filterDesc, int* n, int* c, int* h, int* w);
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionForwardWorkspaceSize(vkdnnHandle_t handle,
+    vkdnnTensorDescriptor_t xDesc, vkdnnFilterDescriptor_t wDesc, vkdnnConvolutionDescriptor_t convDesc,
+    vkdnnTensorDescriptor_t yDesc, vkdnnConvolutionFwdAlgo_t algo, size_t* sizeInBytes);
+VKDNN_API vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha,
+    vkdnnTensorDescriptor_t xDesc, const void* x, vkdnnFilterDescriptor_t wDesc, const void* w,
+    vkdnnConvolutionDescriptor_t convDesc, vkdnnConvolutionFwdAlgo_t algo,
+    void* workSpace, size_t workSpaceSizeInBytes, const void* beta, vkdnnTensorDescriptor_t yDesc, void* y);
+/* Backward: FP32 contiguous NCHW, host float alpha/beta; out=alpha*gradient+beta*out.
+ * ALGO_0 is the local gather baseline (zero workspace; optional workspace arguments ignored).
+ * alpha=0 ignores input addresses; beta=0 never reads old output. Inputs may alias each other,
+ * but accessed input/output ranges must not overlap. Bias descriptor must be [1,K,1,1]. */
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardDataWorkspaceSize(vkdnnHandle_t handle,
+    vkdnnFilterDescriptor_t wDesc, vkdnnTensorDescriptor_t dyDesc, vkdnnConvolutionDescriptor_t convDesc,
+    vkdnnTensorDescriptor_t dxDesc, vkdnnConvolutionBwdDataAlgo_t algo, size_t* sizeInBytes);
+VKDNN_API vkdnnStatus_t vkdnnConvolutionBackwardData(vkdnnHandle_t handle, const void* alpha,
+    vkdnnFilterDescriptor_t wDesc, const void* w, vkdnnTensorDescriptor_t dyDesc, const void* dy,
+    vkdnnConvolutionDescriptor_t convDesc, vkdnnConvolutionBwdDataAlgo_t algo,
+    void* workSpace, size_t workSpaceSizeInBytes, const void* beta, vkdnnTensorDescriptor_t dxDesc, void* dx);
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardFilterWorkspaceSize(vkdnnHandle_t handle,
+    vkdnnTensorDescriptor_t xDesc, vkdnnTensorDescriptor_t dyDesc, vkdnnConvolutionDescriptor_t convDesc,
+    vkdnnFilterDescriptor_t dwDesc, vkdnnConvolutionBwdFilterAlgo_t algo, size_t* sizeInBytes);
+VKDNN_API vkdnnStatus_t vkdnnConvolutionBackwardFilter(vkdnnHandle_t handle, const void* alpha,
+    vkdnnTensorDescriptor_t xDesc, const void* x, vkdnnTensorDescriptor_t dyDesc, const void* dy,
+    vkdnnConvolutionDescriptor_t convDesc, vkdnnConvolutionBwdFilterAlgo_t algo,
+    void* workSpace, size_t workSpaceSizeInBytes, const void* beta, vkdnnFilterDescriptor_t dwDesc, void* dw);
+VKDNN_API vkdnnStatus_t vkdnnConvolutionBackwardBias(vkdnnHandle_t handle, const void* alpha,
+    vkdnnTensorDescriptor_t dyDesc, const void* dy, const void* beta, vkdnnTensorDescriptor_t dbDesc, void* db);
+/* C=alpha*A+beta*C; each A dimension equals C or 1. Host float scalars.
+ * alpha=0 skips A access/validation; beta=0 skips old C reads. Actual A/C overlap is rejected.
+ * Registered, float-aligned device ranges only; errors leave C unchanged. */
+VKDNN_API vkdnnStatus_t vkdnnAddTensor(vkdnnHandle_t handle, const void* alpha,
+    vkdnnTensorDescriptor_t aDesc, const void* A, const void* beta, vkdnnTensorDescriptor_t cDesc, void* C);
+VKDNN_API vkdnnStatus_t vkdnnSetTensor(vkdnnHandle_t handle, vkdnnTensorDescriptor_t yDesc, void* y, const void* valuePtr);
+VKDNN_API vkdnnStatus_t vkdnnCreateOpTensorDescriptor(vkdnnOpTensorDescriptor_t* opTensorDesc);
+VKDNN_API vkdnnStatus_t vkdnnDestroyOpTensorDescriptor(vkdnnOpTensorDescriptor_t opTensorDesc);
+VKDNN_API vkdnnStatus_t vkdnnSetOpTensorDescriptor(vkdnnOpTensorDescriptor_t opTensorDesc,
+    vkdnnOpTensorOp_t opTensorOp, vkdnnDataType_t opTensorCompType, vkdnnNanPropagation_t opTensorNanOpt);
+VKDNN_API vkdnnStatus_t vkdnnGetOpTensorDescriptor(vkdnnOpTensorDescriptor_t opTensorDesc,
+    vkdnnOpTensorOp_t* opTensorOp, vkdnnDataType_t* opTensorCompType, vkdnnNanPropagation_t* opTensorNanOpt);
+/* FP32 NCHW; A matches C, B broadcasts per axis. Accessed inputs must not overlap C.
+ * C=op(alpha1*A,alpha2*B)+beta*C. Host scalars; zero scales skip input access. */
+VKDNN_API vkdnnStatus_t vkdnnOpTensor(vkdnnHandle_t handle, vkdnnOpTensorDescriptor_t opTensorDesc,
+    const void* alpha1, vkdnnTensorDescriptor_t aDesc, const void* A,
+    const void* alpha2, vkdnnTensorDescriptor_t bDesc, const void* B,
+    const void* beta, vkdnnTensorDescriptor_t cDesc, void* C);
+VKDNN_API vkdnnStatus_t vkdnnCreateActivationDescriptor(vkdnnActivationDescriptor_t* activationDesc);
+VKDNN_API vkdnnStatus_t vkdnnDestroyActivationDescriptor(vkdnnActivationDescriptor_t activationDesc);
+VKDNN_API vkdnnStatus_t vkdnnSetActivationDescriptor(vkdnnActivationDescriptor_t activationDesc,
+    vkdnnActivationMode_t mode, vkdnnNanPropagation_t reluNanOpt, double coef);
+VKDNN_API vkdnnStatus_t vkdnnActivationForward(vkdnnHandle_t handle, vkdnnActivationDescriptor_t activationDesc,
+    const void* alpha, vkdnnTensorDescriptor_t xDesc, const void* x,
+    const void* beta, vkdnnTensorDescriptor_t yDesc, void* y);
+/* FP32 contiguous NCHW, equal shapes. y is the unscaled activation output.
+ * ReLU uses x > 0 (zero derivative at +/-0); sigmoid/tanh use y.
+ * Host float alpha/beta; alpha=0 ignores all input addresses, beta=0 ignores old dx.
+ * Otherwise all input ranges must be valid and disjoint from dx (no in-place).
+ * See docs/CNN_OPERATORS.md for NaN semantics and supported configurations. */
+VKDNN_API vkdnnStatus_t vkdnnActivationBackward(vkdnnHandle_t handle, vkdnnActivationDescriptor_t activationDesc,
+    const void* alpha, vkdnnTensorDescriptor_t yDesc, const void* y, vkdnnTensorDescriptor_t dyDesc, const void* dy,
+    vkdnnTensorDescriptor_t xDesc, const void* x, const void* beta, vkdnnTensorDescriptor_t dxDesc, void* dx);
+VKDNN_API vkdnnStatus_t vkdnnCreatePoolingDescriptor(vkdnnPoolingDescriptor_t* poolingDesc);
+VKDNN_API vkdnnStatus_t vkdnnDestroyPoolingDescriptor(vkdnnPoolingDescriptor_t poolingDesc);
+VKDNN_API vkdnnStatus_t vkdnnSetPooling2dDescriptor(vkdnnPoolingDescriptor_t poolingDesc,
+    vkdnnPoolingMode_t mode, vkdnnNanPropagation_t maxpoolingNanOpt, int windowHeight, int windowWidth,
+    int verticalPadding, int horizontalPadding, int verticalStride, int horizontalStride);
+VKDNN_API vkdnnStatus_t vkdnnGetPooling2dForwardOutputDim(vkdnnPoolingDescriptor_t poolingDesc,
+    vkdnnTensorDescriptor_t inputTensorDesc, int* n, int* c, int* h, int* w);
+VKDNN_API vkdnnStatus_t vkdnnPoolingForward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_t poolingDesc,
+    const void* alpha, vkdnnTensorDescriptor_t xDesc, const void* x,
+    const void* beta, vkdnnTensorDescriptor_t yDesc, void* y);
+/* Pooling backward recomputes winners from x: first row-major maximum wins ties (including -Inf).
+ * y must describe the matching unscaled forward result; its range is validated, values are not read.
+ * PROPAGATE_NAN: a NaN window gives NaN to every covered dx. NOT_PROPAGATE_NAN:
+ * NaN x entries receive no gradient; all-NaN max windows have no winner.
+ * Average uses the forward divisor; ignored NaNs still count. Same scalar/range rules as above. */
+VKDNN_API vkdnnStatus_t vkdnnPoolingBackward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_t poolingDesc,
+    const void* alpha, vkdnnTensorDescriptor_t yDesc, const void* y, vkdnnTensorDescriptor_t dyDesc, const void* dy,
+    vkdnnTensorDescriptor_t xDesc, const void* x, const void* beta, vkdnnTensorDescriptor_t dxDesc, void* dx);
+VKDNN_API vkdnnStatus_t vkdnnSoftmaxForward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t algo,
+    vkdnnSoftmaxMode_t mode, const void* alpha, vkdnnTensorDescriptor_t xDesc, const void* x,
+    const void* beta, vkdnnTensorDescriptor_t yDesc, void* y);
+VKDNN_API vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t algo,
+    vkdnnSoftmaxMode_t mode, const void* alpha, vkdnnTensorDescriptor_t yDesc, const void* y,
+    vkdnnTensorDescriptor_t dyDesc, const void* dy, const void* beta, vkdnnTensorDescriptor_t dxDesc, void* dx);
+
+typedef enum vkdnnMathType_t
+{
+    VKDNN_DEFAULT_MATH = 0,
+    VKDNN_TENSOR_OP_MATH = 1,
+    VKDNN_TENSOR_OP_MATH_ALLOW_CONVERSION = 2,
+    VKDNN_FMA_MATH = 3
+} vkdnnMathType_t;
+typedef enum vkdnnDeterminism_t
+{
+    VKDNN_NON_DETERMINISTIC = 0,
+    VKDNN_DETERMINISTIC = 1
+} vkdnnDeterminism_t;
+
+typedef struct vkdnnConvolutionFwdAlgoPerfStruct
+{
+    vkdnnConvolutionFwdAlgo_t algo;
+    vkdnnStatus_t status;
+    float time;
+    size_t memory;
+    vkdnnDeterminism_t determinism;
+    vkdnnMathType_t mathType;
+    int reserved[3];
+} vkdnnConvolutionFwdAlgoPerf_t;
+typedef struct vkdnnConvolutionBwdDataAlgoPerfStruct
+{
+    vkdnnConvolutionBwdDataAlgo_t algo;
+    vkdnnStatus_t status;
+    float time;
+    size_t memory;
+    vkdnnDeterminism_t determinism;
+    vkdnnMathType_t mathType;
+    int reserved[3];
+} vkdnnConvolutionBwdDataAlgoPerf_t;
+typedef struct vkdnnConvolutionBwdFilterAlgoPerfStruct
+{
+    vkdnnConvolutionBwdFilterAlgo_t algo;
+    vkdnnStatus_t status;
+    float time;
+    size_t memory;
+    vkdnnDeterminism_t determinism;
+    vkdnnMathType_t mathType;
+    int reserved[3];
+} vkdnnConvolutionBwdFilterAlgoPerf_t;
+
+/* DEFAULT is a no-op on a registered live descriptor. Invalid descriptors return BAD_PARAM;
+ * other math modes return NOT_SUPPORTED without changing the convolution configuration. */
+VKDNN_API vkdnnStatus_t vkdnnSetConvolutionMathType(vkdnnConvolutionDescriptor_t convDesc, vkdnnMathType_t mathType);
+/* One validated local algorithm only; time is NaN (not measured), never a timing estimate.
+ * Errors leave returnedAlgoCount and perfResults unchanged. Positive requestedAlgoCount required. */
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionForwardAlgorithm_v7(vkdnnHandle_t handle,
+    vkdnnTensorDescriptor_t xDesc, vkdnnFilterDescriptor_t wDesc, vkdnnConvolutionDescriptor_t convDesc,
+    vkdnnTensorDescriptor_t yDesc, int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionFwdAlgoPerf_t* perfResults);
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardDataAlgorithm_v7(vkdnnHandle_t handle,
+    vkdnnFilterDescriptor_t wDesc, vkdnnTensorDescriptor_t dyDesc, vkdnnConvolutionDescriptor_t convDesc,
+    vkdnnTensorDescriptor_t dxDesc, int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionBwdDataAlgoPerf_t* perfResults);
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardFilterAlgorithm_v7(vkdnnHandle_t handle,
+    vkdnnTensorDescriptor_t xDesc, vkdnnTensorDescriptor_t dyDesc, vkdnnConvolutionDescriptor_t convDesc,
+    vkdnnFilterDescriptor_t dwDesc, int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionBwdFilterAlgoPerf_t* perfResults);
+/* All three Find functions execute applicable algorithms on the supplied device data each call,
+ * validate candidates against the direct baseline using temporary output,
+ * preserves the destination, and returns results sorted by measured milliseconds.
+ * Timings are the median of three four-execution groups after warmup, using summed GPU dispatch
+ * timestamps when supported, otherwise completed host timings. Transform/merge dispatches count.
+ * No shape-only timing cache is used. Inputs and destination are preserved; temporary storage
+ * is internally managed (external workspace requirement is zero). Unsupported candidates are skipped.
+ * Callers may retain successful results for the same device and descriptors; ordinary execution
+ * honors the explicit algorithm and never performs algorithm search.
+ * Errors preserve count/results. Data ranges and aliasing follow the operator contract. */
+VKDNN_API vkdnnStatus_t vkdnnFindConvolutionForwardAlgorithmEx(vkdnnHandle_t handle,
+    vkdnnTensorDescriptor_t xDesc, const void* x, vkdnnFilterDescriptor_t wDesc, const void* w,
+    vkdnnConvolutionDescriptor_t convDesc, vkdnnTensorDescriptor_t yDesc, void* y,
+    int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionFwdAlgoPerf_t* perfResults,
+    void* workSpace, size_t workSpaceSizeInBytes);
+VKDNN_API vkdnnStatus_t vkdnnFindConvolutionBackwardDataAlgorithmEx(vkdnnHandle_t handle,
+    vkdnnFilterDescriptor_t wDesc, const void* w, vkdnnTensorDescriptor_t dyDesc, const void* dy,
+    vkdnnConvolutionDescriptor_t convDesc, vkdnnTensorDescriptor_t dxDesc, void* dx,
+    int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionBwdDataAlgoPerf_t* perfResults,
+    void* workSpace, size_t workSpaceSizeInBytes);
+VKDNN_API vkdnnStatus_t vkdnnFindConvolutionBackwardFilterAlgorithmEx(vkdnnHandle_t handle,
+    vkdnnTensorDescriptor_t xDesc, const void* x, vkdnnTensorDescriptor_t dyDesc, const void* dy,
+    vkdnnConvolutionDescriptor_t convDesc, vkdnnFilterDescriptor_t dwDesc, void* dw,
+    int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionBwdFilterAlgoPerf_t* perfResults,
+    void* workSpace, size_t workSpaceSizeInBytes);
+
+typedef struct vkdnnTensorView
+{
+    int n, c, h, w;
+    void* data;
+    void* gradient;
+} vkdnnTensorView;
+
+typedef enum vkdnnActivationKind
+{
+    VKDNN_HELPER_RELU,
+    VKDNN_HELPER_SIGMOID,
+    VKDNN_HELPER_TANH,
+    VKDNN_HELPER_SOFTMAX,
+    VKDNN_HELPER_SOFTMAX_FAST,
+    VKDNN_HELPER_SOFTMAX_LOG,
+    VKDNN_HELPER_SOFTMAX_CHANNEL,
+    VKDNN_HELPER_GELU_TANH
+} vkdnnActivationKind;
+
+/* Dense disjoint FP32 views. Pool output has ceil(H/2),ceil(W/2).
+ * APS saves one FP32 phase per batch; backward consumes that unchanged buffer. */
+VKDNN_API vkdnnStatus_t vkdnnBlurPoolForwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView pooled);
+VKDNN_API vkdnnStatus_t vkdnnBlurPoolBackwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView pooled, float beta);
+VKDNN_API vkdnnStatus_t vkdnnApsForwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView pooled, float* phase);
+VKDNN_API vkdnnStatus_t vkdnnApsBackwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView pooled, const float* phase, float beta);
+/* [N,1,T,D], even D; tables [positions,D/2]. Flags are 0 or 1.
+ * Transpose rotates incoming gradients with the same position offset. */
+VKDNN_API vkdnnStatus_t vkdnnRopeEx(vkdnnHandle_t, vkdnnTensorView input, vkdnnTensorView output, const float* cosTable, const float* sinTable, int position, int interleaved, int transpose);
+typedef enum vkdnnBlockLayout
+{
+    VKDNN_SPACE_TO_DEPTH,
+    VKDNN_PATCH_TOKENS
+} vkdnnBlockLayout;
+/* Dense disjoint FP32. Window records contain [originX,originY,validW,validH,slideId]
+ * per batch; valid is [N,1,H,W]. Origins, extents and IDs are exact integers. */
+VKDNN_API vkdnnStatus_t vkdnnOverlapFusionForwardEx(vkdnnHandle_t, vkdnnTensorView image, const float* windows, const float* valid, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnOverlapFusionBackwardEx(vkdnnHandle_t, vkdnnTensorView image, const float* windows, const float* valid, vkdnnTensorView output, float beta);
+/* Valid is a nonnegative finite weight per token; positive values select rather than scale. */
+VKDNN_API vkdnnStatus_t vkdnnZeroInvalidEx(vkdnnHandle_t, vkdnnTensorView input, const float* valid, vkdnnTensorView output, float beta);
+/* XY [N,1,T,2], ids [N], valid [N,T], edges [N,1,T,K]. */
+VKDNN_API vkdnnStatus_t vkdnnSpatialNeighborsEx(vkdnnHandle_t, vkdnnTensorView xy, const float* ids, const float* valid, float radius, vkdnnTensorView edges);
+typedef enum vkdnnMaskedLoss
+{
+    VKDNN_MASKED_BCE_WITH_LOGITS,
+    VKDNN_MASKED_DICE
+} vkdnnMaskedLoss;
+/* Device scalar output. Weights are nonnegative and zero masks out even NaNs.
+ * Active labels are in [0,1]. Invalid active data yields NaN. */
+VKDNN_API vkdnnStatus_t vkdnnMaskedLossForwardEx(vkdnnHandle_t, vkdnnTensorView logits, const float* labels, const float* weights, vkdnnMaskedLoss loss, float epsilon, float* result);
+VKDNN_API vkdnnStatus_t vkdnnMaskedLossBackwardEx(vkdnnHandle_t, vkdnnTensorView logits, const float* labels, const float* weights, vkdnnMaskedLoss loss, float epsilon, float alpha, float beta);
+/* Edges [N,1,T,K] store global token indices, -1 for padding. XY has width 2;
+ * features are [N,T,K,2+4*bands]. All storage is dense FP32 and disjoint. */
+VKDNN_API vkdnnStatus_t vkdnnRelativeFourierForwardEx(vkdnnHandle_t, vkdnnTensorView xy, vkdnnTensorView edges, vkdnnTensorView features, int bands, float referenceSize);
+VKDNN_API vkdnnStatus_t vkdnnRelativeFourierBackwardEx(vkdnnHandle_t, vkdnnTensorView xy, vkdnnTensorView edges, vkdnnTensorView features, int bands, float referenceSize, float beta);
+VKDNN_API vkdnnStatus_t vkdnnBilinearForwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded);
+VKDNN_API vkdnnStatus_t vkdnnBilinearBackwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded, float beta);
+/* FP32 [N,1,T,D]. Prepend broadcasts one shared D-vector. Either gradient
+ * output of prepend backward may be null (but not both). */
+VKDNN_API vkdnnStatus_t vkdnnPrependTokenForwardEx(vkdnnHandle_t, vkdnnTensorView tokens, const float* cls, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnPrependTokenBackwardEx(vkdnnHandle_t, vkdnnTensorView tokens, float* dcls, vkdnnTensorView output, float betaTokens, float betaCls);
+VKDNN_API vkdnnStatus_t vkdnnFirstTokenForwardEx(vkdnnHandle_t, vkdnnTensorView tokens, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnFirstTokenBackwardEx(vkdnnHandle_t, vkdnnTensorView tokens, vkdnnTensorView output, float beta);
+/* FP32 pow(input + bias, exponent); exact in-place is supported. */
+VKDNN_API vkdnnStatus_t vkdnnElementPowEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float exponent, float bias);
+/* Dense, disjoint FP32 views. Blocks must tile the image. Patch output is
+ * [N,1,tokens,C*block*block]; space-to-depth is [N,C*block*block,H/block,W/block]. */
+VKDNN_API vkdnnStatus_t vkdnnBlockLayoutForwardEx(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout);
+VKDNN_API vkdnnStatus_t vkdnnBlockLayoutBackwardEx(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout, float beta);
+/* Output W,H,C,N axes taken from input W,H,C,N numbered 0..3. Use the
+ * inverse permutation and swapped views to transform gradients. */
+VKDNN_API vkdnnStatus_t vkdnnPermute4dEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int wAxis, int hAxis, int cAxis, int nAxis, float beta);
+
+VKDNN_API vkdnnStatus_t vkdnnActivationForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    vkdnnActivationKind activation, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnActivationBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    vkdnnActivationKind activation, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnPoolingForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    vkdnnPoolingMode_t mode, int windowH, int windowW, int strideH, int strideW, int padH, int padW, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnPoolingBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    vkdnnPoolingMode_t mode, int windowH, int windowW, int strideH, int strideW, int padH, int padW, float alpha, float beta);
+
+/* FP32 training helpers. Reverse pooling uses exclude-padding averages; Adam writes both moments and the update direction. */
+/* Dense [rows,width] FP32. Forward saves one inverse RMS per row. Backward
+ * overwrites dx and dscale. All participating storage ranges must be disjoint. */
+/* LayerNorm saves normalized values [rows,width] and population inverse std
+ * [rows]. Gradients overwrite dx, dscale and dbias. Buffers must be disjoint. */
+VKDNN_API vkdnnStatus_t vkdnnLayerNormForwardEx(vkdnnHandle_t, int rows, int width, const float* x, const float* scale, const float* bias, float epsilon, float* y, float* normalized, float* inverse);
+VKDNN_API vkdnnStatus_t vkdnnLayerNormBackwardEx(vkdnnHandle_t, int rows, int width, const float* normalized, const float* scale, const float* inverse, const float* dy, float* dx, float* dscale, float* dbias);
+VKDNN_API vkdnnStatus_t vkdnnRmsNormForwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, float epsilon, float* y, float* inverse);
+VKDNN_API vkdnnStatus_t vkdnnRmsNormBackwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* inverse, const float* dy, float* dx, float* dscale);
+VKDNN_API vkdnnStatus_t vkdnnReversePoolingForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    int windowH, int windowW, int strideH, int strideW, int padH, int padW, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnReversePoolingBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    int windowH, int windowW, int strideH, int strideW, int padH, int padW, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnAdamUpdateEx(vkdnnHandle_t handle, vkdnnTensorView gradient, vkdnnTensorView firstMoment,
+    vkdnnTensorView secondMoment, vkdnnTensorView updateDirection, float beta1, float beta2, float epsilon, float step);
+
+VKDNN_API vkdnnStatus_t vkdnnConvolutionForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView weights,
+    vkdnnTensorView output, int strideH, int strideW, int padH, int padW, float alpha, float beta, vkdnnConvolutionFwdAlgo_t algorithm);
+VKDNN_API vkdnnStatus_t vkdnnConvolutionBackwardDataEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView weights,
+    vkdnnTensorView output, int strideH, int strideW, int padH, int padW, float alpha, float beta, vkdnnConvolutionBwdDataAlgo_t algorithm);
+VKDNN_API vkdnnStatus_t vkdnnConvolutionBackwardFilterEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView weights,
+    vkdnnTensorView output, int strideH, int strideW, int padH, int padW, float alpha, float beta, vkdnnConvolutionBwdFilterAlgo_t algorithm);
+
+VKDNN_API vkdnnStatus_t vkdnnFindConvolutionForwardAlgorithmViewEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView weights,
+    vkdnnTensorView output, int strideH, int strideW, int padH, int padW, int requested, int* returned, vkdnnConvolutionFwdAlgoPerf_t* results);
+VKDNN_API vkdnnStatus_t vkdnnFindConvolutionBackwardDataAlgorithmViewEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView weights,
+    vkdnnTensorView output, int strideH, int strideW, int padH, int padW, int requested, int* returned, vkdnnConvolutionBwdDataAlgoPerf_t* results);
+VKDNN_API vkdnnStatus_t vkdnnFindConvolutionBackwardFilterAlgorithmViewEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView weights,
+    vkdnnTensorView output, int strideH, int strideW, int padH, int padW, int requested, int* returned, vkdnnConvolutionBwdFilterAlgoPerf_t* results);
+
+typedef enum vkdnnMoeKind
+{
+    VKDNN_MOE_GLOBAL,
+    VKDNN_MOE_TOKEN,
+    VKDNN_MOE_FC
+} vkdnnMoeKind;
+typedef struct vkdnnMoeShape
+{
+    int w, h, c, n, groups, experts, grid, outputs;
+} vkdnnMoeShape;
+typedef struct vkdnnMoeParams
+{
+    float ema, identity, residual, balance, smooth, contextScale, betaX, betaContext, betaRouterW, betaRouterB, betaExpertW, betaExpertB;
+    int initialize, update;
+} vkdnnMoeParams;
+typedef enum vkdnnMoeSlot
+{
+    MOE_X,
+    MOE_Y,
+    MOE_GROUP,
+    MOE_FEATURE,
+    MOE_CENTER,
+    MOE_SUM,
+    MOE_COUNT,
+    MOE_CONTEXT,
+    MOE_ROUTER_W,
+    MOE_ROUTER_B,
+    MOE_EXPERT_W,
+    MOE_EXPERT_B,
+    MOE_ROUTE,
+    MOE_PROB,
+    MOE_PROB_SUM,
+    MOE_HARD_COUNT,
+    MOE_CROP,
+    MOE_DY,
+    MOE_DX,
+    MOE_DCONTEXT,
+    MOE_DRW,
+    MOE_DRB,
+    MOE_DEW,
+    MOE_DEB,
+    MOE_DELTA,
+    MOE_LOGIT_GRAD,
+    MOE_SLOTS
+} vkdnnMoeSlot;
+typedef struct vkdnnMoeLayout
+{
+    size_t offset[MOE_SLOTS], elements[MOE_SLOTS], bytes;
+} vkdnnMoeLayout;
+VKDNN_API vkdnnStatus_t vkdnnGetMoeLayout(vkdnnMoeKind kind, const vkdnnMoeShape* shape, vkdnnMoeLayout* layout);
+VKDNN_API vkdnnStatus_t vkdnnMoeForward(vkdnnHandle_t handle, vkdnnMoeKind kind, const vkdnnMoeShape* shape, const vkdnnMoeParams* params, void* arena);
+VKDNN_API vkdnnStatus_t vkdnnMoeBackward(vkdnnHandle_t handle, vkdnnMoeKind kind, const vkdnnMoeShape* shape, const vkdnnMoeParams* params, void* arena);
+
+/* Dense FP32 Q/K/V/Y (N,1,T,D), indices (N,1,T,S), bias (N,T,S,heads).
+ * Indices are global token IDs (or -1); duplicates are distinct softmax slots.
+ * Provide disjoint device scratch of (2*biasElements+1) floats for either call.
+ * Invalid index or nonfinite score returns BAD_PARAM before modifying outputs;
+ * checking this condition synchronizes. Null gradient outputs skip that role.
+ * Equal gradient destinations of equal size and beta merge contributions with
+ * beta applied once; partial overlaps and output/input overlap are unsupported.
+ * Keep device storage live until completion. No index derivative. */
+VKDNN_API vkdnnStatus_t vkdnnLocalAttentionForward(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView indices, vkdnnTensorView bias, vkdnnTensorView y, int heads, void* workspace, size_t bytes);
+VKDNN_API vkdnnStatus_t vkdnnLocalAttentionBackward(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView indices, vkdnnTensorView bias, vkdnnTensorView y, int heads, float betaQ, float betaK, float betaV, float betaBias, void* workspace, size_t bytes);
 #ifdef __cplusplus
 }
 #endif
+
 #endif

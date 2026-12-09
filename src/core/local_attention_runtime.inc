@@ -1,7 +1,7 @@
 #include "local_attention_internal.h"
 namespace vkdnnRuntime
 {
-vkdnnError_t localAttentionDispatch(vkdnnHandle_t, vkdnnMemory_t*, const LocalAttentionParams&);
+vkdnnError_t localAttentionDispatch(ContextHandle, vkdnnMemory_t*, const LocalAttentionParams&);
 }
 vkdnnError_t runtimeLocalAttention(int device, LocalAttentionParams p, const void* const* addr, const float* beta, bool back)
 {

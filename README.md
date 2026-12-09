@@ -16,7 +16,7 @@
 
 BLAS 新增 `vkblasSasum`、`vkblasSdot`：连续或正步长 FP32 设备向量在 Vulkan compute 上归约，支持分配内偏移视图，仅回传最终 FP32 标量。当前使用单工作组共享内存归约，尚未针对大型向量优化；不做整向量 CPU 回退。
 
-`include/vkdnn/vkdnn_helpers.h` 提供独立 C ABI TensorView 扩展 `vkdnnActivationForwardEx/BackwardEx`、`vkdnnPoolingForwardEx/BackwardEx` 及 `vkdnnConvolutionForwardEx/BackwardDataEx/BackwardFilterEx`。名称采用 cuDNN 风格，但这些 Ex 不是 cuDNN 同签名接口。调用方传入原生 DNN 句柄、连续 FP32 NCHW 的 `vkdnnTensorView`（维度、数据与可选梯度指针）及库枚举；库内管理描述符和临时设备输出。计算遵循 `alpha * result + beta * old_destination`，支持输入输出别名，成功后才复制回目标。反向需要有效梯度指针；池化与卷积仅支持二维。调用前须将当前设备设为句柄所属设备；接口返回 DNN 状态，不依赖 cccc。旧 Execute 接口及公开卷积方向枚举已删除，不保留二进制兼容包装，旧调用方必须迁移并重新链接。
+唯一公共头文件 [vkdnn.h](include/vkdnn/vkdnn.h) 提供运行时、BLAS、DNN 和扩展算子的 C ABI。TensorView 扩展包括 `vkdnnActivationForwardEx/BackwardEx`、`vkdnnPoolingForwardEx/BackwardEx` 及 `vkdnnConvolutionForwardEx/BackwardDataEx/BackwardFilterEx`。名称采用 cuDNN 风格，但这些 Ex 不是 cuDNN 同签名接口。调用方传入原生 DNN 句柄、连续 FP32 NCHW 的 `vkdnnTensorView`（维度、数据与可选梯度指针）及库枚举；库内管理描述符和临时设备输出。计算遵循 `alpha * result + beta * old_destination`，支持输入输出别名，成功后才复制回目标。反向需要有效梯度指针；池化与卷积仅支持二维。调用前须将当前设备设为句柄所属设备；接口返回 DNN 状态，不依赖 cccc。旧 Execute 接口及公开卷积方向枚举已删除，不保留二进制兼容包装，旧调用方必须迁移并重新链接。
 
 - **计算基础库，而非训练框架**：负责设备、内存、数据传输、矩阵计算和神经网络算子，不提供自动微分、优化器或模型导入。
 - **Vulkan 原生实现**：使用 Vulkan Compute 与 SPIR-V，不依赖 CUDA；不承诺 CUDA API、ABI 或执行语义兼容。
@@ -27,7 +27,7 @@ BLAS 新增 `vkblasSasum`、`vkblasSdot`：连续或正步长 FP32 设备向量�
 
 ## 能力路线
 
-基本 CNN 的前向/反向算子与参考接口见 [CNN 算子清单及 LeNet 缺口](docs/CNN_OPERATORS.md)。[DNN 头文件](include/vkdnn/vkdnn_ops.h) 中句柄、tensor/filter/convolution/activation/pooling 描述符及卷积、AddTensor、激活、池化、softmax 前向及激活/池化/卷积反向已实现，支持 batch、alpha/beta，确切 NaN/布局/别名限制见该文档；其余 DNN 仍返回 `NOT_SUPPORTED`。[BLAS](include/vkdnn/vkblas.h) 已实现同步 FP32 SGEMM、N/T/C、padded leading dimension 与宿主 alpha/beta；设备 scalar pointer mode 暂不支持。
+基本 CNN 的前向/反向算子与参考接口见 [CNN 算子清单及 LeNet 缺口](docs/CNN_OPERATORS.md)。DNN 句柄、tensor/filter/convolution/activation/pooling 描述符及卷积、AddTensor、激活、池化、softmax 前向及激活/池化/卷积反向已实现，支持 batch、alpha/beta，确切 NaN/布局/别名限制见该文档；其余 DNN 仍返回 `NOT_SUPPORTED`。BLAS 已实现同步 FP32 SGEMM、N/T/C、padded leading dimension 与宿主 alpha/beta；设备 scalar pointer mode 暂不支持。
 
 已在 [third_party/ncnn](third_party/ncnn/README.md) 保存固定版本参考快照，保留上游 BSD-3-Clause 许可；不参与构建。`src/ops/forward.comp` 和宿主调度为独立实现，构建期使用 Vulkan SDK `glslc` 生成嵌入式 SPIR-V，运行时无需 shader 文件或编译器。
 

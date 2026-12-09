@@ -1,4 +1,4 @@
-#include "vkdnn/vkdnn_conv_query.h"
+#include "vkdnn/vkdnn.h"
 #include <limits>
 
 namespace

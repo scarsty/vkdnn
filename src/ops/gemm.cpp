@@ -1,5 +1,5 @@
 #include "../core/compute_internal.h"
-#include "vkdnn/vkblas.h"
+#include "vkdnn/vkdnn.h"
 #include <algorithm>
 #include <new>
 

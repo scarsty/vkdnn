@@ -1,4 +1,4 @@
-#include "vkdnn/vkdnn_helpers.h"
+#include "vkdnn/vkdnn.h"
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>

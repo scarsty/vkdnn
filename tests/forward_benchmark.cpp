@@ -1,4 +1,4 @@
-#include "vkdnn/vkdnn_ops.h"
+#include "vkdnn/vkdnn.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>

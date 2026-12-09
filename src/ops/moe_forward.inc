@@ -1,5 +1,5 @@
 #include "../core/moe_internal.h"
-#include "vkdnn/vkdnn_moe.h"
+#include "vkdnn/vkdnn.h"
 vkdnnStatus_t vkdnnGetMoeLayout(vkdnnMoeKind kind, const vkdnnMoeShape* d, vkdnnMoeLayout* out)
 {
     if (!out || !d || kind < VKDNN_MOE_GLOBAL || kind > VKDNN_MOE_FC || d->n <= 0 || d->c <= 0 || d->groups <= 0)

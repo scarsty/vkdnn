@@ -358,7 +358,7 @@ struct vkdnnContext
 }    //namespace vkdnnRuntime
 using namespace vkdnnRuntime;
 
-static vkdnnError_t flushSubmissions(vkdnnHandle_t context)
+static vkdnnError_t flushSubmissions(ContextHandle context)
 {
     if (!context->queuedSubmissionCount) { return vkdnnSuccess; }
     VkCommandBuffer command = context->queuedSubmissions[0]->command;
@@ -389,7 +389,7 @@ static vkdnnError_t flushSubmissions(vkdnnHandle_t context)
     return vkdnnSuccess;
 }
 
-static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory, uint32_t bufferCount,
+static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory, uint32_t bufferCount,
     const uint32_t* code, size_t codeSize, const void* params, uint32_t paramSize, uint32_t groups, uint32_t groupsY,
     uint32_t tileExtent = 0)
 {
@@ -830,7 +830,7 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::spatialBuffers(vkdnnHandle_t context, vkdnnMemory_t* buffers, const SpatialParams& p)
+vkdnnError_t vkdnnRuntime::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers, const SpatialParams& p)
 {
     if (p.op == 4 && p.w % 2 == 0 && p.h % 2 == 0 && p.w * p.h * p.c >= 1024)
     {
@@ -856,7 +856,7 @@ vkdnnError_t vkdnnRuntime::spatialBuffers(vkdnnHandle_t context, vkdnnMemory_t* 
     auto limit = context->properties.limits.maxComputeWorkGroupCount[0];
     return dispatchBuffers(context, buffers, 4, spatialSpirv, sizeof(spatialSpirv), &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1);
 }
-vkdnnError_t vkdnnRuntime::rmsBuffers(vkdnnHandle_t context, vkdnnMemory_t* buffers, const RmsParams& p, uint32_t count)
+vkdnnError_t vkdnnRuntime::rmsBuffers(ContextHandle context, vkdnnMemory_t* buffers, const RmsParams& p, uint32_t count)
 {
     if (count <= context->properties.limits.maxComputeWorkGroupCount[0] && p.width >= 32)
     {
@@ -867,7 +867,7 @@ vkdnnError_t vkdnnRuntime::rmsBuffers(vkdnnHandle_t context, vkdnnMemory_t* buff
     return dispatchBuffers(context, buffers, 4, rmsSpirv, sizeof(rmsSpirv), &p, sizeof(p), (count - 1) / 64 + 1, 1);
 }
 
-vkdnnError_t vkdnnRuntime::activationBackwardBuffers(vkdnnHandle_t context, vkdnnMemory_t x, vkdnnMemory_t y,
+vkdnnError_t vkdnnRuntime::activationBackwardBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y,
     vkdnnMemory_t dy, vkdnnMemory_t dx, const ActivationBackwardParams& params)
 {
     vkdnnMemory_t buffers[] = { x, y, dy, dx };
@@ -877,7 +877,7 @@ vkdnnError_t vkdnnRuntime::activationBackwardBuffers(vkdnnHandle_t context, vkdn
 // First-use trials write only private storage. Include dispatch, dependencies and submission
 // in the timed batch, and warm both pipelines before comparing their median costs.
 template <class Dispatch>
-static vkdnnError_t measuredRoute(vkdnnHandle_t context, const vkdnnContext::RouteKey& key, vkdnnMemory_t output, size_t offset, size_t bytes, bool readsOutput, Dispatch dispatch, int variants = 2)
+static vkdnnError_t measuredRoute(ContextHandle context, const vkdnnContext::RouteKey& key, vkdnnMemory_t output, size_t offset, size_t bytes, bool readsOutput, Dispatch dispatch, int variants = 2)
 {
     auto found = context->measuredRoutes.find(key);
     if (found != context->measuredRoutes.end()) { return dispatch(found->second, output, offset); }
@@ -928,7 +928,7 @@ static vkdnnError_t measuredRoute(vkdnnHandle_t context, const vkdnnContext::Rou
 static const uint32_t poolPairSpirv[] =
 #include "pool_pair_spv.inc"
     ;
-vkdnnError_t vkdnnRuntime::computeBuffers(vkdnnHandle_t context, vkdnnMemory_t x, vkdnnMemory_t y, const ComputeParams& params)
+vkdnnError_t vkdnnRuntime::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const ComputeParams& params)
 {
     vkdnnMemory_t buffers[] = { x, y };
     uint32_t groups = (params.count + 63u) / 64u;
@@ -986,7 +986,7 @@ vkdnnError_t vkdnnRuntime::computeBuffers(vkdnnHandle_t context, vkdnnMemory_t x
     return dispatchBuffers(context, buffers, 2, forwardSpirv, sizeof(forwardSpirv), &params, sizeof(params), groups, groupsY);
 }
 
-static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, uint32_t splits, int implementation = -1)
+static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, uint32_t splits, int implementation = -1)
 {
     auto chooseImplementation = [&](int variants = 2)
     {
@@ -1841,7 +1841,7 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
     return dispatchBuffers(context, buffers, 3, convolutionSpirv, sizeof(convolutionSpirv), &direct, sizeof(direct), groups, groupsY);
 }
 
-vkdnnError_t vkdnnRuntime::convolutionBuffers(vkdnnHandle_t context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params,
+vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params,
     std::vector<std::pair<uint32_t, double>>* timings)
 {
 #if defined(VKDNN_GPU_LABELS) || defined(VKDNN_STAGE_PROFILE)
@@ -2144,7 +2144,7 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(vkdnnHandle_t context, vkdnnMemory
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::gemmBuffers(vkdnnHandle_t context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
+vkdnnError_t vkdnnRuntime::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
 {
     const auto& properties = context->properties;
     if (properties.limits.maxComputeWorkGroupInvocations < 256
@@ -2271,16 +2271,16 @@ vkdnnError_t vkdnnRuntime::gemmBuffers(vkdnnHandle_t context, vkdnnMemory_t a, v
 
 namespace
 {
-vkdnnStatus_t resultStatus(VkResult result)
+vkdnnError_t resultStatus(VkResult result)
 {
     switch (result)
     {
-    case VK_SUCCESS: return VKDNN_STATUS_SUCCESS;
+    case VK_SUCCESS: return vkdnnSuccess;
     case VK_ERROR_OUT_OF_HOST_MEMORY:
-    case VK_ERROR_OUT_OF_DEVICE_MEMORY: return VKDNN_STATUS_OUT_OF_MEMORY;
-    case VK_ERROR_INCOMPATIBLE_DRIVER: return VKDNN_STATUS_NOT_SUPPORTED;
-    case VK_ERROR_DEVICE_LOST: return VKDNN_STATUS_DEVICE_LOST;
-    default: return VKDNN_STATUS_INTERNAL_ERROR;
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY: return vkdnnErrorMemoryAllocation;
+    case VK_ERROR_INCOMPATIBLE_DRIVER: return vkdnnErrorNotSupported;
+    case VK_ERROR_DEVICE_LOST: return vkdnnErrorDeviceLost;
+    default: return vkdnnErrorUnknown;
     }
 }
 
@@ -2310,9 +2310,9 @@ struct DeviceRegistry
         instance = VK_NULL_HANDLE;
     }
 
-    vkdnnStatus_t initialize()
+    vkdnnError_t initialize()
     {
-        if (initialized) { return VKDNN_STATUS_SUCCESS; }
+        if (initialized) { return vkdnnSuccess; }
         reset();
         // Release Vulkan before returning, never from DLL process-detach cleanup.
         struct Cleanup
@@ -2345,7 +2345,7 @@ struct DeviceRegistry
             physicalDevices.resize(count);
             break;
         }
-        if (result == VK_INCOMPLETE) { return VKDNN_STATUS_INTERNAL_ERROR; }
+        if (result == VK_INCOMPLETE) { return vkdnnErrorUnknown; }
 
         std::vector<vkdnnDeviceProp> discovered;
         std::vector<std::array<uint8_t, VK_UUID_SIZE>> discoveredUuids;
@@ -2386,7 +2386,7 @@ struct DeviceRegistry
                 {
                     if (memory.memoryHeaps[i].size > std::numeric_limits<uint64_t>::max() - output.totalGlobalMem)
                     {
-                        return VKDNN_STATUS_INTERNAL_ERROR;
+                        return vkdnnErrorUnknown;
                     }
                     output.totalGlobalMem += memory.memoryHeaps[i].size;
                 }
@@ -2412,12 +2412,12 @@ struct DeviceRegistry
         }
         if (discovered.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
         {
-            return VKDNN_STATUS_INTERNAL_ERROR;
+            return vkdnnErrorUnknown;
         }
         devices = std::move(discovered);
         uuids = std::move(discoveredUuids);
         initialized = true;
-        return VKDNN_STATUS_SUCCESS;
+        return vkdnnSuccess;
     }
 };
 
@@ -2427,14 +2427,14 @@ DeviceRegistry& registry()
     return value;
 }
 
-void releaseBuffer(vkdnnHandle_t handle, vkdnnMemory& memory)
+void releaseBuffer(ContextHandle handle, vkdnnMemory& memory)
 {
     if (memory.buffer) { vkDestroyBuffer(handle->device, memory.buffer, nullptr); }
     if (memory.allocation) { vkFreeMemory(handle->device, memory.allocation, nullptr); }
     memory = {};
 }
 
-vkdnnStatus_t allocateBuffer(vkdnnHandle_t handle, VkDeviceSize bytes,
+vkdnnError_t allocateBuffer(ContextHandle handle, VkDeviceSize bytes,
     VkMemoryPropertyFlags flags, vkdnnMemory& memory, VkMemoryPropertyFlags preferredFlags = 0)
 {
     VkBufferCreateInfo info{};
@@ -2466,7 +2466,7 @@ vkdnnStatus_t allocateBuffer(vkdnnHandle_t handle, VkDeviceSize bytes,
     if (type == properties.memoryTypeCount)
     {
         releaseBuffer(handle, memory);
-        return VKDNN_STATUS_NOT_SUPPORTED;
+        return vkdnnErrorNotSupported;
     }
     VkMemoryAllocateInfo allocation{};
     allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -2481,16 +2481,16 @@ vkdnnStatus_t allocateBuffer(vkdnnHandle_t handle, VkDeviceSize bytes,
     }
     memory.size = bytes;
     memory.capacity = requirements.size;
-    return VKDNN_STATUS_SUCCESS;
+    return vkdnnSuccess;
 }
 
-bool validRange(vkdnnHandle_t handle, vkdnnMemory_t memory, size_t offset, size_t bytes)
+bool validRange(ContextHandle handle, vkdnnMemory_t memory, size_t offset, size_t bytes)
 {
     return handle && memory && handle->allocations.count(memory)
         && offset <= memory->size && bytes <= memory->size - offset;
 }
 
-vkdnnStatus_t copyBufferRegions(vkdnnHandle_t handle, VkBuffer dst, VkBuffer src, uint32_t count, const VkBufferCopy* regions)
+vkdnnError_t copyBufferRegions(ContextHandle handle, VkBuffer dst, VkBuffer src, uint32_t count, const VkBufferCopy* regions)
 {
     auto status = flushSubmissions(handle);
     if (status != vkdnnSuccess) { return status; }
@@ -2526,17 +2526,17 @@ vkdnnStatus_t copyBufferRegions(vkdnnHandle_t handle, VkBuffer dst, VkBuffer src
 }
 
 // A padded staging range preserves neighboring bytes for unaligned transfers.
-vkdnnStatus_t copyBuffer(vkdnnHandle_t handle, VkBuffer dst, VkDeviceSize dstOffset,
+vkdnnError_t copyBuffer(ContextHandle handle, VkBuffer dst, VkDeviceSize dstOffset,
     VkBuffer src, VkDeviceSize srcOffset, VkDeviceSize bytes)
 {
     VkBufferCopy region{ srcOffset, dstOffset, bytes };
     return copyBufferRegions(handle, dst, src, 1, &region);
 }
 
-vkdnnStatus_t transfer(vkdnnHandle_t handle, vkdnnMemory_t memory, size_t offset,
+vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
     void* host, size_t bytes, bool upload)
 {
-    if (!bytes) { return VKDNN_STATUS_SUCCESS; }
+    if (!bytes) { return vkdnnSuccess; }
 #ifdef VKDNN_TRANSFER_TRACE
     using Clock = std::chrono::steady_clock;
     auto entered = Clock::now();
@@ -2552,17 +2552,17 @@ vkdnnStatus_t transfer(vkdnnHandle_t handle, vkdnnMemory_t memory, size_t offset
     VkDeviceSize start = offset & ~VkDeviceSize(3);
     VkDeviceSize end = (offset + bytes + VkDeviceSize(3)) & ~VkDeviceSize(3);
     auto& staging = handle->staging;
-    vkdnnStatus_t status = VKDNN_STATUS_SUCCESS;
+    vkdnnError_t status = vkdnnSuccess;
     if (staging.size < end - start)
     {
         releaseBuffer(handle, staging);
         status = allocateBuffer(handle, end - start, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, staging, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-        if (status != VKDNN_STATUS_SUCCESS) { return status; }
+        if (status != vkdnnSuccess) { return status; }
     }
     if (!upload || start != offset || end != offset + bytes)
     {
         status = copyBuffer(handle, staging.buffer, 0, memory->buffer, start, end - start);
-        if (status != VKDNN_STATUS_SUCCESS) { return status; }
+        if (status != vkdnnSuccess) { return status; }
     }
 #ifdef VKDNN_TRANSFER_TRACE
     auto prepared = Clock::now();
@@ -2623,18 +2623,18 @@ vkdnnStatus_t transfer(vkdnnHandle_t handle, vkdnnMemory_t memory, size_t offset
 }
 }    //namespace
 
-const char* vkdnnGetErrorString(vkdnnStatus_t status)
+const char* vkdnnGetErrorString(vkdnnError_t status)
 {
     switch (status)
     {
-    case VKDNN_STATUS_SUCCESS: return "Success";
-    case VKDNN_STATUS_NOT_IMPLEMENTED: return "Not implemented";
-    case VKDNN_STATUS_INVALID_VALUE: return "Invalid value";
-    case VKDNN_STATUS_NO_DEVICE: return "No device";
-    case VKDNN_STATUS_NOT_SUPPORTED: return "Not supported";
-    case VKDNN_STATUS_OUT_OF_MEMORY: return "Out of memory";
-    case VKDNN_STATUS_DEVICE_LOST: return "Device lost";
-    case VKDNN_STATUS_INTERNAL_ERROR: return "Internal error";
+    case vkdnnSuccess: return "Success";
+    case vkdnnErrorNotImplemented: return "Not implemented";
+    case vkdnnErrorInvalidValue: return "Invalid value";
+    case vkdnnErrorNoDevice: return "No device";
+    case vkdnnErrorNotSupported: return "Not supported";
+    case vkdnnErrorMemoryAllocation: return "Out of memory";
+    case vkdnnErrorDeviceLost: return "Device lost";
+    case vkdnnErrorUnknown: return "Internal error";
     case vkdnnErrorInitializationError: return "Initialization error";
     case vkdnnErrorInvalidDevice: return "Invalid device";
     case vkdnnErrorInvalidMemcpyDirection: return "Invalid memcpy direction";
@@ -2642,51 +2642,51 @@ const char* vkdnnGetErrorString(vkdnnStatus_t status)
     }
 }
 
-vkdnnStatus_t vkdnnGetDeviceCount(int* count)
+vkdnnError_t vkdnnGetDeviceCount(int* count)
 {
-    if (!count) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!count) { return vkdnnErrorInvalidValue; }
     try
     {
         auto& state = registry();
         std::lock_guard<std::mutex> lock(state.mutex);
-        vkdnnStatus_t status = state.initialize();
-        if (status != VKDNN_STATUS_SUCCESS) { return status; }
+        vkdnnError_t status = state.initialize();
+        if (status != vkdnnSuccess) { return status; }
         *count = static_cast<int>(state.devices.size());
-        return VKDNN_STATUS_SUCCESS;
+        return vkdnnSuccess;
     } catch (const std::bad_alloc&)
     {
-        return VKDNN_STATUS_OUT_OF_MEMORY;
+        return vkdnnErrorMemoryAllocation;
     } catch (const std::system_error&)
     {
-        return VKDNN_STATUS_INTERNAL_ERROR;
+        return vkdnnErrorUnknown;
     }
 }
 
-vkdnnStatus_t vkdnnGetDeviceProperties(vkdnnDeviceProp* properties, int device)
+vkdnnError_t vkdnnGetDeviceProperties(vkdnnDeviceProp* properties, int device)
 {
-    if (!properties) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!properties) { return vkdnnErrorInvalidValue; }
     if (device < 0) { return vkdnnErrorInvalidDevice; }
     try
     {
         auto& state = registry();
         std::lock_guard<std::mutex> lock(state.mutex);
-        vkdnnStatus_t status = state.initialize();
-        if (status != VKDNN_STATUS_SUCCESS) { return status; }
+        vkdnnError_t status = state.initialize();
+        if (status != vkdnnSuccess) { return status; }
         if (static_cast<size_t>(device) >= state.devices.size()) { return vkdnnErrorInvalidDevice; }
         *properties = state.devices[device];
-        return VKDNN_STATUS_SUCCESS;
+        return vkdnnSuccess;
     } catch (const std::bad_alloc&)
     {
-        return VKDNN_STATUS_OUT_OF_MEMORY;
+        return vkdnnErrorMemoryAllocation;
     } catch (const std::system_error&)
     {
-        return VKDNN_STATUS_INTERNAL_ERROR;
+        return vkdnnErrorUnknown;
     }
 }
 
-vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
+vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
 {
-    if (!handle || device < 0) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!handle || device < 0) { return vkdnnErrorInvalidValue; }
     try
     {
         std::array<uint8_t, VK_UUID_SIZE> uuid;
@@ -2694,8 +2694,8 @@ vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
             auto& state = registry();
             std::lock_guard<std::mutex> lock(state.mutex);
             auto status = state.initialize();
-            if (status != VKDNN_STATUS_SUCCESS) { return status; }
-            if (static_cast<size_t>(device) >= state.devices.size()) { return VKDNN_STATUS_INVALID_VALUE; }
+            if (status != vkdnnSuccess) { return status; }
+            if (static_cast<size_t>(device) >= state.devices.size()) { return vkdnnErrorInvalidValue; }
             uuid = state.uuids[device];
         }
         auto context = std::make_unique<vkdnnContext>();
@@ -2726,7 +2726,7 @@ vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
             physical.resize(count);
             break;
         }
-        if (result == VK_INCOMPLETE) { return VKDNN_STATUS_INTERNAL_ERROR; }
+        if (result == VK_INCOMPLETE) { return vkdnnErrorUnknown; }
         for (auto candidate : physical)
         {
             VkPhysicalDeviceIDProperties id{};
@@ -2742,7 +2742,7 @@ vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
                 break;
             }
         }
-        if (!context->physical) { return VKDNN_STATUS_NO_DEVICE; }
+        if (!context->physical) { return vkdnnErrorNoDevice; }
         VkPhysicalDeviceSubgroupProperties subgroup{};
         subgroup.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
         VkPhysicalDeviceProperties2 subgroupProperties{};
@@ -2770,7 +2770,7 @@ vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
                 break;
             }
         }
-        if (family == count) { return VKDNN_STATUS_NOT_SUPPORTED; }
+        if (family == count) { return vkdnnErrorNotSupported; }
         float priority = 1.0f;
         VkDeviceQueueCreateInfo queueInfo{};
         queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -2786,7 +2786,7 @@ vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
 #ifdef VKDNN_GPU_LABELS
         context->beginLabel = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(vkGetDeviceProcAddr(context->device, "vkCmdBeginDebugUtilsLabelEXT"));
         context->endLabel = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(vkGetDeviceProcAddr(context->device, "vkCmdEndDebugUtilsLabelEXT"));
-        if (!context->beginLabel || !context->endLabel) { return VKDNN_STATUS_NOT_SUPPORTED; }
+        if (!context->beginLabel || !context->endLabel) { return vkdnnErrorNotSupported; }
 #endif
         vkGetDeviceQueue(context->device, family, 0, &context->queue);
         VkCommandPoolCreateInfo pool{};
@@ -2808,10 +2808,10 @@ vkdnnStatus_t vkdnnRuntime::createContext(vkdnnHandle_t* handle, int device)
         context->family = family;
         context->index = device;
         *handle = context.release();
-        return VKDNN_STATUS_SUCCESS;
-    } catch (const std::bad_alloc&) { return VKDNN_STATUS_OUT_OF_MEMORY; } catch (const std::system_error&)
+        return vkdnnSuccess;
+    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; } catch (const std::system_error&)
     {
-        return VKDNN_STATUS_INTERNAL_ERROR;
+        return vkdnnErrorUnknown;
     }
 }
 
@@ -2837,7 +2837,7 @@ struct ReductionSamples
     }
 };
 #endif
-vkdnnError_t vkdnnRuntime::reduceBuffers(vkdnnHandle_t handle, vkdnnMemory_t first, vkdnnMemory_t second,
+vkdnnError_t vkdnnRuntime::reduceBuffers(ContextHandle handle, vkdnnMemory_t first, vkdnnMemory_t second,
     float* output, const GemmParams& params)
 {
 #ifdef VKDNN_REDUCE_SAMPLE
@@ -2900,7 +2900,7 @@ vkdnnError_t vkdnnRuntime::reduceBuffers(vkdnnHandle_t handle, vkdnnMemory_t fir
     return resultStatus(result);
 }
 
-vkdnnStatus_t vkdnnRuntime::destroyContext(vkdnnHandle_t handle)
+vkdnnError_t vkdnnRuntime::destroyContext(ContextHandle handle)
 {
     if (handle && handle->gemmPartial)
     {
@@ -2914,23 +2914,23 @@ vkdnnStatus_t vkdnnRuntime::destroyContext(vkdnnHandle_t handle)
         if (status != vkdnnSuccess) { return status; }
         handle->convolutionPartial = nullptr;
     }
-    if (!handle || !handle->allocations.empty()) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!handle || !handle->allocations.empty()) { return vkdnnErrorInvalidValue; }
     auto status = resultStatus(vkDeviceWaitIdle(handle->device));
-    if (status != VKDNN_STATUS_SUCCESS && status != VKDNN_STATUS_DEVICE_LOST) { return status; }
+    if (status != vkdnnSuccess && status != vkdnnErrorDeviceLost) { return status; }
     delete handle;
     return status;
 }
 
-vkdnnError_t vkdnnRuntime::setExecutionMode(vkdnnHandle_t handle, vkdnnExecutionMode mode)
+vkdnnError_t vkdnnRuntime::setExecutionMode(ContextHandle handle, vkdnnExecutionMode mode)
 {
     auto status = synchronizeContext(handle);
     if (status == vkdnnSuccess) { handle->asynchronous = mode == vkdnnExecutionAsynchronous; }
     return status;
 }
 
-vkdnnStatus_t vkdnnRuntime::synchronizeContext(vkdnnHandle_t handle)
+vkdnnError_t vkdnnRuntime::synchronizeContext(ContextHandle handle)
 {
-    if (!handle) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!handle) { return vkdnnErrorInvalidValue; }
     auto status = flushSubmissions(handle);
     if (status != vkdnnSuccess) { return status; }
     auto result = vkDeviceWaitIdle(handle->device);
@@ -2947,7 +2947,7 @@ vkdnnStatus_t vkdnnRuntime::synchronizeContext(vkdnnHandle_t handle)
 }
 
 #ifdef VKDNN_WINDOW_TIMING
-vkdnnError_t vkdnnRuntime::windowBegin(vkdnnHandle_t handle)
+vkdnnError_t vkdnnRuntime::windowBegin(ContextHandle handle)
 {
     if (!handle || handle->windowActive) { return vkdnnErrorInvalidValue; }
     auto status = synchronizeContext(handle);
@@ -2972,7 +2972,7 @@ vkdnnError_t vkdnnRuntime::windowBegin(vkdnnHandle_t handle)
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::windowEnd(vkdnnHandle_t handle, double* microseconds)
+vkdnnError_t vkdnnRuntime::windowEnd(ContextHandle handle, double* microseconds)
 {
     if (!handle || !microseconds || !handle->windowActive) { return vkdnnErrorInvalidValue; }
     handle->windowActive = false;
@@ -3005,17 +3005,17 @@ vkdnnError_t vkdnnRuntime::windowEnd(vkdnnHandle_t handle, double* microseconds)
 }
 #endif
 
-vkdnnStatus_t vkdnnRuntime::allocateMemory(vkdnnHandle_t handle, vkdnnMemory_t* memory, size_t bytes)
+vkdnnError_t vkdnnRuntime::allocateMemory(ContextHandle handle, vkdnnMemory_t* memory, size_t bytes)
 {
     if (!handle || !memory || !bytes || bytes > std::numeric_limits<size_t>::max() - 3)
     {
-        return VKDNN_STATUS_INVALID_VALUE;
+        return vkdnnErrorInvalidValue;
     }
     try
     {
         auto allocation = std::make_unique<vkdnnMemory>();
         auto status = allocateBuffer(handle, (bytes + 3) & ~VkDeviceSize(3), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *allocation);
-        if (status != VKDNN_STATUS_SUCCESS) { return status; }
+        if (status != vkdnnSuccess) { return status; }
         allocation->size = bytes;
         try
         {
@@ -3023,16 +3023,16 @@ vkdnnStatus_t vkdnnRuntime::allocateMemory(vkdnnHandle_t handle, vkdnnMemory_t* 
         } catch (const std::bad_alloc&)
         {
             releaseBuffer(handle, *allocation);
-            return VKDNN_STATUS_OUT_OF_MEMORY;
+            return vkdnnErrorMemoryAllocation;
         }
         *memory = allocation.release();
-        return VKDNN_STATUS_SUCCESS;
-    } catch (const std::bad_alloc&) { return VKDNN_STATUS_OUT_OF_MEMORY; }
+        return vkdnnSuccess;
+    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; }
 }
 
-vkdnnStatus_t vkdnnRuntime::freeMemory(vkdnnHandle_t handle, vkdnnMemory_t memory)
+vkdnnError_t vkdnnRuntime::freeMemory(ContextHandle handle, vkdnnMemory_t memory)
 {
-    if (!handle || !memory || !handle->allocations.count(memory)) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!handle || !memory || !handle->allocations.count(memory)) { return vkdnnErrorInvalidValue; }
     if (handle->asynchronous)
     {
         auto status = synchronizeContext(handle);
@@ -3041,32 +3041,32 @@ vkdnnStatus_t vkdnnRuntime::freeMemory(vkdnnHandle_t handle, vkdnnMemory_t memor
     releaseBuffer(handle, *memory);
     handle->allocations.erase(memory);
     delete memory;
-    return VKDNN_STATUS_SUCCESS;
+    return vkdnnSuccess;
 }
 
-vkdnnStatus_t vkdnnRuntime::copyHtoD(vkdnnHandle_t handle, vkdnnMemory_t dst, size_t offset, const void* src, size_t bytes)
+vkdnnError_t vkdnnRuntime::copyHtoD(ContextHandle handle, vkdnnMemory_t dst, size_t offset, const void* src, size_t bytes)
 {
-    if (!src || !validRange(handle, dst, offset, bytes)) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!src || !validRange(handle, dst, offset, bytes)) { return vkdnnErrorInvalidValue; }
     return transfer(handle, dst, offset, const_cast<void*>(src), bytes, true);
 }
 
-vkdnnStatus_t vkdnnRuntime::copyDtoH(vkdnnHandle_t handle, void* dst, vkdnnMemory_t src, size_t offset, size_t bytes)
+vkdnnError_t vkdnnRuntime::copyDtoH(ContextHandle handle, void* dst, vkdnnMemory_t src, size_t offset, size_t bytes)
 {
-    if (!dst || !validRange(handle, src, offset, bytes)) { return VKDNN_STATUS_INVALID_VALUE; }
+    if (!dst || !validRange(handle, src, offset, bytes)) { return vkdnnErrorInvalidValue; }
     return transfer(handle, src, offset, dst, bytes, false);
 }
 
-vkdnnStatus_t vkdnnRuntime::copyDtoD(vkdnnHandle_t handle, vkdnnMemory_t dst, size_t dstOffset, vkdnnMemory_t src, size_t srcOffset, size_t bytes)
+vkdnnError_t vkdnnRuntime::copyDtoD(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, vkdnnMemory_t src, size_t srcOffset, size_t bytes)
 {
     if (!validRange(handle, dst, dstOffset, bytes) || !validRange(handle, src, srcOffset, bytes))
     {
-        return VKDNN_STATUS_INVALID_VALUE;
+        return vkdnnErrorInvalidValue;
     }
     if (dst == src && bytes && dstOffset < srcOffset + bytes && srcOffset < dstOffset + bytes)
     {
-        return VKDNN_STATUS_INVALID_VALUE;
+        return vkdnnErrorInvalidValue;
     }
-    if (!bytes) { return VKDNN_STATUS_SUCCESS; }
+    if (!bytes) { return vkdnnSuccess; }
     if ((dstOffset | srcOffset | bytes) % 4 == 0)
     {
         return copyBuffer(handle, dst->buffer, dstOffset, src->buffer, srcOffset, bytes);
@@ -3075,12 +3075,12 @@ vkdnnStatus_t vkdnnRuntime::copyDtoD(vkdnnHandle_t handle, vkdnnMemory_t dst, si
     {
         std::vector<unsigned char> host(bytes);
         auto status = transfer(handle, src, srcOffset, host.data(), bytes, false);
-        if (status != VKDNN_STATUS_SUCCESS) { return status; }
+        if (status != vkdnnSuccess) { return status; }
         return transfer(handle, dst, dstOffset, host.data(), bytes, true);
-    } catch (const std::bad_alloc&) { return VKDNN_STATUS_OUT_OF_MEMORY; }
+    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; }
 }
 
-vkdnnStatus_t vkdnnRuntime::copyDtoD2D(vkdnnHandle_t handle, vkdnnMemory_t dst, size_t dstOffset, size_t dstPitch,
+vkdnnError_t vkdnnRuntime::copyDtoD2D(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, size_t dstPitch,
     vkdnnMemory_t src, size_t srcOffset, size_t srcPitch, size_t width, size_t height)
 {
     std::vector<VkBufferCopy> regions(height);
@@ -3088,15 +3088,15 @@ vkdnnStatus_t vkdnnRuntime::copyDtoD2D(vkdnnHandle_t handle, vkdnnMemory_t dst, 
     return copyBufferRegions(handle, dst->buffer, src->buffer, static_cast<uint32_t>(height), regions.data());
 }
 
-vkdnnStatus_t vkdnnRuntime::setMemory(vkdnnHandle_t handle, vkdnnMemory_t memory, size_t offset, int value, size_t bytes)
+vkdnnError_t vkdnnRuntime::setMemory(ContextHandle handle, vkdnnMemory_t memory, size_t offset, int value, size_t bytes)
 {
-    if (!validRange(handle, memory, offset, bytes)) { return VKDNN_STATUS_INVALID_VALUE; }
-    if (!bytes) { return VKDNN_STATUS_SUCCESS; }
+    if (!validRange(handle, memory, offset, bytes)) { return vkdnnErrorInvalidValue; }
+    if (!bytes) { return vkdnnSuccess; }
     try
     {
         std::vector<unsigned char> host(bytes, static_cast<unsigned char>(value));
         return transfer(handle, memory, offset, host.data(), bytes, true);
-    } catch (const std::bad_alloc&) { return VKDNN_STATUS_OUT_OF_MEMORY; }
+    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; }
 }
 
 #include "local_attention_backend.inc"

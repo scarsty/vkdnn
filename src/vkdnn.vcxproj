@@ -54,10 +54,6 @@
     <ClInclude Include="core\compute_internal.h" />
     <ClInclude Include="core\runtime_internal.h" />
     <ClInclude Include="..\include\vkdnn\vkdnn.h" />
-    <ClInclude Include="..\include\vkdnn\vkdnn_ops.h" />
-    <ClInclude Include="..\include\vkdnn\vkdnn_helpers.h" />
-    <ClInclude Include="..\include\vkdnn\vkdnn_conv_query.h" />
-    <ClInclude Include="..\include\vkdnn\vkblas.h" />
     <None Include="ops\forward.comp" />
     <None Include="ops\gemm.comp" />
     <None Include="ops\convolution.comp" />

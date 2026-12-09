@@ -1,5 +1,5 @@
 #include "../core/compute_internal.h"
-#include "vkdnn/vkdnn_helpers.h"
+#include "vkdnn/vkdnn.h"
 #include <climits>
 #include <cmath>
 #include <mutex>

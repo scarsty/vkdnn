@@ -1,4 +1,4 @@
-#include "vkdnn/vkdnn_moe.h"
+#include "vkdnn/vkdnn.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>

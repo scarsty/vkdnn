@@ -1,6 +1,6 @@
 # 卷积算法查询子集
 
-独立公开头 `vkdnn/vkdnn_conv_query.h` 包含 `vkdnn_ops.h`。接口参数顺序和性能结构字段参考本机 CUDA v13.2 include 中的 `cudnn_cnn.h`，math/determinism 枚举参考同目录 `cudnn_graph.h`、`cudnn_ops.h`。仅参考 API 形式，无 CUDA/cuDNN 运行依赖，**不提供 cuDNN ABI 兼容性**。
+卷积查询声明位于统一公共头 [vkdnn.h](../include/vkdnn/vkdnn.h)。接口参数顺序和性能结构字段参考本机 CUDA v13.2 include 中的 `cudnn_cnn.h`，math/determinism 枚举参考同目录 `cudnn_graph.h`、`cudnn_ops.h`。仅参考 API 形式，无 CUDA/cuDNN 运行依赖，**不提供 cuDNN ABI 兼容性**。
 
 - 三个 `GetConvolution*Algorithm_v7` 通过已有公开 workspace 查询验证句柄、描述符和形状，不访问内部描述符。支持范围与对应 workspace 查询一致：FP32 连续 NCHW，支持 groups/depthwise。forward 唯一候选是 DIRECT；backward data/filter 唯一候选各为 ALGO_0。本地 ALGO_0 是确定性 gather，不代表 cuDNN 同名算法实现。
 - 请求数量必须大于零；成功只写一项和返回数量 1，不触碰其余数组元素。memory 为实际 workspace 字节数（当前为零），mathType 为 DEFAULT，determinism 为本地确定性路径。reserved 清零。

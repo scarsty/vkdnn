@@ -1,5 +1,5 @@
 #include "moe_internal.h"
-vkdnnError_t moeDispatch(vkdnnRuntime::vkdnnHandle_t ctx, vkdnnRuntime::vkdnnMemory_t memory, const MoePush& params)
+vkdnnError_t moeDispatch(vkdnnRuntime::ContextHandle ctx, vkdnnRuntime::vkdnnMemory_t memory, const MoePush& params)
 {
     static const uint32_t code[] =
 #include "moe_spv.inc"

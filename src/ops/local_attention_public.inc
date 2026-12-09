@@ -1,5 +1,5 @@
 #include "../core/local_attention_internal.h"
-#include "vkdnn/local_attention.h"
+#include "vkdnn/vkdnn.h"
 static vkdnnStatus_t localAttention(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView idx, vkdnnTensorView b, vkdnnTensorView y, int heads, void* ws, size_t bytes, const float* beta)
 {
     return guarded([&]()
