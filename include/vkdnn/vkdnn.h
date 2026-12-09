@@ -4,14 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(VKDNN_STATIC)
+#if defined(_WIN32) && defined(VKDNN_BUILDING_LIBRARY)
+#define VKDNN_API __declspec(dllexport)
+#elif defined(VKDNN_STATIC)
 #define VKDNN_API
 #elif defined(_WIN32)
-#if defined(VKDNN_BUILDING_LIBRARY)
-#define VKDNN_API __declspec(dllexport)
-#else
 #define VKDNN_API __declspec(dllimport)
-#endif
 #else
 #define VKDNN_API __attribute__((visibility("default")))
 #endif
@@ -309,6 +307,7 @@ typedef enum vkdnnConvolutionBwdFilterAlgo_t
  * SetTensor, OpTensor ADD/MUL and FAST/ACCURATE/LOG softmax backward are implemented. */
 VKDNN_API vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* handle);
 VKDNN_API vkdnnStatus_t vkdnnDestroy(vkdnnHandle_t handle);
+VKDNN_API vkdnnStatus_t vkdnnSetConvolutionFindFast(vkdnnHandle_t handle, int enabled);
 VKDNN_API vkdnnStatus_t vkdnnCreateTensorDescriptor(vkdnnTensorDescriptor_t* tensorDesc);
 VKDNN_API vkdnnStatus_t vkdnnDestroyTensorDescriptor(vkdnnTensorDescriptor_t tensorDesc);
 VKDNN_API vkdnnStatus_t vkdnnSetTensor4dDescriptor(vkdnnTensorDescriptor_t tensorDesc,

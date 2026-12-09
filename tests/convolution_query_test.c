@@ -122,6 +122,38 @@ int main(void)
         CHECK(count == -1 && memcmp(saved, f, sizeof(f)) == 0);
         CHECK(vkdnnMemcpy(output, yp, sizeof(output), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         for (i = 0; i < 18; ++i) { CHECK(output[i] == 6.0f); }
+        {
+            vkdnnHandle_t fast = NULL;
+            vkdnnConvolutionFwdAlgoPerf_t results[8];
+            const float alpha = 1, beta = 0;
+            OK(vkdnnSetConvolutionGroupCount(conv, 1));
+            OK(vkdnnSetFilter4dDescriptor(w, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 1, 2, 1, 1));
+            OK(vkdnnSetTensor4dDescriptor(y, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 3, 3));
+            OK(vkdnnCreate(&fast));
+            CHECK(vkdnnSetConvolutionFindFast(fast, 2) == VKDNN_STATUS_BAD_PARAM);
+            OK(vkdnnSetConvolutionFindFast(fast, 1));
+            OK(vkdnnFindConvolutionForwardAlgorithmEx(fast, x, xp, w, wp, conv, y, yp, 8, &count, results, NULL, 0));
+            CHECK(count > 0);
+            for (i = 0; i < count; ++i)
+            {
+                CHECK(results[i].algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT && results[i].algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING);
+            }
+            OK(vkdnnFindConvolutionForwardAlgorithmEx(fast, x, xp, w, wp, conv, y, yp, 1, &count, results, NULL, 0));
+            CHECK(count == 1 && isfinite(results[0].time) && results[0].time > 0.0f);
+            CHECK(results[0].algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT && results[0].algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING);
+            CHECK(vkdnnMemcpy(output, yp, sizeof(output), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+            for (i = 0; i < 18; ++i) { CHECK(output[i] == 6.0f); }
+            OK(vkdnnConvolutionForward(fast, &alpha, x, xp, w, wp, conv, results[0].algo, NULL, 0, &beta, y, yp));
+            CHECK(vkdnnMemcpy(output, yp, 9 * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+            for (i = 0; i < 9; ++i) { CHECK(fabsf(output[i] - (18.0f * 972.0f * 2.0f)) < 0.1f); }
+            OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, x, xp, w, wp, conv, y, yp, 8, &count, results, NULL, 0));
+            for (i = 0; i < count && results[i].algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING; ++i) {}
+            CHECK(i < count);
+            OK(vkdnnConvolutionForward(fast, &alpha, x, xp, w, wp, conv, results[i].algo, NULL, 0, &beta, y, yp));
+            CHECK(vkdnnMemcpy(output, yp, 9 * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+            for (i = 0; i < 9; ++i) { CHECK(fabsf(output[i] - (18.0f * 972.0f * 2.0f)) < 0.1f); }
+            OK(vkdnnDestroy(fast));
+        }
         CHECK(vkdnnFree(wp) == vkdnnSuccess);
         CHECK(vkdnnFree(yp) == vkdnnSuccess);
         CHECK(vkdnnFree(xp) == vkdnnSuccess);

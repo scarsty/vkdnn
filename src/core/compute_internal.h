@@ -61,4 +61,4 @@ struct ConvolutionParams
 };
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,
     void* y, size_t yBytes, ConvolutionParams params, const void* extra = nullptr, size_t extraBytes = 0,
-    std::vector<std::pair<uint32_t, double>>* timings = nullptr);
+    std::vector<std::pair<uint32_t, double>>* timings = nullptr, bool fastFind = false, bool bestOnly = false);

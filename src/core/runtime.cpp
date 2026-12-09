@@ -428,14 +428,14 @@ vkdnnError_t runtimeReduce(int device, const void* x, size_t xBytes, const void*
 
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,
     void* y, size_t yBytes, ConvolutionParams params, const void* extra, size_t extraBytes,
-    std::vector<std::pair<uint32_t, double>>* timings)
+    std::vector<std::pair<uint32_t, double>>* timings, bool fastFind, bool bestOnly)
 {
     VKDNN_PROFILE_SCOPE("api.convolution." + std::to_string(params.op));
     bool exactAlias = params.op == 5 && params.w == params.ow && params.h == params.oh
         && params.c == params.k;
     auto execute = [&](auto context, auto input, auto weights, auto output, const ConvolutionParams& parameters)
     {
-        return convolutionBuffers(context, input, weights, output, parameters, timings);
+        return convolutionBuffers(context, input, weights, output, parameters, timings, fastFind, bestOnly);
     };
     return runtimeProduct(device, x, xBytes, w, wBytes, y, yBytes, params, execute, extra, extraBytes, exactAlias);
 }

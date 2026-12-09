@@ -5,6 +5,7 @@
     <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
     <ProjectConfiguration Include="DebugStatic|x64"><Configuration>DebugStatic</Configuration><Platform>x64</Platform></ProjectConfiguration>
     <ProjectConfiguration Include="ReleaseStatic|x64"><Configuration>ReleaseStatic</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="ReleaseEmbedded|x64"><Configuration>ReleaseEmbedded</Configuration><Platform>x64</Platform></ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{492544CE-195C-4A13-8D91-85A59DA87DE3}</ProjectGuid>
@@ -15,7 +16,7 @@
   <PropertyGroup Label="Configuration">
     <PlatformToolset>v145</PlatformToolset>
     <ConfigurationType>DynamicLibrary</ConfigurationType>
-    <ConfigurationType Condition="'$(Configuration)'=='DebugStatic' Or '$(Configuration)'=='ReleaseStatic'">StaticLibrary</ConfigurationType>
+    <ConfigurationType Condition="'$(Configuration)'=='DebugStatic' Or '$(Configuration)'=='ReleaseStatic' Or '$(Configuration)'=='ReleaseEmbedded'">StaticLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <UseDebugLibraries Condition="'$(Configuration)'=='Debug' Or '$(Configuration)'=='DebugStatic'">true</UseDebugLibraries>
   </PropertyGroup>
@@ -28,6 +29,7 @@
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
     <VkDnnLibraryDefine>VKDNN_BUILDING_LIBRARY</VkDnnLibraryDefine>
     <VkDnnLibraryDefine Condition="'$(ConfigurationType)'=='StaticLibrary'">VKDNN_STATIC</VkDnnLibraryDefine>
+    <VkDnnLibraryDefine Condition="'$(Configuration)'=='ReleaseEmbedded'">VKDNN_STATIC;VKDNN_BUILDING_LIBRARY</VkDnnLibraryDefine>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>

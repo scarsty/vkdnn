@@ -9,6 +9,7 @@
 struct vkdnnDnnContext
 {
     int device = 0;
+    bool fastFind = false;
 };
 struct vkdnnTensorStruct
 {
@@ -248,7 +249,7 @@ ConvolutionParams backwardParams(vkdnnTensorDescriptor_t x, vkdnnFilterDescripto
 }
 vkdnnStatus_t backwardExecute(vkdnnHandle_t handle, const void* alpha, const void* beta,
     const void* a, size_t ab, const void* b, size_t bb, void* out, size_t bytes, ConvolutionParams q,
-    const void* extra = nullptr, size_t extraBytes = 0, std::vector<std::pair<uint32_t, double>>* timings = nullptr)
+    const void* extra = nullptr, size_t extraBytes = 0, std::vector<std::pair<uint32_t, double>>* timings = nullptr, bool bestOnly = false)
 {
     auto s = runtimeHostScalar(static_cast<const float*>(alpha), q.alpha);
     if (s != vkdnnSuccess) { return mapStatus(s); }
@@ -260,7 +261,7 @@ vkdnnStatus_t backwardExecute(vkdnnHandle_t handle, const void* alpha, const voi
         bb = 0;
         extraBytes = 0;
     }
-    return mapStatus(runtimeConvolution(handle->device, a, ab, b, bb, out, bytes, q, extra, extraBytes, timings));
+    return mapStatus(runtimeConvolution(handle->device, a, ab, b, bb, out, bytes, q, extra, extraBytes, timings, handle->fastFind, bestOnly));
 }
 bool specializedConvolution(vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p, int maxPadding = 1)
 {
@@ -423,7 +424,7 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
             const float alpha = 1, beta = 0;
             std::vector<std::pair<uint32_t, double>> timings;
             status = backwardExecute(handle, &alpha, &beta, first, firstBytes, second, secondBytes,
-                destination, size_t(parameters.count) * sizeof(float), parameters, nullptr, 0, &timings);
+                destination, size_t(parameters.count) * sizeof(float), parameters, nullptr, 0, &timings, operation == 0 && requested == 1);
             if (status != VKDNN_STATUS_SUCCESS) { return status; }
             if (timings.empty()) { return VKDNN_STATUS_NOT_SUPPORTED; }
             int count = 0;
@@ -570,6 +571,17 @@ vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* h)
             return s;
         });
 }
+vkdnnStatus_t vkdnnSetConvolutionFindFast(vkdnnHandle_t handle, int enabled)
+{
+    return guarded([&]
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (enabled != 0 && enabled != 1) { return VKDNN_STATUS_BAD_PARAM; }
+            handle->fastFind = enabled != 0;
+            return VKDNN_STATUS_SUCCESS;
+        });
+}
+
 vkdnnStatus_t vkdnnDestroy(vkdnnHandle_t h)
 {
     return guarded([&]

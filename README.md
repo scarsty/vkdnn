@@ -86,6 +86,8 @@ BLAS 新增 `vkblasSasum`、`vkblasSdot`：连续或正步长 FP32 设备向量�
 | `Debug` / `Release` | `vkdnn.dll` 及导入库 `vkdnn.lib` |
 | `DebugStatic` / `ReleaseStatic` | `vkdnn.lib`（静态库，不需要 vkdnn.dll） |
 
+供其他 DLL 嵌入时，可将其解决方案中的 vkdnn 项目映射到 `ReleaseEmbedded`。该配置同样生成静态库，但在对象文件中保留 `VKDNN_API` 的 Windows 导出标记。引用项目时启用“使用库依赖项输入”以链接全部对象，或以 `/WHOLEARCHIVE` 链接该静态库；API 将从最终 DLL 导出。普通 `DebugStatic` / `ReleaseStatic` 不携带这些导出标记。
+
 [vkdnn.vcxproj](src/vkdnn.vcxproj) 使用 Visual Studio 的默认输出目录。从解决方案生成时，默认输出到该解决方案目录下的 `x64/<配置>/`；加入其他解决方案后，输出随该解决方案走。中间目录同样使用 Visual Studio 默认值。
 
 MSBuild 通过 [vkdnn.shaders.targets](src/vkdnn.shaders.targets) 在 C++ 编译前调用 Vulkan SDK 工具，将 `.comp` 文件编译为中间目录 `generated/` 下的 SPIR-V 头文件；三个需要浮点控制修饰的变体再由 Windows PowerShell 后处理。实际编译 shader 时，Visual Studio 的“输出 → 生成”会显示 `Compiling shader`；输入和产物未变时，增量生成会跳过，若要查看全部编译过程可用“重新生成”。增删构建源码或 shader 时，须同步更新原生工程和 [CMakeLists.txt](CMakeLists.txt)。解决方案只生成库；测试使用 CMake 工程中的测试目标。

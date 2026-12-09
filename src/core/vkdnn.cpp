@@ -1842,7 +1842,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
 }
 
 vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params,
-    std::vector<std::pair<uint32_t, double>>* timings)
+    std::vector<std::pair<uint32_t, double>>* timings, bool fastFind, bool bestOnly)
 {
 #if defined(VKDNN_GPU_LABELS) || defined(VKDNN_STAGE_PROFILE)
     struct LabelScope
@@ -1958,6 +1958,9 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
         && params.h >= 3 && params.w >= 3 && params.oh == params.h + 2 * params.ph - 2 && params.ow == params.w + 2 * params.pw - 2;
     if (params.op <= 3 && params.alpha != 0)
     {
+#ifdef VKDNN_TUNING_LOG
+        auto findStart = std::chrono::steady_clock::now();
+#endif
         vkdnnContext::ConvolutionChoice choice;
         {
             if (!context->tuningQueries)
@@ -2040,9 +2043,9 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
                 candidates.push_back(259);
                 candidates.push_back(260);
                 candidates.push_back(305);
-                candidates.push_back(308);
+                if (!fastFind) { candidates.push_back(308); }
             }
-            if (params.groups == 1 && params.mode == 1 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1)
+            if (!fastFind && params.groups == 1 && params.mode == 1 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1)
             {
                 candidates.push_back(306);
                 candidates.push_back(307);
@@ -2070,6 +2073,24 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
                     continue;
                 }
                 if (status != vkdnnSuccess) { break; }
+                double contenderUs = 0;
+                if (fastFind && bestOnly)
+                {
+                    // Drain the untimed warmup before reusing the synchronous timestamp pair.
+                    status = synchronizeContext(context);
+                    if (status != vkdnnSuccess) { break; }
+                    const bool asynchronous = context->asynchronous;
+                    context->asynchronous = false;
+                    context->tuning = true;
+                    context->tuningMicroseconds = 0;
+                    const auto start = std::chrono::steady_clock::now();
+                    status = convolutionCandidate(context, x, w, temporary, trial, candidateSplits);
+                    context->tuning = false;
+                    context->asynchronous = asynchronous;
+                    if (status != vkdnnSuccess) { break; }
+                    contenderUs = context->tuningQueries ? context->tuningMicroseconds : std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+                    if (candidate != 1 && contenderUs >= fastest) { continue; }
+                }
                 status = copyDtoH(context, actual.data(), temporary, size_t(params.cOffset) * sizeof(float), actual.size() * sizeof(float));
                 if (status != vkdnnSuccess) { break; }
                 if (candidate == 1) { reference = actual; }
@@ -2095,30 +2116,46 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
                     std::fprintf(stderr, "VKAUTOTUNE,rejected,op=%u,count=%u,splits=%u,numerical_mismatch\n", params.op, params.count, candidate);
                     continue;
                 }
-                double samples[3]{};
-                bool asynchronous = context->asynchronous;
-                context->asynchronous = false;
-                context->tuning = true;
-                for (int repeat = 0; repeat < 3; ++repeat)
+                double best = contenderUs;
+                if (!fastFind || !bestOnly)
                 {
-                    context->tuningMicroseconds = 0;
-                    auto start = std::chrono::steady_clock::now();
-                    for (int iteration = 0; iteration < 4; ++iteration)
+                    double samples[3]{};
+                    bool asynchronous = context->asynchronous;
+                    context->asynchronous = false;
+                    context->tuning = true;
+                    auto measure = [&](int iterations, double& sample)
                     {
-                        status = convolutionCandidate(context, x, w, temporary, trial, candidateSplits);
-                        if (status != vkdnnSuccess) { break; }
+                        context->tuningMicroseconds = 0;
+                        auto start = std::chrono::steady_clock::now();
+                        for (int iteration = 0; iteration < iterations; ++iteration)
+                        {
+                            auto measured = convolutionCandidate(context, x, w, temporary, trial, candidateSplits);
+                            if (measured != vkdnnSuccess) { return measured; }
+                        }
+                        auto measured = synchronizeContext(context);
+                        if (measured != vkdnnSuccess) { return measured; }
+                        double elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+                        sample = (context->tuningQueries ? context->tuningMicroseconds : elapsed) / iterations;
+                        return vkdnnSuccess;
+                    };
+                    status = measure(1, samples[0]);
+                    // Keep three samples; a single slow invocation already provides a long timing window.
+                    constexpr double longSampleUs = 2000.0;
+                    if (!fastFind)
+                    {
+                        int iterations = samples[0] >= longSampleUs ? 1 : 4;
+                        int firstRepeat = iterations == 1 ? 1 : 0;
+                        for (int repeat = firstRepeat; status == vkdnnSuccess && repeat < 3; ++repeat)
+                        {
+                            status = measure(iterations, samples[repeat]);
+                        }
+                        std::sort(std::begin(samples), std::end(samples));
                     }
-                    if (status == vkdnnSuccess) { status = synchronizeContext(context); }
+                    context->tuning = false;
+                    context->asynchronous = asynchronous;
                     if (status != vkdnnSuccess) { break; }
-                    double microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 4;
-                    if (context->tuningQueries) { microseconds = context->tuningMicroseconds / 4; }
-                    samples[repeat] = microseconds;
+                    best = samples[fastFind ? 0 : 1];
                 }
-                context->tuning = false;
-                context->asynchronous = asynchronous;
-                if (status != vkdnnSuccess) { break; }
-                std::sort(std::begin(samples), std::end(samples));
-                double best = samples[1];
                 choice.microseconds.emplace(candidate, best);
 #ifdef VKDNN_TUNING_LOG
                 std::fprintf(stderr, "VKAUTOTUNE,candidate,op=%u,n=%u,c=%u,h=%u,w=%u,k=%u,count=%u,splits=%u,us=%.3f\n",
@@ -2135,8 +2172,9 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
             if (released != vkdnnSuccess) { return released; }
             choice.candidate = splits;
 #ifdef VKDNN_TUNING_LOG
-            std::fprintf(stderr, "VKAUTOTUNE,selected,op=%u,n=%u,c=%u,h=%u,w=%u,k=%u,count=%u,splits=%u,us=%.3f\n",
-                params.op, params.n, params.c, params.h, params.w, params.k, params.count, splits, fastest);
+            double findUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - findStart).count();
+            std::fprintf(stderr, "VKAUTOTUNE,selected,op=%u,n=%u,c=%u,h=%u,w=%u,k=%u,count=%u,splits=%u,us=%.3f,find_wall_us=%.3f\n",
+                params.op, params.n, params.c, params.h, params.w, params.k, params.count, splits, fastest, findUs);
 #endif
         }
         timings->assign(choice.microseconds.begin(), choice.microseconds.end());
