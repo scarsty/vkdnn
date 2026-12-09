@@ -1,0 +1,85 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint W = 1;
+layout(constant_id = 1) const uint H = 1;
+layout(constant_id = 2) const uint OW = 1;
+layout(constant_id = 3) const uint OH = 1;
+layout(constant_id = 4) const uint C = 1;
+layout(constant_id = 5) const uint K = 1;
+layout(constant_id = 6) const uint PH = 0;
+layout(constant_id = 7) const uint SPLIT_CHANNELS = 0;
+layout(constant_id = 8) const uint N = 1;
+layout(constant_id = 9) const uint OP = 0;
+layout(constant_id = 10) const uint STRIDE = 1;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared vec4 rowWeights[320], rowSub[40];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    uint firstRow = group % 5;
+    group /= 5;
+    uint owners = ((K + 3) / 4) * C;
+    uint part = group / owners, key = group % owners, ic = key % C, oc = key / C * 4;
+    vec4 sums[5];
+    for (uint j = 0; j < 5; ++j) { sums[j] = vec4(0); }
+    uint columns = (OW + 1) / 2, pairs = N * OH * columns;
+    uint blocks = (pairs + 63) / 64, span = (blocks + p.nan - 1) / p.nan;
+    uint begin = part * span * 64, end = min(pairs, (part + 1) * span * 64);
+    for (uint pair = begin + lane; pair < end; pair += 64)
+    {
+        uint col = pair % columns * 2, row = pair / columns % OH, batch = pair / columns / OH;
+        vec4 dy = vec4(0), dy2 = vec4(0);
+        [[unroll]] for (uint k = 0; k < 4; ++k)
+        {
+            if (oc + k < K)
+            {
+                uint at = p.bOffset + ((batch * K + oc + k) * OH + row) * OW + col;
+                dy[k] = w[at];
+                if (col + 1 < OW) { dy2[k] = w[at + 1]; }
+            }
+        }
+        uint iy = row * STRIDE + firstRow - 2;
+        if (iy >= H) { continue; }
+        uint src = p.aOffset + ((batch * C + ic) * H + iy) * W;
+        float xs[5 + STRIDE];
+        [[unroll]] for (uint t = 0; t < 5 + STRIDE; ++t)
+        {
+            uint ix = col * STRIDE + t - 2;
+            xs[t] = ix < W ? x[src + ix] : 0;
+        }
+        [[unroll]] for (uint j = 0; j < 5; ++j)
+        {
+            uint ix = col * STRIDE + j - 2;
+            if (ix < W) { sums[j] += dy * xs[j]; }
+            if (col + 1 < OW && ix + STRIDE < W) { sums[j] += dy2 * xs[j + STRIDE]; }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 5; ++j) { rowWeights[j * 64 + lane] = sums[j]; }
+    barrier();
+    if (lane < 40)
+    {
+        uint at = lane / 8 * 64 + lane % 8;
+        vec4 a = (rowWeights[at] + rowWeights[at + 32]) + (rowWeights[at + 16] + rowWeights[at + 48]);
+        vec4 b = (rowWeights[at + 8] + rowWeights[at + 40]) + (rowWeights[at + 24] + rowWeights[at + 56]);
+        rowSub[lane] = a + b;
+    }
+    barrier();
+    if (lane < 20 && oc + lane / 5 < K)
+    {
+        uint at = lane % 5 * 8, k = lane / 5;
+        float a = (rowSub[at][k] + rowSub[at + 4][k]) + (rowSub[at + 2][k] + rowSub[at + 6][k]);
+        float b = (rowSub[at + 1][k] + rowSub[at + 5][k]) + (rowSub[at + 3][k] + rowSub[at + 7][k]);
+        y[(((oc + k) * C + ic) * 25 + firstRow * 5 + lane % 5) * p.nan + part] = a + b;
+    }
+}

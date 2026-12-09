@@ -112,6 +112,9 @@ static const uint32_t padLocalSpirv[] =
 static const uint32_t convolutionDirectTiledSpirv[] =
 #include "convolution_direct_tiled_spv.inc"
     ;
+static const uint32_t convolutionDwRowReduceSpirv[] =
+#include "convolution_dw_row_reduce_spv.inc"
+    ;
 static const uint32_t convolutionDxSplitChannelsSpirv[] =
 #include "convolution_dx_split_channels_spv.inc"
     ;
@@ -289,6 +292,7 @@ struct vkdnnContext
     VkPhysicalDeviceProperties properties{};
     bool preserveFloat32 = false;
     bool firstDwShuffleSupported = false;
+
     bool firstDwShuffleReported = false;
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
@@ -421,13 +425,13 @@ static vkdnnError_t dispatchBuffers(vkdnnHandle_t context, vkdnnMemory_t* memory
     std::array<uint32_t, 11> spec{};
     spec[0] = tileExtent;
     bool convolutionSpec = code == convolutionDwPairedSpirv || code == convolutionDwPadPairedSpirv || code == padLocalSpirv || code == convolutionDirectTiledSpirv
-        || code == convolutionDxF43Spirv || code == convolutionDxF43WeightsSpirv;
+        || code == convolutionDwRowReduceSpirv || code == convolutionDxF43Spirv || code == convolutionDxF43WeightsSpirv;
     if (convolutionSpec)
     {
         const auto& p = *static_cast<const ConvolutionParams*>(params);
         spec = { p.w, p.h, p.ow, p.oh, p.c, p.k, p.ph, p.pw, p.n };
         if (code == padLocalSpirv) { spec[9] = tileExtent; }
-        if (code == convolutionDirectTiledSpirv)
+        if (code == convolutionDirectTiledSpirv || code == convolutionDwRowReduceSpirv)
         {
             spec[7] = tileExtent;
             spec[9] = p.op;
@@ -1457,7 +1461,7 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
         uint64_t strideTwoPartitions = std::max(splits, 32u);
         bool rowStrideTwo = pairedStrideTwo && spatialPairs >= strideTwoPartitions * 64u
             && 5 * strideTwoBlocks * strideTwoPartitions <= context->properties.limits.maxComputeWorkGroupCount[0];
-        if (pairedStrideTwo && implementation < 0) { return chooseImplementation(2 + int(rowStrideTwo)); }
+        if (pairedStrideTwo && implementation < 0) { return chooseImplementation(2 + 2 * int(rowStrideTwo)); }
         if (pairedStrideTwo && implementation > 0) { splits = std::max(splits, 32u); }
         size_t bytes = size_t(params.count) * splits * sizeof(float);
         if (!context->convolutionPartial || context->convolutionPartial->size < bytes)
@@ -1492,13 +1496,18 @@ static vkdnnError_t convolutionCandidate(vkdnnHandle_t context, vkdnnMemory_t x,
         if (pairedStrideTwo && implementation > 0)
         {
             partialGroups = uint32_t(strideTwoBlocks * splits);
-            if (rowStrideTwo && implementation == 2)
+            shader = convolutionDirectTiledSpirv;
+            shaderBytes = sizeof(convolutionDirectTiledSpirv);
+            if (rowStrideTwo && implementation >= 2)
             {
                 partialParams.op = 52;
                 partialGroups *= 5;
+                if (implementation == 3)
+                {
+                    shader = convolutionDwRowReduceSpirv;
+                    shaderBytes = sizeof(convolutionDwRowReduceSpirv);
+                }
             }
-            shader = convolutionDirectTiledSpirv;
-            shaderBytes = sizeof(convolutionDirectTiledSpirv);
         }
         if ((pairedFive && implementation > 0) || useBatchSpan)
         {

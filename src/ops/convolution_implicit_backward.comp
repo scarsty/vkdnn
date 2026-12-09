@@ -443,6 +443,8 @@ void main()
     {
         uint group = linear / 64, lane = gl_LocalInvocationID.x, area = p.oh * p.ow;
         if (group >= p.count / 512) { return; }
+        if (lane == 0) { matrixValid[0] = 0; }
+        barrier();
         uint phase = group % 4, tile = group / 4, tiles = area / 32;
         uint pos = tile % tiles * 32 + lane % 16, block = tile / tiles % (p.c / 16) * 16, batch = tile / tiles / (p.c / 16);
         uvec2 positions = uvec2(pos, pos + 16);
@@ -456,25 +458,72 @@ void main()
                 bvec2 valid = bvec2(oy.x >= 0 && ox.x >= 0 && oy.x < int(p.oh) && ox.x < int(p.ow), oy.y >= 0 && ox.y >= 0 && oy.y < int(p.oh) && ox.y < int(p.ow));
                 for (uint k = 0; k < p.k; k += 64)
                 {
+                    bool invalid = false;
                     uint depth = min(64u, p.k - k);
-                    for (uint j = lane; j < depth * 16; j += 64) { componentLeft[j] = inputData[p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx]; }
+                    for (uint j = lane; j < depth * 16; j += 64)
+                    {
+                        float value = inputData[p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx];
+                        componentLeft[j] = value;
+                        invalid = invalid || isnan(value);
+                    }
                     for (uint j = lane / 16; j < depth; j += 4)
                     {
                         uint start = p.bOffset + (batch * p.k + k + j) * area;
-                        if (valid.x) { componentRight[j * 16 + lane % 16] = gradientData[start + uint(oy.x) * p.ow + uint(ox.x)]; }
-                        if (valid.y) { componentResults[j * 16 + lane % 16] = gradientData[start + uint(oy.y) * p.ow + uint(ox.y)]; }
-                    }
-                    barrier();
-                    for (uint j = 0; j < depth; ++j)
-                    {
-                        float first = 0, second = 0;
-                        if (valid.x) { first = componentRight[j * 16 + lane % 16]; }
-                        if (valid.y) { second = componentResults[j * 16 + lane % 16]; }
-                        [[unroll]] for (uint q = 0; q < 4; ++q)
+                        if (valid.x)
                         {
-                            float wt = componentLeft[j * 16 + lane / 16 + q * 4];
-                            if (valid.x) { acc[q].x += multiply(wt, first); }
-                            if (valid.y) { acc[q].y += multiply(wt, second); }
+                            float value = gradientData[start + uint(oy.x) * p.ow + uint(ox.x)];
+                            componentRight[j * 16 + lane % 16] = value;
+                            invalid = invalid || isnan(value);
+                        }
+                        if (valid.y)
+                        {
+                            float value = gradientData[start + uint(oy.y) * p.ow + uint(ox.y)];
+                            componentResults[j * 16 + lane % 16] = value;
+                            invalid = invalid || isnan(value);
+                        }
+                    }
+                    if (invalid) { atomicOr(matrixValid[0], 1u); }
+                    barrier();
+                    if (all(valid) && matrixValid[0] == 0)
+                    {
+                        for (uint j = 0; j < depth; ++j)
+                        {
+                            vec2 dy = vec2(componentRight[j * 16 + lane % 16], componentResults[j * 16 + lane % 16]);
+                            [[unroll]] for (uint q = 0; q < 4; ++q)
+                            {
+                                precise vec2 term = componentLeft[j * 16 + lane / 16 + q * 4] * dy;
+                                acc[q] += term;
+                            }
+                        }
+                    }
+                    else if (all(valid))
+                    {
+                        for (uint j = 0; j < depth; ++j)
+                        {
+                            float first = componentRight[j * 16 + lane % 16];
+                            float second = componentResults[j * 16 + lane % 16];
+                            [[unroll]] for (uint q = 0; q < 4; ++q)
+                            {
+                                float wt = componentLeft[j * 16 + lane / 16 + q * 4];
+                                acc[q].x += multiply(wt, first);
+                                acc[q].y += multiply(wt, second);
+                            }
+                        }
+                    }
+                    else if (any(valid))
+                    {
+                        for (uint j = 0; j < depth; ++j)
+                        {
+                            float dy = valid.x ? componentRight[j * 16 + lane % 16] : componentResults[j * 16 + lane % 16];
+                            [[unroll]] for (uint q = 0; q < 4; ++q)
+                            {
+                                float wt = componentLeft[j * 16 + lane / 16 + q * 4];
+                                if (valid.x) { acc[q].x += multiply(wt, dy); }
+                                else
+                                {
+                                    acc[q].y += multiply(wt, dy);
+                                }
+                            }
                         }
                     }
                     barrier();

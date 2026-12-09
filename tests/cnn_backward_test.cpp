@@ -87,6 +87,47 @@ int main()
     OK(vkdnnCreatePoolingDescriptor(&pd));
     set(wrong, 1, 1, 1, 1);
     {
+        constexpr int channels = 16, filters = 144, height = 8, width = 16;
+        set(xd, 1, channels, height, width);
+        set(yd, 1, filters, height / 2, width / 2);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, filters, channels, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        std::vector<float> weights(filters * channels * 9, 1), gradient(filters * height * width / 4, 1);
+        weights[((filters - 1) * channels) * 9] = NAN;
+        gradient.back() = NAN;
+        Buffer filter(weights.size()), dy(gradient.size()), dx(channels * height * width);
+        filter.put(weights);
+        dy.put(gradient);
+        const float one = 1, zero = 0;
+        OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_1, nullptr, 0, &zero, xd, dx.p));
+        auto values = dx.get();
+        for (int c = 0; c < channels; ++c)
+        {
+            for (int y = 0; y < height; ++y)
+            {
+                for (int x = 0; x < width; ++x)
+                {
+                    float expected = 0;
+                    for (int ky = 0; ky < 3; ++ky)
+                    {
+                        for (int kx = 0; kx < 3; ++kx)
+                        {
+                            int row = y + 1 - ky, col = x + 1 - kx;
+                            if (row < 0 || col < 0 || row >= height || col >= width || row % 2 || col % 2) { continue; }
+                            if ((!c && !ky && !kx) || (row == height - 2 && col == width - 2)) { expected = NAN; }
+                            else
+                            {
+                                expected += filters;
+                            }
+                        }
+                    }
+                    float value = values[(c * height + y) * width + x];
+                    REQUIRE(std::isnan(expected) ? std::isnan(value) : value == expected);
+                }
+            }
+        }
+    }
+    {
         set(xd, 2, 3, 5, 7);
         set(yd, 2, 5, 5, 7);
         OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 5, 3, 3, 3));

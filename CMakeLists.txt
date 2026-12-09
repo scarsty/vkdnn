@@ -109,7 +109,7 @@ find_program(VKDNN_SPIRV_VAL NAMES spirv-val HINTS "${VKDNN_VULKAN_BIN}" REQUIRE
 if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
-foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_dw_pad_paired convolution_dw_winograd_fused_paired dx_f43 dx_f43_weights pad_local convolution_direct_tiled convolution_dx_split_channels)
+foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_dw_pad_paired convolution_dw_winograd_fused_paired dx_f43 dx_f43_weights pad_local convolution_direct_tiled convolution_dw_row_reduce convolution_dx_split_channels)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     if(module MATCHES "^dx_f43")
         set(weights OFF)
