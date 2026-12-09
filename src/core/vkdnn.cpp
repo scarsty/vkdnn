@@ -919,7 +919,7 @@ static vkdnnError_t measuredRoute(ContextHandle context, const vkdnnContext::Rou
     }
     if (selected < 0) { return dispatch(0, output, offset); }
     context->measuredRoutes.emplace(key, selected);
-#ifdef VKDNN_WINDOW_TIMING
+#ifdef VKDNN_TUNING_LOG
     std::fprintf(stderr, "VKROUTE,op=%u,dims=%u:%u:%u:%u,base_us=%.4f,alternative_us=%.4f,third_us=%.4f,fourth_us=%.4f,selected=%d\n", key[0], key[1], key[2], key[3], key[4], samples[0][1], samples[1][1], variants > 2 ? samples[2][1] : 0.0, variants > 3 ? samples[3][1] : 0.0, selected);
 #endif
     return dispatch(selected, output, offset);
@@ -2120,8 +2120,10 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
                 std::sort(std::begin(samples), std::end(samples));
                 double best = samples[1];
                 choice.microseconds.emplace(candidate, best);
+#ifdef VKDNN_TUNING_LOG
                 std::fprintf(stderr, "VKAUTOTUNE,candidate,op=%u,n=%u,c=%u,h=%u,w=%u,k=%u,count=%u,splits=%u,us=%.3f\n",
                     params.op, params.n, params.c, params.h, params.w, params.k, params.count, candidate, best);
+#endif
                 if (best < fastest)
                 {
                     fastest = best;
@@ -2132,8 +2134,10 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
             if (status != vkdnnSuccess) { return status; }
             if (released != vkdnnSuccess) { return released; }
             choice.candidate = splits;
+#ifdef VKDNN_TUNING_LOG
             std::fprintf(stderr, "VKAUTOTUNE,selected,op=%u,n=%u,c=%u,h=%u,w=%u,k=%u,count=%u,splits=%u,us=%.3f\n",
                 params.op, params.n, params.c, params.h, params.w, params.k, params.count, splits, fastest);
+#endif
         }
         timings->assign(choice.microseconds.begin(), choice.microseconds.end());
         std::sort(timings->begin(), timings->end(), [](const auto& first, const auto& second)
