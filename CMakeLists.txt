@@ -62,7 +62,13 @@ add_custom_command(OUTPUT "${CONVOLUTION_DW_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw.comp" -o "${CONVOLUTION_DW_SPV}"
     DEPENDS src/ops/convolution_dw.comp VERBATIM)
-add_library(vkdnn SHARED src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
+option(VKDNN_BUILD_STATIC "Build vkdnn as a static library instead of a shared library" OFF)
+if(VKDNN_BUILD_STATIC)
+    set(VKDNN_LIBRARY_TYPE STATIC)
+else()
+    set(VKDNN_LIBRARY_TYPE SHARED)
+endif()
+add_library(vkdnn ${VKDNN_LIBRARY_TYPE} src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
 target_sources(vkdnn PRIVATE "${RMS_SPV}")
 set(POOL_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/pool_pair_spv.inc")
 add_custom_command(OUTPUT "${POOL_PAIR_SPV}"
@@ -170,7 +176,11 @@ add_custom_command(OUTPUT "${CONVOLUTION_FFT_SPV}"
     DEPENDS src/ops/convolution_fft.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FFT_SPV}")
 target_sources(vkdnn PRIVATE src/ops/helpers.cpp)
-target_compile_definitions(vkdnn PRIVATE VKDNN_BUILDING_LIBRARY)
+if(VKDNN_BUILD_STATIC)
+    target_compile_definitions(vkdnn PUBLIC VKDNN_STATIC)
+else()
+    target_compile_definitions(vkdnn PRIVATE VKDNN_BUILDING_LIBRARY)
+endif()
 option(VKDNN_WINDOW_TIMING "Enable isolated low-density GPU timing diagnostics" OFF)
 if(VKDNN_WINDOW_TIMING)
     target_compile_definitions(vkdnn PRIVATE VKDNN_WINDOW_TIMING)

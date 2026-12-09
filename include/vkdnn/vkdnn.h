@@ -4,7 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(_WIN32)
+#if defined(VKDNN_STATIC)
+#define VKDNN_API
+#elif defined(_WIN32)
 #if defined(VKDNN_BUILDING_LIBRARY)
 #define VKDNN_API __declspec(dllexport)
 #else
@@ -74,6 +76,8 @@ VKDNN_API const char* vkdnnGetErrorString(vkdnnError_t error);
 /* Queries include software Vulkan 1.2 compute devices and preserve outputs on error. */
 VKDNN_API vkdnnError_t vkdnnGetDeviceCount(int* count);
 VKDNN_API vkdnnError_t vkdnnGetDeviceProperties(struct vkdnnDeviceProp* prop, int device);
+/* Returns an eight-byte adapter LUID when the driver supplies one. */
+VKDNN_API vkdnnError_t vkdnnGetDeviceLuid(void* luid, int device);
 /* Current device is thread-local, initially zero. Contexts are created lazily and
  * shared across threads. Calls are internally serialized. */
 VKDNN_API vkdnnError_t vkdnnSetDevice(int device);

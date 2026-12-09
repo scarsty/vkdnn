@@ -77,9 +77,18 @@ BLAS 新增 `vkblasSasum`、`vkblasSdot`：连续或正步长 FP32 设备向量�
 
 ### Visual Studio 原生工程
 
-直接打开根目录的 [vkdnn.sln](vkdnn.sln)，工程文件位于 [src/vkdnn.vcxproj](src/vkdnn.vcxproj)。支持 Debug/Release x64，当前工具集为 Visual Studio 2026 的 v145；需要安装 C++ 桌面开发工具、Windows SDK 和 Vulkan SDK，并设置 `VULKAN_SDK`。工程直接编译动态库和四个自有 compute shader，不依赖 CMake 生成工程，不编译 ncnn 参考代码。
+用 Visual Studio 2026 直接打开根目录的 [vkdnn.sln](vkdnn.sln)。安装 C++ 桌面开发工具（v145）、Windows SDK 和 Vulkan SDK。Vulkan SDK 安装后若 IDE 尚未收到 `VULKAN_SDK`，重启 IDE。这个入口不需要 CMake。
 
-输出位于 `build/vs/x64/Debug` 或 `build/vs/x64/Release`，包含 `vkdnn.dll` 和导入库 `vkdnn.lib`。原生解决方案目前仅包含库目标；完整测试继续使用下述 CMake 工程。新增源码或 shader 时须同步维护两套工程列表。
+在工具栏选择 x64 下的配置后生成解决方案：
+
+| 配置 | 产物 |
+| --- | --- |
+| `Debug` / `Release` | `vkdnn.dll` 及导入库 `vkdnn.lib` |
+| `DebugStatic` / `ReleaseStatic` | `vkdnn.lib`（静态库，不需要 vkdnn.dll） |
+
+[vkdnn.vcxproj](src/vkdnn.vcxproj) 使用 Visual Studio 的默认输出目录。从解决方案生成时，默认输出到该解决方案目录下的 `x64/<配置>/`；加入其他解决方案后，输出随该解决方案走。中间目录同样使用 Visual Studio 默认值。
+
+MSBuild 通过 [vkdnn.shaders.targets](src/vkdnn.shaders.targets) 在 C++ 编译前调用 Vulkan SDK 工具，将 `.comp` 文件编译为中间目录 `generated/` 下的 SPIR-V 头文件；三个需要浮点控制修饰的变体再由 Windows PowerShell 后处理。实际编译 shader 时，Visual Studio 的“输出 → 生成”会显示 `Compiling shader`；输入和产物未变时，增量生成会跳过，若要查看全部编译过程可用“重新生成”。增删构建源码或 shader 时，须同步更新原生工程和 [CMakeLists.txt](CMakeLists.txt)。解决方案只生成库；测试使用 CMake 工程中的测试目标。
 
 ### CMake 构建与测试
 
@@ -91,13 +100,18 @@ cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
 ```
 
-公共头文件为 [include/vkdnn/vkdnn.h](include/vkdnn/vkdnn.h)，运行时实现位于 [src/core/vkdnn.cpp](src/core/vkdnn.cpp)，测试位于 [tests/](tests/)。可用 `-DBUILD_TESTING=OFF` 关闭测试。当前提供动态库，尚无安装导出。Windows 多配置构建生成 `build/Debug/vkdnn.dll`（Release 对应 `build/Release/vkdnn.dll`）及链接时使用的导入库 `vkdnn.lib`；运行时需将 DLL 放在应用程序目录或系统 DLL 搜索路径中，测试程序与 DLL 输出到同一目录。公共接口使用 `VKDNN_API` 声明导入/导出，调用方不应定义库内部的 `VKDNN_BUILDING_LIBRARY`。设备测试打印实际设备信息；缺少兼容加载器/驱动或没有合格设备时标记为跳过，不作为 GPU 测试通过。
+公共头文件为 [include/vkdnn/vkdnn.h](include/vkdnn/vkdnn.h)，运行时实现位于 [src/core/vkdnn.cpp](src/core/vkdnn.cpp)，测试位于 [tests/](tests/)。可用 `-DBUILD_TESTING=OFF` 关闭测试。默认构建动态库，尚无安装导出。Windows 多配置构建生成 `build/Debug/vkdnn.dll`（Release 对应 `build/Release/vkdnn.dll`）及导入库 `vkdnn.lib`；运行时需将 DLL 放在应用程序目录或系统 DLL 搜索路径中。调用方不应定义库内部的 `VKDNN_BUILDING_LIBRARY`。
+
+静态模式在独立构建目录配置 `-DVKDNN_BUILD_STATIC=ON`。通过 CMake 链接 `vkdnn` 目标会自动传递 `VKDNN_STATIC` 和 Vulkan 链接依赖；手动链接时需在调用方定义 `VKDNN_STATIC`，并链接静态 `vkdnn.lib` 和 SDK 的 `vulkan-1.lib`。静态模式仍需运行时 Vulkan loader 和驱动。
+
+设备测试打印实际设备信息；缺少兼容加载器/驱动或没有合格设备时标记为跳过，不作为 GPU 测试通过。
 
 ### 运行时接口与实现状态
 
 | 接口 | 用途 |
 | --- | --- |
 | `vkdnnGetDeviceCount` / `vkdnnGetDeviceProperties` | 枚举计算设备，查询名称、类型、显存和计算限制（已实现） |
+| `vkdnnGetDeviceLuid` | 驱动提供有效 LUID 时返回 8 字节适配器标识；可用于关联 Windows 显存统计 |
 | `vkdnnSetDevice` / `vkdnnGetDevice` / `vkdnnDeviceReset` | 选择、查询当前设备，释放当前设备全部运行时资源 |
 | `vkdnnMalloc` / `vkdnnFree` | 分配、释放上下文所属的显存 |
 | `vkdnnMemcpy(dst, src, count, kind)` | 按方向枚举同步复制；支持 HostToHost、HostToDevice、DeviceToHost、DeviceToDevice、Default |

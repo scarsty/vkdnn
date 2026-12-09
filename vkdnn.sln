@@ -7,13 +7,19 @@ EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
+		DebugStatic|x64 = DebugStatic|x64
 		Release|x64 = Release|x64
+		ReleaseStatic|x64 = ReleaseStatic|x64
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{492544CE-195C-4A13-8D91-85A59DA87DE3}.Debug|x64.ActiveCfg = Debug|x64
 		{492544CE-195C-4A13-8D91-85A59DA87DE3}.Debug|x64.Build.0 = Debug|x64
+		{492544CE-195C-4A13-8D91-85A59DA87DE3}.DebugStatic|x64.ActiveCfg = DebugStatic|x64
+		{492544CE-195C-4A13-8D91-85A59DA87DE3}.DebugStatic|x64.Build.0 = DebugStatic|x64
 		{492544CE-195C-4A13-8D91-85A59DA87DE3}.Release|x64.ActiveCfg = Release|x64
 		{492544CE-195C-4A13-8D91-85A59DA87DE3}.Release|x64.Build.0 = Release|x64
+		{492544CE-195C-4A13-8D91-85A59DA87DE3}.ReleaseStatic|x64.ActiveCfg = ReleaseStatic|x64
+		{492544CE-195C-4A13-8D91-85A59DA87DE3}.ReleaseStatic|x64.Build.0 = ReleaseStatic|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

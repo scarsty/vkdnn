@@ -1,0 +1,40 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <VkDnnShaderDir>$(IntDir)generated</VkDnnShaderDir>
+    <VkDnnFloatControls>$(MSBuildThisFileDirectory)PreserveFloatControls.ps1</VkDnnFloatControls>
+    <VkDnnShaderTools>$(VULKAN_SDK)\Bin</VkDnnShaderTools>
+  </PropertyGroup>
+  <ItemGroup>
+    <VkDnnShader Include="forward;backward;gemm;gemm_tn;rms;spatial;local_attention" />
+    <VkDnnShader Include="pool_pair;gemm_narrow_output_tn;gemm_short_reduction_nt;gemm_narrow_output_nn;gemm_skinny;convolution_dw;convolution_dw_winograd_fused;convolution_dw_paired;convolution_dw_pad_paired;convolution_dw_winograd_fused_paired;pad_local;convolution_direct_tiled;convolution_dw_row_reduce;convolution_dx_split_channels;convolution_implicit_backward;convolution_dw_fused;convolution_dw_shuffle;convolution_fft" Flags="-O" />
+    <VkDnnShader Include="gemm_split;gemm_merge;gemm_split_nn;convolution;convolution_first_fwd" />
+    <VkDnnShader Include="gemm_batch" Source="ops\gemm_tn.comp" Flags="-O -DVKDNN_BATCH_TILE=1" />
+    <VkDnnShader Include="convolution_tile" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1" />
+    <VkDnnShader Include="convolution_winograd" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1" />
+    <VkDnnShader Include="convolution_precomp" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1 -DVKDNN_PRECOMP=1" />
+    <VkDnnShader Include="convolution_fwd_local" Source="ops\dx-classified.comp" Flags="-DVKDNN_FORWARD_TILE=1" />
+    <VkDnnShader Include="convolution_dx_local" Source="ops\dx-classified.comp" Flags="-DVKDNN_DX_LOCAL=1 -DVKDNN_FORWARD_TILE=1" />
+    <VkDnnShader Include="moe" ExtraInputs="ops\moe_layout.inc" />
+    <VkDnnShader Include="dx_f43" Source="ops\dx-f43.comp" Preserve="true" />
+    <VkDnnShader Include="dx_f43_weights" Source="ops\dx-f43.comp" Preserve="true" Flags="-Weights" />
+    <VkDnnShader Include="convolution_first_dw" Preserve="true" />
+    <VkDnnShader Update="@(VkDnnShader)">
+      <Source Condition="'%(VkDnnShader.Source)'==''">ops\%(Identity).comp</Source>
+      <Header>$(VkDnnShaderDir)\%(Identity)_spv.inc</Header>
+    </VkDnnShader>
+  </ItemGroup>
+  <Target Name="CheckVkDnnSDK">
+    <Error Condition="'$(VULKAN_SDK)'=='' Or !Exists('$(VkDnnShaderTools)\glslc.exe') Or !Exists('$(VULKAN_SDK)\Lib\vulkan-1.lib')" Text="Install the x64 Vulkan SDK and set VULKAN_SDK to its root directory." />
+  </Target>
+  <Target Name="BuildVkDnnShaders" BeforeTargets="ClCompile" DependsOnTargets="CheckVkDnnSDK"
+          Inputs="%(VkDnnShader.Source);%(VkDnnShader.ExtraInputs);$(MSBuildThisFileFullPath);$(VkDnnFloatControls);$(VkDnnShaderTools)\glslc.exe;$(VkDnnShaderTools)\spirv-dis.exe;$(VkDnnShaderTools)\spirv-as.exe;$(VkDnnShaderTools)\spirv-val.exe"
+          Outputs="%(VkDnnShader.Header)">
+    <MakeDir Directories="$(VkDnnShaderDir)" />
+    <Message Importance="high" Text="Compiling shader %(VkDnnShader.Source) -&gt; %(VkDnnShader.Identity)_spv.inc" />
+    <Exec Condition="'%(VkDnnShader.Preserve)'!='true'" Command="&quot;$(VkDnnShaderTools)\glslc.exe&quot; --target-env=vulkan1.2 %(VkDnnShader.Flags) -mfmt=c &quot;%(VkDnnShader.Source)&quot; -o &quot;%(VkDnnShader.Header)&quot;" />
+    <Exec Condition="'%(VkDnnShader.Preserve)'=='true'" Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(VkDnnFloatControls)&quot; -Tools &quot;$(VkDnnShaderTools)&quot; -Source &quot;%(VkDnnShader.Source)&quot; -Output &quot;%(VkDnnShader.Header)&quot; %(VkDnnShader.Flags)" />
+  </Target>
+  <Target Name="CleanVkDnnShaders" BeforeTargets="Clean">
+    <Delete Files="@(VkDnnShader->'%(Header)')" />
+  </Target>
+</Project>

@@ -1,4 +1,7 @@
 /build/
+/x64/
+/src/x64/
+/src/vkdnn/x64/
 /.vs/
 *.vcxproj.user
 third_party

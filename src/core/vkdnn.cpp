@@ -2305,6 +2305,7 @@ struct DeviceRegistry
     VkInstance instance = VK_NULL_HANDLE;
     std::vector<vkdnnDeviceProp> devices;
     std::vector<std::array<uint8_t, VK_UUID_SIZE>> uuids;
+    std::vector<std::pair<bool, std::array<uint8_t, VK_LUID_SIZE>>> luids;
     std::mutex mutex;
     bool initialized = false;
 
@@ -2353,6 +2354,7 @@ struct DeviceRegistry
 
         std::vector<vkdnnDeviceProp> discovered;
         std::vector<std::array<uint8_t, VK_UUID_SIZE>> discoveredUuids;
+        decltype(luids) discoveredLuids;
         for (VkPhysicalDevice device : physicalDevices)
         {
             VkPhysicalDeviceProperties properties{};
@@ -2413,6 +2415,9 @@ struct DeviceRegistry
             std::array<uint8_t, VK_UUID_SIZE> uuid{};
             std::memcpy(uuid.data(), id.deviceUUID, uuid.size());
             discoveredUuids.push_back(uuid);
+            std::array<uint8_t, VK_LUID_SIZE> luid{};
+            std::memcpy(luid.data(), id.deviceLUID, luid.size());
+            discoveredLuids.emplace_back(id.deviceLUIDValid == VK_TRUE, luid);
         }
         if (discovered.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
         {
@@ -2420,6 +2425,7 @@ struct DeviceRegistry
         }
         devices = std::move(discovered);
         uuids = std::move(discoveredUuids);
+        luids = std::move(discoveredLuids);
         initialized = true;
         return vkdnnSuccess;
     }
@@ -2678,6 +2684,30 @@ vkdnnError_t vkdnnGetDeviceProperties(vkdnnDeviceProp* properties, int device)
         if (status != vkdnnSuccess) { return status; }
         if (static_cast<size_t>(device) >= state.devices.size()) { return vkdnnErrorInvalidDevice; }
         *properties = state.devices[device];
+        return vkdnnSuccess;
+    } catch (const std::bad_alloc&)
+    {
+        return vkdnnErrorMemoryAllocation;
+    } catch (const std::system_error&)
+    {
+        return vkdnnErrorUnknown;
+    }
+}
+
+vkdnnError_t vkdnnGetDeviceLuid(void* luid, int device)
+{
+    if (!luid) { return vkdnnErrorInvalidValue; }
+    if (device < 0) { return vkdnnErrorInvalidDevice; }
+    try
+    {
+        auto& state = registry();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        auto status = state.initialize();
+        if (status != vkdnnSuccess) { return status; }
+        if (static_cast<size_t>(device) >= state.luids.size()) { return vkdnnErrorInvalidDevice; }
+        const auto& [valid, bytes] = state.luids[device];
+        if (!valid) { return vkdnnErrorNotSupported; }
+        std::memcpy(luid, bytes.data(), bytes.size());
         return vkdnnSuccess;
     } catch (const std::bad_alloc&)
     {

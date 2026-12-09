@@ -24,6 +24,12 @@ int main(void)
     CHECK(vkdnnGetDeviceCount(NULL) == vkdnnErrorInvalidValue);
     CHECK(vkdnnGetDeviceProperties(NULL, 0) == vkdnnErrorInvalidValue);
     CHECK(vkdnnGetDeviceProperties(&properties, -1) == vkdnnErrorInvalidDevice);
+    unsigned char luid[8], originalLuid[8];
+    memset(luid, 0x5a, sizeof(luid));
+    memcpy(originalLuid, luid, sizeof(luid));
+    CHECK(vkdnnGetDeviceLuid(NULL, 0) == vkdnnErrorInvalidValue);
+    CHECK(vkdnnGetDeviceLuid(luid, -1) == vkdnnErrorInvalidDevice);
+    CHECK(memcmp(luid, originalLuid, sizeof(luid)) == 0);
     CHECK(memcmp(&properties, &original, sizeof(properties)) == 0);
 
     vkdnnError_t status = vkdnnGetDeviceCount(&count);
@@ -42,6 +48,8 @@ int main(void)
     CHECK(vkdnnGetDeviceCount(&repeatedCount) == vkdnnSuccess);
     CHECK(count == repeatedCount);
     CHECK(vkdnnGetDeviceProperties(&properties, count) == vkdnnErrorInvalidDevice);
+    CHECK(vkdnnGetDeviceLuid(luid, count) == vkdnnErrorInvalidDevice);
+    CHECK(memcmp(luid, originalLuid, sizeof(luid)) == 0);
     CHECK(memcmp(&properties, &original, sizeof(properties)) == 0);
     printf("Vulkan compute devices: %d\n", count);
     if (count == 0)
@@ -55,6 +63,19 @@ int main(void)
         CHECK(vkdnnGetDeviceProperties(&properties, device) == vkdnnSuccess);
         CHECK(vkdnnGetDeviceProperties(&repeated, device) == vkdnnSuccess);
         CHECK(memcmp(&properties, &repeated, sizeof(properties)) == 0);
+        memcpy(luid, originalLuid, sizeof(luid));
+        status = vkdnnGetDeviceLuid(luid, device);
+        if (status == vkdnnSuccess)
+        {
+            unsigned char repeatedLuid[8];
+            CHECK(vkdnnGetDeviceLuid(repeatedLuid, device) == vkdnnSuccess);
+            CHECK(memcmp(luid, repeatedLuid, sizeof(luid)) == 0);
+        }
+        else
+        {
+            CHECK(status == vkdnnErrorNotSupported);
+            CHECK(memcmp(luid, originalLuid, sizeof(luid)) == 0);
+        }
         CHECK(memchr(properties.name, '\0', sizeof(properties.name)) != NULL);
         CHECK(properties.name[0] != '\0');
         CHECK(properties.apiVersion >= ((1u << 22) | (2u << 12)));

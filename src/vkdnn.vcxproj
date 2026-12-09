@@ -3,6 +3,8 @@
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
     <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="DebugStatic|x64"><Configuration>DebugStatic</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="ReleaseStatic|x64"><Configuration>ReleaseStatic</Configuration><Platform>x64</Platform></ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{492544CE-195C-4A13-8D91-85A59DA87DE3}</ProjectGuid>
@@ -11,37 +13,39 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
-    <ConfigurationType>DynamicLibrary</ConfigurationType>
     <PlatformToolset>v145</PlatformToolset>
-    <CharacterSet>Unicode</CharacterSet>
-    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
-    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <ConfigurationType Condition="'$(Configuration)'=='DebugStatic' Or '$(Configuration)'=='ReleaseStatic'">StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug' Or '$(Configuration)'=='DebugStatic'">true</UseDebugLibraries>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="PropertySheets">
-    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="Exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup>
-    <OutDir>$(MSBuildThisFileDirectory)..\build\vs\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>$(OutDir)obj\</IntDir>
     <TargetName>vkdnn</TargetName>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <VkDnnLibraryDefine>VKDNN_BUILDING_LIBRARY</VkDnnLibraryDefine>
+    <VkDnnLibraryDefine Condition="'$(ConfigurationType)'=='StaticLibrary'">VKDNN_STATIC</VkDnnLibraryDefine>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <WarningLevel>Level3</WarningLevel>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\include;$(IntDir)generated;$(VULKAN_SDK)\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>$(VkDnnExperimentDefinitions);VKDNN_BUILDING_LIBRARY;WIN32;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <PreprocessorDefinitions Condition="'$(VkDnnProfile)'=='true'">$(VkDnnExperimentDefinitions);VKDNN_PROFILE;VKDNN_BUILDING_LIBRARY;WIN32;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <Optimization Condition="'$(Configuration)'=='Debug'">Disabled</Optimization>
-      <Optimization Condition="'$(Configuration)'=='Release'">MaxSpeed</Optimization>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\include;$(IntDir)generated;$(VULKAN_SDK)\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>$(VkDnnLibraryDefine);VKDNN_HXGD_F43;$(VkDnnExperimentDefinitions);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(VkDnnProfile)'=='true'">$(VkDnnLibraryDefine);VKDNN_HXGD_F43;VKDNN_PROFILE;$(VkDnnExperimentDefinitions);%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalLibraryDirectories>$(VULKAN_SDK)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>vulkan-1.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>$(VULKAN_SDK)\Lib\vulkan-1.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(UseDebugLibraries)'=='false'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="core\runtime.cpp" />
@@ -51,32 +55,13 @@
     <ClCompile Include="ops\forward.cpp" />
     <ClCompile Include="ops\gemm.cpp" />
     <ClCompile Include="ops\helpers.cpp" />
-    <ClInclude Include="core\compute_internal.h" />
-    <ClInclude Include="core\runtime_internal.h" />
     <ClInclude Include="..\include\vkdnn\vkdnn.h" />
-    <None Include="ops\forward.comp" />
-    <None Include="ops\gemm.comp" />
-    <None Include="ops\convolution.comp" />
-    <None Include="ops\backward.comp" />
+    <ClInclude Include="core\compute_internal.h" />
+    <ClInclude Include="core\local_attention_internal.h" />
+    <ClInclude Include="core\moe_internal.h" />
+    <ClInclude Include="core\profile_internal.h" />
+    <ClInclude Include="core\runtime_internal.h" />
   </ItemGroup>
-  <Target Name="ValidateVulkanSDK" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(VULKAN_SDK)\Include\vulkan\vulkan.h')" Text="Set VULKAN_SDK to a Vulkan SDK directory containing Include\vulkan\vulkan.h." />
-    <Error Condition="!Exists('$(VULKAN_SDK)\Bin\glslc.exe')" Text="VULKAN_SDK must contain Bin\glslc.exe." />
-  </Target>
-  <Target Name="CompileComputeShaders" BeforeTargets="ClCompile"
-          Inputs="$(MSBuildProjectFullPath);$(MSBuildThisFileDirectory)ops\forward.comp;$(MSBuildThisFileDirectory)ops\gemm.comp;$(MSBuildThisFileDirectory)ops\convolution.comp;$(MSBuildThisFileDirectory)ops\convolution_dw.comp;$(MSBuildThisFileDirectory)ops\convolution_implicit_backward.comp;$(MSBuildThisFileDirectory)ops\convolution_fft.comp;$(MSBuildThisFileDirectory)ops\backward.comp"
-          Outputs="$(IntDir)generated\forward_spv.inc;$(IntDir)generated\gemm_spv.inc;$(IntDir)generated\convolution_spv.inc;$(IntDir)generated\convolution_tile_spv.inc;$(IntDir)generated\convolution_winograd_spv.inc;$(IntDir)generated\convolution_dw_spv.inc;$(IntDir)generated\convolution_precomp_spv.inc;$(IntDir)generated\convolution_implicit_backward_spv.inc;$(IntDir)generated\convolution_fft_spv.inc;$(IntDir)generated\backward_spv.inc">
-    <MakeDir Directories="$(IntDir)generated" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1 -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\convolution.comp&quot; -o &quot;$(IntDir)generated\convolution_winograd_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -O -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\convolution_fft.comp&quot; -o &quot;$(IntDir)generated\convolution_fft_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -DVKDNN_PRECOMP=1 -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\convolution.comp&quot; -o &quot;$(IntDir)generated\convolution_precomp_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -O -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\convolution_implicit_backward.comp&quot; -o &quot;$(IntDir)generated\convolution_implicit_backward_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -O -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\convolution_dw.comp&quot; -o &quot;$(IntDir)generated\convolution_dw_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\backward.comp&quot; -o &quot;$(IntDir)generated\backward_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\forward.comp&quot; -o &quot;$(IntDir)generated\forward_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\gemm.comp&quot; -o &quot;$(IntDir)generated\gemm_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\convolution.comp&quot; -o &quot;$(IntDir)generated\convolution_spv.inc&quot;" />
-    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -mfmt=c &quot;$(MSBuildThisFileDirectory)ops\convolution.comp&quot; -o &quot;$(IntDir)generated\convolution_tile_spv.inc&quot;" />
-  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="vkdnn.shaders.targets" />
 </Project>
