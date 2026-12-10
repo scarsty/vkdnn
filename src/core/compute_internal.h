@@ -29,6 +29,10 @@ struct RmsParams
     uint32_t rows, width, mode, offset[4];
     float epsilon;
 };
+struct RmsBackwardDxParams
+{
+    uint32_t width, offset[5];
+};
 struct SpatialParams
 {
     uint32_t op, count, w, h, c, n, position, interleaved, offset[4];
@@ -59,6 +63,7 @@ struct ConvolutionParams
     uint32_t op, n, nan;
     float gamma, delta;
 };
+vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams&);
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,
     void* y, size_t yBytes, ConvolutionParams params, const void* extra = nullptr, size_t extraBytes = 0,
     std::vector<std::pair<uint32_t, double>>* timings = nullptr, bool fastFind = false, bool bestOnly = false);

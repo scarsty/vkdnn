@@ -1,0 +1,147 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint rowSpec = 512;
+const uint width = rowSpec >> 1;
+const bool accumulate = (rowSpec & 1) != 0;
+const uint lanes = 32;
+const uint rowsPerGroup = 4;
+#ifdef SOFTMAX_VECTOR
+#define Element vec4
+const uint elements = width / 4;
+#else
+#define Element float
+const uint elements = width;
+#endif
+
+layout(set = 0, binding = 0, std430) readonly buffer Input { Element inputValues[]; };
+#ifdef SOFTMAX_BACKWARD
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { Element gradients[]; };
+layout(set = 0, binding = 2, std430) buffer Output { Element outputValues[]; };
+#else
+layout(set = 0, binding = 1, std430) buffer Output { Element outputValues[]; };
+#endif
+layout(push_constant) uniform Params
+{
+    uint rows, inputOffset, gradientOffset, outputOffset;
+    float alpha, beta;
+}
+p;
+
+float canonicalNan() { return uintBitsToFloat(0x7fc00000u); }
+bool nanBits(float value) { return (floatBitsToUint(value) & 0x7fffffffu) > 0x7f800000u; }
+float sum4(vec4 v) { return (v.x + v.y) + (v.z + v.w); }
+float max4(vec4 v) { return max(max(v.x, v.y), max(v.z, v.w)); }
+bool nan4(vec4 v) { return any(greaterThan(floatBitsToUint(v) & 0x7fffffffu, uvec4(0x7f800000u))); }
+
+#ifdef SOFTMAX_VECTOR
+vec4 loadInput(uint base, uint lane, uint strip, float padding)
+{
+    uint i = lane + strip * lanes;
+    if (i < elements) { return inputValues[base + i]; }
+    return vec4(padding);
+}
+#ifdef SOFTMAX_BACKWARD
+vec4 loadGradient(uint base, uint lane, uint strip)
+{
+    uint i = lane + strip * lanes;
+    if (i < elements) { return gradients[base + i]; }
+    return vec4(0);
+}
+#endif
+#else
+float loadInputElement(uint base, uint i, float padding)
+{
+    if (i < elements) { return inputValues[base + i]; }
+    return padding;
+}
+vec4 loadInput(uint base, uint lane, uint strip, float padding)
+{
+    uint i = lane + strip * 4 * lanes;
+    return vec4(loadInputElement(base, i, padding), loadInputElement(base, i + lanes, padding),
+                loadInputElement(base, i + 2 * lanes, padding), loadInputElement(base, i + 3 * lanes, padding));
+}
+#ifdef SOFTMAX_BACKWARD
+float loadGradientElement(uint base, uint i)
+{
+    if (i < elements) { return gradients[base + i]; }
+    return 0;
+}
+vec4 loadGradient(uint base, uint lane, uint strip)
+{
+    uint i = lane + strip * 4 * lanes;
+    return vec4(loadGradientElement(base, i), loadGradientElement(base, i + lanes),
+                loadGradientElement(base, i + 2 * lanes), loadGradientElement(base, i + 3 * lanes));
+}
+#endif
+#endif
+
+float canonicalize(float value)
+{
+    if (nanBits(value)) { return canonicalNan(); }
+    return value;
+}
+
+void store(uint base, uint i, Element value)
+{
+    if (i >= elements) { return; }
+    Element result = p.alpha * value;
+    if (accumulate) { result += p.beta * outputValues[base + i]; }
+#ifdef SOFTMAX_VECTOR
+    result = vec4(canonicalize(result.x), canonicalize(result.y), canonicalize(result.z), canonicalize(result.w));
+#else
+    result = canonicalize(result);
+#endif
+    outputValues[base + i] = result;
+}
+
+void storeStrip(uint base, uint lane, uint strip, vec4 value)
+{
+#ifdef SOFTMAX_VECTOR
+    store(base, lane + strip * lanes, value);
+#else
+    uint i = lane + strip * 4 * lanes;
+    store(base, i, value.x);
+    store(base, i + lanes, value.y);
+    store(base, i + 2 * lanes, value.z);
+    store(base, i + 3 * lanes, value.w);
+#endif
+}
+
+void main()
+{
+    // A full subgroup owns a contiguous row; different subgroups never share values.
+    uint row = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * rowsPerGroup + gl_SubgroupID;
+    if (row >= p.rows) { return; }
+    uint lane = gl_SubgroupInvocationID;
+    uint rowBase = row * elements;
+    uint a = p.inputOffset + rowBase, c = p.outputOffset + rowBase;
+#ifdef SOFTMAX_BACKWARD
+    uint b = p.gradientOffset + rowBase;
+    vec4 y0 = loadInput(a, lane, 0, 0), y1 = loadInput(a, lane, 1, 0);
+    vec4 d0 = loadGradient(b, lane, 0), d1 = loadGradient(b, lane, 1);
+    float partial = sum4(y0 * d0) + sum4(y1 * d1);
+    float total = subgroupAdd(partial);
+    if (subgroupAny(nanBits(partial))) { total = canonicalNan(); }
+    storeStrip(c, lane, 0, y0 * (d0 - total));
+    storeStrip(c, lane, 1, y1 * (d1 - total));
+#else
+    float minusInf = uintBitsToFloat(0xff800000u);
+    vec4 x0 = loadInput(a, lane, 0, minusInf), x1 = loadInput(a, lane, 1, minusInf);
+    bool invalid = subgroupAny(nan4(x0) || nan4(x1));
+    float m = subgroupMax(max(max4(x0), max4(x1)));
+    if (invalid || (floatBitsToUint(m) & 0x7fffffffu) >= 0x7f800000u)
+    {
+        storeStrip(c, lane, 0, vec4(canonicalNan()));
+        storeStrip(c, lane, 1, vec4(canonicalNan()));
+        return;
+    }
+    vec4 e0 = exp(x0 - m), e1 = exp(x1 - m);
+    float inv = 1.0 / subgroupAdd(sum4(e0) + sum4(e1));
+    storeStrip(c, lane, 0, e0 * inv);
+    storeStrip(c, lane, 1, e1 * inv);
+#endif
+}

@@ -1,0 +1,71 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) buffer MatrixC { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+shared vec2 tileA[32][16];
+shared vec4 tileB[8][32];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n + 31) / 32, batch = gl_WorkGroupID.y / tiles;
+    uint row = gl_WorkGroupID.x * 32, col = (gl_WorkGroupID.y % tiles) * 32;
+    uint aBase = p.aOffset + batch * p.strideA;
+    uint bBase = p.bOffset + batch * p.strideB;
+    uint cBase = p.cOffset + batch * p.strideC;
+    uint rowLane = lane % 16, colLane = lane / 16;
+    vec4 sums0 = vec4(0.0), sums1 = vec4(0.0);
+    for (uint base = 0; base < p.k; base += 32)
+    {
+        for (uint part = 0; part < 8; ++part)
+        {
+            uint am = lane % 32, ak = lane / 32 + 4 * part;
+            float av = 0.0;
+            if (row + am < p.m && base + ak < p.k) { av = a[aBase + row + am + (base + ak) * p.lda]; }
+            tileA[ak][am / 2][am % 2] = av;
+
+            // Each group of 32 lanes stages one full reduction slice of a column; the compute layout packs four columns.
+            uint bc = lane / 32 + part * 4, bk = lane % 32;
+            float bv = 0.0;
+            if (col + bc < p.n && base + bk < p.k) { bv = b[bBase + base + bk + (col + bc) * p.ldb]; }
+            tileB[bc / 4][bk][bc % 4] = bv;
+        }
+        barrier();
+        for (uint j = 0; j < 32; ++j)
+        {
+            vec4 bv = tileB[colLane][j];
+            vec2 av = tileA[j][rowLane];
+            sums0 += av.x * bv;
+            sums1 += av.y * bv;
+        }
+        barrier();
+    }
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint cc = col + colLane * 4 + i;
+        uint rr = row + rowLane * 2;
+        if (cc < p.n && rr < p.m)
+        {
+            uint index = cBase + rr + cc * p.ldc;
+            float value = p.alpha * sums0[i];
+            if (p.beta != 0.0) { value += p.beta * c[index]; }
+            c[index] = value;
+        }
+        rr += 1;
+        if (cc < p.n && rr < p.m)
+        {
+            uint index = cBase + rr + cc * p.ldc;
+            float value = p.alpha * sums1[i];
+            if (p.beta != 0.0) { value += p.beta * c[index]; }
+            c[index] = value;
+        }
+    }
+}

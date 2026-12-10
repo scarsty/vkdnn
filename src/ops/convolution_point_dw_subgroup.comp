@@ -1,0 +1,90 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dst[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float sums[128];
+bool nanBits(float a) { return (floatBitsToUint(a) & 0x7fffffffu) > 0x7f800000u; }
+
+void writeFinal(uint group)
+{
+    uint lane = gl_LocalInvocationID.x, weight = group * 16 + lane % 16;
+    float acc = 0.0;
+    if (weight < p.count)
+    {
+        for (uint part = lane / 16; part < p.nan; part += 8) { acc += x[part * p.count + weight]; }
+    }
+    sums[lane] = acc;
+    barrier();
+    if (lane >= 16 || weight >= p.count) { return; }
+    float a = (sums[lane] + sums[lane + 64]) + (sums[lane + 32] + sums[lane + 96]);
+    float b = (sums[lane + 16] + sums[lane + 80]) + (sums[lane + 48] + sums[lane + 112]);
+    float value = p.alpha * (a + b);
+    if (p.beta != 0.0) { value += p.beta * dst[p.cOffset + weight]; }
+    if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+    dst[p.cOffset + weight] = value;
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (p.op == 8)
+    {
+        writeFinal(group);
+        return;
+    }
+    uint inputTiles = (p.c + 7) / 8, outputTiles = (p.k + 7) / 8, tiles = inputTiles * outputTiles;
+    uint part = group / tiles, tile = group % tiles;
+    if (part >= p.nan) { return; }
+    uint ic = (tile % inputTiles) * 8 + (gl_SubgroupID % 2) * 4;
+    uint oc = (tile / inputTiles) * 8 + (gl_SubgroupID / 2) * 4;
+    if (ic >= p.c || oc >= p.k) { return; }
+    uint lane = gl_SubgroupInvocationID, area = p.oh * p.ow;
+    uint begin = part * 256, end = begin + min(256u, p.n * area - begin);
+    uint batch = begin / area, pos = begin % area;
+    vec4 acc[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    for (uint base = begin; base < end; ++batch)
+    {
+        uint len = min(area - pos, end - base);
+        uint inBase = p.aOffset + (batch * p.c + ic) * area + pos + lane;
+        uint outBase = p.bOffset + (batch * p.k + oc) * area + pos + lane;
+        for (uint offset = 0; offset < len; offset += 32)
+        {
+            vec4 a = vec4(0.0);
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                if (ic + j < p.c) { a[j] = x[inBase + j * area + offset]; }
+            }
+            [[unroll]] for (uint r = 0; r < 4; ++r)
+            {
+                if (oc + r < p.k)
+                {
+                    float b = dy[outBase + r * area + offset];
+                    acc[r] = fma(vec4(b), a, acc[r]);
+                }
+            }
+        }
+        base += len;
+        pos = 0;
+    }
+    [[unroll]] for (uint r = 0; r < 4; ++r)
+    {
+        vec4 reduced = subgroupAdd(acc[r]);
+        if (lane < 4 && ic + lane < p.c && oc + r < p.k)
+        {
+            dst[part * p.count + (oc + r) * p.c + ic + lane] = reduced[lane];
+        }
+    }
+}

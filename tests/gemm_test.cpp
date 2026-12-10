@@ -212,6 +212,73 @@ static void scaling(vkblasHandle_t handle)
     RT(vkdnnFree(device));
 }
 
+static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transposeA, vkblasOperation_t transposeB, float beta, int k = 129, int rows = 0, int batches = 64, bool alignedTn = false, bool unalignedOutput = false)
+{
+    const bool nt = transposeA == VKBLAS_OP_N && transposeB == VKBLAS_OP_T;
+    const bool nn = transposeA == VKBLAS_OP_N && transposeB == VKBLAS_OP_N;
+    const bool tn = transposeA == VKBLAS_OP_T && transposeB == VKBLAS_OP_N;
+    int m = 34;
+    if (nn || nt) { m = 35; }
+    if (rows != 0) { m = rows; }
+    const int ldc = m + 4;
+    const int n = 131;
+    const int lda = (transposeA == VKBLAS_OP_N ? m : k) + 2;
+    const int ldb = (transposeB == VKBLAS_OP_N ? k : n) + (alignedTn ? 4 : 3);
+    const int strideA = lda * (transposeA == VKBLAS_OP_N ? k : m) + 2;
+    const int strideB = ldb * (transposeB == VKBLAS_OP_N ? n : k) + (alignedTn ? 2 : 1), strideC = ldc * n + 4;
+    const float alpha = 0.75f, guard = -99.0f;
+    std::vector<float> a(strideA * batches), b(strideB * batches), c(strideC * batches, guard);
+    for (size_t i = 0; i < a.size(); ++i) { a[i] = (int(i % 23) - 11) / 32.f; }
+    for (size_t i = 0; i < b.size(); ++i) { b[i] = (int(i % 29) - 14) / 32.f; }
+    if ((nn || nt) && beta == 0) { a[(k - 1) * lda + m - 1] = std::numeric_limits<float>::quiet_NaN(); }
+    if (tn && beta == 0) { a[(m - 1) * lda + k - 1] = std::numeric_limits<float>::quiet_NaN(); }
+    for (int batch = 0; batch < batches; ++batch)
+    {
+        for (int col = 0; col < n; ++col)
+        {
+            for (int row = 0; row < m; ++row) { c[batch * strideC + col * ldc + row] = beta == 0 ? std::numeric_limits<float>::quiet_NaN() : 0.5f; }
+        }
+    }
+    void *devA = nullptr, *devB = nullptr, *devC = nullptr;
+    RT(vkdnnMalloc(&devA, a.size() * sizeof(float)));
+    RT(vkdnnMalloc(&devB, b.size() * sizeof(float)));
+    RT(vkdnnMalloc(&devC, (c.size() + size_t(unalignedOutput)) * sizeof(float)));
+    RT(vkdnnMemcpy(devA, a.data(), a.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(devB, b.data(), b.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    auto* out = static_cast<float*>(devC) + int(unalignedOutput);
+    RT(vkdnnMemcpy(out, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    OK(vkblasSgemmStridedBatched(handle, transposeA, transposeB, m, n, k, &alpha, static_cast<float*>(devA), lda, strideA,
+        static_cast<float*>(devB), ldb, strideB, &beta, out, ldc, strideC, batches));
+    RT(vkdnnMemcpy(c.data(), out, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+    for (int batch = 0; batch < batches; ++batch)
+    {
+        for (int i = 0; i < strideC; ++i)
+        {
+            const int row = i % ldc, col = i / ldc;
+            double expected = guard;
+            if (row < m && col < n)
+            {
+                double sum = 0;
+                for (int j = 0; j < k; ++j)
+                {
+                    const int offsetA = transposeA == VKBLAS_OP_N ? j * lda + row : row * lda + j;
+                    const int offsetB = transposeB == VKBLAS_OP_N ? col * ldb + j : j * ldb + col;
+                    sum += double(a[batch * strideA + offsetA]) * b[batch * strideB + offsetB];
+                }
+                expected = alpha * sum + beta * 0.5;
+            }
+            if (std::isnan(expected)) { REQUIRE(std::isnan(c[batch * strideC + i])); }
+            else
+            {
+                REQUIRE(std::abs(c[batch * strideC + i] - expected) < 1e-6);
+            }
+        }
+    }
+    RT(vkdnnFree(devC));
+    RT(vkdnnFree(devB));
+    RT(vkdnnFree(devA));
+}
+
 int main()
 {
     int count = 0;
@@ -419,6 +486,21 @@ int main()
     RT(vkdnnDeviceReset());
     asynchronous(handle);
     scaling(handle);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, -0.25f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, -0.25f);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0);
+    // Eight by five output tiles: 51 batches fall below the packed TN grid threshold and 52 exceed it.
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 51, 225, 51);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 51, 225, 52);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, -0.25f, 32, 225, 52);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, -0.25f, 64, 225, 52);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, -0.25f, 65, 225, 52);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0.f, 50, 225, 52, true);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, -0.25f, 50, 226, 52, true, true);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0.f, 50, 226, 52, true);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, -0.25f, 50, 226, 52, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 7, 3, 5, 1, 0);
     OK(vkblasDestroy(handle));
     RT(vkdnnDeviceReset());

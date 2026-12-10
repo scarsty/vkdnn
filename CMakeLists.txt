@@ -69,13 +69,18 @@ else()
     set(VKDNN_LIBRARY_TYPE SHARED)
 endif()
 add_library(vkdnn ${VKDNN_LIBRARY_TYPE} src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
-target_sources(vkdnn PRIVATE "${RMS_SPV}")
+set(RMS_BACKWARD_DX_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/rms_backward_dx_spv.inc")
+add_custom_command(OUTPUT "${RMS_BACKWARD_DX_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/rms_backward_dx.comp" -o "${RMS_BACKWARD_DX_SPV}"
+    DEPENDS src/ops/rms_backward_dx.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${RMS_SPV}" "${RMS_BACKWARD_DX_SPV}")
 set(POOL_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/pool_pair_spv.inc")
 add_custom_command(OUTPUT "${POOL_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/pool_pair.comp" -o "${POOL_PAIR_SPV}"
     DEPENDS src/ops/pool_pair.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${POOL_PAIR_SPV}")
-foreach(module gemm_narrow_output_tn gemm_short_reduction_nt gemm_narrow_output_nn gemm_skinny)
+foreach(module gemm_narrow_output_tn gemm_short_reduction_nt gemm_narrow_output_nn gemm_skinny gemm_batched_nt_row_pair gemm_batched_nn_row_pair gemm_batched_tn_row_pair gemm_batched_tn_vec2_load gemm_batched_tn_vec2_epilogue)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     add_custom_command(OUTPUT "${output}" COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp" -o "${output}" DEPENDS "src/ops/${module}.comp" VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
@@ -115,7 +120,17 @@ find_program(VKDNN_SPIRV_VAL NAMES spirv-val HINTS "${VKDNN_VULKAN_BIN}" REQUIRE
 if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
-foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_dw_pad_paired convolution_dw_winograd_fused_paired dx_f43 dx_f43_weights pad_local convolution_direct_tiled convolution_dw_row_reduce convolution_dx_split_channels)
+foreach(module convolution_bias_chunk convolution_bias_merge pool_backward_wide reverse_pool_backward_pair)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+            -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp -DOUTPUT=${output}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
+        DEPENDS "src/ops/${module}.comp" cmake/PreserveFloatControls.cmake VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
+foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_dw_pad_paired convolution_dw_winograd_fused_paired dx_f43 dx_f43_weights pad_local pad_local_register pad_local_register_vec2 convolution_direct_tiled convolution_dw_row_reduce convolution_dx_split_channels)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     if(module MATCHES "^dx_f43")
         set(weights OFF)
@@ -147,6 +162,22 @@ add_custom_command(OUTPUT "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_implicit_backward.comp" -o "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     DEPENDS src/ops/convolution_implicit_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}")
+set(CONVOLUTION_POINT_DW_SUBGROUP_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_dw_subgroup_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}"
+    COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+        -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_dw_subgroup.comp -DOUTPUT=${CONVOLUTION_POINT_DW_SUBGROUP_SPV}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
+    DEPENDS src/ops/convolution_point_dw_subgroup.comp cmake/PreserveFloatControls.cmake VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}")
+set(CONVOLUTION_POINT_PANEL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_panel_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_POINT_PANEL_SPV}"
+    COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+        -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_panel.comp -DOUTPUT=${CONVOLUTION_POINT_PANEL_SPV}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
+    DEPENDS src/ops/convolution_point_panel.comp cmake/PreserveFloatControls.cmake VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_PANEL_SPV}")
 set(CONVOLUTION_DW_FUSED_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_fused_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_DW_FUSED_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_fused.comp" -o "${CONVOLUTION_DW_FUSED_SPV}"
@@ -175,6 +206,18 @@ add_custom_command(OUTPUT "${CONVOLUTION_FFT_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_fft.comp" -o "${CONVOLUTION_FFT_SPV}"
     DEPENDS src/ops/convolution_fft.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FFT_SPV}")
+foreach(direction forward backward)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/softmax_subgroup_${direction}_spv.inc")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+            -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/softmax_subgroup.comp -DOUTPUT=${output}
+            -DSOFTMAX_DIRECTION=${direction} -DSOFTMAX_VECTOR=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
+        DEPENDS src/ops/softmax_subgroup.comp cmake/PreserveFloatControls.cmake VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
 target_sources(vkdnn PRIVATE src/ops/helpers.cpp)
 if(VKDNN_BUILD_STATIC)
     target_compile_definitions(vkdnn PUBLIC VKDNN_STATIC)

@@ -1,0 +1,37 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 2, std430) readonly buffer Inverse { float inverse[]; };
+layout(binding = 3, std430) readonly buffer Gradient { float dy[]; };
+layout(binding = 4, std430) writeonly buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint width, xOffset, scaleOffset, inverseOffset, dyOffset, dxOffset;
+}
+p;
+shared float dotTree[64];
+
+void main()
+{
+    uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+    uint i = row * p.width + lane;
+    float inv = inverse[p.inverseOffset + row];
+    precise float v = 0;
+    float norm = 0;
+    float dot = 0;
+    if (lane < p.width)
+    {
+        norm = x[p.xOffset + i] * inv;
+        v = dy[p.dyOffset + i] * scale[p.scaleOffset + lane];
+        dot += v * norm;
+    }
+    dotTree[lane] = dot;
+    barrier();
+    for (uint step = 32; step > 0; step >>= 1)
+    {
+        if (lane < step) { dotTree[lane] += dotTree[lane + step]; }
+        barrier();
+    }
+    if (lane < p.width) { dx[p.dxOffset + i] = inv * (v - norm * (dotTree[0] / p.width)); }
+}

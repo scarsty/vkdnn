@@ -2,7 +2,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Tools,
     [Parameter(Mandatory = $true)][string]$Source,
     [Parameter(Mandatory = $true)][string]$Output,
-    [switch]$Weights
+    [switch]$Weights,
+    [switch]$SoftmaxVector,
+    [switch]$SoftmaxBackward
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,13 +23,18 @@ $binary = "$Output.spv"
 try {
     $flags = @('--target-env=vulkan1.2', '-O')
     if ($Weights) { $flags += '-DDX_F43_WEIGHTS=1' }
+    if ($SoftmaxVector) { $flags += '-DSOFTMAX_VECTOR' }
+    if ($SoftmaxBackward) { $flags += '-DSOFTMAX_BACKWARD' }
     Invoke-ShaderTool glslc ($flags + @($Source, '-o', $raw))
     Invoke-ShaderTool spirv-dis @($raw, '-o', $assemblyFile)
 
     $assemblyPath = (Get-Item -LiteralPath $assemblyFile).FullName
     $assembly = [IO.File]::ReadAllText($assemblyPath)
     $decorations = foreach ($operation in [regex]::Matches($assembly, '(%[0-9]+) = OpF(?:Mul|Add|Sub) ')) {
-        "               OpDecorate $($operation.Groups[1].Value) NoContraction`n"
+        $id = $operation.Groups[1].Value
+        if ($assembly -notmatch "OpDecorate $id NoContraction[\r\n]") {
+            "               OpDecorate $id NoContraction`n"
+        }
     }
     $position = $assembly.IndexOf('               OpDecorate', [StringComparison]::Ordinal)
     if ($position -lt 0) { throw 'No SPIR-V annotation section' }

@@ -1,0 +1,52 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer VectorInput { vec4 vectors[]; };
+layout(set = 0, binding = 1, std430) readonly buffer ScalarInput { float scalars[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer ChunkOutput { float partials[]; };
+layout(push_constant) uniform Params
+{
+    uint planeElements, channels, inputOffset, chunksPerPlane, chunksPerChannel;
+}
+p;
+shared float subgroupSums[4];
+
+void main()
+{
+    uint chunk = gl_WorkGroupID.x;
+    uint channel = gl_WorkGroupID.y;
+    uint lane = gl_LocalInvocationID.x;
+    uint plane = chunk / p.chunksPerPlane;
+    uint tile = chunk % p.chunksPerPlane;
+    uint base = p.inputOffset + (plane * p.channels + channel) * p.planeElements;
+    uint prefix = min(p.planeElements, (4u - (base & 3u)) & 3u);
+    uint vectorBase = (base + prefix) / 4u;
+    uint vectorCount = (p.planeElements - prefix) / 4u;
+    uint first = tile * 512u;
+    uint index = first + lane;
+    vec4 a = vec4(0.0), b = vec4(0.0);
+    if (first + 512u <= vectorCount)
+    {
+        a = vectors[vectorBase + index] + vectors[vectorBase + index + 256u];
+        b = vectors[vectorBase + index + 128u] + vectors[vectorBase + index + 384u];
+    }
+    else
+    {
+        for (; index < min(first + 512u, vectorCount); index += 128u) { a += vectors[vectorBase + index]; }
+    }
+    vec4 sums = a + b;
+    float sum = (sums.x + sums.y) + (sums.z + sums.w);
+    if (tile == 0)
+    {
+        if (lane < prefix) { sum += scalars[base + lane]; }
+        uint tail = prefix + 4u * vectorCount + lane;
+        if (tail < p.planeElements) { sum += scalars[base + tail]; }
+    }
+    sum = subgroupAdd(sum);
+    if (subgroupElect()) { subgroupSums[gl_SubgroupID] = sum; }
+    barrier();
+    if (lane == 0)
+    {
+        partials[channel * p.chunksPerChannel + chunk] = (subgroupSums[0] + subgroupSums[1]) + (subgroupSums[2] + subgroupSums[3]);
+    }
+}

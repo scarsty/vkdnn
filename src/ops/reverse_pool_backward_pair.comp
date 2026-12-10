@@ -1,0 +1,29 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) writeonly buffer Output { vec2 y[]; };
+layout(push_constant) uniform Params { uint pairs, widthInQuads, xOffset, yOffset; }
+p;
+
+vec2 addValid(vec2 sum, vec2 value)
+{
+    bvec2 nan = greaterThan(floatBitsToUint(value) & uvec2(0x7fffffffu), uvec2(0x7f800000u));
+    precise vec2 added = sum + value;
+    return mix(added, sum, nan);
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.pairs) { return; }
+    // Complete pairs of high rows continue across plane boundaries.
+    uint top = p.xOffset + i + (i / p.widthInQuads) * p.widthInQuads;
+    vec4 upper = x[top], lower = x[top + p.widthInQuads];
+    vec2 sum = addValid(vec2(0.0), upper.xz);
+    sum = addValid(sum, upper.yw);
+    sum = addValid(sum, lower.xz);
+    sum = addValid(sum, lower.yw);
+    precise vec2 average = sum * 0.25;
+    precise vec2 result = average * 0.25;
+    y[p.yOffset + i] = result;
+}

@@ -1,0 +1,83 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint reduction = 1;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float src[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weights { float weights[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dst[]; };
+layout(push_constant) uniform Panel
+{
+    uint area, channels, outputs, batches, transposeWeights;
+    uint srcOffset, weightOffset, dstOffset;
+    float alpha, beta;
+}
+p;
+shared float inputPanel[reduction][64];
+shared float weightPanel[reduction][16];
+
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint tile = gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y;
+    uint spatialTiles = (p.area - 1) / 64 + 1;
+    uint outputTiles = (p.outputs - 1) / 16 + 1;
+    uint batch = tile / spatialTiles / outputTiles;
+    if (batch >= p.batches) { return; }
+    uint spatial = tile % spatialTiles * 64;
+    uint outputChannel = tile / spatialTiles % outputTiles * 16;
+    for (uint i = lane; i < reduction * 64; i += 128)
+    {
+        uint r = i / 64, pos = spatial + i % 64;
+        float v = 0.0;
+        if (pos < p.area) { v = src[p.srcOffset + (batch * p.channels + r) * p.area + pos]; }
+        inputPanel[r][i % 64] = v;
+    }
+    for (uint i = lane; i < reduction * 16; i += 128)
+    {
+        uint column, r;
+        if (p.transposeWeights != 0)
+        {
+            r = i / 16;
+            column = i % 16;
+        }
+        else
+        {
+            r = i % reduction;
+            column = i / reduction;
+        }
+        uint channel = outputChannel + column;
+        float v = 0.0;
+        if (channel < p.outputs)
+        {
+            uint index = p.transposeWeights != 0 ? r * p.outputs + channel : channel * reduction + r;
+            v = weights[p.weightOffset + index];
+        }
+        weightPanel[r][column] = v;
+    }
+    barrier();
+    uint pos = lane % 32, column = (lane / 32) * 4;
+    vec4 lo = vec4(0.0), hi = vec4(0.0);
+    [[dont_unroll]] for (uint r = 0; r < reduction; ++r)
+    {
+        vec4 w = vec4(weightPanel[r][column], weightPanel[r][column + 1], weightPanel[r][column + 2], weightPanel[r][column + 3]);
+        lo = fma(vec4(inputPanel[r][pos]), w, lo);
+        hi = fma(vec4(inputPanel[r][pos + 32]), w, hi);
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        uint channel = outputChannel + column + j;
+        if (channel >= p.outputs) { continue; }
+        for (uint halfTile = 0; halfTile < 2; ++halfTile)
+        {
+            uint at = spatial + pos + 32 * halfTile;
+            if (at >= p.area) { continue; }
+            uint index = p.dstOffset + (batch * p.outputs + channel) * p.area + at;
+            float value = p.alpha * (halfTile == 0 ? lo[j] : hi[j]);
+            if (p.beta != 0.0) { value += p.beta * dst[index]; }
+            if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+            dst[index] = value;
+        }
+    }
+}

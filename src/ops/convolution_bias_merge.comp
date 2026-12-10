@@ -1,0 +1,30 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) readonly buffer ChunkInput { float partials[]; };
+layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint chunksPerChannel, outputOffset;
+    float alpha, beta;
+}
+p;
+
+bool nanBits(float value) { return (floatBitsToUint(value) & 0x7fffffffu) > 0x7f800000u; }
+
+void main()
+{
+    uint channel = gl_WorkGroupID.x;
+    uint base = channel * p.chunksPerChannel;
+    float sum = 0.0;
+    for (uint chunk = gl_SubgroupInvocationID; chunk < p.chunksPerChannel; chunk += 32u) { sum += partials[base + chunk]; }
+    sum = subgroupAdd(sum);
+    if (subgroupElect())
+    {
+        uint outputIndex = p.outputOffset + channel;
+        float result = p.alpha * sum;
+        if (p.beta != 0.0) { result += p.beta * y[outputIndex]; }
+        if (nanBits(p.alpha) || nanBits(p.beta) || nanBits(result)) { result = uintBitsToFloat(0x7fc00000u); }
+        y[outputIndex] = result;
+    }
+}

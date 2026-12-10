@@ -1,0 +1,66 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec2 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec2 b[]; };
+layout(binding = 2) buffer MatrixC { vec2 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+shared vec2 tileA[32][16];
+shared vec4 tileB[32][8];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n + 31) / 32, batch = gl_WorkGroupID.y / tiles;
+    uint row = gl_WorkGroupID.x * 32, col = (gl_WorkGroupID.y % tiles) * 32;
+    uint aBase = p.aOffset + batch * p.strideA;
+    uint bBase = p.bOffset + batch * p.strideB;
+    uint cBase = p.cOffset + batch * p.strideC;
+    uint rowLane = lane % 16, colLane = lane / 16;
+    vec4 sums0 = vec4(0.0), sums1 = vec4(0.0);
+    for (uint base = 0; base < p.k; base += 32)
+    {
+        uint coordinate = lane / 4;
+        for (uint part = 0; part < 4; ++part)
+        {
+            uint reduction = (lane % 4) * 2 + part * 8;
+            uint k = base + reduction;
+            vec2 av = vec2(0.0), bv = vec2(0.0);
+            if (row + coordinate < p.m && k < p.k) { av = a[(aBase + k + (row + coordinate) * p.lda) / 2]; }
+            if (col + coordinate < p.n && k < p.k) { bv = b[(bBase + k + (col + coordinate) * p.ldb) / 2]; }
+            uint slot0 = (coordinate + (reduction % 8) * 4) % 32;
+            uint slot1 = (slot0 + 4) % 32;
+            tileA[reduction][slot0 / 2][slot0 % 2] = av.x;
+            tileB[reduction][slot0 / 4][slot0 % 4] = bv.x;
+            tileA[reduction + 1][slot1 / 2][slot1 % 2] = av.y;
+            tileB[reduction + 1][slot1 / 4][slot1 % 4] = bv.y;
+        }
+        barrier();
+        for (uint j = 0; j < min(32u, p.k - base); ++j)
+        {
+            uint shift = j % 8;
+            vec4 bv = tileB[j][(colLane + shift) % 8];
+            vec2 av = tileA[j][(rowLane + shift * 2) % 16];
+            sums0 += av.x * bv;
+            sums1 += av.y * bv;
+        }
+        barrier();
+    }
+    uint rr = row + rowLane * 2;
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint cc = col + colLane * 4 + i;
+        if (cc < p.n && rr + 1 < p.m)
+        {
+            uint index = (cBase + rr + cc * p.ldc) / 2;
+            vec2 value = p.alpha * vec2(sums0[i], sums1[i]);
+            if (p.beta != 0.0) { value += p.beta * c[index]; }
+            c[index] = value;
+        }
+    }
+}

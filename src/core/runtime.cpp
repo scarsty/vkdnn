@@ -278,6 +278,19 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             if (!backward) { return dispatch(0, p.rows, 0, 1, 2, 3); }
             auto result = dispatch(1, p.width, 0, 5, 3, 4);
             if (result != vkdnnSuccess) { return result; }
+            auto context = ptr[0].allocation->context;
+            if (useRmsBackwardDx(context, p.rows, p.width))
+            {
+                RmsBackwardDxParams params{ p.width, {} };
+                constexpr int indices[] = { 0, 1, 4, 5, 2 };
+                vkdnnMemory_t buffers[5];
+                for (int i = 0; i < 5; ++i)
+                {
+                    params.offset[i] = uint32_t(ptr[indices[i]].offset / 4);
+                    buffers[i] = ptr[indices[i]].allocation->memory;
+                }
+                return rmsBackwardDxBuffers(context, buffers, params, p.rows);
+            }
             result = dispatch(2, p.rows, 5, 1, 2, 4);
             if (result != vkdnnSuccess) { return result; }
             return dispatch(3, p.rows, 0, 4, 2, 2);
@@ -423,6 +436,18 @@ vkdnnError_t runtimeReduce(int device, const void* x, size_t xBytes, const void*
             params.aOffset = static_cast<uint32_t>(first.offset / 4);
             params.bOffset = static_cast<uint32_t>(second.offset / 4);
             return reduceBuffers(first.allocation->context, first.allocation->memory, second.allocation->memory, result, params);
+        });
+}
+
+vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams& params)
+{
+    return guarded([&](Runtime& state)
+        {
+            if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
+            ContextHandle context;
+            auto status = contextFor(state, context);
+            if (status != vkdnnSuccess) { return status; }
+            return checkPointPanel(context, params);
         });
 }
 

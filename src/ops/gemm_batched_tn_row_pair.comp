@@ -1,0 +1,73 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) buffer MatrixC { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+shared vec2 tileA[32][16];
+shared vec4 tileB[32][8];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n + 31) / 32, batch = gl_WorkGroupID.y / tiles;
+    uint row = gl_WorkGroupID.x * 32, col = (gl_WorkGroupID.y % tiles) * 32;
+    uint aBase = p.aOffset + batch * p.strideA;
+    uint bBase = p.bOffset + batch * p.strideB;
+    uint cBase = p.cOffset + batch * p.strideC;
+    uint rowLane = lane % 16, colLane = lane / 16;
+    vec4 sums0 = vec4(0.0), sums1 = vec4(0.0);
+    for (uint base = 0; base < p.k; base += 32)
+    {
+        for (uint part = 0; part < 8; ++part)
+        {
+            // Eight adjacent K values for each of four output coordinates. Rotating the
+            // packed coordinate by K makes the 32 scalar stores target distinct banks.
+            uint coordinate = lane / 8 + (part / 4) * 16;
+            uint reduction = lane % 8 + (part % 4) * 8;
+            uint slot = (coordinate + (reduction % 8) * 4) % 32;
+            uint k = base + reduction;
+            float av = 0.0, bv = 0.0;
+            if (row + coordinate < p.m && k < p.k) { av = a[aBase + k + (row + coordinate) * p.lda]; }
+            if (col + coordinate < p.n && k < p.k) { bv = b[bBase + k + (col + coordinate) * p.ldb]; }
+            tileA[reduction][slot / 2][slot % 2] = av;
+            tileB[reduction][slot / 4][slot % 4] = bv;
+        }
+        barrier();
+        for (uint j = 0; j < min(32u, p.k - base); ++j)
+        {
+            uint shift = j % 8;
+            vec4 bv = tileB[j][(colLane + shift) % 8];
+            vec2 av = tileA[j][(rowLane + shift * 2) % 16];
+            sums0 += av.x * bv;
+            sums1 += av.y * bv;
+        }
+        barrier();
+    }
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint cc = col + colLane * 4 + i;
+        uint rr = row + rowLane * 2;
+        if (cc < p.n && rr < p.m)
+        {
+            uint index = cBase + rr + cc * p.ldc;
+            float value = p.alpha * sums0[i];
+            if (p.beta != 0.0) { value += p.beta * c[index]; }
+            c[index] = value;
+        }
+        rr += 1;
+        if (cc < p.n && rr < p.m)
+        {
+            uint index = cBase + rr + cc * p.ldc;
+            float value = p.alpha * sums1[i];
+            if (p.beta != 0.0) { value += p.beta * c[index]; }
+            c[index] = value;
+        }
+    }
+}

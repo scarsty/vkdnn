@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <vector>
 #define REQUIRE(x) \
     do \
@@ -22,10 +24,10 @@ struct Buffer
     void* base = nullptr;
     void* p = nullptr;
     int size;
-    explicit Buffer(int n) : size(n)
+    explicit Buffer(int n, size_t offset = 1) : size(n)
     {
-        RT(vkdnnMalloc(&base, size_t(n) * 4 + 4));
-        p = static_cast<char*>(base) + 4;
+        RT(vkdnnMalloc(&base, (size_t(n) + offset) * sizeof(float)));
+        p = static_cast<char*>(base) + offset * sizeof(float);
     }
     ~Buffer() { RT(vkdnnFree(base)); }
     void put(const std::vector<float>& v) { RT(vkdnnMemcpy(p, v.data(), size_t(size) * 4, vkdnnMemcpyHostToDevice)); }
@@ -62,7 +64,283 @@ void differences(std::vector<float>& values, const std::vector<double>& gradient
         REQUIRE(std::abs((hi - lo) / (upper - lower) - gradient[i]) < 2e-5 * std::max(1.0, std::abs(gradient[i])));
     }
 }
-int main()
+int pointDwSubgroupTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr auto algo = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP;
+    constexpr float alpha = 1.25f, zero = 0, one = 1;
+    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    for (const auto& shape : { std::vector<int>{ 50, 50, 50, 16, 16 }, std::vector<int>{ 3, 9, 5, 12, 8 } })
+    {
+        const int n = shape[0], c = shape[1], k = shape[2], h = shape[3], w = shape[4], area = h * w;
+        set(xd, n, c, h, w);
+        set(yd, n, k, h, w);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 1, 1));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer x(n * c * area), dy(n * k * area), dw(c * k);
+        std::vector<float> input(x.size), grad(dy.size);
+        for (int i = 0; i < x.size; ++i) { input[i] = float(i % 31 - 15) / 64; }
+        for (int i = 0; i < dy.size; ++i) { grad[i] = float(i % 37 - 18) / 64; }
+        x.put(input);
+        dy.put(grad);
+        auto execute = [&](const float& a, const void* xPtr, const void* dyPtr, const float& b)
+        {
+            return vkdnnConvolutionBackwardFilter(handle, &a, xd, xPtr, yd, dyPtr, cd, algo, nullptr, 0, &b, fd, dw.p);
+        };
+        std::vector<double> reference(c * k);
+        for (int oc = 0; oc < k; ++oc)
+        {
+            for (int ic = 0; ic < c; ++ic)
+            {
+                for (int batch = 0; batch < n; ++batch)
+                {
+                    for (int pos = 0; pos < area; ++pos)
+                    {
+                        reference[oc * c + ic] += double(input[(batch * c + ic) * area + pos]) * grad[(batch * k + oc) * area + pos];
+                    }
+                }
+            }
+        }
+        dw.put(std::vector<float>(dw.size, NAN));
+        OK(execute(alpha, x.p, dy.p, zero));
+        check(dw.get(), reference, alpha, zero);
+        dw.put(std::vector<float>(dw.size, 2));
+        OK(execute(alpha, x.p, dy.p, one));
+        check(dw.get(), reference, alpha, one);
+        dw.put(std::vector<float>(dw.size, 2));
+        OK(execute(zero, nullptr, nullptr, one));
+        check(dw.get(), reference, zero, one);
+
+        input.back() = NAN;
+        grad.back() = NAN;
+        x.put(input);
+        dy.put(grad);
+        dw.put(std::vector<float>(dw.size, NAN));
+        OK(execute(alpha, x.p, dy.p, zero));
+        const auto exceptional = dw.get();
+        for (int oc = 0; oc < k; ++oc)
+        {
+            for (int ic = 0; ic < c; ++ic)
+            {
+                const int i = oc * c + ic;
+                if (ic == c - 1 || oc == k - 1) { REQUIRE(std::isnan(exceptional[i])); }
+                else
+                {
+                    REQUIRE(std::abs(exceptional[i] - alpha * reference[i]) < 1e-4);
+                }
+            }
+        }
+        set(xd, n, c, h, w + 1);
+        set(yd, n, k, h, w + 1);
+        REQUIRE(execute(alpha, x.p, dy.p, zero) == VKDNN_STATUS_NOT_SUPPORTED);
+        std::printf("POINT_DW_SUBGROUP PASS n=%d c=%d k=%d h=%d w=%d\n", n, c, k, h, w);
+    }
+    return 0;
+}
+int pointPanelTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr float alpha = 1.25f, zero = 0.f;
+    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    for (const auto& shape : { std::vector<int>{ 50, 50, 50, 16, 16 }, std::vector<int>{ 8, 50, 50, 16, 16 }, std::vector<int>{ 3, 49, 53, 5, 19 } })
+    {
+        const int n = shape[0], c = shape[1], k = shape[2], h = shape[3], w = shape[4], area = h * w;
+        set(xd, n, c, h, w);
+        set(yd, n, k, h, w);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 1, 1));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer x(n * c * area, 1), dy(n * k * area, 3), f(k * c, 5), y(dy.size, 7), dx(x.size, 9);
+        std::vector<float> input(x.size), grad(dy.size), filters(f.size);
+        for (int i = 0; i < x.size; ++i) { input[i] = float(i % 31 - 15) / 64; }
+        for (int i = 0; i < dy.size; ++i) { grad[i] = float(i % 37 - 18) / 64; }
+        for (int i = 0; i < f.size; ++i) { filters[i] = float(i % 43 - 21) / 64; }
+        x.put(input);
+        dy.put(grad);
+        f.put(filters);
+        std::vector<double> fwdReference(y.size), dxReference(dx.size);
+        for (int batch = 0; batch < n; ++batch)
+        {
+            for (int oc = 0; oc < k; ++oc)
+            {
+                for (int ic = 0; ic < c; ++ic)
+                {
+                    const double weight = filters[oc * c + ic];
+                    for (int pos = 0; pos < area; ++pos)
+                    {
+                        const int in = (batch * c + ic) * area + pos, out = (batch * k + oc) * area + pos;
+                        fwdReference[out] += weight * input[in];
+                        dxReference[in] += weight * grad[out];
+                    }
+                }
+            }
+        }
+        auto forward = [&](const float& a, const void* in, const void* weights, const float& b)
+        {
+            return vkdnnConvolutionForward(handle, &a, xd, in, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL, nullptr, 0, &b, yd, y.p);
+        };
+        auto backward = [&](const float& a, const void* grad, const void* weights, const float& b)
+        {
+            return vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, grad, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL, nullptr, 0, &b, xd, dx.p);
+        };
+        size_t workspace = 1;
+        OK(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL, &workspace));
+        REQUIRE(workspace == 0);
+        workspace = 1;
+        OK(vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, fd, yd, cd, xd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL, &workspace));
+        REQUIRE(workspace == 0);
+        OK(vkdnnSetConvolutionFindFast(handle, 1));
+        vkdnnConvolutionFwdAlgoPerf_t perf{};
+        int returned = 0;
+        OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, x.p, fd, f.p, cd, yd, y.p, 1, &returned, &perf, nullptr, 0));
+        REQUIRE(returned == 1 && perf.status == VKDNN_STATUS_SUCCESS);
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, perf.algo, nullptr, 0, &zero, yd, y.p));
+        check(y.get(), fwdReference, alpha, 0.f);
+        if (c == k)
+        {
+            REQUIRE(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL, nullptr, 0, &zero, yd, x.p) == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(vkdnnConvolutionBackwardData(handle, &alpha, fd, f.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL, nullptr, 0, &zero, xd, dy.p) == VKDNN_STATUS_NOT_SUPPORTED);
+        }
+        for (float beta : { 0.f, 1.f })
+        {
+            float initial = NAN;
+            if (beta != 0) { initial = 2.f; }
+            y.put(std::vector<float>(y.size, initial));
+            dx.put(std::vector<float>(dx.size, initial));
+            OK(forward(alpha, x.p, f.p, beta));
+            OK(backward(alpha, dy.p, f.p, beta));
+            check(y.get(), fwdReference, alpha, beta);
+            check(dx.get(), dxReference, alpha, beta);
+        }
+        x.put(std::vector<float>(x.size, 0));
+        dy.put(std::vector<float>(dy.size, 0));
+        filters.back() = NAN;
+        f.put(filters);
+        OK(forward(alpha, x.p, f.p, 0.f));
+        OK(backward(alpha, dy.p, f.p, 0.f));
+        const auto a = y.get(), b = dx.get();
+        for (int i = 0; i < y.size; ++i) { REQUIRE(i / area % k == k - 1 ? std::isnan(a[i]) : a[i] == 0.f); }
+        for (int i = 0; i < dx.size; ++i) { REQUIRE(i / area % c == c - 1 ? std::isnan(b[i]) : b[i] == 0.f); }
+        OK(forward(0.f, nullptr, nullptr, 0.f));
+        OK(backward(0.f, nullptr, nullptr, 0.f));
+        check(y.get(), fwdReference, 0.f, 0.f);
+        check(dx.get(), dxReference, 0.f, 0.f);
+        std::printf("POINT_PANEL PASS n=%d c=%d k=%d h=%d w=%d\n", n, c, k, h, w);
+    }
+    return 0;
+}
+int registerTileTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr auto algo = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
+    constexpr float alpha = 1.25f;
+    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    for (const auto& shape : { std::vector<int>{ 8, 3, 50, 128, 128, 6 }, std::vector<int>{ 8, 3, 50, 128, 128, 5 }, std::vector<int>{ 8, 3, 50, 127, 129, 6 }, std::vector<int>{ 3, 4, 7, 33, 35, 5 } })
+    {
+        const int n = shape[0], c = shape[1], k = shape[2], h = shape[3], w = shape[4], area = h * w, offset = shape[5];
+        set(xd, n, c, h, w);
+        set(yd, n, k, h, w);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer x(n * c * area, 1), f(k * c * 9, 3), y(n * k * area, offset);
+        std::vector<float> input(x.size), filters(f.size);
+        for (int i = 0; i < x.size; ++i) { input[i] = float(i % 31 - 15) / 64; }
+        for (int i = 0; i < f.size; ++i) { filters[i] = float(i % 43 - 21) / 64; }
+        std::vector<double> reference(y.size);
+        auto fillReference = [&]()
+        {
+            std::fill(reference.begin(), reference.end(), 0.);
+            for (int b = 0; b < n; ++b)
+            {
+                for (int oc = 0; oc < k; ++oc)
+                {
+                    for (int ic = 0; ic < c; ++ic)
+                    {
+                        for (int row = 0; row < h; ++row)
+                        {
+                            for (int col = 0; col < w; ++col)
+                            {
+                                for (int dy = 0; dy < 3; ++dy)
+                                {
+                                    for (int dx = 0; dx < 3; ++dx)
+                                    {
+                                        const int yy = row + dy - 1, xx = col + dx - 1;
+                                        if (yy < 0 || yy >= h || xx < 0 || xx >= w) { continue; }
+                                        reference[(b * k + oc) * area + row * w + col] += double(input[(b * c + ic) * area + yy * w + xx]) * filters[(oc * c + ic) * 9 + dy * 3 + dx];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        size_t workspace = 1;
+        OK(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, algo, &workspace));
+        REQUIRE(workspace == 0);
+        auto compare = [&](bool exceptional)
+        {
+            fillReference();
+            x.put(input);
+            f.put(filters);
+            for (float beta : { 0.f, 1.f })
+            {
+                y.put(std::vector<float>(y.size, beta == 0 ? NAN : 2.f));
+                OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, algo, nullptr, 0, &beta, yd, y.p));
+                const auto actual = y.get();
+                if (!exceptional) { check(actual, reference, alpha, beta); }
+                else
+                {
+                    for (int i = 0; i < y.size; ++i)
+                    {
+                        const double expected = alpha * reference[i] + beta * 2;
+                        if (std::isnan(expected)) { REQUIRE(std::isnan(actual[i])); }
+                        else if (std::isinf(expected)) { REQUIRE(actual[i] == expected); }
+                        else
+                        {
+                            REQUIRE(std::abs(actual[i] - expected) < 1e-4 * std::max(1., std::abs(expected)));
+                        }
+                    }
+                }
+            }
+        };
+        std::fprintf(stderr, "REGISTER_TILE FINITE n=%d c=%d k=%d h=%d w=%d output_offset=%d\n", n, c, k, h, w, offset);
+        constexpr float zero = 0.f;
+        if (w % 2 == 0)
+        {
+            fillReference();
+            x.put(input);
+            f.put(filters);
+            OK(vkdnnSetConvolutionFindFast(handle, 1));
+            vkdnnConvolutionFwdAlgoPerf_t perf{};
+            int returned = 0;
+            OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, x.p, fd, f.p, cd, yd, y.p, 1, &returned, &perf, nullptr, 0));
+            REQUIRE(returned == 1);
+            y.put(std::vector<float>(y.size, NAN));
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, perf.algo, nullptr, 0, &zero, yd, y.p));
+            check(y.get(), reference, alpha, zero);
+        }
+        compare(false);
+        const auto finiteInput = input;
+        const auto finiteFilters = filters;
+        input.back() = NAN;
+        filters.back() = NAN;
+        compare(true);
+        input = finiteInput;
+        filters = finiteFilters;
+        input[area - 1] = std::numeric_limits<float>::infinity();
+        filters.back() = -std::numeric_limits<float>::infinity();
+        compare(true);
+
+        // Rows 0 and 1 map to patch rows 1 and 2 in the top tile, so their transform sum overflows.
+        std::fill(input.begin(), input.end(), 0.f);
+        std::fill(filters.begin(), filters.end(), 0.f);
+        const float huge = std::ldexp(1.f, 127);
+        input[1] = huge;
+        input[w + 1] = huge;
+        for (int oc = 0; oc < k; ++oc) { filters[oc * c * 9 + 4] = 0.25f; }
+        compare(false);
+        std::printf("REGISTER_TILE PASS n=%d c=%d k=%d h=%d w=%d\n", n, c, k, h, w);
+    }
+    return 0;
+}
+int main(int argc, char** argv)
 {
     int devices = 0;
     auto status = vkdnnGetDeviceCount(&devices);
@@ -83,6 +361,27 @@ int main()
     OK(vkdnnCreateTensorDescriptor(&wrong));
     OK(vkdnnCreateFilterDescriptor(&fd));
     OK(vkdnnCreateConvolutionDescriptor(&cd));
+    const bool pointDw = argc == 2 && std::strcmp(argv[1], "--point-dw-subgroup") == 0;
+    const bool pointPanel = argc == 2 && std::strcmp(argv[1], "--point-panel") == 0;
+    const bool registerTile = argc == 2 && std::strcmp(argv[1], "--register-tile") == 0;
+    if (pointDw || pointPanel || registerTile)
+    {
+        int result = 0;
+        if (registerTile) { result = registerTileTest(handle, xd, yd, fd, cd); }
+        else if (pointPanel) { result = pointPanelTest(handle, xd, yd, fd, cd); }
+        else
+        {
+            result = pointDwSubgroupTest(handle, xd, yd, fd, cd);
+        }
+        OK(vkdnnDestroyConvolutionDescriptor(cd));
+        OK(vkdnnDestroyFilterDescriptor(fd));
+        OK(vkdnnDestroyTensorDescriptor(wrong));
+        OK(vkdnnDestroyTensorDescriptor(bd));
+        OK(vkdnnDestroyTensorDescriptor(yd));
+        OK(vkdnnDestroyTensorDescriptor(xd));
+        OK(vkdnnDestroy(handle));
+        return result;
+    }
     OK(vkdnnCreatePoolingDescriptor(&pd));
     set(wrong, 1, 1, 1, 1);
     {
@@ -1546,6 +1845,49 @@ int main()
         dx.put({ 2, 4, 6, 8 });
         run();
         check(dx.get(), { 1, 2, 3, 4 }, 1, 0);
+    }
+    for (int width : { 12, 10 })
+    {
+        constexpr int planes = 6, height = 14;
+        const int inputCount = planes * height * width, outputCount = inputCount / 4;
+        set(xd, 2, 3, height, width);
+        set(yd, 2, 3, height / 2, width / 2);
+        OK(vkdnnSetPooling2dDescriptor(pd, VKDNN_POOLING_AVERAGE_COUNT_EXCLUDE_PADDING, VKDNN_NOT_PROPAGATE_NAN, 2, 2, 0, 0, 2, 2));
+        Buffer x(inputCount + 4, 4), y(outputCount), dy(outputCount + 2, 2), dx(inputCount + 8, 8);
+        auto* xp = static_cast<float*>(x.p) + 4;
+        auto* dyp = static_cast<float*>(dy.p) + 2;
+        auto* dxp = static_cast<float*>(dx.p) + 8;
+        std::vector<float> input(inputCount + 4, -INFINITY), upstream(outputCount + 2);
+        for (int i = 0; i < inputCount; ++i)
+        {
+            if (i % 7 == 0) { input[i + 4] = NAN; }
+        }
+        for (int i = 0; i < outputCount; ++i)
+        {
+            upstream[i + 2] = float(i % 23 - 11) / 4;
+            if (i % 29 == 0) { upstream[i + 2] = INFINITY; }
+        }
+        x.put(input);
+        dy.put(upstream);
+        y.put(std::vector<float>(outputCount, 0));
+        float alpha = 1;
+        for (float beta : { 0.f, 1.f })
+        {
+            std::vector<float> initial(inputCount + 8, NAN);
+            for (int i = 0; i < inputCount && beta != 0; ++i) { initial[i + 8] = float(i % 17 - 8); }
+            dx.put(initial);
+            OK(vkdnnPoolingBackward(handle, pd, &alpha, yd, y.p, yd, dyp, xd, xp, &beta, xd, dxp));
+            auto result = dx.get();
+            for (int i = 0; i < 8; ++i) { REQUIRE(std::isnan(result[i])); }
+            for (int i = 0; i < inputCount; ++i)
+            {
+                const int row = i / width, col = i % width;
+                float expected = std::isnan(input[i + 4]) ? 0 : upstream[row / 2 * (width / 2) + col / 2 + 2] * 0.25f;
+                if (beta != 0) { expected += initial[i + 8]; }
+                REQUIRE(result[i + 8] == expected);
+            }
+            REQUIRE(vkdnnPoolingBackward(handle, pd, &alpha, yd, y.p, yd, dyp, xd, xp, &beta, xd, xp) == VKDNN_STATUS_NOT_SUPPORTED);
+        }
     }
     set(xd, 1, 1, 1, 1);
     set(yd, 1, 1, 1, 1);

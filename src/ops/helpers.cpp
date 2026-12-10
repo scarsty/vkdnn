@@ -165,8 +165,14 @@ vkdnnStatus_t vkdnnActivationBackwardEx(vkdnnHandle_t handle, vkdnnTensorView in
     VKDNN_HELPER_CHECK(set(inputDesc, input));
     VKDNN_HELPER_CHECK(set(outputDesc, output));
     Output temporary;
-    bool direct = !overlaps(input.gradient, bytes(input), input.data, bytes(input))
+    // ACCURATE softmax backward only reads the probabilities and their gradient.
+
+    const bool accurateSoftmax = activation == VKDNN_HELPER_SOFTMAX || activation == VKDNN_HELPER_SOFTMAX_CHANNEL;
+
+    bool direct = (accurateSoftmax || !overlaps(input.gradient, bytes(input), input.data, bytes(input)))
+
         && !overlaps(input.gradient, bytes(input), output.data, bytes(output))
+
         && !overlaps(input.gradient, bytes(input), output.gradient, bytes(output));
     VKDNN_HELPER_CHECK(temporary.initialize(input, input.gradient, beta, direct));
     if (activation >= VKDNN_HELPER_SOFTMAX && activation <= VKDNN_HELPER_SOFTMAX_CHANNEL)

@@ -18,6 +18,10 @@ shared float largeB[32][32];
 void main()
 {
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
+#ifdef VKDNN_BATCH_TILE
+    x = gl_LocalInvocationIndex % 32;
+    y = gl_LocalInvocationIndex / 32;
+#endif
     uint r = gl_WorkGroupID.x * 32 + x;
     uint tile = gl_WorkGroupID.y;
     uint aBase = p.aOffset, bBase = p.bOffset, cBase = p.cOffset;
@@ -65,24 +69,41 @@ void main()
 #ifdef VKDNN_BATCH_TILE
             else
             {
-                cc = tile * 32 + contiguous;
-                if (cc < p.n && base + major < p.k) { bv = b[bBase + cc + (base + major) * p.ldb]; }
-                largeB[contiguous][major] = bv;
+                // Load eight adjacent columns per lane group while spreading shared stores across four reductions.
+                uint column = contiguous, reduction = major;
+                if (gl_NumWorkGroups.x * gl_NumWorkGroups.y >= 512)
+                {
+                    column = slot % 8 + (slot / 32 % 4) * 8;
+                    reduction = slot / 8 % 4 + (slot / 128) * 4;
+                }
+                cc = tile * 32 + column;
+                if (cc < p.n && base + reduction < p.k) { bv = b[bBase + cc + (base + reduction) * p.ldb]; }
+                largeB[column][reduction] = bv;
             }
 #endif
         }
         barrier();
         for (uint j = 0; j < 32; ++j)
         {
+#ifdef VKDNN_BATCH_TILE
+            float av = largeA[j][x];
+            vec4 bv = vec4(largeB[y][j], largeB[y + 8][j], largeB[y + 16][j], largeB[y + 24][j]);
+            sums += av * bv;
+#else
             vec2 av = vec2(largeA[j][x], largeA[j][x + 16]);
             vec2 bv = vec2(largeB[y][j], largeB[y + 16][j]);
             sums += av.xyxy * bv.xxyy;
+#endif
         }
         barrier();
     }
     for (uint i = 0; i < 4; ++i)
     {
+#ifdef VKDNN_BATCH_TILE
+        uint rr = r, cc = c0 + i * 8;
+#else
         uint rr = r + (i % 2) * 16, cc = c0 + (i / 2) * 16;
+#endif
         if (rr < p.m && cc < p.n)
         {
             uint index = cBase + rr + cc * p.ldc;
