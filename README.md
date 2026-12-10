@@ -1,5 +1,7 @@
 # vkdnn
 
+简体中文 | [English](README.en.md)
+
 基于 Vulkan Compute 的深度学习计算基础库，目标是提供类似 cuBLAS 的矩阵计算能力与类似 cuDNN 的神经网络算子能力，为推理和训练框架提供跨 GPU 厂商的底层计算后端。
 
 > 已实现 Vulkan 1.2 运行时、FP32 列主序 tiled SGEMM，以及 FP32 连续 NCHW 的直接二维卷积（batch/groups/depthwise、padding/stride/dilation、卷积核翻转）、AddTensor 偏置/逐轴广播及残差加法、ReLU/Sigmoid/tanh、最大/平均池化、稳定 Softmax/LogSoftmax 真实 GPU 前向，以及激活、池化、卷积 dx/dw/db 和 Softmax 反向。新增 SetTensor 常数填充与 OpTensor ADD/MUL 广播；Softmax FAST 复用稳定路径。卷积选择 `VKDNN_CONVOLUTION_FWD_ALGO_DIRECT`，workspace 为零；IMPLICIT_GEMM 保留但不支持。组网、损失、参数更新由 cccc 等调用工程负责。实现顺序和验收标准见 [开发计划](PLAN.md)。
