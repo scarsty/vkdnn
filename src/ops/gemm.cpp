@@ -25,9 +25,9 @@ vkblasStatus_t status(vkdnnError_t error)
     }
 }
 bool operation(vkblasOperation_t op) { return op == VKBLAS_OP_N || op == VKBLAS_OP_T || op == VKBLAS_OP_C; }
-uint64_t extent(int rows, int columns, int ld)
+uint64_t extent(int rows, int columns, int ld, uint32_t elementBytes)
 {
-    return (uint64_t(columns - 1) * uint64_t(ld) + uint64_t(rows)) * sizeof(float);
+    return (uint64_t(columns - 1) * uint64_t(ld) + uint64_t(rows)) * elementBytes;
 }
 }    //namespace
 
@@ -126,8 +126,9 @@ vkblasStatus_t vkblasSgemm(vkblasHandle_t handle, vkblasOperation_t transa, vkbl
     return vkblasSgemmStridedBatched(handle, transa, transb, m, n, k, alpha, A, lda, 0, B, ldb, 0, beta, C, ldc, 0, 1);
 }
 
-vkblasStatus_t vkblasSgemmStridedBatched(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
-    int m, int n, int k, const float* alpha, const float* A, int lda, long long strideA, const float* B, int ldb, long long strideB, const float* beta, float* C, int ldc, long long strideC, int batchCount)
+static vkblasStatus_t gemmStrided(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const float* alpha, const void* A, int lda, long long strideA, const void* B, int ldb, long long strideB,
+    const float* beta, void* C, int ldc, long long strideC, int batchCount, bool bf16)
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
     if (batchCount < 0) { return VKBLAS_STATUS_INVALID_VALUE; }
@@ -157,27 +158,69 @@ vkblasStatus_t vkblasSgemmStridedBatched(vkblasHandle_t handle, vkblasOperation_
     p.ldc = ldc;
     p.transa = transa != VKBLAS_OP_N;
     p.transb = transb != VKBLAS_OP_N;
+    const uint32_t inputBytes = bf16 ? 2 : 4;
     uint64_t aBytes = 0, bBytes = 0;
     if (k && p.alpha != 0)
     {
-        aBytes = extent(transa == VKBLAS_OP_N ? m : k, transa == VKBLAS_OP_N ? k : m, lda);
-        bBytes = extent(transb == VKBLAS_OP_N ? k : n, transb == VKBLAS_OP_N ? n : k, ldb);
+        aBytes = extent(transa == VKBLAS_OP_N ? m : k, transa == VKBLAS_OP_N ? k : m, lda, inputBytes);
+        bBytes = extent(transb == VKBLAS_OP_N ? k : n, transb == VKBLAS_OP_N ? n : k, ldb, inputBytes);
     }
     else
     {
         p.k = 0;
     }
-    uint64_t cBytes = extent(m, n, ldc);
-    if (aBytes / 4 > UINT32_MAX || bBytes / 4 > UINT32_MAX || cBytes / 4 > UINT32_MAX) { return VKBLAS_STATUS_NOT_SUPPORTED; }
-    if (batchCount == 1) { return status(runtimeGemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p)); }
-    if (uint64_t(strideC) < cBytes / 4) { return VKBLAS_STATUS_NOT_SUPPORTED; }
-    auto expand = [&](uint64_t& bytes, long long stride)
+    uint64_t cBytes = extent(m, n, ldc, 4);
+    if (aBytes / inputBytes > UINT32_MAX || bBytes / inputBytes > UINT32_MAX || cBytes / 4 > UINT32_MAX) { return VKBLAS_STATUS_NOT_SUPPORTED; }
+    if (batchCount > 1)
     {
-        if (!bytes) { return true; }
-        if (uint64_t(stride) > (UINT32_MAX - bytes / 4) / uint32_t(batchCount - 1)) { return false; }
-        bytes += uint64_t(stride) * uint32_t(batchCount - 1) * 4;
-        return true;
-    };
-    if (!expand(aBytes, strideA) || !expand(bBytes, strideB) || !expand(cBytes, strideC)) { return VKBLAS_STATUS_NOT_SUPPORTED; }
-    return status(runtimeBatchedGemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p, aBytes ? uint32_t(strideA) : 0, bBytes ? uint32_t(strideB) : 0, uint32_t(strideC), batchCount));
+        if (uint64_t(strideC) < cBytes / 4) { return VKBLAS_STATUS_NOT_SUPPORTED; }
+        auto expand = [&](uint64_t& bytes, long long stride, uint32_t elementBytes)
+        {
+            if (!bytes) { return true; }
+            if (uint64_t(stride) > (UINT32_MAX - bytes / elementBytes) / uint32_t(batchCount - 1)) { return false; }
+            bytes += uint64_t(stride) * uint32_t(batchCount - 1) * elementBytes;
+            return true;
+        };
+        if (!expand(aBytes, strideA, inputBytes) || !expand(bBytes, strideB, inputBytes) || !expand(cBytes, strideC, 4)) { return VKBLAS_STATUS_NOT_SUPPORTED; }
+        p.strideA = aBytes ? uint32_t(strideA) : 0;
+        p.strideB = bBytes ? uint32_t(strideB) : 0;
+        p.strideC = uint32_t(strideC);
+    }
+    if (bf16)
+    {
+        p.batches = uint32_t(batchCount);
+        return status(runtimeBf16Gemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p));
+    }
+    if (batchCount == 1) { return status(runtimeGemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p)); }
+    const auto strides = p;
+    p.strideA = p.strideB = p.strideC = 0;
+    return status(runtimeBatchedGemm(device, A, size_t(aBytes), B, size_t(bBytes), C, size_t(cBytes), p, strides.strideA, strides.strideB, strides.strideC, batchCount));
+}
+
+vkblasStatus_t vkblasSgemmStridedBatched(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const float* alpha, const float* A, int lda, long long strideA, const float* B, int ldb, long long strideB,
+    const float* beta, float* C, int ldc, long long strideC, int batchCount)
+{
+    return gemmStrided(handle, transa, transb, m, n, k, alpha, A, lda, strideA, B, ldb, strideB, beta, C, ldc, strideC, batchCount, false);
+}
+
+vkblasStatus_t vkblasGemmEx(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const void* alpha, const void* A, vkdnnDataType_t Atype, int lda,
+    const void* B, vkdnnDataType_t Btype, int ldb, const void* beta, void* C, vkdnnDataType_t Ctype, int ldc,
+    vkblasComputeType_t computeType, vkblasGemmAlgo_t algo)
+{
+    return vkblasGemmStridedBatchedEx(handle, transa, transb, m, n, k, alpha, A, Atype, lda, 0, B, Btype, ldb, 0,
+        beta, C, Ctype, ldc, 0, 1, computeType, algo);
+}
+
+vkblasStatus_t vkblasGemmStridedBatchedEx(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const void* alpha, const void* A, vkdnnDataType_t Atype, int lda, long long strideA,
+    const void* B, vkdnnDataType_t Btype, int ldb, long long strideB, const void* beta, void* C, vkdnnDataType_t Ctype,
+    int ldc, long long strideC, int batchCount, vkblasComputeType_t computeType, vkblasGemmAlgo_t algo)
+{
+    if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    if (computeType != VKBLAS_COMPUTE_32F || algo != VKBLAS_GEMM_DEFAULT || Ctype != VKDNN_DATA_FLOAT
+        || Atype != Btype || (Atype != VKDNN_DATA_BFLOAT16 && Atype != VKDNN_DATA_FLOAT)) { return VKBLAS_STATUS_NOT_SUPPORTED; }
+    return gemmStrided(handle, transa, transb, m, n, k, static_cast<const float*>(alpha), A, lda, strideA, B, ldb, strideB,
+        static_cast<const float*>(beta), C, ldc, strideC, batchCount, Atype == VKDNN_DATA_BFLOAT16);
 }

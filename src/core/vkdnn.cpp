@@ -73,6 +73,21 @@ static const uint32_t spatialSpirv[] =
 static const uint32_t gemmSpirv[] =
 #include "gemm_spv.inc"
     ;
+static const uint32_t gemmBf16Spirv[] =
+#include "gemm_bf16_spv.inc"
+    ;
+static const uint32_t gemmBf16CooperativeSpirv[] =
+#include "gemm_bf16_cooperative_spv.inc"
+    ;
+static const uint32_t gemmBf16WorkgroupSpirv[] =
+#include "gemm_bf16_workgroup_k32_spv.inc"
+    ;
+static const uint32_t gemmBf16WorkgroupWideKSpirv[] =
+#include "gemm_bf16_workgroup_k64_spv.inc"
+    ;
+static const uint32_t gemmBf16WorkgroupDeepKSpirv[] =
+#include "gemm_bf16_workgroup_k128_spv.inc"
+    ;
 static const uint32_t gemmTnSpirv[] =
 #include "gemm_tn_spv.inc"
     ;
@@ -318,6 +333,8 @@ struct vkdnnContext
     bool biasChunkSupported = false;
     bool softmaxSubgroupSupported = false;
     bool pointDwSubgroupSupported = false;
+    bool bf16CooperativeSupported = false;
+    uint32_t bf16WorkgroupDepth = 0;
     bool firstDwShuffleSupported = false;
 
     bool firstDwShuffleReported = false;
@@ -431,9 +448,15 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     {
         return vkdnnErrorNotSupported;
     }
+    auto descriptorRange = [&](uint32_t i)
+    {
+        // Packed BF16 reads the last halfword through its containing word. Runtime allocations are rounded up to four bytes.
+        if (code == gemmBf16Spirv && i < 2) { return (memory[i]->size + 3) & ~VkDeviceSize(3); }
+        return memory[i]->size;
+    };
     for (uint32_t i = 0; i < bufferCount; ++i)
     {
-        if (memory[i]->size > properties.limits.maxStorageBufferRange) { return vkdnnErrorNotSupported; }
+        if (descriptorRange(i) > properties.limits.maxStorageBufferRange) { return vkdnnErrorNotSupported; }
     }
     auto status = [](VkResult result)
     {
@@ -532,6 +555,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         VkComputePipelineCreateInfo pipeline{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
         pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        if (code == gemmBf16CooperativeSpirv) { pipeline.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT; }
         pipeline.stage.module = r.shader;
         pipeline.stage.pName = "main";
         pipeline.layout = r.layout;
@@ -713,7 +737,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     VkWriteDescriptorSet writes[maxComputeBindings]{};
     for (uint32_t i = 0; i < bufferCount; ++i)
     {
-        buffers[i] = { memory[i]->buffer, 0, memory[i]->size };
+        buffers[i] = { memory[i]->buffer, 0, descriptorRange(i) };
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = set;
         writes[i].dstBinding = i;
@@ -747,6 +771,11 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     {
         convolutionShader = false;
         if (code == gemmSpirv) { shaderName = "gemm"; }
+        else if (code == gemmBf16Spirv) { shaderName = "gemm_bf16"; }
+        else if (code == gemmBf16CooperativeSpirv) { shaderName = "gemm_bf16_cooperative"; }
+        else if (code == gemmBf16WorkgroupSpirv) { shaderName = "gemm_bf16_workgroup_k32"; }
+        else if (code == gemmBf16WorkgroupWideKSpirv) { shaderName = "gemm_bf16_workgroup_k64"; }
+        else if (code == gemmBf16WorkgroupDeepKSpirv) { shaderName = "gemm_bf16_workgroup_k128"; }
         else if (code == gemmTnSpirv) { shaderName = "gemm_tn"; }
         else if (code == gemmBatchSpirv) { shaderName = "gemm_batch_tile32"; }
         else if (code == forwardSpirv) { shaderName = "compute"; }
@@ -2505,6 +2534,52 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
     return vkdnnSuccess;
 }
 
+vkdnnError_t vkdnnRuntime::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
+{
+    const auto& limits = context->properties.limits;
+    const bool cooperative = context->bf16CooperativeSupported && params.k >= 16 && params.m >= 32 && params.n >= 32;
+    if (!cooperative && (limits.maxComputeWorkGroupInvocations < 256 || limits.maxComputeWorkGroupSize[0] < 16 || limits.maxComputeWorkGroupSize[1] < 16 || limits.maxComputeSharedMemorySize < 2 * 16 * 17 * sizeof(float)))
+    {
+        return vkdnnErrorNotSupported;
+    }
+    const uint32_t tile = cooperative ? 64 : 16;
+    const uint32_t groupsX = (params.m + tile - 1) / tile, columnTiles = (params.n + tile - 1) / tile;
+    if (groupsX > limits.maxComputeWorkGroupCount[0] || columnTiles > limits.maxComputeWorkGroupCount[1]) { return vkdnnErrorNotSupported; }
+    const uint32_t maxBatches = limits.maxComputeWorkGroupCount[1] / columnTiles;
+    vkdnnMemory_t buffers[] = { a, b, c };
+    const auto* code = cooperative ? gemmBf16CooperativeSpirv : gemmBf16Spirv;
+    size_t codeSize = cooperative ? sizeof(gemmBf16CooperativeSpirv) : sizeof(gemmBf16Spirv);
+    if (cooperative && context->bf16WorkgroupDepth)
+    {
+        code = gemmBf16WorkgroupSpirv;
+        codeSize = sizeof(gemmBf16WorkgroupSpirv);
+        const uint64_t groups = uint64_t(groupsX) * columnTiles * params.batches;
+        // Larger K tiles reduce staging iterations but hurt short reductions and highly occupied grids.
+        if (context->bf16WorkgroupDepth >= 128 && params.k >= 128 && params.k % 128 == 0 && groups <= 256)
+        {
+            code = gemmBf16WorkgroupDeepKSpirv;
+            codeSize = sizeof(gemmBf16WorkgroupDeepKSpirv);
+        }
+        else if (context->bf16WorkgroupDepth >= 64 && params.k >= 128 && params.k % 64 == 0 && params.m >= 64 && params.n >= 64)
+        {
+            code = gemmBf16WorkgroupWideKSpirv;
+            codeSize = sizeof(gemmBf16WorkgroupWideKSpirv);
+        }
+    }
+    for (uint32_t batch = 0; batch < params.batches;)
+    {
+        auto slice = params;
+        slice.batches = std::min(maxBatches, params.batches - batch);
+        slice.aOffset += batch * params.strideA;
+        slice.bOffset += batch * params.strideB;
+        slice.cOffset += batch * params.strideC;
+        auto status = dispatchBuffers(context, buffers, 3, code, codeSize, &slice, sizeof(slice), groupsX, columnTiles * slice.batches);
+        if (status != vkdnnSuccess) { return status; }
+        batch += slice.batches;
+    }
+    return vkdnnSuccess;
+}
+
 vkdnnError_t vkdnnRuntime::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
 {
     const auto& properties = context->properties;
@@ -3119,6 +3194,66 @@ vkdnnError_t vkdnnGetDeviceLuid(void* luid, int device)
     }
 }
 
+static uint32_t bf16WorkgroupDepth(VkInstance instance, VkPhysicalDevice physical)
+{
+    auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV"));
+    VkPhysicalDeviceCooperativeMatrix2PropertiesNV cooperative{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_PROPERTIES_NV };
+    VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &cooperative };
+    vkGetPhysicalDeviceProperties2(physical, &properties);
+    if (!query || cooperative.cooperativeMatrixWorkgroupScopeMaxWorkgroupSize < 128
+        || cooperative.cooperativeMatrixFlexibleDimensionsMaxDimension < 64) { return 0; }
+    uint32_t count = 0;
+    if (query(physical, &count, nullptr) != VK_SUCCESS || !count) { return 0; }
+    std::vector<VkCooperativeMatrixFlexibleDimensionsPropertiesNV> tiles(count, { VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_FLEXIBLE_DIMENSIONS_PROPERTIES_NV });
+    if (query(physical, &count, tiles.data()) != VK_SUCCESS) { return 0; }
+    const bool supported = std::any_of(tiles.begin(), tiles.begin() + count, [](const auto& tile)
+        {
+            return tile.scope == VK_SCOPE_WORKGROUP_KHR && tile.workgroupInvocations == 128 && !tile.saturatingAccumulation
+                && tile.MGranularity && 64 % tile.MGranularity == 0 && tile.NGranularity && 64 % tile.NGranularity == 0
+                && tile.KGranularity && 32 % tile.KGranularity == 0
+                && tile.AType == VK_COMPONENT_TYPE_BFLOAT16_KHR && tile.BType == VK_COMPONENT_TYPE_BFLOAT16_KHR
+                && tile.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && tile.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR;
+        });
+    return supported ? cooperative.cooperativeMatrixFlexibleDimensionsMaxDimension : 0;
+}
+
+static bool supportsBf16Cooperative(VkInstance instance, VkPhysicalDevice physical, const char* const* required, size_t requiredCount, bool& nvExtension)
+{
+    uint32_t count = 0;
+    if (vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr) != VK_SUCCESS || !count) { return false; }
+    std::vector<VkExtensionProperties> extensions(count);
+    if (vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, extensions.data()) != VK_SUCCESS) { return false; }
+    auto hasExtension = [&](const char* name)
+    {
+        return std::any_of(extensions.begin(), extensions.begin() + count, [&](const auto& ext)
+            {
+                return std::strcmp(ext.extensionName, name) == 0;
+            });
+    };
+    for (size_t i = 0; i < requiredCount; ++i)
+    {
+        if (!hasExtension(required[i])) { return false; }
+    }
+    nvExtension = hasExtension(VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME);
+    VkPhysicalDeviceCooperativeMatrixPropertiesKHR cooperative{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR };
+    VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &cooperative };
+    vkGetPhysicalDeviceProperties2(physical, &properties);
+    if (!(cooperative.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT)) { return false; }
+    auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+    if (!query || query(physical, &count, nullptr) != VK_SUCCESS || !count) { return false; }
+    std::vector<VkCooperativeMatrixPropertiesKHR> tiles(count, { VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR });
+    if (query(physical, &count, tiles.data()) != VK_SUCCESS) { return false; }
+    return std::any_of(tiles.begin(), tiles.begin() + count, [](const auto& tile)
+        {
+            return tile.scope == VK_SCOPE_SUBGROUP_KHR && !tile.saturatingAccumulation
+                && tile.MSize == 16 && tile.NSize == 16 && tile.KSize == 16
+                && tile.AType == VK_COMPONENT_TYPE_BFLOAT16_KHR && tile.BType == VK_COMPONENT_TYPE_BFLOAT16_KHR
+                && tile.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && tile.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR;
+        });
+}
+
 vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
 {
     if (!handle || device < 0) { return vkdnnErrorInvalidValue; }
@@ -3136,7 +3271,9 @@ vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
         auto context = std::make_unique<vkdnnContext>();
         VkApplicationInfo app{};
         app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        app.apiVersion = VK_API_VERSION_1_2;
+        uint32_t loaderVersion = VK_API_VERSION_1_2;
+        if (vkEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS) { loaderVersion = VK_API_VERSION_1_2; }
+        app.apiVersion = std::min(loaderVersion, VK_API_VERSION_1_3);
         VkInstanceCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
         info.pApplicationInfo = &app;
@@ -3230,6 +3367,60 @@ vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
         deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         deviceInfo.queueCreateInfoCount = 1;
         deviceInfo.pQueueCreateInfos = &queueInfo;
+        const char* bf16Extensions[] = { VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME,
+            VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME };
+        constexpr uint32_t baseExtensions = uint32_t(std::size(bf16Extensions)) - 1;
+        bool nvExtension = false;
+        VkPhysicalDeviceCooperativeMatrix2FeaturesNV workgroup{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV };
+        VkPhysicalDeviceSubgroupSizeControlFeatures fullSubgroups{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES };
+        VkPhysicalDeviceShaderBfloat16FeaturesKHR bf16{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR, &fullSubgroups };
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &bf16 };
+        VkPhysicalDeviceVulkan12Features features12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &cooperative };
+        VkPhysicalDeviceVulkan11Features features11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &features12 };
+        if (subgroup.subgroupSize == 32 && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
+            && (subgroup.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT) && limits.maxComputeWorkGroupSize[0] >= 128
+            && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeSharedMemorySize >= 2 * 32 * 72 * 2 + 64 * 64 * 4
+            && supportsBf16Cooperative(context->instance, context->physical, bf16Extensions, baseExtensions, nvExtension))
+        {
+            if (nvExtension && std::min(app.apiVersion, context->properties.apiVersion) >= VK_API_VERSION_1_3)
+            {
+                fullSubgroups.pNext = &workgroup;
+            }
+            VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features11 };
+            vkGetPhysicalDeviceFeatures2(context->physical, &supported);
+            if (features11.storageBuffer16BitAccess && features12.shaderFloat16 && features12.vulkanMemoryModel && cooperative.cooperativeMatrix
+                && bf16.shaderBFloat16Type && bf16.shaderBFloat16CooperativeMatrix && fullSubgroups.computeFullSubgroups)
+            {
+                features11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &features12 };
+                features11.storageBuffer16BitAccess = VK_TRUE;
+                features12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &cooperative };
+                features12.shaderFloat16 = VK_TRUE;
+                features12.vulkanMemoryModel = VK_TRUE;
+                cooperative.cooperativeMatrixRobustBufferAccess = VK_FALSE;
+                bf16.shaderBFloat16DotProduct = VK_FALSE;
+                fullSubgroups.subgroupSizeControl = VK_FALSE;
+                deviceInfo.pNext = &features11;
+                deviceInfo.enabledExtensionCount = baseExtensions;
+                deviceInfo.ppEnabledExtensionNames = bf16Extensions;
+                context->bf16CooperativeSupported = true;
+                if (workgroup.cooperativeMatrixWorkgroupScope && workgroup.cooperativeMatrixFlexibleDimensions && workgroup.cooperativeMatrixTensorAddressing)
+                {
+                    context->bf16WorkgroupDepth = bf16WorkgroupDepth(context->instance, context->physical);
+                }
+                if (context->bf16WorkgroupDepth)
+                {
+                    workgroup = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV };
+                    workgroup.cooperativeMatrixWorkgroupScope = VK_TRUE;
+                    workgroup.cooperativeMatrixFlexibleDimensions = VK_TRUE;
+                    workgroup.cooperativeMatrixTensorAddressing = VK_TRUE;
+                    ++deviceInfo.enabledExtensionCount;
+                }
+                else
+                {
+                    fullSubgroups.pNext = nullptr;
+                }
+            }
+        }
         result = vkCreateDevice(context->physical, &deviceInfo, nullptr, &context->device);
         if (result != VK_SUCCESS) { return resultStatus(result); }
 #ifdef VKDNN_GPU_LABELS

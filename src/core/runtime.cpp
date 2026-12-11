@@ -348,7 +348,7 @@ vkdnnError_t runtimeHostScalar(const float* pointer, float& value)
 
 template <class Params, class Dispatch>
 vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
-    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false)
+    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4)
 {
     return guarded([&](Runtime& state)
         {
@@ -363,19 +363,20 @@ vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void
             {
                 if (!sizes[i]) { continue; }
                 inputs[i] = locate(state, addresses[i]);
-                if (!fits(inputs[i], sizes[i]) || inputs[i].offset % 4) { return vkdnnErrorInvalidValue; }
+                const size_t elementBytes = i < 2 ? inputElementBytes : 4;
+                if (!fits(inputs[i], sizes[i]) || inputs[i].offset % elementBytes) { return vkdnnErrorInvalidValue; }
                 if (inputs[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
-                if ((inputs[i].offset + sizes[i]) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                if ((inputs[i].offset + sizes[i]) / elementBytes > UINT32_MAX) { return vkdnnErrorNotSupported; }
                 if (exactAlias && i < 2 && inputs[i].allocation == output.allocation
                     && inputs[i].offset == output.offset && sizes[i] == cBytes) { continue; }
                 if (inputs[i].allocation == output.allocation && inputs[i].offset < output.offset + cBytes
                     && output.offset < inputs[i].offset + sizes[i]) { return vkdnnErrorNotSupported; }
             }
             if ((output.offset + cBytes) / 4 > UINT32_MAX
-                || (inputs[0].offset + aBytes) / 4 > UINT32_MAX
-                || (inputs[1].offset + bBytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-            params.aOffset = static_cast<uint32_t>(inputs[0].offset / 4);
-            params.bOffset = static_cast<uint32_t>(inputs[1].offset / 4);
+                || (inputs[0].offset + aBytes) / inputElementBytes > UINT32_MAX
+                || (inputs[1].offset + bBytes) / inputElementBytes > UINT32_MAX) { return vkdnnErrorNotSupported; }
+            params.aOffset = static_cast<uint32_t>(inputs[0].offset / inputElementBytes);
+            params.bOffset = static_cast<uint32_t>(inputs[1].offset / inputElementBytes);
             params.cOffset = static_cast<uint32_t>(output.offset / 4);
             return dispatch(output.allocation->context, inputs[0].allocation->memory, inputs[1].allocation->memory,
                 output.allocation->memory, params);
@@ -387,6 +388,12 @@ vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b
 {
     VKDNN_PROFILE_SCOPE("api.gemm.transa." + std::to_string(params.transa));
     return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, gemmBuffers);
+}
+
+vkdnnError_t runtimeBf16Gemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
+    void* c, size_t cBytes, GemmParams params)
+{
+    return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, bf16GemmBuffers, nullptr, 0, false, 2);
 }
 
 vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* c, size_t cBytes, GemmParams params, uint32_t strideA, uint32_t strideB, uint32_t strideC, int batches)

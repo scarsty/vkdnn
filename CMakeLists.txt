@@ -80,9 +80,16 @@ add_custom_command(OUTPUT "${POOL_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/pool_pair.comp" -o "${POOL_PAIR_SPV}"
     DEPENDS src/ops/pool_pair.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${POOL_PAIR_SPV}")
-foreach(module gemm_narrow_output_tn gemm_short_reduction_nt gemm_narrow_output_nn gemm_skinny gemm_batched_nt_row_pair gemm_batched_nn_row_pair gemm_batched_tn_row_pair gemm_batched_tn_vec2_load gemm_batched_tn_vec2_epilogue)
+foreach(module gemm_bf16 gemm_bf16_cooperative gemm_narrow_output_tn gemm_short_reduction_nt gemm_narrow_output_nn gemm_skinny gemm_batched_nt_row_pair gemm_batched_nn_row_pair gemm_batched_tn_row_pair gemm_batched_tn_vec2_load gemm_batched_tn_vec2_epilogue)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     add_custom_command(OUTPUT "${output}" COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp" -o "${output}" DEPENDS "src/ops/${module}.comp" VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
+foreach(depth 32 64 128)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_k${depth}_spv.inc")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=${depth} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+        DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 set(SPATIAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/spatial_spv.inc")

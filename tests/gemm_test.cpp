@@ -1,8 +1,10 @@
 #include "vkdnn/vkdnn.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <vector>
@@ -18,6 +20,126 @@
     } while (0)
 #define OK(call) REQUIRE((call) == VKBLAS_STATUS_SUCCESS)
 #define RT(call) REQUIRE((call) == vkdnnSuccess)
+
+static float decodeBf16(uint16_t value)
+{
+    uint32_t bits = uint32_t(value) << 16;
+    float result;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperation_t tb,
+    int m, int n, int k, int batches, bool aligned, float beta)
+{
+    const int offset = aligned ? 0 : 1;
+    const int lda = (ta == VKBLAS_OP_N ? m : k) + offset;
+    const int ldb = (tb == VKBLAS_OP_N ? k : n) + 2 * offset;
+    const int ldc = m + 3 * offset;
+    const int strideA = batches == 1 || !aligned ? 0 : lda * (ta == VKBLAS_OP_N ? k : m);
+    const int strideB = ldb * (tb == VKBLAS_OP_N ? n : k) + offset;
+    const int strideC = ldc * n + offset;
+    std::vector<uint16_t> a(offset + lda * (ta == VKBLAS_OP_N ? k : m) + (batches - 1) * strideA);
+    std::vector<uint16_t> b(offset + strideB * batches);
+    std::vector<float> c(offset + strideC * batches, -123.0f);
+    std::mt19937 rng(412);
+    auto fill = [&](auto& values)
+    {
+        for (auto& v : values) { v = uint16_t((rng() & 0x8000) | (0x3c00 + rng() % 0x180)); }
+    };
+    fill(a);
+    fill(b);
+    if (beta == 0)
+    {
+        for (int batch = 0; batch < batches; ++batch)
+        {
+            for (int col = 0; col < n; ++col)
+            {
+                std::fill_n(c.begin() + offset + batch * strideC + col * ldc, m, std::numeric_limits<float>::quiet_NaN());
+            }
+        }
+    }
+    auto expected = c;
+    constexpr float alpha = 0.75f;
+    for (int batch = 0; batch < batches; ++batch)
+    {
+        for (int col = 0; col < n; ++col)
+        {
+            for (int row = 0; row < m; ++row)
+            {
+                double sum = 0;
+                for (int j = 0; j < k; ++j)
+                {
+                    int ai = ta == VKBLAS_OP_N ? row + j * lda : j + row * lda;
+                    int bi = tb == VKBLAS_OP_N ? j + col * ldb : col + j * ldb;
+                    sum += double(decodeBf16(a[offset + batch * strideA + ai])) * decodeBf16(b[offset + batch * strideB + bi]);
+                }
+                int ci = offset + batch * strideC + row + col * ldc;
+                expected[ci] = float(alpha * sum);
+                if (beta != 0) { expected[ci] += beta * c[ci]; }
+            }
+        }
+    }
+    void *da = nullptr, *db = nullptr, *dc = nullptr;
+    RT(vkdnnMalloc(&da, a.size() * 2));
+    RT(vkdnnMalloc(&db, b.size() * 2));
+    RT(vkdnnMalloc(&dc, c.size() * 4));
+    RT(vkdnnMemcpy(da, a.data(), a.size() * 2, vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(db, b.data(), b.size() * 2, vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
+    const auto* av = static_cast<uint16_t*>(da) + offset;
+    const auto* bv = static_cast<uint16_t*>(db) + offset;
+    auto* cv = static_cast<float*>(dc) + offset;
+    if (batches == 1)
+    {
+        OK(vkblasGemmEx(handle, ta, tb, m, n, k, &alpha, av, VKDNN_DATA_BFLOAT16, lda, bv, VKDNN_DATA_BFLOAT16, ldb,
+            &beta, cv, VKDNN_DATA_FLOAT, ldc, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT));
+    }
+    else
+    {
+        OK(vkblasGemmStridedBatchedEx(handle, ta, tb, m, n, k, &alpha, av, VKDNN_DATA_BFLOAT16, lda, strideA, bv, VKDNN_DATA_BFLOAT16,
+            ldb, strideB, &beta, cv, VKDNN_DATA_FLOAT, ldc, strideC, batches, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT));
+    }
+    RT(vkdnnMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
+    for (size_t i = 0; i < c.size(); ++i)
+    {
+        if (expected[i] == -123.0f) { REQUIRE(c[i] == expected[i]); }
+        else
+        {
+            REQUIRE(std::abs(c[i] - expected[i]) < 1e-6f + std::abs(expected[i]) * 1e-6f);
+        }
+    }
+    RT(vkdnnFree(dc));
+    RT(vkdnnFree(db));
+    RT(vkdnnFree(da));
+}
+
+static void bf16Validation(vkblasHandle_t handle)
+{
+    void *in = nullptr, *out = nullptr;
+    RT(vkdnnMalloc(&in, 2));
+    RT(vkdnnMalloc(&out, 4));
+    uint16_t a = 0x3f80;
+    RT(vkdnnMemcpy(in, &a, sizeof(a), vkdnnMemcpyHostToDevice));
+    float one = 1.f, zero = -0.f, result;
+    auto call = [&](int k, const float* alpha, const void* av, void* cv, vkdnnDataType_t bType)
+    {
+        return vkblasGemmEx(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1, 1, k, alpha, av, VKDNN_DATA_BFLOAT16, 1, av, bType, 1,
+            &zero, cv, VKDNN_DATA_FLOAT, 1, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT);
+    };
+    OK(call(1, &one, in, out, VKDNN_DATA_BFLOAT16));
+    RT(vkdnnMemcpy(&result, out, sizeof(result), vkdnnMemcpyDeviceToHost));
+    REQUIRE(result == 1.f);
+    REQUIRE(call(1, &one, in, out, VKDNN_DATA_HALF) == VKBLAS_STATUS_NOT_SUPPORTED);
+    REQUIRE(call(1, &one, out, out, VKDNN_DATA_BFLOAT16) == VKBLAS_STATUS_NOT_SUPPORTED);
+    REQUIRE(call(1, &one, static_cast<char*>(out) + 1, out, VKDNN_DATA_BFLOAT16) == VKBLAS_STATUS_INVALID_VALUE);
+    OK(call(1, &zero, nullptr, out, VKDNN_DATA_BFLOAT16));
+    OK(call(0, nullptr, nullptr, out, VKDNN_DATA_BFLOAT16));
+    RT(vkdnnMemcpy(&result, out, sizeof(result), vkdnnMemcpyDeviceToHost));
+    REQUIRE(result == 0.f);
+    RT(vkdnnFree(out));
+    RT(vkdnnFree(in));
+}
 
 static void asynchronous(vkblasHandle_t handle)
 {
@@ -502,6 +624,13 @@ int main()
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0.f, 50, 226, 52, true);
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, -0.25f, 50, 226, 52, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 7, 3, 5, 1, 0);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 15, 9, 19, 3, false, -0.f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 64, 64, 64, 1, true, -0.f);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 53, 71, 49, 3, false, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_C, VKBLAS_OP_T, 97, 65, 17, 2, true, 0.f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 53, 129, 128, 3, false, 0.25f);
+    bf16Validation(handle);
+    std::puts("PASS: BF16 inputs, FP32 output, batched/transposed views, guards and zero-access semantics");
     OK(vkblasDestroy(handle));
     RT(vkdnnDeviceReset());
     std::puts("PASS: Vulkan SGEMM/Sscal and CPU reference, bounds, zero-access and lifecycle");

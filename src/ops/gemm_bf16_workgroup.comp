@@ -1,0 +1,78 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_EXT_bfloat16 : require
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { bfloat16_t a[]; };
+layout(binding = 1) readonly buffer MatrixB { bfloat16_t b[]; };
+layout(binding = 2) buffer MatrixC { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+#define ROWS 64
+#define COLS 64
+#define DEPTH VKDNN_K_TILE
+#define TYPE_A coopmat<bfloat16_t, gl_ScopeWorkgroup, ROWS, DEPTH, gl_MatrixUseA>
+#define TYPE_B coopmat<bfloat16_t, gl_ScopeWorkgroup, DEPTH, COLS, gl_MatrixUseB>
+#define TYPE_C coopmat<float, gl_ScopeWorkgroup, ROWS, COLS, gl_MatrixUseAccumulator>
+#define CLAMP gl_CooperativeMatrixClampModeConstantNV
+
+void main()
+{
+    uint columnTiles = (p.n + COLS - 1) / COLS;
+    uint batch = gl_WorkGroupID.y / columnTiles;
+    uint row = gl_WorkGroupID.x * ROWS, col = (gl_WorkGroupID.y % columnTiles) * COLS;
+    uint aBase = p.aOffset + batch * p.strideA, bBase = p.bOffset + batch * p.strideB;
+    uint cBase = p.cOffset + batch * p.strideC;
+    tensorLayoutNV<2, CLAMP> aLayout = createTensorLayoutNV(2, CLAMP);
+    tensorLayoutNV<2, CLAMP> bLayout = createTensorLayoutNV(2, CLAMP);
+    tensorLayoutNV<2, CLAMP> cLayout = createTensorLayoutNV(2, CLAMP);
+    aLayout = setTensorLayoutDimensionNV(aLayout, p.k, p.m);
+    bLayout = setTensorLayoutDimensionNV(bLayout, p.n, p.k);
+    if (p.transa != 0) { aLayout = setTensorLayoutDimensionNV(aLayout, p.m, p.k); }
+    if (p.transb != 0) { bLayout = setTensorLayoutDimensionNV(bLayout, p.k, p.n); }
+    cLayout = setTensorLayoutDimensionNV(cLayout, p.n, p.m);
+    aLayout = setTensorLayoutStrideNV(aLayout, p.lda, 1);
+    bLayout = setTensorLayoutStrideNV(bLayout, p.ldb, 1);
+    cLayout = setTensorLayoutStrideNV(cLayout, p.ldc, 1);
+    tensorViewNV<2, false, 1, 0> transpose = createTensorViewNV(2, false, 1, 0);
+    TYPE_C sum = TYPE_C(0.0);
+    for (uint start = 0; start < p.k; start += DEPTH)
+    {
+        TYPE_A aTile;
+        TYPE_B bTile;
+        if (p.transa == 0)
+        {
+            coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
+        }
+        else
+        {
+            coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, row, ROWS, start, DEPTH));
+        }
+        if (p.transb == 0)
+        {
+            coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
+        }
+        else
+        {
+            coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
+        }
+        sum = coopMatMulAdd(aTile, bTile, sum);
+    }
+    cLayout = sliceTensorLayoutNV(cLayout, col, COLS, row, ROWS);
+    TYPE_C result = sum * p.alpha;
+    if (p.beta != 0.0)
+    {
+        TYPE_C previous;
+        coopMatLoadTensorNV(previous, c, cBase, cLayout, transpose);
+        result = result + previous * p.beta;
+    }
+    coopMatStoreTensorNV(result, c, cBase, cLayout, transpose);
+}

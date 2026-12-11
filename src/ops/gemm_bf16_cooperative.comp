@@ -1,0 +1,111 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_bfloat16 : require
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { bfloat16_t a[]; };
+layout(binding = 1) readonly buffer MatrixB { bfloat16_t b[]; };
+layout(binding = 2) buffer MatrixC { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+const uint block = 64, depth = 32, pitch = 72;
+shared bfloat16_t panelA[depth * pitch], panelB[depth * pitch];
+shared float outputTile[block * block];
+#define TYPE_A coopmat<bfloat16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define TYPE_B coopmat<bfloat16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define TYPE_C coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+const int cm = gl_CooperativeMatrixLayoutColumnMajor, rm = gl_CooperativeMatrixLayoutRowMajor;
+
+void main()
+{
+    uint tiles = (p.n + block - 1) / block;
+    uint batch = gl_WorkGroupID.y / tiles;
+    uint rowBase = gl_WorkGroupID.x * block, colBase = (gl_WorkGroupID.y % tiles) * block;
+    uint aBase = p.aOffset + batch * p.strideA, bBase = p.bOffset + batch * p.strideB;
+    uint cBase = p.cOffset + batch * p.strideC;
+    uint lane = gl_LocalInvocationIndex;
+    uint sr = (gl_SubgroupID % 2) * 32, sc = (gl_SubgroupID / 2) * 32;
+    TYPE_C v00 = TYPE_C(0.0), v10 = TYPE_C(0.0), v01 = TYPE_C(0.0), v11 = TYPE_C(0.0);
+    for (uint start = 0; start < p.k; start += depth)
+    {
+        for (uint i = lane; i < block * depth; i += 128)
+        {
+            uint row = i % block, ak = i / block;
+            uint col = row, bk = ak;
+            if (p.transa != 0)
+            {
+                row = i / depth;
+                ak = i % depth;
+            }
+            if (p.transb == 0)
+            {
+                col = i / depth;
+                bk = i % depth;
+            }
+            bfloat16_t av = bfloat16_t(0.0), bv = bfloat16_t(0.0);
+            if (rowBase + row < p.m && start + ak < p.k)
+            {
+                uint r = rowBase + row, j = start + ak;
+                av = a[aBase + (p.transa == 0 ? r + j * p.lda : j + r * p.lda)];
+            }
+            if (colBase + col < p.n && start + bk < p.k)
+            {
+                uint c = colBase + col, j = start + bk;
+                bv = b[bBase + (p.transb == 0 ? j + c * p.ldb : c + j * p.ldb)];
+            }
+            panelA[ak * pitch + row] = av;
+            panelB[bk * pitch + col] = bv;
+        }
+        barrier();
+        for (uint j = 0; j < depth; j += 16)
+        {
+            TYPE_A a0, a1;
+            TYPE_B b0, b1;
+            coopMatLoad(a0, panelA, j * pitch + sr, pitch, cm);
+            coopMatLoad(a1, panelA, j * pitch + sr + 16, pitch, cm);
+            coopMatLoad(b0, panelB, j * pitch + sc, pitch, rm);
+            coopMatLoad(b1, panelB, j * pitch + sc + 16, pitch, rm);
+            v00 = coopMatMulAdd(a0, b0, v00);
+            v10 = coopMatMulAdd(a1, b0, v10);
+            v01 = coopMatMulAdd(a0, b1, v01);
+            v11 = coopMatMulAdd(a1, b1, v11);
+        }
+        barrier();
+    }
+    if (rowBase + block <= p.m && colBase + block <= p.n && ((cBase | p.ldc) & 3) == 0 && p.beta == 0.0)
+    {
+        uint base = cBase + rowBase + sr + (colBase + sc) * p.ldc;
+        coopMatStore(v00 * p.alpha, c, base, p.ldc, cm);
+        coopMatStore(v10 * p.alpha, c, base + 16, p.ldc, cm);
+        coopMatStore(v01 * p.alpha, c, base + 16 * p.ldc, p.ldc, cm);
+        coopMatStore(v11 * p.alpha, c, base + 16 * (p.ldc + 1), p.ldc, cm);
+    }
+    else
+    {
+        uint base = sr + sc * block;
+        coopMatStore(v00, outputTile, base, block, cm);
+        coopMatStore(v10, outputTile, base + 16, block, cm);
+        coopMatStore(v01, outputTile, base + 16 * block, block, cm);
+        coopMatStore(v11, outputTile, base + 16 * (block + 1), block, cm);
+        barrier();
+        for (uint i = lane; i < block * block; i += 128)
+        {
+            uint row = rowBase + i % block, col = colBase + i / block;
+            if (row < p.m && col < p.n)
+            {
+                uint index = cBase + row + col * p.ldc;
+                float value = p.alpha * outputTile[i];
+                if (p.beta != 0.0) { value += p.beta * c[index]; }
+                c[index] = value;
+            }
+        }
+    }
+}

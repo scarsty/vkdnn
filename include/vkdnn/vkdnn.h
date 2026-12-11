@@ -208,8 +208,28 @@ typedef enum vkdnnDataType_t
 {
     VKDNN_DATA_FLOAT = 0,
     VKDNN_DATA_DOUBLE = 1,
-    VKDNN_DATA_HALF = 2
+    VKDNN_DATA_HALF = 2,
+    VKDNN_DATA_BFLOAT16 = 9
 } vkdnnDataType_t;
+typedef enum vkblasComputeType_t
+{
+    VKBLAS_COMPUTE_32F = 68
+} vkblasComputeType_t;
+typedef enum vkblasGemmAlgo_t
+{
+    VKBLAS_GEMM_DEFAULT = -1
+} vkblasGemmAlgo_t;
+/* Same column-major and HOST scalar semantics as SGEMM. Supports BF16 A/B
+ * with FP32 C and FP32 computation, or FP32 throughout. BF16 views use
+ * two-byte alignment. Only COMPUTE_32F and GEMM_DEFAULT are supported. */
+VKDNN_API vkblasStatus_t vkblasGemmEx(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const void* alpha, const void* A, vkdnnDataType_t Atype, int lda,
+    const void* B, vkdnnDataType_t Btype, int ldb, const void* beta, void* C, vkdnnDataType_t Ctype, int ldc,
+    vkblasComputeType_t computeType, vkblasGemmAlgo_t algo);
+VKDNN_API vkblasStatus_t vkblasGemmStridedBatchedEx(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,
+    int m, int n, int k, const void* alpha, const void* A, vkdnnDataType_t Atype, int lda, long long strideA,
+    const void* B, vkdnnDataType_t Btype, int ldb, long long strideB, const void* beta, void* C, vkdnnDataType_t Ctype,
+    int ldc, long long strideC, int batchCount, vkblasComputeType_t computeType, vkblasGemmAlgo_t algo);
 typedef enum vkdnnTensorFormat_t
 {
     VKDNN_TENSOR_NCHW = 0,

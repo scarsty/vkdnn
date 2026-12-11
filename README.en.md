@@ -12,7 +12,7 @@ Across more than 200 FP32 operator benchmark cases, vkdnn was faster than the co
 
 ## Development Roadmap
 
-Building on FP32 support, the next priority is BF16 mixed precision: validate matrix operations first, then extend support to convolution and full training workflows. The project will also broaden operator coverage and continue checking FP32 correctness and performance to prevent regressions. See the [development plan (in Chinese)](PLAN.md) for milestones and acceptance criteria.
+In addition to FP32, the library now supports regular and batched matrix multiplication with BF16 inputs and FP32 accumulation and output. Next steps include broader low-precision operator coverage and validation of convolution and full training workflows, while continuing to check FP32 correctness and performance. See the [matrix operations guide (in Chinese)](docs/BLAS.md) for current support and the [development plan (in Chinese)](PLAN.md) for upcoming milestones.
 
 ## Technical Direction
 

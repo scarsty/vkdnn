@@ -1,0 +1,57 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0) readonly buffer MatrixA { uint a[]; };
+layout(binding = 1) readonly buffer MatrixB { uint b[]; };
+layout(binding = 2) buffer MatrixC { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+shared float tileA[16][17];
+shared float tileB[16][17];
+
+float unpackBf16(uint word, uint index)
+{
+    return uintBitsToFloat(((word >> ((index & 1) * 16)) & 0xffffu) << 16);
+}
+
+void main()
+{
+    uint tiles = (p.n + 15) / 16;
+    uint batch = gl_WorkGroupID.y / tiles;
+    uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
+    uint row = gl_GlobalInvocationID.x, col = (gl_WorkGroupID.y % tiles) * 16 + y;
+    uint aBase = p.aOffset + batch * p.strideA, bBase = p.bOffset + batch * p.strideB;
+    float sum = 0.0;
+    for (uint start = 0; start < p.k; start += 16)
+    {
+        uint ak = start + y, bk = start + x;
+        float av = 0.0, bv = 0.0;
+        if (row < p.m && ak < p.k)
+        {
+            uint index = aBase + (p.transa == 0 ? row + ak * p.lda : ak + row * p.lda);
+            av = unpackBf16(a[index >> 1], index);
+        }
+        if (col < p.n && bk < p.k)
+        {
+            uint index = bBase + (p.transb == 0 ? bk + col * p.ldb : col + bk * p.ldb);
+            bv = unpackBf16(b[index >> 1], index);
+        }
+        tileA[y][x] = av;
+        tileB[y][x] = bv;
+        barrier();
+        for (uint j = 0; j < 16; ++j) { sum = fma(tileA[j][x], tileB[y][j], sum); }
+        barrier();
+    }
+    if (row < p.m && col < p.n)
+    {
+        uint index = p.cOffset + batch * p.strideC + row + col * p.ldc;
+        float value = p.alpha * sum;
+        if (p.beta != 0.0) { value += p.beta * c[index]; }
+        c[index] = value;
+    }
+}
