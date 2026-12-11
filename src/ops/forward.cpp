@@ -1,5 +1,6 @@
 #include "../core/compute_internal.h"
 #include "vkdnn/vkdnn.h"
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <mutex>
@@ -20,6 +21,7 @@ struct vkdnnActivationStruct
     bool initialized = false;
     vkdnnNanPropagation_t nan = VKDNN_NOT_PROPAGATE_NAN;
     vkdnnActivationMode_t mode = VKDNN_ACTIVATION_RELU;
+    float coef = 0;
 };
 struct vkdnnFilterStruct
 {
@@ -665,11 +667,14 @@ vkdnnStatus_t vkdnnSetActivationDescriptor(vkdnnActivationDescriptor_t t, vkdnnA
             {
                 return VKDNN_STATUS_BAD_PARAM;
             }
-            if ((mode != VKDNN_ACTIVATION_RELU && mode != VKDNN_ACTIVATION_SIGMOID && mode != VKDNN_ACTIVATION_TANH && mode != VKDNN_ACTIVATION_GELU_TANH) || coef != 0)
+            if (mode < VKDNN_ACTIVATION_SIGMOID || mode > VKDNN_ACTIVATION_SOFTPLUS || mode == VKDNN_ACTIVATION_IDENTITY)
             {
                 return VKDNN_STATUS_NOT_SUPPORTED;
             }
-            *t = { true, nan, mode };
+            const bool parameterized = mode == VKDNN_ACTIVATION_CLIPPED_RELU || mode == VKDNN_ACTIVATION_ELU || mode == VKDNN_ACTIVATION_LEAKY_RELU;
+            if (!parameterized && coef != 0) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (std::abs(coef) > FLT_MAX || (mode == VKDNN_ACTIVATION_CLIPPED_RELU && coef < 0)) { return VKDNN_STATUS_BAD_PARAM; }
+            *t = { true, nan, mode, static_cast<float>(coef) };
             return VKDNN_STATUS_SUCCESS;
         });
 }
@@ -685,6 +690,7 @@ vkdnnStatus_t vkdnnActivationForward(vkdnnHandle_t handle, vkdnnActivationDescri
             ComputeParams p{};
             p.nan = a->nan;
             p.mode = a->mode;
+            p.activationCoef = a->coef;
             return execute(handle, alpha, xd, x, beta, yd, y, p);
         });
 }
@@ -709,6 +715,7 @@ vkdnnStatus_t vkdnnActivationBackward(vkdnnHandle_t handle, vkdnnActivationDescr
             p.count = xd->count;
             p.mode = a->mode;
             p.nan = a->nan;
+            p.activationCoef = a->coef;
             return mapStatus(runtimeActivationBackward(handle->device, x, y, dy, dx, size_t(xd->count) * 4, p));
         });
 }
@@ -1368,7 +1375,7 @@ vkdnnStatus_t vkdnnAdamUpdateEx(vkdnnHandle_t handle, vkdnnTensorView g, vkdnnTe
             if (!n || !same(m) || !same(v) || !same(d) || !(b1 >= 0 && b1 < 1 && b2 >= 0 && b2 < 1 && eps > 0 && step >= 1 && std::isfinite(eps) && std::isfinite(step))) { return VKDNN_STATUS_BAD_PARAM; }
             ActivationBackwardParams p{};
             p.count = n;
-            p.mode = 7;
+            p.mode = activationBackwardAdamMode;
             p.alpha = b1;
             p.beta = b2;
             p.epsilon = eps;
@@ -1377,6 +1384,9 @@ vkdnnStatus_t vkdnnAdamUpdateEx(vkdnnHandle_t handle, vkdnnTensorView g, vkdnnTe
             return mapStatus(runtimeActivationBackward(handle->device, g.data, m.data, v.data, d.data, size_t(n) * 4, p));
         });
 }
+
+#include "basic_training_public.inc"
+#include "matrix_data_loss_public.inc"
 
 vkdnnStatus_t vkdnnPoolingForward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_t pool, const void* alpha,
     vkdnnTensorDescriptor_t xd, const void* x, const void* beta, vkdnnTensorDescriptor_t yd, void* y)
@@ -1556,5 +1566,11 @@ vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t
         });
 }
 
+#include "absmax_public.inc"
+
+#include "indexing_public.inc"
 #include "local_attention_public.inc"
 #include "moe_forward.inc"
+#include "roi_align_public.inc"
+#include "routing_embedding_public.inc"
+#include "training_public.inc"

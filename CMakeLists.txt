@@ -75,6 +75,12 @@ add_custom_command(OUTPUT "${RMS_BACKWARD_DX_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/rms_backward_dx.comp" -o "${RMS_BACKWARD_DX_SPV}"
     DEPENDS src/ops/rms_backward_dx.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${RMS_SPV}" "${RMS_BACKWARD_DX_SPV}")
+set(ACTIVATION_EXTENDED_BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_spv.inc")
+add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_BACKWARD_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_SPV}"
+    DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_SPV}")
 set(POOL_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/pool_pair_spv.inc")
 add_custom_command(OUTPUT "${POOL_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/pool_pair.comp" -o "${POOL_PAIR_SPV}"
@@ -133,8 +139,8 @@ foreach(module convolution_bias_chunk convolution_bias_merge pool_backward_wide 
         COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
             -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp -DOUTPUT=${output}
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
-        DEPENDS "src/ops/${module}.comp" cmake/PreserveFloatControls.cmake VERBATIM)
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+        DEPENDS "src/ops/${module}.comp" cmake/vkdnn.cmake VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_dw_pad_paired convolution_dw_winograd_fused_paired dx_f43 dx_f43_weights pad_local pad_local_register pad_local_register_vec2 convolution_direct_tiled convolution_dw_row_reduce convolution_dx_split_channels)
@@ -148,8 +154,8 @@ foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_d
             COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
                 -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/dx-f43.comp -DOUTPUT=${output} -DWEIGHTS=${weights}
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
-            DEPENDS src/ops/dx-f43.comp cmake/PreserveFloatControls.cmake VERBATIM)
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+            DEPENDS src/ops/dx-f43.comp cmake/vkdnn.cmake VERBATIM)
     else()
         set(flags --target-env=vulkan1.2)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp")
@@ -174,16 +180,16 @@ add_custom_command(OUTPUT "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
         -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_dw_subgroup.comp -DOUTPUT=${CONVOLUTION_POINT_DW_SUBGROUP_SPV}
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
-    DEPENDS src/ops/convolution_point_dw_subgroup.comp cmake/PreserveFloatControls.cmake VERBATIM)
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+    DEPENDS src/ops/convolution_point_dw_subgroup.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}")
 set(CONVOLUTION_POINT_PANEL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_panel_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_POINT_PANEL_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
         -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_panel.comp -DOUTPUT=${CONVOLUTION_POINT_PANEL_SPV}
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
-    DEPENDS src/ops/convolution_point_panel.comp cmake/PreserveFloatControls.cmake VERBATIM)
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+    DEPENDS src/ops/convolution_point_panel.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_PANEL_SPV}")
 set(CONVOLUTION_DW_FUSED_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_fused_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_DW_FUSED_SPV}"
@@ -196,8 +202,8 @@ add_custom_command(OUTPUT "${CONVOLUTION_FIRST_DW_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
         -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_first_dw.comp -DOUTPUT=${CONVOLUTION_FIRST_DW_SPV}
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
-    DEPENDS src/ops/convolution_first_dw.comp cmake/PreserveFloatControls.cmake VERBATIM)
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+    DEPENDS src/ops/convolution_first_dw.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FIRST_DW_SPV}")
 set(CONVOLUTION_FIRST_FWD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_first_fwd_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_FIRST_FWD_SPV}"
@@ -221,8 +227,8 @@ foreach(direction forward backward)
             -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/softmax_subgroup.comp -DOUTPUT=${output}
             -DSOFTMAX_DIRECTION=${direction} -DSOFTMAX_VECTOR=ON
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PreserveFloatControls.cmake"
-        DEPENDS src/ops/softmax_subgroup.comp cmake/PreserveFloatControls.cmake VERBATIM)
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+        DEPENDS src/ops/softmax_subgroup.comp cmake/vkdnn.cmake VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 target_sources(vkdnn PRIVATE src/ops/helpers.cpp)
@@ -240,13 +246,43 @@ if(VKDNN_TUNING_LOG)
     target_compile_definitions(vkdnn PRIVATE VKDNN_TUNING_LOG)
 endif()
 target_link_libraries(vkdnn PRIVATE Vulkan::Vulkan)
-target_include_directories(vkdnn PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+include(GNUInstallDirs)
+target_include_directories(vkdnn PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_compile_features(vkdnn PRIVATE cxx_std_17)
 set_target_properties(vkdnn PROPERTIES CXX_EXTENSIONS OFF)
 
+option(VKDNN_TRAINING_CUDNN_BENCH "Build the isolated RTX training primitive benchmark against cuDNN" OFF)
+if(VKDNN_TRAINING_CUDNN_BENCH)
+    if(NOT WIN32 OR NOT VKDNN_WINDOW_TIMING)
+        message(FATAL_ERROR "VKDNN_TRAINING_CUDNN_BENCH requires Windows (adapter LUIDs) and VKDNN_WINDOW_TIMING")
+    endif()
+    find_package(CUDAToolkit 13.2 REQUIRED)
+    set(VKDNN_BENCH_CUDNN_ROOT "${CUDAToolkit_LIBRARY_ROOT}" CACHE PATH "cuDNN SDK root for the RTX benchmark")
+    find_path(VKDNN_BENCH_CUDNN_INCLUDE cudnn.h HINTS "${VKDNN_BENCH_CUDNN_ROOT}/include" ${CUDAToolkit_INCLUDE_DIRS} REQUIRED)
+    find_library(VKDNN_BENCH_CUDNN_LIBRARY NAMES cudnn cudnn64_9
+        HINTS "${VKDNN_BENCH_CUDNN_ROOT}/lib/x64" "${VKDNN_BENCH_CUDNN_ROOT}/lib" "${CUDAToolkit_LIBRARY_DIR}" REQUIRED)
+    set(VKDNN_BENCH_CCCC_LIBRARY "" CACHE FILEPATH "Optional CCCC Release cccc-cuda static library with cuda_set_current_stream")
+    add_executable(vkdnn_training_primitives_bench tests/training_primitives_bench.cpp)
+    target_compile_features(vkdnn_training_primitives_bench PRIVATE cxx_std_17)
+    target_compile_definitions(vkdnn_training_primitives_bench PRIVATE VKDNN_WINDOW_TIMING)
+    target_include_directories(vkdnn_training_primitives_bench SYSTEM PRIVATE "${VKDNN_BENCH_CUDNN_INCLUDE}")
+    target_link_libraries(vkdnn_training_primitives_bench PRIVATE vkdnn "${VKDNN_BENCH_CUDNN_LIBRARY}")
+    if(VKDNN_BENCH_CCCC_LIBRARY)
+        target_compile_definitions(vkdnn_training_primitives_bench PRIVATE VKDNN_BENCH_CCCC)
+        target_link_libraries(vkdnn_training_primitives_bench PRIVATE "${VKDNN_BENCH_CCCC_LIBRARY}")
+    endif()
+    target_link_libraries(vkdnn_training_primitives_bench PRIVATE CUDA::cudart)
+    set_target_properties(vkdnn_training_primitives_bench PROPERTIES CXX_EXTENSIONS OFF)
+endif()
+
 include(CTest)
+include(cmake/vkdnn.cmake)
+include(moe.cmake)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
-include(cmake/local_attention.cmake)
-include(moe.cmake)
+
+install(TARGETS vkdnn)
+install(FILES include/vkdnn/vkdnn.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vkdnn")

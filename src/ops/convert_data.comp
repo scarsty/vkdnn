@@ -1,0 +1,90 @@
+#version 450
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Source { uint src[]; };
+layout(set = 0, binding = 1, std430) buffer Destination { uint dst[]; };
+layout(push_constant) uniform Params
+{
+    uint count, srcOffset, dstOffset, srcType, dstType;
+}
+p;
+
+uint widenFp16(uint bits)
+{
+    uint sign = (bits & 0x8000u) << 16u;
+    uint exponent = (bits >> 10u) & 31u;
+    uint fraction = bits & 1023u;
+    if (exponent == 31u)
+    {
+        if (fraction != 0u) { return 0x7fffffffu; }
+        return sign | 0x7f800000u;
+    }
+    if (exponent != 0u) { return sign | ((exponent + 112u) << 23u) | (fraction << 13u); }
+    if (fraction == 0u) { return sign; }
+    uint normalize = 10u - uint(findMSB(fraction));
+    return sign | ((113u - normalize) << 23u) | (((fraction << normalize) & 1023u) << 13u);
+}
+
+uint readFloatBits(uint index)
+{
+    if (p.srcType == 0u) { return src[index]; }
+    uint bits = (src[index / 2u] >> ((index % 2u) * 16u)) & 0xffffu;
+    if (p.srcType == 9u) { return bits << 16u; }
+    return widenFp16(bits);
+}
+
+uint roundEven(uint value, uint shift)
+{
+    return (value + ((1u << (shift - 1u)) - 1u) + ((value >> shift) & 1u)) >> shift;
+}
+
+uint toNarrow(uint bits)
+{
+    uint absolute = bits & 0x7fffffffu;
+    if (absolute > 0x7f800000u) { return 0x7fffu; }
+    if (p.dstType == 9u) { return roundEven(bits, 16u); }
+    uint sign = (bits >> 16u) & 0x8000u;
+    if (absolute >= 0x47800000u) { return sign | 0x7c00u; }
+    if (absolute >= 0x38800000u) { return sign | roundEven(absolute - 0x38000000u, 13u); }
+    if (absolute < 0x33000000u) { return sign; }
+    uint shift = 126u - (absolute >> 23u);
+    return sign | roundEven((absolute & 0x7fffffu) | 0x800000u, shift);
+}
+
+void main()
+{
+    uint last = p.count - 1u;
+    bool widening = p.dstType == 0u;
+    uint packedOffset = widening ? p.srcOffset : p.dstOffset;
+    uint jobs = (last + (packedOffset & 1u)) / 2u + 1u;
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (jobs - 1u) / 128u) { return; }
+    uint i = group * 128u + gl_LocalInvocationID.x;
+    if (i >= jobs) { return; }
+
+    // Own one source word when widening, or one destination word when narrowing.
+    uint word = packedOffset / 2u + i;
+    uint base = word * 2u;
+    bool hasLow = base >= packedOffset;
+    uint relative = base + 1u - packedOffset;
+    bool hasHigh = relative <= last;
+    if (widening)
+    {
+        uint packed = src[word];
+        uvec2 bits;
+        if (p.srcType == 9u) { bits = uvec2(packed << 16u, packed & 0xffff0000u); }
+        else
+        {
+            bits = uvec2(widenFp16(packed & 0xffffu), widenFp16(packed >> 16u));
+        }
+        if (hasLow) { dst[p.dstOffset + (relative - 1u)] = bits.x; }
+        if (hasHigh) { dst[p.dstOffset + relative] = bits.y; }
+        return;
+    }
+
+    uint packed = 0u;
+    if (!hasLow || !hasHigh) { packed = dst[word]; }
+    if (hasLow) { packed = (packed & 0xffff0000u) | toNarrow(readFloatBits(p.srcOffset + base - p.dstOffset)); }
+    if (hasHigh) { packed = (packed & 0xffffu) | (toNarrow(readFloatBits(p.srcOffset + relative)) << 16u); }
+    dst[word] = packed;
+}

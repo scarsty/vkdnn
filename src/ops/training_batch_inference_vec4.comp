@@ -1,0 +1,37 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) buffer Output { vec4 y[]; };
+layout(binding = 2, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 3, std430) readonly buffer Bias { float bias[]; };
+layout(binding = 4, std430) readonly buffer Mean { float mean[]; };
+layout(binding = 5, std430) readonly buffer Variance { float variance[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (group >= p.counterHigh) { return; }
+    uint tiles = p.counterLow;
+    uint plane = group / tiles;
+    uint j = (group % tiles) * 64 + gl_LocalInvocationID.x;
+    uint spatial = p.spatial / 4;
+    if (j >= spatial) { return; }
+    uint i = plane * spatial + j;
+    vec4 value = vec4(0.0);
+    if (p.alpha != 0.0)
+    {
+        uint ch = plane % p.channels;
+        float inv = inversesqrt(variance[p.offset[5] + ch] + p.epsilon);
+        value = p.alpha * (scale[p.offset[2] + ch] * ((x[p.offset[0] / 4 + i] - mean[p.offset[4] + ch]) * inv) + bias[p.offset[3] + ch]);
+    }
+    uint dst = p.offset[1] / 4 + i;
+    if (p.beta != 0.0) { value += p.beta * y[dst]; }
+    y[dst] = value;
+}

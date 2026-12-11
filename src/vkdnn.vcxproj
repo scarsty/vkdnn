@@ -58,11 +58,17 @@
     <ClCompile Include="ops\gemm.cpp" />
     <ClCompile Include="ops\helpers.cpp" />
     <ClInclude Include="..\include\vkdnn\vkdnn.h" />
+    <ClInclude Include="core\absmax_internal.h" />
+    <ClInclude Include="core\training_internal.h" />
+    <ClInclude Include="core\basic_training_internal.h" />
     <ClInclude Include="core\compute_internal.h" />
     <ClInclude Include="core\local_attention_internal.h" />
     <ClInclude Include="core\moe_internal.h" />
     <ClInclude Include="core\profile_internal.h" />
     <ClInclude Include="core\runtime_internal.h" />
+    <ClInclude Include="core\indexing_internal.h" />
+    <ClInclude Include="core\routing_embedding_internal.h" />
+    <ClInclude Include="core\roi_align_internal.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="vkdnn.shaders.targets" />

@@ -1,0 +1,212 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Input { uint x[]; };
+layout(std430, binding = 1) writeonly buffer Output { uint y[]; };
+layout(std430, binding = 2) buffer Routes { float routes[]; };
+layout(std430, binding = 3) coherent buffer Features { float features[]; };
+layout(std430, binding = 4) buffer Centroids { float centroids[]; };
+layout(std430, binding = 5) writeonly buffer Counts { float counts[]; };
+layout(std430, binding = 6) coherent buffer NextCentroids { float nextCentroids[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, w, h, c, n, g, featureDim;
+    uint xOffset, yOffset, routeOffset, featureOffset, centroidOffset, countOffset, nextOffset;
+    float ema;
+    uint update, copyOutput;
+}
+p;
+
+const uint Pool = 0, Seed = 1, Route = 2, Update = 3, Commit = 4;
+const float maxFloat = 3.402823466e+38;
+shared float reductions[64];
+shared uint samples[64];
+shared uint groupCount;
+
+float normFactor(float norm2)
+{
+    return inversesqrt(norm2 > 1e-12 ? norm2 : 1e-12);
+}
+
+float sumLanes(float value, uint lane)
+{
+    reductions[lane] = value;
+    barrier();
+    for (uint stride = 32; stride != 0; stride >>= 1)
+    {
+        if (lane < stride) { reductions[lane] += reductions[lane + stride]; }
+        barrier();
+    }
+    return reductions[0];
+}
+
+float similarity(uint crop, uint group)
+{
+    uint row = p.featureOffset + crop * p.featureDim;
+    uint center = p.centroidOffset + group * p.featureDim;
+    float score = 0.0;
+    for (uint j = 0; j < p.featureDim; ++j) { score = fma(features[row + j], centroids[center + j], score); }
+    return score;
+}
+
+void pool(uint crop, uint lane)
+{
+    uint featureStart = p.featureOffset + crop * p.featureDim;
+    float norm2 = 0.0;
+    for (uint j = lane; j < p.featureDim; j += 64)
+    {
+        uint blockIndex = j / p.c;
+        uint block = blockIndex, grid = 1;
+        if (blockIndex >= 5)
+        {
+            grid = 4;
+            block = blockIndex - 5;
+        }
+        else if (blockIndex > 0)
+        {
+            grid = 2;
+            block = blockIndex - 1;
+        }
+        uint bx = block % grid, by = block / grid;
+        uint x0 = p.w * bx / grid, x1 = p.w * (bx + 1) / grid;
+        uint y0 = p.h * by / grid, y1 = p.h * (by + 1) / grid;
+        uint inputStart = p.xOffset + (crop * p.c + j % p.c) * p.w * p.h;
+        float sum = 0.0;
+        for (uint h = y0; h < y1; ++h)
+        {
+            for (uint w = x0; w < x1; ++w) { sum += uintBitsToFloat(x[inputStart + h * p.w + w]); }
+        }
+        uint area = (x1 - x0) * (y1 - y0);
+        // CUDA divides by zero when a pyramid cell is empty.
+        float value = area == 0 ? uintBitsToFloat(0x7fc00000u) : sum / float(area);
+        features[featureStart + j] = value;
+        norm2 = fma(value, value, norm2);
+    }
+    float scale = normFactor(sumLanes(norm2, lane));
+    // Each lane normalizes only the elements it wrote above.
+    for (uint j = lane; j < p.featureDim; j += 64) { features[featureStart + j] *= scale; }
+}
+
+uint farthestSample(uint group, uint lane)
+{
+    float lowest = maxFloat;
+    uint selected = 0;
+    for (uint crop = lane; crop < p.n; crop += 64)
+    {
+        float highest = -maxFloat;
+        for (uint other = 0; other < p.g; ++other)
+        {
+            if (other != group)
+            {
+                float score = similarity(crop, other);
+                if (score > highest) { highest = score; }
+            }
+        }
+        if (highest < lowest)
+        {
+            lowest = highest;
+            selected = crop;
+        }
+    }
+    reductions[lane] = lowest;
+    samples[lane] = selected;
+    barrier();
+    for (uint stride = 32; stride != 0; stride >>= 1)
+    {
+        if (lane < stride)
+        {
+            uint other = lane + stride;
+            if (reductions[other] < reductions[lane] || (reductions[other] == reductions[lane] && samples[other] < samples[lane]))
+            {
+                reductions[lane] = reductions[other];
+                samples[lane] = samples[other];
+            }
+        }
+        barrier();
+    }
+    return samples[0];
+}
+
+void updateGroup(uint group, uint lane)
+{
+    if (lane == 0)
+    {
+        uint count = 0;
+        for (uint crop = 0; crop < p.n; ++crop)
+        {
+            if (routes[p.routeOffset + crop] == float(group)) { ++count; }
+        }
+        counts[p.countOffset + group] = float(count);
+        groupCount = count;
+    }
+    if (p.update == 0) { return; }
+    barrier();
+    uint next = p.nextOffset + group * p.featureDim;
+    if (groupCount == 0)
+    {
+        // All groups see the same pre-update centroids; this avoids CUDA's in-place race.
+        uint crop = farthestSample(group, lane);
+        for (uint j = lane; j < p.featureDim; j += 64)
+        {
+            nextCentroids[next + j] = features[p.featureOffset + crop * p.featureDim + j];
+        }
+        return;
+    }
+    uint center = p.centroidOffset + group * p.featureDim;
+    float norm2 = 0.0;
+    for (uint j = lane; j < p.featureDim; j += 64)
+    {
+        float sum = 0.0;
+        for (uint crop = 0; crop < p.n; ++crop)
+        {
+            if (routes[p.routeOffset + crop] == float(group)) { sum += features[p.featureOffset + crop * p.featureDim + j]; }
+        }
+        float value = fma(1.0 - p.ema, centroids[center + j], p.ema * sum / float(groupCount));
+        nextCentroids[next + j] = value;
+        norm2 = fma(value, value, norm2);
+    }
+    float scale = normFactor(sumLanes(norm2, lane));
+    for (uint j = lane; j < p.featureDim; j += 64) { nextCentroids[next + j] *= scale; }
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    if (p.op == Pool)
+    {
+        if (group < p.count) { pool(group, lane); }
+        return;
+    }
+    if (p.op == Update)
+    {
+        if (group < p.count) { updateGroup(group, lane); }
+        return;
+    }
+    uint i = group * 64 + lane;
+    if (i >= p.count) { return; }
+    if (p.op == Seed)
+    {
+        uint source = (i / p.featureDim) % p.n;
+        centroids[p.centroidOffset + i] = features[p.featureOffset + source * p.featureDim + i % p.featureDim];
+    }
+    else if (p.op == Route)
+    {
+        float bestScore = -maxFloat;
+        uint bestGroup = 0;
+        for (uint g = 0; g < p.g; ++g)
+        {
+            float score = similarity(i, g);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestGroup = g;
+            }
+        }
+        routes[p.routeOffset + i] = float(bestGroup);
+    }
+    else
+    {
+        if (p.copyOutput != 0 && i < p.n * p.c * p.h * p.w) { y[p.yOffset + i] = x[p.xOffset + i]; }
+        if (p.update != 0 && i < p.g * p.featureDim) { centroids[p.centroidOffset + i] = nextCentroids[p.nextOffset + i]; }
+    }
+}

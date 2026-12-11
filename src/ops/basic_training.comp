@@ -1,0 +1,119 @@
+#version 450
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer First { float a[]; };
+layout(set = 0, binding = 1, std430) buffer Second { float b[]; };
+layout(set = 0, binding = 2, std430) buffer Third { float c[]; };
+layout(set = 0, binding = 3, std430) buffer Fourth { float d[]; };
+#ifdef BASIC_TRAINING_PAIR
+layout(set = 0, binding = 4, std430) buffer Fifth { float e[]; };
+#endif
+
+layout(push_constant) uniform Params
+{
+    uint op, count, offset[5], flags;
+    float alpha, beta, gamma;
+}
+p;
+
+bool nanBits(float value) { return (floatBitsToUint(value) & 0x7fffffffu) > 0x7f800000u; }
+bool orderedGreater(float a, float b) { return !nanBits(a) && !nanBits(b) && a > b; }
+float thresholdSign(float value, float magnitude, float threshold)
+{
+    if (orderedGreater(value, threshold)) { return magnitude; }
+    if (orderedGreater(-threshold, value)) { return -magnitude; }
+    return 0.0;
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (p.count - 1u) / 128u) { return; }
+    uint i = group * 128u + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    uint ai = p.offset[0] + i, bi = p.offset[1] + i, ci = p.offset[2] + i, di = p.offset[3] + i;
+#ifdef BASIC_TRAINING_PAIR
+    uint ei = p.offset[4] + i;
+    if (p.op == 10u)
+    {
+        float first = a[ai], outputValue = b[bi];
+        bool pickFirst = !nanBits(first) && !nanBits(outputValue) && first == outputValue;
+        float dy = p.alpha * c[ci];
+        float dx1 = p.beta * d[di];
+        if (pickFirst) { dx1 = dy + dx1; }
+        // When both operands are the same Matrix, CUDA updates their common gradient in operand order.
+        float dx2 = p.gamma * (((p.flags & 32u) != 0u) ? dx1 : e[ei]);
+        if (!pickFirst) { dx2 = dy + dx2; }
+        if ((p.flags & 32u) == 0u) { d[di] = dx1; }
+        e[ei] = dx2;
+    }
+    else
+    {
+        bool mean = (p.flags & 8u) != 0u;
+        bool variance = (p.flags & 16u) != 0u;
+        bool sharedGrad = (p.flags & 32u) != 0u;
+        float dy = c[ci];
+        float dMean = 0.0;
+        if (mean)
+        {
+            dMean = d[di] + p.alpha * dy;
+            if (!sharedGrad) { d[di] = dMean; }
+        }
+        if (variance)
+        {
+            float oldValue = sharedGrad ? dMean : e[ei];
+            e[ei] = oldValue + p.beta * dy * exp(a[ai] * 0.5) * 0.5 * b[bi];
+        }
+    }
+#else
+    float first = a[ai];
+    switch (p.op)
+    {
+    case 0u: b[bi] = thresholdSign(first, p.alpha, p.beta); break;
+    case 1u: c[ci] = p.gamma * (first + p.alpha) / (b[bi] + p.beta); break;
+    case 2u: b[bi] = p.alpha + first * p.beta; break;
+    case 3u:
+    {
+        float second = b[bi];
+        c[ci] = orderedGreater(first, second) ? first : second;
+        break;
+    }
+    case 4u:
+    {
+        float second = b[bi];
+        c[ci] = orderedGreater(second, p.alpha) ? 0.0 : first - second;
+        break;
+    }
+    case 5u:
+    {
+        float oldGradient = c[ci];
+        c[ci] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * thresholdSign(first - b[bi], 1.0, 0.0);
+        break;
+    }
+    case 6u:
+    {
+        float oldGradient = b[bi];
+        b[bi] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * 0.5 * (exp(first) - 1.0);
+        break;
+    }
+    case 7u:
+    {
+        float oldUpdateSquare = c[ci];
+        float gradientSquare = b[bi] * p.alpha + first * first * (1.0 - p.alpha);
+        float update = first * sqrt((oldUpdateSquare + p.beta) / (gradientSquare + p.beta));
+        b[bi] = gradientSquare;
+        c[ci] = oldUpdateSquare * p.alpha + update * update * (1.0 - p.alpha);
+        d[di] = update;
+        break;
+    }
+    case 8u:
+    {
+        float gradientSquare = b[bi] * p.alpha + first * first * (1.0 - p.alpha);
+        b[bi] = gradientSquare;
+        c[ci] = first / sqrt(gradientSquare + p.beta);
+        break;
+    }
+    case 9u: d[di] = first + exp(b[bi] * 0.5) * c[ci]; break;
+    }
+#endif
+}

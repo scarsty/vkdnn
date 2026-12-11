@@ -1,0 +1,59 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Input { uint x[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Output { uint y[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, columns, stride, xOffset, yOffset, writeIndex;
+}
+p;
+
+shared uint magnitudes[64];
+shared uint winners[64];
+
+void main()
+{
+    uint column = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (column >= p.columns) { return; }
+    uint lane = gl_LocalInvocationID.x;
+    uint base = p.xOffset + column * p.rows;
+    uint best = 0u;
+    uint winner = 0u;
+    for (uint row = lane; row < p.rows; row += gl_WorkGroupSize.x)
+    {
+        // Positive FP32 bit patterns are ordered by magnitude through infinity.
+        uint magnitude = x[base + row * p.stride] & 0x7fffffffu;
+        if (magnitude <= 0x7f800000u && magnitude > best)
+        {
+            best = magnitude;
+            winner = row;
+        }
+    }
+    magnitudes[lane] = best;
+    winners[lane] = winner;
+    barrier();
+    for (uint step = gl_WorkGroupSize.x / 2u; step != 0u; step >>= 1u)
+    {
+        if (lane < step)
+        {
+            uint other = lane + step;
+            if (magnitudes[other] > magnitudes[lane] || (magnitudes[other] == magnitudes[lane] && winners[other] < winners[lane]))
+            {
+                magnitudes[lane] = magnitudes[other];
+                winners[lane] = winners[other];
+            }
+        }
+        barrier();
+    }
+    if (p.writeIndex != 0u)
+    {
+        if (lane == 0u) { y[p.yOffset] = winners[0] + 1u; }
+        return;
+    }
+    base = p.yOffset + column * p.rows;
+    for (uint row = lane; row < p.rows; row += gl_WorkGroupSize.x)
+    {
+        y[base + row] = row == winners[0] ? 0x3f800000u : 0u;
+    }
+}

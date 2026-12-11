@@ -8,6 +8,8 @@ vkdnn 是基于 Vulkan 的深度学习计算库，为推理和训练框架提供
 
 常见 FP32 推理和训练所需的核心计算功能已基本具备，包括设备查询、显存管理和数据传输、通用矩阵乘法（GEMM）和批量矩阵乘法，以及卷积、激活、池化、归一化、Softmax 和局部注意力等算子的前向与反向计算。
 
+另提供连续 FP32 训练辅助算子：阈值符号、加常数、逐元素除法、逐元素最大值及反向、zero-limit、L1 与 KL 的 log-variance 梯度、AdaDelta、RMSProp，以及使用调用方提供噪声的重参数化前后向。接口的阈值、梯度累加和别名规则见 `vkdnn.h`；这些算子没有独立的性能验收数据。
+
 在超过 200 种 FP32 算子用例的对照测试中，vkdnn 在大多数已测用例中快于对应的 CUDA 实现，多数已测卷积用例也快于 cuDNN。这些结果反映已测用例的算子表现，不代表所有工作负载的端到端性能。
 
 ## 开发路线
@@ -31,6 +33,8 @@ cmake -S . -B build
 cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
 ```
+
+安装时运行 `cmake --install build --config Debug --prefix <安装目录>`。公开 C/C++ 接口统一使用 `#include <vkdnn/vkdnn.h>`。
 
 ### Visual Studio
 

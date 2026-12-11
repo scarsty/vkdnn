@@ -1,0 +1,79 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Times { float times[]; };
+layout(std430, binding = 1) writeonly buffer Embedding { float embedding[]; };
+layout(push_constant) uniform Params
+{
+    uint count, width, timeOffset, embeddingOffset;
+    float logBase, logBaseTail;
+}
+p;
+
+float frequency(float exponent)
+{
+    // base is a host scalar, not a GPU readback. Splitting its logarithm keeps
+    // the product accurately rounded without requiring shaderFloat64.
+    precise float angle = exponent * p.logBase;
+    // Dekker splitting recovers the residual even on drivers that lower GLSL Fma
+    // to separate multiply/add. Both leading components have at most 12 bits.
+    float a = uintBitsToFloat(floatBitsToUint(exponent) & 0xfffff000u);
+    float b = uintBitsToFloat(floatBitsToUint(p.logBase) & 0xfffff000u);
+    float at = exponent - a, bt = p.logBase - b;
+    precise float tail = (((a * b - angle) + a * bt) + at * b) + at * bt + exponent * p.logBaseTail;
+    float k = roundEven(angle * 1.4426950408889634);
+    precise float r = angle - k * 0.693145751953125;
+    r += tail - k * 1.4286068203094172e-6;
+    float e = fma(r, 1.0 / 5040.0, 1.0 / 720.0);
+    e = fma(r, e, 1.0 / 120.0);
+    e = fma(r, e, 1.0 / 24.0);
+    e = fma(r, e, 1.0 / 6.0);
+    e = fma(r, e, 0.5);
+    e = fma(r, e, 1.0);
+    return ldexp(fma(r, e, 1.0), int(k));
+}
+
+float timeWave(float angle, bool cosine)
+{
+    // Fold to the nearest pi/2 using a split constant, then evaluate on [-pi/4, pi/4].
+    // This avoids driver-specific native trigonometric range reduction and approximations.
+    if (abs(angle) > 1048576.0) { return cosine ? cos(angle) : sin(angle); }
+    float quadrants = roundEven(angle * 0.6366197723675813);
+    // The high term has only 11 significant bits: its product with the integer
+    // quadrant is exact for scheduler angles through 4096 even without fused Fma.
+    precise float reduced = fma(-quadrants, 1.5703125, angle);
+    reduced = fma(-quadrants, 0.0004837512969970703125, reduced);
+    reduced = fma(-quadrants, 7.5497894158615964e-8, reduced);
+    float square = reduced * reduced;
+    float sinPoly = fma(square, 1.0 / 362880.0, -1.0 / 5040.0);
+    sinPoly = fma(square, sinPoly, 1.0 / 120.0);
+    sinPoly = fma(square, sinPoly, -1.0 / 6.0);
+    float cosPoly = fma(square, 1.0 / 40320.0, -1.0 / 720.0);
+    cosPoly = fma(square, cosPoly, 1.0 / 24.0);
+    cosPoly = fma(square, cosPoly, -0.5);
+    uint quadrant = uint(int(quadrants)) & 3;
+    if (cosine) { quadrant = (quadrant + 1) & 3; }
+    float result;
+    if ((quadrant & 1) == 0) { result = fma(reduced * square, sinPoly, reduced); }
+    else
+    {
+        result = fma(square, cosPoly, 1.0);
+    }
+    return quadrant < 2 ? result : -result;
+}
+
+void main()
+{
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    uint column = i % p.width;
+    uint halfWidth = p.width / 2;
+    if (column >= halfWidth * 2)
+    {
+        embedding[p.embeddingOffset + i] = 0.0;
+        return;
+    }
+    uint frequencyIndex = column % halfWidth;
+    precise float exponent = -2.0 * float(frequencyIndex) / float(p.width);
+    precise float angle = times[p.timeOffset + i / p.width] * frequency(exponent);
+    embedding[p.embeddingOffset + i] = timeWave(angle, column < halfWidth);
+}

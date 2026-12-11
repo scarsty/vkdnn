@@ -37,6 +37,145 @@ static void compare(float actual, double expected, double tolerance = 4e-5)
         }
     }
 }
+static void testExtendedActivations(vkdnnHandle_t handle)
+{
+    struct Example
+    {
+        vkdnnActivationMode_t mode;
+        double coef;
+        float x, y, derivative;
+    };
+    constexpr float seluScale = 1.0507009873554805f;
+    constexpr float seluAlpha = 1.6732632423543772f;
+    const Example examples[] = {
+        { VKDNN_ACTIVATION_CLIPPED_RELU, 1.5, -2, 0, 0 },
+        { VKDNN_ACTIVATION_CLIPPED_RELU, 1.5, -0.0f, 0, 0 },
+        { VKDNN_ACTIVATION_CLIPPED_RELU, 1.5, 0.75f, 0.75f, 1 },
+        { VKDNN_ACTIVATION_CLIPPED_RELU, 1.5, 1.5f, 1.5f, 0 },
+        { VKDNN_ACTIVATION_CLIPPED_RELU, 1.5, INFINITY, 1.5f, 0 },
+        { VKDNN_ACTIVATION_CLIPPED_RELU, 1.5, NAN, 0, 0 },
+        { VKDNN_ACTIVATION_CLIPPED_RELU, 0, 4, 0, 0 },
+        { VKDNN_ACTIVATION_ELU, 2.5, -1, 2.5f * std::expm1(-1.f), 2.5f * std::exp(-1.f) },
+        { VKDNN_ACTIVATION_ELU, 1e8, -1e-8f, 1e8f * std::expm1(-1e-8f), 1e8f * std::exp(-1e-8f) },
+        { VKDNN_ACTIVATION_ELU, 2.5, 0, 0, 2.5f },
+        { VKDNN_ACTIVATION_ELU, 2.5, 3, 3, 1 },
+        { VKDNN_ACTIVATION_ELU, 2.5, -INFINITY, -2.5f, 0 },
+        { VKDNN_ACTIVATION_ELU, 0, -3, 0, 0 },
+        { VKDNN_ACTIVATION_ELU, -2.5, -1, -2.5f * std::expm1(-1.f), -2.5f * std::exp(-1.f) },
+        { VKDNN_ACTIVATION_LEAKY_RELU, -0.25, -2, 0.5f, -0.25f },
+        { VKDNN_ACTIVATION_LEAKY_RELU, -0.25, -0.0f, -0.0f, 1 },
+        { VKDNN_ACTIVATION_LEAKY_RELU, -0.25, NAN, NAN, -0.25f },
+        { VKDNN_ACTIVATION_LEAKY_RELU, 0, -2, 0, 0 },
+        { VKDNN_ACTIVATION_SELU, 0, 0, 0, seluScale * seluAlpha },
+        { VKDNN_ACTIVATION_SELU, 0, 1, seluScale, seluScale },
+        { VKDNN_ACTIVATION_SELU, 0, -1, seluScale * seluAlpha * std::expm1(-1.f), seluScale * seluAlpha * std::exp(-1.f) },
+        { VKDNN_ACTIVATION_SIN, 0, 2, std::sin(2.f), std::cos(2.f) },
+        { VKDNN_ACTIVATION_COS, 0, -2, std::cos(-2.f), -std::sin(-2.f) },
+        { VKDNN_ACTIVATION_SIN_PLUS, 0, -2, -1 + 0.5f * std::sin(-2.f), 0.5f + 0.5f * std::cos(-2.f) },
+        { VKDNN_ACTIVATION_SIN_STEP, 0, 0.001f, std::round(std::sin(201.06192982974676f * 0.001f) * 256) / 256, std::cos(0.001f) },
+        { VKDNN_ACTIVATION_SIN_STEP, 0, -0.02f, std::round(std::sin(201.06192982974676f * -0.02f) * 256) / 256, std::cos(-0.02f) },
+        { VKDNN_ACTIVATION_SIN_STEP, 0, INFINITY, NAN, NAN },
+        { VKDNN_ACTIVATION_ZIGZAG, 0, -2, 0, -100 },
+        { VKDNN_ACTIVATION_ZIGZAG, 0, 1, -1, -100 },
+        { VKDNN_ACTIVATION_ZIGZAG, 0, -1, -1, -100 },
+        { VKDNN_ACTIVATION_ZIGZAG, 0, 0.99f, 0.99f, 1 },
+        { VKDNN_ACTIVATION_ZIGZAG, 0, NAN, NAN, 1 },
+    };
+    constexpr int elements = 259;
+    constexpr size_t dataBytes = elements * sizeof(float);
+    std::vector<float> source(elements), old(elements), actual(elements);
+    std::vector<float> gradient(elements, -0.5f);
+    void* data[4]{};
+    for (auto& buffer : data) { RT(vkdnnMalloc(&buffer, dataBytes)); }
+    RT(vkdnnMemcpy(data[2], gradient.data(), dataBytes, vkdnnMemcpyHostToDevice));
+    vkdnnTensorDescriptor_t tensor = nullptr;
+    vkdnnActivationDescriptor_t descriptor = nullptr;
+    OK(vkdnnCreateTensorDescriptor(&tensor));
+    OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 7, 1, 1, 37));
+    OK(vkdnnCreateActivationDescriptor(&descriptor));
+    const float alpha = -1.25f, beta = 0.5f, overwrite = 0;
+    for (const auto& example : examples)
+    {
+        OK(vkdnnSetActivationDescriptor(descriptor, example.mode, VKDNN_NOT_PROPAGATE_NAN, example.coef));
+        for (int i = 0; i < elements; ++i)
+        {
+            source[i] = i % 2 == 0 ? example.x : 0.5f;
+            old[i] = float(i % 7) * 0.125f;
+        }
+        RT(vkdnnMemcpy(data[0], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+        RT(vkdnnMemcpy(data[1], old.data(), dataBytes, vkdnnMemcpyHostToDevice));
+        RT(vkdnnMemset(data[3], 0xff, dataBytes));
+        OK(vkdnnActivationForward(handle, descriptor, &alpha, tensor, data[0], &beta, tensor, data[1]));
+        RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < elements; i += 2) { compare(actual[i], alpha * example.y + beta * old[i]); }
+        OK(vkdnnActivationBackward(handle, descriptor, &alpha, tensor, data[1], tensor, data[2], tensor, data[0], &overwrite, tensor, data[3]));
+        RT(vkdnnMemcpy(actual.data(), data[3], dataBytes, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < elements; i += 2) { compare(actual[i], alpha * gradient[i] * example.derivative); }
+    }
+    REQUIRE(vkdnnSetActivationDescriptor(descriptor, VKDNN_ACTIVATION_CLIPPED_RELU, VKDNN_NOT_PROPAGATE_NAN, -1) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnSetActivationDescriptor(descriptor, VKDNN_ACTIVATION_ELU, VKDNN_NOT_PROPAGATE_NAN, INFINITY) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnSetActivationDescriptor(descriptor, VKDNN_ACTIVATION_LEAKY_RELU, VKDNN_NOT_PROPAGATE_NAN, 1e40) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnSetActivationDescriptor(descriptor, VKDNN_ACTIVATION_SIN, VKDNN_NOT_PROPAGATE_NAN, 2) == VKDNN_STATUS_NOT_SUPPORTED);
+    OK(vkdnnSetActivationDescriptor(descriptor, VKDNN_ACTIVATION_CLIPPED_RELU, VKDNN_PROPAGATE_NAN, 1.5));
+    OK(vkdnnActivationForward(handle, descriptor, &alpha, tensor, data[0], &overwrite, tensor, data[1]));
+    RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+    REQUIRE(std::isnan(actual[0]));
+    OK(vkdnnActivationBackward(handle, descriptor, &alpha, tensor, data[1], tensor, data[2], tensor, data[0], &overwrite, tensor, data[3]));
+    RT(vkdnnMemcpy(actual.data(), data[3], dataBytes, vkdnnMemcpyDeviceToHost));
+    REQUIRE(std::isnan(actual[0]));
+    OK(vkdnnSetActivationDescriptor(descriptor, VKDNN_ACTIVATION_LEAKY_RELU, VKDNN_NOT_PROPAGATE_NAN, 0.02));
+    OK(vkdnnActivationForward(handle, descriptor, &overwrite, tensor, nullptr, &overwrite, tensor, data[1]));
+    RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+    for (float value : actual) { compare(value, 0); }
+    OK(vkdnnActivationBackward(handle, descriptor, &overwrite, tensor, nullptr, tensor, nullptr, tensor, nullptr, &overwrite, tensor, data[3]));
+    RT(vkdnnMemcpy(actual.data(), data[3], dataBytes, vkdnnMemcpyDeviceToHost));
+    for (float value : actual) { compare(value, 0); }
+
+    source[0] = -2;
+    source[1] = 9;
+    RT(vkdnnMemcpy(data[0], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+    vkdnnTensorView input{ 7, 1, 1, 37, data[0], data[3] }, output{ 7, 1, 1, 37, data[1], data[2] };
+    OK(vkdnnActivationForwardEx(handle, input, output, VKDNN_HELPER_CLIPPED_RELU, 1, 0));
+    RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+    compare(actual[1], 6);
+    OK(vkdnnActivationForwardExWithCoef(handle, input, output, VKDNN_HELPER_LEAKY_RELU, 0.125, 1, 0));
+    RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+    compare(actual[0], -0.25);
+    OK(vkdnnActivationBackwardExWithCoef(handle, input, output, VKDNN_HELPER_LEAKY_RELU, 0.125, 2, 0));
+    OK(vkdnnActivationBackwardExWithCoef(handle, input, output, VKDNN_HELPER_LEAKY_RELU, 0.125, 2, 2));
+    RT(vkdnnMemcpy(actual.data(), data[3], dataBytes, vkdnnMemcpyDeviceToHost));
+    compare(actual[0], -0.375);
+    compare(actual[1], -3);
+
+    const float edges[] = { -80, -20, -0.f, 0, 100, -INFINITY, INFINITY, NAN };
+    const float absValues[] = { 80, 20, 0, 0, 100, INFINITY, INFINITY, NAN };
+    const float absDerivatives[] = { -1, -1, 0, 0, 1, -1, 1, NAN };
+    constexpr int edgeCount = sizeof(edges) / sizeof(*edges);
+    std::copy_n(edges, edgeCount, source.begin());
+    RT(vkdnnMemcpy(data[0], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+    OK(vkdnnActivationForwardEx(handle, input, output, VKDNN_HELPER_ABS, 1, 0));
+    RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+    for (int i = 0; i < edgeCount; ++i) { compare(actual[i], absValues[i]); }
+    REQUIRE(!std::signbit(actual[2]));
+    OK(vkdnnActivationBackwardEx(handle, input, output, VKDNN_HELPER_ABS, 2, 0));
+    RT(vkdnnMemcpy(actual.data(), data[3], dataBytes, vkdnnMemcpyDeviceToHost));
+    for (int i = 0; i < edgeCount; ++i) { compare(actual[i], -absDerivatives[i]); }
+
+    OK(vkdnnActivationForwardEx(handle, input, output, VKDNN_HELPER_SOFTPLUS, 2, 0));
+    RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+    for (int i = 0; i < 2; ++i) { compare(actual[i] / std::exp(edges[i]), 2); }
+    const double softplusValues[] = { std::log(2.0), std::log(2.0), 100, 0, INFINITY, NAN };
+    for (int i = 2; i < edgeCount; ++i) { compare(actual[i], 2 * softplusValues[i - 2]); }
+    OK(vkdnnActivationBackwardEx(handle, input, output, VKDNN_HELPER_SOFTPLUS, 2, 0));
+    RT(vkdnnMemcpy(actual.data(), data[3], dataBytes, vkdnnMemcpyDeviceToHost));
+    for (int i = 0; i < 2; ++i) { compare(actual[i] / std::exp(edges[i]), -1); }
+    const float sigmoidValues[] = { 0.5f, 0.5f, 1, 0, 1, NAN };
+    for (int i = 2; i < edgeCount; ++i) { compare(actual[i], -sigmoidValues[i - 2]); }
+    OK(vkdnnDestroyActivationDescriptor(descriptor));
+    OK(vkdnnDestroyTensorDescriptor(tensor));
+    for (auto buffer : data) { RT(vkdnnFree(buffer)); }
+    std::puts("Extended activations, CUDA surrogate gradients and coefficients passed");
+}
 int main()
 {
     int devices = 0;
@@ -54,6 +193,7 @@ int main()
     vkdnnActivationDescriptor_t activation = nullptr, unsetActivation = nullptr;
     vkdnnTensorDescriptor_t tensor = nullptr, unset = nullptr, different = nullptr;
     OK(vkdnnCreate(&handle));
+    testExtendedActivations(handle);
     {
         void* data = nullptr;
         void* gradient = nullptr;
@@ -392,7 +532,7 @@ int main()
     OK(call(handle, activation, tensor, pointer[1], pointer[1], pointer[1], &alpha, &beta, pointer[3]));
     OK(call(handle, activation, tensor, pointer[0], pointer[0], pointer[0], &alpha, &beta,
         static_cast<char*>(pointer[0]) + size * 4));
-    REQUIRE(vkdnnSetActivationDescriptor(activation, VKDNN_ACTIVATION_CLIPPED_RELU, VKDNN_PROPAGATE_NAN, 0) == VKDNN_STATUS_NOT_SUPPORTED);
+    REQUIRE(vkdnnSetActivationDescriptor(activation, VKDNN_ACTIVATION_IDENTITY, VKDNN_PROPAGATE_NAN, 0) == VKDNN_STATUS_NOT_SUPPORTED);
     REQUIRE(vkdnnSetTensor4dDescriptor(unset, VKDNN_TENSOR_NHWC, VKDNN_DATA_FLOAT, 1, 1, 1, 1) == VKDNN_STATUS_NOT_SUPPORTED);
     REQUIRE(vkdnnSetTensor4dDescriptor(unset, VKDNN_TENSOR_NCHW, VKDNN_DATA_HALF, 1, 1, 1, 1) == VKDNN_STATUS_NOT_SUPPORTED);
     alpha = 0;

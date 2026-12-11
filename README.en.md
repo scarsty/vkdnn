@@ -8,6 +8,8 @@ vkdnn is a Vulkan-based deep learning compute library for inference and training
 
 The core compute functionality for common FP32 inference and training workloads is largely in place. It includes device queries, device memory management and data transfer, general and batched matrix multiplication (GEMM), and forward and backward operations for convolution, activation, pooling, normalization, Softmax, and local attention.
 
+The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
+
 Across more than 200 FP32 operator benchmark cases, vkdnn was faster than the corresponding CUDA implementation in most cases. It also outperformed cuDNN in most measured convolution cases. These are operator-level results for the cases tested, not a general claim about end-to-end performance.
 
 ## Development Roadmap
@@ -31,6 +33,8 @@ cmake -S . -B build
 cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
 ```
+
+To install, run `cmake --install build --config Debug --prefix <install-dir>`. Use `#include <vkdnn/vkdnn.h>` for the public C and C++ API.
 
 ### Visual Studio
 

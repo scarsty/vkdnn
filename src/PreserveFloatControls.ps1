@@ -16,7 +16,7 @@ function Invoke-ShaderTool([string]$Name, [string[]]$Arguments) {
     }
 }
 
-# Match cmake/PreserveFloatControls.cmake and publish the header only after validation.
+# Match the float-controls script mode in cmake/vkdnn.cmake and publish the header only after validation.
 $raw = "$Output.raw.spv"
 $assemblyFile = "$Output.asm"
 $binary = "$Output.spv"

@@ -11,15 +11,18 @@ struct ComputeParams
     float alpha, beta;
     uint32_t xOffset, yOffset;
     uint32_t outputC;
+    float activationCoef;
 };
 
 vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params);
 
+constexpr uint32_t activationBackwardAdamMode = 0xffffffffu;
 struct ActivationBackwardParams
 {
     uint32_t count, mode, nan, xOffset, yOffset, dyOffset, dxOffset;
     float alpha, beta;
     float epsilon, correction1, correction2;
+    float activationCoef;
 };
 vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y, const void* dy,
     void* dx, size_t bytes, ActivationBackwardParams params);

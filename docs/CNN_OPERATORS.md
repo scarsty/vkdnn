@@ -107,7 +107,22 @@ Debug卷积、C ABI查询、TensorView回归在Validation配置下通过，Relea
 ### 已实现的精确范围
 
 - `src/ops/forward.cpp` 与独立编写的 `forward.comp`：FP32 连续 NCHW、正 N/C/H/W，支持 batch。NHWC、HALF/DOUBLE 不支持；张量元素数上限为 `INT_MAX/4`，还受设备 storage-buffer/dispatch 限制。
-- 激活支持 `RELU`/`SIGMOID`/`TANH`、coef=0；其他激活返回 `NOT_SUPPORTED`。ReLU 支持两种 NaN 选项：传播或将输入 NaN 视为零。Sigmoid 使用 `e=exp(-abs(x))`，非负输入取 `1/(1+e)`，负输入取 `e/(1+e)`，避免指数上溢；正/负无穷为 1/0。tanh 使用带符号的 `(1-exp(-2*min(abs(x),80)))/(1+exp(-2*min(abs(x),80)))`，小于 `1e-4` 的输入使用 x 避免消减，极大值/正负无穷为 ±1。Sigmoid/tanh 的 NaN 始终传播（NaN 选项只影响 ReLU）。alpha=0 不读取或校验输入地址，可传 NULL；beta=0 不读旧输出，二者均零写零。宿主 scalar 通过运行时桥接检查，设备 scalar 拒绝。
+- 激活支持 `RELU`、`SIGMOID`、`TANH`、`GELU_TANH` 及下表中的模式；`IDENTITY` 仍返回 `NOT_SUPPORTED`。标准描述符接口的 alpha=0 不读取或校验输入地址，可传 NULL；beta=0 不读旧输出，二者均零写零。宿主 scalar 通过运行时桥接检查，设备 scalar 拒绝。NaN 选项仅用于 ReLU 和 Clipped ReLU：`NOT_PROPAGATE_NAN` 将输入 NaN 的前向值和局部导数视为 0，`PROPAGATE_NAN` 传播。其余模式遵循公式和下表的分支比较；Vulkan 超越函数不保证与 CUDA 位一致。
+
+| 激活模式 | 前向值 | 反向使用的局部导数 |
+| --- | --- | --- |
+| `CLIPPED_RELU` | `min(max(x,0),coef)` | `0 < x < coef` 时为 1，否则为 0；零上限合法 |
+| `ELU` | `x > 0 ? x : coef*expm1(x)` | `x > 0 ? 1 : coef*exp(x)` |
+| `LEAKY_RELU` | `x >= 0 ? x : coef*x` | `x >= 0 ? 1 : coef`；含 ±0，NaN 按 CUDA 比较进入负支 |
+| `SELU` | `lambda*ELU(x)`，`lambda=1.0507009873554805`，ELU 系数 `1.6732632423543772` | 上述 ELU 导数乘 `lambda` |
+| `SIN` / `COS` | `sin(x)` / `cos(x)` | `cos(x)` / `-sin(x)` |
+| `SIN_PLUS` | `0.5*x + 0.5*sin(x)` | `0.5 + 0.5*cos(x)` |
+| `SIN_STEP` | `round(256*sin(64*pi*x))/256`，半数远离零 | `cos(x)`（CCCC 替代梯度，不乘频率，也不对取整求导） |
+| `ZIGZAG` | `x - 2*floor((x-1)/2) - 2` | `abs(x) > 0.99 ? -100 : 1`（CUDA 读取原始 x，不读取 y；NaN 进入值为 1 的分支） |
+| `ABS` | `abs(x)`，`abs(-0)=+0` | `sign(x)`；两个零点均取 0 |
+| `SOFTPLUS` | `max(x,0) + log1p(exp(-abs(x)))`；正/负无穷分别为正无穷/0 | 稳定计算 `sigmoid(x)`；正/负无穷分别为 1/0 |
+
+描述符 `coef` 对前三项分别表示非负截断上限、ELU 负半轴倍率、Leaky ReLU 负半轴斜率，后两种系数可为零或负数。非有限或超出 FP32 有限范围的系数返回 `BAD_PARAM`；其他模式的系数必须为 0。TensorView 接口 `vkdnnActivationForwardEx/BackwardEx` 对前三项分别默认使用 6、1.6732632423543772、0.02；显式设置可调用 `vkdnnActivationForwardExWithCoef/BackwardExWithCoef(handle, input, output, kind, coef, alpha, beta)`。所有新模式同样应用 alpha/beta，不模拟 CCCC 某些 CUDA 包装器忽略混合系数的行为。Sigmoid 对 ±∞ 输出 1/0，tanh 对 ±∞ 输出 ±1；两者均传播 NaN。
 - `vkdnnAddTensor` 实现 `C=alpha*A+beta*C`，A 每轴维度必须等于 C 或 1，支持 1/C/1/1 bias、任意逐轴广播和同形残差。FP32 连续 NCHW，维度上限与 tensor setter 相同；失败 setter 保留旧设置。alpha=0 不访问/校验 A（可 NULL 或与 C 重叠），仍校验描述符/广播和输出；beta=0 不读旧 C。实际使用的 A 与 C 重叠返回 NOT_SUPPORTED，含原地；同分配非重叠范围允许。复用现有运行时桥的设备、offset、容量、storage-buffer/dispatch 上限检查；参数/能力检查失败不写输出。NaN 输入/非零系数对应的旧输出及 NaN scalar 传播，Inf 遵循 FP32 运算；不走 CPU 计算。
 - 二维最大池化、平均池化含/不含 padding；不支持 MAX_DETERMINISTIC。正窗口/stride，非负 padding 且 padding 小于相应窗口；输出使用 `floor((input+2*pad-window)/stride)+1`，非正输出拒绝。边界 max 忽略 padding；average 的分母分别为完整窗口面积或有效输入数。非传播模式忽略 NaN（平均时按零贡献，仍计分母）；全 NaN 的 max 为负无穷。
 - Softmax 支持 FAST/ACCURATE/LOG，FAST 复用稳定 ACCURATE 实现，不承诺更快。INSTANCE 对每个 N 的 C/H/W 归约，CHANNEL 对每个 N/H/W 的 C 归约。减最大值后指数求和；LOG 直接用 `x-max-log(sum)`。组内 NaN、正无穷或全部负无穷使整组输出 NaN；有限值与负无穷混合可用。
@@ -154,7 +169,7 @@ Debug卷积、C ABI查询、TensorView回归在Validation配置下通过，Relea
 
 - `vkdnnActivationBackward(handle, activationDesc, alpha, yDesc, y, dyDesc, dy, xDesc, x, beta, dxDesc, dx)` 参数顺序已核对本机 CUDA 13.2 所附 cuDNN 9.14 `cudnn_ops.h`；语义参照 NVIDIA [ActivationBackward 文档](https://docs.nvidia.com/deeplearning/cudnn/backend/latest/api/cudnn-ops-library.html#cudnnactivationbackward)。传统描述符接口在 cuDNN 9.0 起 deprecated，并非 backend graph API。
 - 同步 GPU 执行 `dx = alpha * (dy * derivative) + beta * dx`。仅支持同形 FP32 连续 NCHW、正维度及 batch；继承 tensor 元素数、32 位索引、storage buffer、dispatch/push constant 上限。独立原创 `backward.comp`，复用运行时分配/锁、四 buffer dispatch、barrier/fence，无 CPU 算子实现或 ncnn 源码依赖。
-- ReLU 使用原始 x：x>0 导数为 1，否则为 0，包括 +0/-0（明确采用零点导数 0）。Sigmoid 使用 `y*(1-y)`，tanh 使用 `1-y*y`，y 必须是**未作 alpha/beta 缩放的激活输出**；不能把混合旧输出后的前向结果直接传入，也不自动反算缩放。调用方负责 x/y 对应关系，库不验证数值一致性。Sigmoid/tanh 不读取 x 的值，ReLU 不读取 y 的值，但 alpha 非零时仍校验全部 x/y/dy 地址。
+- ReLU 使用原始 x：x>0 导数为 1，否则为 0，包括 +0/-0（明确采用零点导数 0）。Sigmoid 使用 `y*(1-y)`，tanh 使用 `1-y*y`，y 必须是**未作 alpha/beta 缩放的激活输出**；不能把混合旧输出后的前向结果直接传入，也不自动反算缩放。调用方负责 x/y 对应关系，库不验证数值一致性。Sigmoid/tanh 不读取 x 的值，其他已支持激活不读取 y 的值，但 alpha 非零时仍校验全部 x/y/dy 地址。ELU/SELU 直接由 x 计算，不依赖已舍入或缩放的 y。
 - ReLU 的 x 为 NaN 时，PROPAGATE_NAN 产生 NaN；NOT_PROPAGATE_NAN 将其导数视为零。Sigmoid/tanh 的 y 为 NaN 始终传播（与当前前向一致）；dy 为 NaN、NaN scalar、beta 非零时旧 dx 为 NaN 均传播。未用于导数的输入值不影响结果。其余 Inf/零乘 Inf 等按 FP32 算术，包括零导数乘无穷 dy 可产生 NaN；不屏蔽上游梯度的异常值。
 - alpha/beta 为宿主 float；alpha=0 不读取也不校验 x/y/dy 地址，可为 NULL 或与 dx 重叠，但仍校验全部描述符及形状；beta=0 不读旧 dx，二者均零写零。输出始终须有效。实际输入必须容量足够、4 字节对齐、本设备登记分配；允许输入互相别名和同分配非重叠范围，拒绝任意实际输入与 dx 重叠（含原地）。这是有意沿用本库前向的更严格限制，**不同于 cuDNN 允许 dy==dx**，不宣称完整语义兼容。
 - 句柄固定创建设备、当前设备一致、指针 free/reset 生命周期、描述符注册/初始化/失败 setter 保留规则与前向一致；参数/能力检查失败不写输出。DeviceReset 后可用原句柄和新分配继续计算。
@@ -213,19 +228,36 @@ Flatten 对连续存储通常只是形状解释，不需要独立 GPU kernel；�
 | 卷积输入梯度 | `vkdnnConvolutionBackwardData`、对应 workspace 查询 |
 | 卷积权重梯度 | `vkdnnConvolutionBackwardFilter`、对应 workspace 查询 |
 | bias 梯度 | `vkdnnConvolutionBackwardBias` |
-| 激活输入梯度 | `vkdnnActivationBackward` 已实现 ReLU/Sigmoid/tanh |
+| 激活输入梯度 | `vkdnnActivationBackward` 支持本页列出的全部激活模式 |
 | 池化输入梯度 | `vkdnnPoolingBackward` |
 | Softmax 输入梯度 | `vkdnnSoftmaxBackward` |
 | 全连接输入/权重梯度 | 复用 `vkblasSgemm`，调整转置和维度 |
 
 分类交叉熵/损失归约、标签处理、初始输出梯度及参数更新仍需框架或后续扩展算子提供；SoftmaxBackward 本身不是交叉熵损失。当前集合不等于完整训练框架，也不能单独完成端到端训练。
 
+### BatchNorm / GroupNorm / LRN / Dropout
+
+接口见统一公开头文件 [vkdnn.h](../include/vkdnn/vkdnn.h)。仅支持连续 FP32 NCHW；不需要 CUDA 运行时。参数和统计量支持显存分配内的四字节对齐偏移。参与同一调用的缓冲区范围不能重叠，Dropout 输入输出精确同址除外。计算遵循句柄设备的执行模式；直到完成前保留缓冲区。
+
+- BatchNorm 使用 cuDNN 9.14 的描述符接口和统计量约定。Per-activation 归约 N，保存 `1×C×H×W`；Spatial 归约 N/H/W，保存 `1×C×1×1`。Spatial Persistent 等同 Spatial，不提供 cuDNN 的持久化实现。较长的 Spatial 训练及反向归约按通道分片，再合并统计量并并行回写；分片大小与张量形状无关，暂存由设备上下文管理。Spatial 推理在空间平面和输入输出偏移满足四元素对齐时可用 vec4 读写，其他情况保留标量路径。训练及反向使用总体方差；运行方差按样本方差更新。训练的运行统计和保存统计各自成对可选，反向不传保存统计时重新归约。无样本方差定义的单样本统计仅支持不更新运行统计。支持 alpha/beta 混合（反向分别用于数据和参数）。
+- GroupNorm 按样本分组，要求 `C % groups == 0`。前向保存 `N×groups` 个均值和总体逆标准差；反向读取原输入和保存统计，覆盖 dx、dscale 和 dbias，不需要保存全张量 `X_hat`。通道参数和梯度均为 C 个元素。
+- LRN 仅支持跨通道模式。偶数窗口前向右侧比左侧多一个通道，反向使用对应的逆窗口；反向 y 必须是未混合的前向输出（前向 alpha=1、beta=0）。
+- Dropout 使用 Philox4x32-10 生成掩码并按 `1/(1-p)` 缩放。描述符在前向成功后推进计数；同版本重新 Set 并传入相同 seed 可重放序列。当前实现使用每个计数块的四路输出，而旧实现为每元素使用新计数块的首路，因此不保证跨版本随机序列相同。外部 RNG states 大小为 0，Set 传 NULL/0。设备 reserve 大小通过 `vkdnnDropoutGetReserveSpaceSize` 查询；当前为 4 字节缩放因子加每 4 元素 4 字节的保留位，反向不重抽随机数、不修改 reserve，即使 p=0 也需要 reserve。反向必须使用匹配前向的 reserve，最后一次反向完成前不得覆盖或释放；可多次读取同一份 reserve，重叠的前后向对使用独立区域。reserve 格式不与旧版 vkdnn 或 cuDNN 互通；上层决定推理逻辑。
+
+`vkdnn.training_primitives` 覆盖两种 BatchNorm 归约、运行方差和权重、保存/重算反向、GroupNorm 分组及参数梯度、偶数 LRN 窗口的有限差分、Dropout 掩码复用及种子重置。性能验收应在相同 NCHW/FP32 形状测量正反向 GPU 窗口，排除描述符/缓冲区构造和传输；BatchNorm/LRN/Dropout 可对照 cuDNN 9.14，GroupNorm 对照 cccc 两阶段 CUDA 路径；Dropout 不比较掩码位模式。这里不宣称 CUDA 性能达标。
+
+### ROI Align（CCCC FP32）
+
+`vkdnnRoiAlignForwardEx` / `vkdnnRoiAlignBackwardEx` 使用连续 `[B,C,H,W]` 特征、`[B,1,R,4]` 框 `(x1,y1,x2,y2)` 和 `[B*R,C,K,K]` 输出（`batch * R + box`）。先按 `spatialScale` 缩放坐标，再在每个 bin 的中心减 `0.5` 取一个双线性样本。仅在样本严格超出 `[-1,W] × [-1,H]` 时返回 0；其余样本负坐标钳到 0，最右/最下端复用末列/末行。不调整退化或反向框。精确落在边界上的结果按上述开闭区间处理；对跨后端因 FP32 运算舍入差异落到边界不同侧的坐标不保证逐位一致。
+
+反向仅向现有 `features.gradient` 累加 `output.gradient`，不清零、不缩放旧梯度，也不计算框梯度。重叠 RoI 使用原子累加，舍入顺序未指定。设备支持且启用 `VK_EXT_shader_atomic_float` 的 `shaderBufferFloat32AtomicAdd` 时，反向使用原生 FP32 原子加；其他设备保留整数 CAS 回退，前向不受影响。输入和写入区间不得重叠，同一个显存分配内不相交的 FP32 子区间可用。
+
+可选基准以 `-DVKDNN_WINDOW_TIMING=ON -DVKDNN_ROI_ALIGN_CUDA_LIBRARY=<已有 CCCC CUDA 库路径>` 启用 `vkdnn_roi_align_bench`，不为 vkdnn 库增加 CUDA 依赖。依次用 `vulkan|cuda` 和 `forward|backward` 指定后端、方向（`|` 表示选项），后可附加 batch、每图框数、窗口内调用数和采样窗口数。使用设备计时窗口，上传和反向窗口前清零均不计入；两端的提交间隙都可能计入。每次独立运行只初始化所选后端，便于同一适配器串行交叉比较。
+
 ## 后续扩展（本轮不声明接口）
 
 | 能力 | 参考方向 | 用途 |
 | --- | --- | --- |
-| BatchNorm | cuDNN BatchNormalizationForwardInference/Training、Backward | 常见现代 CNN |
-| Dropout | cuDNN DropoutForward/Backward、状态与 reserve space 管理 | 训练正则化 |
 | 张量变换 | cuDNN TransformTensor | 布局/stride 转换 |
 | reduction / elementwise | cuDNN ReduceTensor / OpTensor | 损失、统计与组合算子 |
 | AXPY / scale | cuBLAS Saxpy / Sscal | 简单权重更新等基础向量操作 |

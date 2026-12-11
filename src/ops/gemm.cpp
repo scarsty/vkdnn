@@ -1,3 +1,4 @@
+#include "../core/absmax_internal.h"
 #include "../core/compute_internal.h"
 #include "vkdnn/vkdnn.h"
 #include <algorithm>
@@ -117,6 +118,12 @@ vkblasStatus_t vkblasSasum(vkblasHandle_t handle, int n, const float* x, int inc
 vkblasStatus_t vkblasSdot(vkblasHandle_t handle, int n, const float* x, int incx, const float* y, int incy, float* result)
 {
     return reduceVector(handle, n, x, incx, y, incy, result, false);
+}
+
+vkblasStatus_t vkblasIsamax(vkblasHandle_t handle, int n, const float* x, int incx, int* result)
+{
+    if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    return status(runtimeIsamax(handle->device, n, x, incx, result));
 }
 
 vkblasStatus_t vkblasSgemm(vkblasHandle_t handle, vkblasOperation_t transa, vkblasOperation_t transb,

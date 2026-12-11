@@ -61,6 +61,9 @@ static const uint32_t forwardSpirv[] =
 static const uint32_t backwardSpirv[] =
 #include "backward_spv.inc"
     ;
+static const uint32_t activationExtendedBackwardSpirv[] =
+#include "activation_extended_backward_spv.inc"
+    ;
 static const uint32_t rmsSpirv[] =
 #include "rms_spv.inc"
     ;
@@ -330,6 +333,7 @@ struct vkdnnContext
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties properties{};
     bool preserveFloat32 = false;
+    bool storageFloat32AtomicAdd = false;
     bool biasChunkSupported = false;
     bool softmaxSubgroupSupported = false;
     bool pointDwSubgroupSupported = false;
@@ -372,6 +376,7 @@ struct vkdnnContext
     vkdnnMemory_t biasPartial = nullptr;
     vkdnnMemory_t convolutionPartial = nullptr;
     vkdnnMemory_t gemmPartial = nullptr;
+    vkdnnMemory_t batchNormPartial = nullptr;
     int index = -1;
     std::unordered_set<vkdnnMemory_t> allocations;
     // Runtime calls serialize and wait for the fence before reusing descriptors.
@@ -434,14 +439,28 @@ static vkdnnError_t flushSubmissions(ContextHandle context)
     return vkdnnSuccess;
 }
 
-static constexpr uint32_t maxComputeBindings = 5;
+static constexpr uint32_t rmsBackwardDxBindings = 5;
+static constexpr uint32_t maxComputeBindings = 8;
+static const uint32_t convertDataSpirv[] =
+#include "convert_data_spv.inc"
+    ;
+
+struct DispatchClear
+{
+    uint32_t binding;
+    size_t offset, bytes;
+};
 
 static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory, uint32_t bufferCount,
     const uint32_t* code, size_t codeSize, const void* params, uint32_t paramSize, uint32_t groups, uint32_t groupsY,
-    uint32_t tileExtent = 0)
+    uint32_t tileExtent = 0, const DispatchClear* clear = nullptr)
 {
     VKDNN_PROFILE_SCOPE("stage.dispatch_total");
     const auto& properties = context->properties;
+    if (clear && (clear->binding >= bufferCount || !clear->bytes || (clear->offset | clear->bytes) % 4 || clear->offset > memory[clear->binding]->size || clear->bytes > memory[clear->binding]->size - clear->offset))
+    {
+        return vkdnnErrorInvalidValue;
+    }
     if (paramSize > properties.limits.maxPushConstantsSize
         || groups > properties.limits.maxComputeWorkGroupCount[0]
         || groupsY > properties.limits.maxComputeWorkGroupCount[1])
@@ -450,8 +469,8 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     }
     auto descriptorRange = [&](uint32_t i)
     {
-        // Packed BF16 reads the last halfword through its containing word. Runtime allocations are rounded up to four bytes.
-        if (code == gemmBf16Spirv && i < 2) { return (memory[i]->size + 3) & ~VkDeviceSize(3); }
+        // Packed conversions and BF16 GEMM access the containing word of the final halfword.
+        if ((code == gemmBf16Spirv && i < 2) || code == convertDataSpirv) { return (memory[i]->size + 3) & ~VkDeviceSize(3); }
         return memory[i]->size;
     };
     for (uint32_t i = 0; i < bufferCount; ++i)
@@ -803,6 +822,25 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         context->windowStarted = true;
     }
 #endif
+    if (clear)
+    {
+        // Order the overwrite after earlier users of this range, including reads.
+        VkBufferMemoryBarrier fill{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+        fill.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        fill.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        fill.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        fill.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        fill.buffer = memory[clear->binding]->buffer;
+        fill.offset = clear->offset;
+        fill.size = clear->bytes;
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &fill, 0, nullptr);
+        vkCmdFillBuffer(command, fill.buffer, fill.offset, fill.size, 0);
+        // Untouched rows are written only by the fill; publish those zeros as well as ordering the atomic updates.
+        fill.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        fill.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, nullptr, 1, &fill, 0, nullptr);
+    }
     VkMemoryBarrier barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -932,23 +970,55 @@ bool vkdnnRuntime::useRmsBackwardDx(ContextHandle context, uint32_t rows, uint32
     const auto& limits = context->properties.limits;
     // Match the old cooperative route and keep one dy*scale product per lane.
     return width >= 32 && width <= 64 && rows <= limits.maxComputeWorkGroupCount[0]
-        && limits.maxPerStageDescriptorStorageBuffers >= maxComputeBindings
-        && limits.maxDescriptorSetStorageBuffers >= maxComputeBindings
-        && limits.maxPerStageResources >= maxComputeBindings;
+        && limits.maxPerStageDescriptorStorageBuffers >= rmsBackwardDxBindings
+        && limits.maxDescriptorSetStorageBuffers >= rmsBackwardDxBindings
+        && limits.maxPerStageResources >= rmsBackwardDxBindings;
 }
 
 vkdnnError_t vkdnnRuntime::rmsBackwardDxBuffers(ContextHandle context, vkdnnMemory_t* buffers,
     const RmsBackwardDxParams& p, uint32_t rows)
 {
-    return dispatchBuffers(context, buffers, maxComputeBindings, rmsBackwardDxSpirv, sizeof(rmsBackwardDxSpirv), &p, sizeof(p), rows, 1);
+    return dispatchBuffers(context, buffers, rmsBackwardDxBindings, rmsBackwardDxSpirv, sizeof(rmsBackwardDxSpirv), &p, sizeof(p), rows, 1);
+}
+
+static bool useExtendedActivationVectors(uint32_t mode, uint32_t count, uint32_t offsets, float alpha)
+{
+    return (mode == VKDNN_ACTIVATION_CLIPPED_RELU || mode == VKDNN_ACTIVATION_ELU
+               || (mode >= VKDNN_ACTIVATION_LEAKY_RELU && mode <= VKDNN_ACTIVATION_SOFTPLUS))
+        && ((count | offsets) & 3u) == 0 && alpha != 0;
+}
+
+static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vkdnnMemory_t* buffers, const ActivationBackwardParams& params)
+{
+    struct Push
+    {
+        uint32_t count, xOffset, dyOffset, dxOffset;
+        float alpha, beta, coef;
+    } push{ params.count / 4, params.xOffset / 4, params.dyOffset / 4, params.dxOffset / 4, params.alpha, params.beta, params.activationCoef };
+    uint32_t groups = (push.count - 1u) / 64u + 1u;
+    uint32_t groupsX = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+    uint32_t groupsY = (groups - 1u) / groupsX + 1u;
+    uint32_t spec = (params.mode << 3) | uint32_t(params.mode == VKDNN_ACTIVATION_CLIPPED_RELU && params.nan == VKDNN_PROPAGATE_NAN)
+        | (uint32_t(params.beta != 0) << 1) | (uint32_t(params.alpha == 1) << 2);
+    return dispatchBuffers(context, buffers, 3, activationExtendedBackwardSpirv, sizeof(activationExtendedBackwardSpirv), &push, sizeof(push), groupsX, groupsY, spec);
 }
 
 vkdnnError_t vkdnnRuntime::activationBackwardBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y,
     vkdnnMemory_t dy, vkdnnMemory_t dx, const ActivationBackwardParams& params)
 {
+    if (useExtendedActivationVectors(params.mode, params.count, params.xOffset | params.dyOffset | params.dxOffset, params.alpha))
+    {
+        vkdnnMemory_t buffers[] = { x, dy, dx };
+        return dispatchExtendedActivationBackward(context, buffers, params);
+    }
     vkdnnMemory_t buffers[] = { x, y, dy, dx };
-    return dispatchBuffers(context, buffers, 4, backwardSpirv, sizeof(backwardSpirv), &params, sizeof(params), (params.count + 255u) / 256u, 1);
+    uint32_t groups = (params.count - 1u) / 256u + 1u;
+    uint32_t groupsX = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+    return dispatchBuffers(context, buffers, 4, backwardSpirv, sizeof(backwardSpirv), &params, sizeof(params), groupsX, (groups - 1u) / groupsX + 1u);
 }
+
+#include "basic_training_backend.inc"
+#include "matrix_data_loss_backend.inc"
 
 // First-use trials write only private storage. Include dispatch, dependencies and submission
 // in the timed batch, and warm both pipelines before comparing their median costs.
@@ -1080,7 +1150,7 @@ vkdnnError_t vkdnnRuntime::computeBuffers(ContextHandle context, vkdnnMemory_t x
         p.op = 14;
         return dispatchBuffers(context, buffers, 2, forwardSpirv, sizeof(forwardSpirv), &p, sizeof(p), p.count, 1);
     }
-    if (params.op == 0) { groups = (params.count + 255u) / 256u; }
+    if (params.op == 0) { groups = (params.count - 1u) / 256u + 1u; }
     if (params.op == 10) { groups = (params.count / 4 + 63) / 64; }
     if (params.op == 11 && params.mode == 0 && params.kw == 2 && (params.count / 4 + 63) / 64 <= context->properties.limits.maxComputeWorkGroupCount[0])
     {
@@ -1088,7 +1158,7 @@ vkdnnError_t vkdnnRuntime::computeBuffers(ContextHandle context, vkdnnMemory_t x
         p.op = 15;
         return dispatchBuffers(context, buffers, 2, forwardSpirv, sizeof(forwardSpirv), &p, sizeof(p), (params.count / 4 + 63) / 64, 1);
     }
-    if ((params.op >= 8 && params.op <= 13) && groups > context->properties.limits.maxComputeWorkGroupCount[0])
+    if ((params.op == 0 || (params.op >= 8 && params.op <= 13)) && groups > context->properties.limits.maxComputeWorkGroupCount[0])
     {
         auto limit = context->properties.limits.maxComputeWorkGroupCount[0];
         groupsY = (groups - 1) / limit + 1;
@@ -3254,6 +3324,8 @@ static bool supportsBf16Cooperative(VkInstance instance, VkPhysicalDevice physic
         });
 }
 
+#include "roi_align_device_features.inc"
+
 vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
 {
     if (!handle || device < 0) { return vkdnnErrorInvalidValue; }
@@ -3388,7 +3460,8 @@ vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
             }
             VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features11 };
             vkGetPhysicalDeviceFeatures2(context->physical, &supported);
-            if (features11.storageBuffer16BitAccess && features12.shaderFloat16 && features12.vulkanMemoryModel && cooperative.cooperativeMatrix
+            if (features11.storageBuffer16BitAccess && features12.shaderFloat16 && features12.vulkanMemoryModel
+                && features12.vulkanMemoryModelDeviceScope && cooperative.cooperativeMatrix
                 && bf16.shaderBFloat16Type && bf16.shaderBFloat16CooperativeMatrix && fullSubgroups.computeFullSubgroups)
             {
                 features11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &features12 };
@@ -3396,6 +3469,7 @@ vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
                 features12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &cooperative };
                 features12.shaderFloat16 = VK_TRUE;
                 features12.vulkanMemoryModel = VK_TRUE;
+                features12.vulkanMemoryModelDeviceScope = VK_TRUE;
                 cooperative.cooperativeMatrixRobustBufferAccess = VK_FALSE;
                 bf16.shaderBFloat16DotProduct = VK_FALSE;
                 fullSubgroups.subgroupSizeControl = VK_FALSE;
@@ -3420,6 +3494,20 @@ vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
                     fullSubgroups.pNext = nullptr;
                 }
             }
+        }
+        auto atomic = storageFloat32AtomicAddFeatures(context->physical);
+        std::array<const char*, std::size(bf16Extensions) + 1> enabledExtensions{};
+        if (atomic.shaderBufferFloat32AtomicAdd)
+        {
+            if (deviceInfo.enabledExtensionCount)
+            {
+                std::copy_n(deviceInfo.ppEnabledExtensionNames, deviceInfo.enabledExtensionCount, enabledExtensions.begin());
+            }
+            enabledExtensions[deviceInfo.enabledExtensionCount++] = VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME;
+            deviceInfo.ppEnabledExtensionNames = enabledExtensions.data();
+            atomic.pNext = const_cast<void*>(deviceInfo.pNext);
+            deviceInfo.pNext = &atomic;
+            context->storageFloat32AtomicAdd = true;
         }
         result = vkCreateDevice(context->physical, &deviceInfo, nullptr, &context->device);
         if (result != VK_SUCCESS) { return resultStatus(result); }
@@ -3542,6 +3630,12 @@ vkdnnError_t vkdnnRuntime::reduceBuffers(ContextHandle handle, vkdnnMemory_t fir
 
 vkdnnError_t vkdnnRuntime::destroyContext(ContextHandle handle)
 {
+    if (handle && handle->batchNormPartial)
+    {
+        auto status = freeMemory(handle, handle->batchNormPartial);
+        if (status != vkdnnSuccess) { return status; }
+        handle->batchNormPartial = nullptr;
+    }
     if (handle && handle->biasPartial)
     {
         auto status = freeMemory(handle, handle->biasPartial);
@@ -3713,17 +3807,7 @@ vkdnnError_t vkdnnRuntime::copyDtoD(ContextHandle handle, vkdnnMemory_t dst, siz
         return vkdnnErrorInvalidValue;
     }
     if (!bytes) { return vkdnnSuccess; }
-    if ((dstOffset | srcOffset | bytes) % 4 == 0)
-    {
-        return copyBuffer(handle, dst->buffer, dstOffset, src->buffer, srcOffset, bytes);
-    }
-    try
-    {
-        std::vector<unsigned char> host(bytes);
-        auto status = transfer(handle, src, srcOffset, host.data(), bytes, false);
-        if (status != vkdnnSuccess) { return status; }
-        return transfer(handle, dst, dstOffset, host.data(), bytes, true);
-    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; }
+    return copyBuffer(handle, dst->buffer, dstOffset, src->buffer, srcOffset, bytes);
 }
 
 vkdnnError_t vkdnnRuntime::copyDtoD2D(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, size_t dstPitch,
@@ -3745,5 +3829,11 @@ vkdnnError_t vkdnnRuntime::setMemory(ContextHandle handle, vkdnnMemory_t memory,
     } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; }
 }
 
+#include "absmax_backend.inc"
+
+#include "indexing_backend.inc"
 #include "local_attention_backend.inc"
 #include "moe_backend.inc"
+#include "roi_align_backend.inc"
+#include "routing_embedding_backend.inc"
+#include "training_backend.inc"

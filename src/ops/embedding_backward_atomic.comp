@@ -1,0 +1,30 @@
+#version 450
+#extension GL_EXT_shader_atomic_float : require
+
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Gradient { float dy[]; };
+layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
+layout(binding = 2, std430) buffer WeightGradient { float dw[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, dyOffset, idsOffset, dwOffset;
+    uint width, inputH, inputC, rows;
+}
+p;
+
+void main()
+{
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    uint token = i / p.width;
+    float id = ids[p.idsOffset + token];
+    if (id > -1.0 && id < 2147483648.0)
+    {
+        uint row = uint(int(id));
+        if (row < p.rows)
+        {
+            uint feature = i - token * p.width;
+            atomicAdd(dw[p.dwOffset + row * p.width + feature], dy[p.dyOffset + i]);
+        }
+    }
+}

@@ -1,0 +1,92 @@
+#version 450
+#ifdef ROI_ALIGN_NATIVE_BACKWARD
+#extension GL_EXT_shader_atomic_float : require
+#endif
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Source { float inputData[]; };
+layout(binding = 1, std430) readonly buffer Boxes { float boxes[]; };
+#ifdef ROI_ALIGN_NATIVE_BACKWARD
+layout(binding = 2, std430) buffer Destination { float outputData[]; };
+#else
+layout(binding = 2, std430) buffer Destination { uint outputData[]; };
+#endif
+layout(push_constant) uniform Params
+{
+    uint backward, count, width, height, channels, boxCount, roiSize;
+    uint srcOffset, boxOffset, dstOffset;
+    float spatialScale;
+}
+p;
+
+void addGradient(uint address, float value)
+{
+#ifdef ROI_ALIGN_NATIVE_BACKWARD
+    atomicAdd(outputData[address], value);
+#else
+    uint old = atomicAdd(outputData[address], 0u);
+    for (;;)
+    {
+        uint replacement = floatBitsToUint(uintBitsToFloat(old) + value);
+        uint seen = atomicCompSwap(outputData[address], old, replacement);
+        if (seen == old) { return; }
+        old = seen;
+    }
+#endif
+}
+
+void main()
+{
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    uint j = i / p.roiSize;
+    uvec2 bin = uvec2(i % p.roiSize, j % p.roiSize);
+    j /= p.roiSize;
+    uint channel = j % p.channels;
+    uint roi = j / p.channels;
+    uint batch = roi / p.boxCount;
+    uint box = p.boxOffset + 4u * roi;
+    vec4 rect = vec4(boxes[box], boxes[box + 1u], boxes[box + 2u], boxes[box + 3u]);
+    precise vec2 start = rect.xy * p.spatialScale;
+    precise vec2 binSize = fma(rect.zw, vec2(p.spatialScale), -start) / float(p.roiSize);
+    precise vec2 xy = fma(vec2(bin) + 0.5, binSize, start) - 0.5;
+    vec2 size = vec2(p.width, p.height);
+    if (any(lessThan(xy, vec2(-1.0))) || any(greaterThan(xy, size)))
+    {
+#ifndef ROI_ALIGN_NATIVE_BACKWARD
+        if (p.backward == 0u) { outputData[p.dstOffset + i] = 0u; }
+#endif
+        return;
+    }
+    // CUDA fmaxf also picks zero over a NaN coordinate.
+    if (!(xy.x > 0.0)) { xy.x = 0.0; }
+    if (!(xy.y > 0.0)) { xy.y = 0.0; }
+    uvec2 edge = uvec2(p.width - 1u, p.height - 1u);
+    uvec2 lo = min(uvec2(xy), edge);
+    uvec2 hi = min(lo + 1u, edge);
+    vec2 frac = xy - vec2(lo);
+    float w00 = (1.0 - frac.x) * (1.0 - frac.y);
+    float w10 = frac.x * (1.0 - frac.y);
+    float w01 = (1.0 - frac.x) * frac.y;
+    float w11 = frac.x * frac.y;
+    uint plane = (batch * p.channels + channel) * p.height;
+    uint row0 = (plane + lo.y) * p.width;
+    uint row1 = (plane + hi.y) * p.width;
+#ifndef ROI_ALIGN_NATIVE_BACKWARD
+    if (p.backward == 0u)
+    {
+        float value = w00 * inputData[p.srcOffset + row0 + lo.x];
+        value = fma(w10, inputData[p.srcOffset + row0 + hi.x], value);
+        value = fma(w01, inputData[p.srcOffset + row1 + lo.x], value);
+        value = fma(w11, inputData[p.srcOffset + row1 + hi.x], value);
+        outputData[p.dstOffset + i] = floatBitsToUint(value);
+    }
+    else
+#endif
+    {
+        float gradient = inputData[p.srcOffset + i];
+        addGradient(p.dstOffset + row0 + lo.x, w00 * gradient);
+        addGradient(p.dstOffset + row0 + hi.x, w10 * gradient);
+        addGradient(p.dstOffset + row1 + lo.x, w01 * gradient);
+        addGradient(p.dstOffset + row1 + hi.x, w11 * gradient);
+    }
+}

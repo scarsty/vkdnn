@@ -29,7 +29,87 @@
 - 设备属性如实报告 Vulkan 能力，不虚构 CUDA SM、compute capability 等参数。返回的设备指针仅用于显存标识与字节偏移，不可由 CPU 解引用；`MemcpyDefault` 不意味着支持 CUDA managed memory。
 - 未实现的接口不得返回伪成功；实际支持范围以公开头文件、README 和测试为准，不为模仿参考库而一次性铺开大量无实现声明。
 
+### CCCC 矩阵转换、D2D 复制与概率损失
+
+- `vkdnnConvertDataEx` 接收同一当前设备的连续 FP32、FP16 或 BF16 区间，长度单位为元素；三种类型可互转。缩窄按 CUDA 的最近偶数舍入，不采用 CCCC 主机 BF16 构造器的截断；FP32→FP16 以 `__float2half_rn` 为参考，原 `cuda_convert` 表没有这一项。16 位目标以两个半字为一组处理，保留未覆盖的半字，既不需要 `storageBuffer16BitAccess`，也不使用主机中转；异型区间不能共享同一 32 位字。FP64、FP8、FP4 与跨设备异型转换不支持。
+- `vkdnnMemcpy` 同设备一维 D2D 使用 `vkCmdCopyBuffer`，支持任意字节偏移与长度，拒绝重叠。主机传输和 memset 仍用 staging；二维复制的对齐与同步约定不变。
+- `vkdnnCrossEntropyForwardEx` 直接接收概率而非 logits，覆盖 CUDA `cross_entropy` 和 `cross_entropy2` 的逐元素 FP32 公式，按原 CUDA 运算顺序应用偏置与缩放，不裁剪、不掩蔽、不归约。支持与任一输入完全同址，拒绝部分重叠。设备需提供 FP32 NaN/Inf/符号零保留；FP32 次正规数的通用算术仍由设备浮点能力决定。此接口不参与 CCCC 同名图训练操作。
+- CCCC `repeat` 复用一维 D2D，不处理按半字节打包的 FP4；`scaleCol` 和 `sumAbsCol` 复用现有 FP32 `vkblasSscal` 和 `vkblasSasum`。`vkdnn.matrix_data_loss` 覆盖奇数偏移与尾数、边界转换、D2D 列周期、BLAS 列偏移和逐元素损失，同步与异步两种执行模式均纳入检查。
+
 ## 变更与验证
+
+### FP32 AbsMax 推理
+
+`vkdnnAbsMaxForwardEx` 按 CCCC 列主序为每列生成一个 one-hot，单次 GPU 分派，不逐列回读。`vkblasIsamax` 复用该归约，只同步读回一个 `int`；其索引从 1 开始，CCCC `Matrix::indexColMaxAbs` 转为从 0 开始。等绝对值取最小下标。CUDA 13.2 的 cuBLAS 文档规定索引和平局，但未约定 NaN；本机 `sm_120` FP32 `iamax_kernel` 的指令表明 NaN 不参与比较，初始为幅值 +0、下标 0，所以全 NaN 或无非零幅值时选第一行。Vulkan 使用 FP32 位模式比较，保证上述特殊值规则，不依赖浮点控制。AbsMax 是推理算子；CCCC 各后端均无反向规格，不提供反向或直通估计。
+
+`vkdnn.absmax` 覆盖奇数行、跨工作组网格、原地、偏移、平局、NaN/∞/次正规数及标量步幅。独立性能对照见 `tests/absmax_benchmark.cu`：从 VS x64 命令行用 `nvcc -std=c++17 -O3 -arch=sm_120 -Iinclude tests\absmax_benchmark.cu <vkdnn.lib> -lcublas -o absmax_benchmark.exe` 构建，使用开启 `VKDNN_WINDOW_TIMING` 的 Release vkdnn DLL。以相同 `rows columns iterations` 分别运行 `cuda` / `vulkan`（批量 GPU 核，传输不计时）；`cublas-check` 另外核对真实 cuBLAS 索引（不计入 CUDA 批量时间）。RTX 5090 上固定 50 列，两次 Vulkan/CUDA GPU 配对：400 行为 3.004/6.656 和 2.937/6.749 µs（0.451/0.435 倍），12800 行为 34.957/36.926 和 34.974/36.935 µs（约 0.947 倍），51200 行为 134.172/141.390 和 133.914/141.324 µs（约 0.948 倍），三种签名均通过 1.10 倍门槛。
+
+### FP32 ROI Align
+
+前后向沿用 CCCC CUDA 的半像素坐标和每格中心单点双线性采样。底层反向只累加特征梯度，框架调用负责先按旧梯度权重清零或缩放。RTX 5090 的 B50/C50/H32、每图 8 个 ROI、输出 7×7：前向 Vulkan 8.507/8.510 对 CCCC CUDA 10.642/10.715 µs（0.799/0.794 倍）；反向启用设备 FP32 原子加后为 17.447/18.503 对 19.364/19.354 µs（0.901/0.956 倍），均达标。整数 CAS 回退原耗时约 49.6 µs；该差值包含原子读、重试及管线差异，未单独拆分。没有相应设备能力时仍保留 CAS 回退。
+
+### CCCC 新增 FP32 训练原语验收
+
+RTX 5090 Release，在 B50/C50 的方形 NCHW 签名上预热并作 Vulkan/CUDA/CUDA/Vulkan 双配对；下表为两次每调用 GPU 窗口中位数（µs），非整网耗时。BatchNorm、LRN、Dropout、ELU 和 Clipped ReLU 对照 cuDNN；GroupNorm 和 Leaky ReLU 对照 CCCC CUDA。GroupNorm 使用 G=5，基准包含 CUDA 的归一化、仿射与反向参数梯度清零，不包含前向准备或额外的旧梯度累加。对齐的 GroupNorm 前向改为 128 线程组及 vec4 连续访存，仍用两遍中心化方差，不改变反向管线；H16 从约 12.96 降至 3.64 µs，H32 从约 49.85 降至 7.12 µs。未细分线程组大小和向量访存各自的收益。CCCC CUDA 的仿射反向为每个元素原子累加同一通道参数，Vulkan 为每通道归约后单次写回；未单独测量原子争用占比。所有配对均 ≤1.10 倍才达标。
+
+| 签名 | Vulkan | CUDA | 配对倍率 | 达标 |
+| --- | ---: | ---: | ---: | --- |
+| BatchNorm H32 训练 | 16.126 / 16.126 | 18.230 / 18.217 | 0.885 / 0.885 | 是 |
+| BatchNorm H32 反向 | 13.693 / 13.709 | 28.114 / 28.118 | 0.487 / 0.488 | 是 |
+| BatchNorm H16 推理 | 2.526 / 2.548 | 2.437 / 2.431 | 1.037 / 1.048 | 是 |
+| BatchNorm H32 推理 | 5.894 / 5.900 | 4.920 / 4.925 | 1.198 / 1.198 | 否 |
+| BatchNorm H16 训练 | 13.309 / 13.303 | 5.985 / 5.982 | 2.224 / 2.224 | 否 |
+| BatchNorm H16 反向 | 11.642 / 11.823 | 10.018 / 9.986 | 1.162 / 1.184 | 否 |
+| GroupNorm H16 前向 | 3.641 / 3.646 | 7.298 / 7.296 | 0.499 / 0.500 | 是 |
+| GroupNorm H16 反向 | 47.564 / 51.875 | 432.490 / 432.340 | 0.110 / 0.120 | 是 |
+| GroupNorm H32 前向 | 7.121 / 7.120 | 30.113 / 30.009 | 0.236 / 0.237 | 是 |
+| GroupNorm H32 反向 | 201.375 / 186.748 | 1531.003 / 1537.256 | 0.132 / 0.121 | 是 |
+| Dropout H16 前后向配对 | 5.024 / 5.250 | 10.527 / 10.512 | 0.477 / 0.499 | 是 |
+| Dropout H32 前后向配对 | 11.759 / 11.754 | 14.685 / 14.680 | 0.801 / 0.801 | 是 |
+| Dropout H32 单独反向 | 5.814 / 5.810 | 4.855 / 4.851 | 1.198 / 1.198 | 否 |
+| LRN H32 前向 | 19.974 / 20.002 | 7.493 / 7.501 | 2.666 / 2.667 | 否 |
+| LRN H32 反向 | 25.819 / 25.723 | 8.450 / 8.449 | 3.056 / 3.044 | 否 |
+| ELU H32 前向 | 7.104 / 7.086 | 4.739 / 4.747 | 1.499 / 1.493 | 否 |
+| Clipped ReLU H32 前向 | 6.731 / 6.713 | 4.605 / 4.611 | 1.462 / 1.456 | 否 |
+| Leaky ReLU H32 前向 | 6.806 / 6.808 | 9.859 / 9.853 | 0.690 / 0.691 | 是 |
+| Leaky ReLU H32 反向 | 5.833 / 5.814 | 10.435 / 10.440 | 0.559 / 0.557 | 是 |
+
+BatchNorm H32 已把每通道一个长归约分成多个并行分片，训练从 491–507 降至约 16 µs，反向从 329–346 降至约 14 µs。推理对齐时走 vec4，非对齐仍走标量。Dropout 将 reserve 从每元素 4 字节压至约 1 字节并复用四路 Philox 输出；同版本同种子可重放，不承诺跨版本随机序列一致。LRN 反向通过共享块复用邻域，避免多次重算；已测收益不等于已确认剩余瓶颈。ELU/Clipped ReLU 的向量化前向因特殊值语义差异未保留。基准入口 `vkdnn_training_primitives_bench`，配置 `VKDNN_WINDOW_TIMING=ON`、`VKDNN_TRAINING_CUDNN_BENCH=ON`；固定 FP32 和 `NVIDIA_TF32_OVERRIDE=0`。原始记录在隔离构建目录 `build\coverage-joint` 的 `frozen-*.tsv`、`group-norm-*.tsv`（前向优化前）和 `group-vec-*.tsv`（优化后）。GroupNorm 对照需额外传 `VKDNN_BENCH_CCCC_LIBRARY`，使用 `--case group-norm-forward` 或 `--case group-norm-backward`。
+
+同一基准也对照 CCCC CUDA 的基础训练、逐元素概率交叉熵和五种异型转换（`flat-paired-*.tsv`），两种形状均为 B50/C50、FP32 输入，转换精度以用例名称为准。随机噪声、状态初始化及传输不计时；同一窗口内保留迭代状态。H16/H32 共 26 个签名中 7 个通过：两个形状的 AdaDelta、Reparam 反向，以及 H32 的 FP32→BF16、FP16→BF16、BF16→FP16。CCCC 的 `cuda_convert` 不提供 FP32→FP16，不拿不等价入口验收该方向。
+
+| H32 签名 | Vulkan（µs） | CCCC CUDA（µs） | 配对倍率 | 达标 |
+| --- | ---: | ---: | ---: | --- |
+| L1 反向 | 10.752 / 10.758 | 8.259 / 8.282 | 1.302 / 1.299 | 否 |
+| KL 对数方差反向 | 10.579 / 10.567 | 7.408 / 7.405 | 1.428 / 1.427 | 否 |
+| AdaDelta | 11.259 / 11.256 | 11.751 / 11.722 | 0.958 / 0.960 | 是 |
+| RMSProp | 10.609 / 10.711 | 8.552 / 8.556 | 1.241 / 1.252 | 否 |
+| Reparam 前向 | 10.590 / 10.596 | 8.254 / 8.273 | 1.283 / 1.281 | 否 |
+| Reparam 反向 | 10.993 / 10.979 | 12.739 / 12.703 | 0.863 / 0.864 | 是 |
+| 交叉熵 | 10.531 / 10.549 | 7.781 / 7.791 | 1.353 / 1.354 | 否 |
+| 二元交叉熵 | 10.601 / 10.608 | 8.704 / 8.689 | 1.218 / 1.221 | 否 |
+| FP32→BF16 | 6.012 / 6.010 | 6.440 / 6.471 | 0.934 / 0.929 | 是 |
+| FP16→FP32 | 10.535 / 10.529 | 6.295 / 6.322 | 1.674 / 1.665 | 否 |
+| BF16→FP32 | 10.483 / 10.527 | 6.307 / 6.320 | 1.662 / 1.666 | 否 |
+| FP16→BF16 | 6.093 / 6.102 | 6.289 / 6.310 | 0.969 / 0.967 | 是 |
+| BF16→FP16 | 6.029 / 6.016 | 6.299 / 6.349 | 0.957 / 0.948 | 是 |
+
+上表是改动前基线。扩宽原来每线程写一个输出，相邻线程分别取同一打包字；现在每线程取一个打包字并写最多两个输出，保留奇数偏移、尾元素、NaN 和次正规数语义。RTX 5090 同 GPU 双配对结果如下，日志为 `build\structure-verified\performance\convert-*.tsv`：
+
+| 扩宽签名 | Vulkan（µs） | CCCC CUDA（µs） | 配对倍率 | 达标 |
+| --- | ---: | ---: | ---: | --- |
+| H16 FP16→FP32 | 2.680 / 2.677 | 2.133 / 2.129 | 1.257 / 1.257 | 否 |
+| H16 BF16→FP32 | 2.738 / 2.739 | 2.139 / 2.129 | 1.280 / 1.287 | 否 |
+| H32 FP16→FP32 | 6.484 / 6.509 | 6.325 / 6.296 | 1.025 / 1.034 | 是 |
+| H32 BF16→FP32 | 6.325 / 6.301 | 6.330 / 6.327 | 0.999 / 0.996 | 是 |
+
+两条 H32 签名从约 10.5 µs 降到 6.3–6.5 µs；缩窄对照未见可重复回退，更新后基础训练和转换为 9/26 达标。按打包字分工同时改变了线程数和输出映射，不能把全部收益归因于减少重复读取；H16 剩余差距未归因。交叉熵对照只覆盖正常概率，Vulkan 对非法、非有限和次正规值维持 CUDA 表达式语义；未量化特殊值处理在正常概率上的开销。
+
+RouteSelect 的样本内分组候选将路由索引从逐元素除法改成组级定位，前向 20.934/20.934 µs，旧版约 20.85 µs；两种共享梯度反向 21.208–21.464 µs，也没有改善，已撤回。不能把差距直接归因于逐元素除法。基准不含 CCCC 的路由 ID 校验及主机同步。
+
+最终版本以相同 RTX 5090 LUID、同签名做两轮独立进程配对（原始数据见 `build\structure-verified\performance\final-training-*.tsv`、`final-indexing-*.log`）。72 个复测签名中，34 个双配对均 ≤1.10 倍，38 个至少一对超线，涉及 19 个算子家族（转换按方向分别计）。其中 37 个两对均超线，Embedding 累加反向一过一不过（0.976/1.122 倍）；Embedding 前向和覆盖反向本次两对均过，历史上出现过单对超线，不视为跨运行保证。另有前期 ROI Align、AbsMax 和 MoE 的 11 个不同签名通过各自的对照，不计作最终版全量复测。
+
+LRN 对齐前向在支持 FP32 特殊值保留的设备上采用 vec4，保持邻域累加顺序并为非对齐等情况保留标量路径。最终 H16 前向 3.874/3.932 µs，对 cuDNN 7.141/7.085 µs（0.543/0.555 倍，达标）；H32 9.563/9.573 µs，对 7.448/7.436 µs（1.284/1.288 倍，未达标），旧 H32 约 20 µs。反向 shader 未变，H32 仍为 25.841/25.937 µs 对 8.455/8.387 µs（3.056/3.093 倍）。vec4 减少了单输出的索引工作和标量加载指令，未拆分两项收益，也未定位剩余硬件瓶颈。
 
 默认不打印逐候选形状、计时和选核结果。需要这些诊断时，构建时开启 `-DVKDNN_TUNING_LOG=ON`；该开关不改变选核策略，也不依赖 `VKDNN_WINDOW_TIMING`。数值不匹配和候选拒绝信息不受此开关影响。
 
@@ -201,7 +281,7 @@ GPUAV旧未退出测试为1510 Debug-fwd-sequence PID72556/shell18694，97行写
 
 已在当前非首层组合上最小整合 `src/ops/convolution_first_fwd.comp`（2303 K8）和
 `src/ops/convolution_first_dw.comp`（1809 owners），core独立路由保留旧shader及能力回退。
-owners复用既有 PreserveFloatControls.cmake 的 NoContraction/preserve生成链，
+owners复用 `cmake/vkdnn.cmake` 脚本模式的 NoContraction/preserve生成链，
 需FP32 preserve/128lane/5632B shared/12480组；前向精确目标需64lane/3072B。
 generated不手搬，九个非首层模块未改，普通保护DLL不部署。
 Debug CMake Tools 11项、Release相关5项通过；两配置全量double、异常/97步及固定六步
@@ -248,7 +328,7 @@ H32/H16 dw paired、H16 原 50 片 fallback，以及 H32 dx F(4,3) 最终整数�
 正式首层前向及现有 subgroup shuffle dw 原文件/路由保留，故不宣称整个 DLL 与隔离 B 等价。
 
 所有新 include 均由 CMake 从 GLSL 生成，不搬运 generated。
-`cmake/PreserveFloatControls.cmake` 重现 F43 的 glslc -O、逐 OpFMul/FAdd/FSub
+`cmake/vkdnn.cmake` 的脚本模式重现 F43 的 glslc -O、逐 OpFMul/FAdd/FSub
 NoContraction、FP32 SignedZeroInfNanPreserve、SPIR-V 1.5 重组及 Vulkan 1.2 验证。
 九个非首层生成模块逐字节匹配 1310 B，Debug/Release 共用该可复现生成链。
 `VKDNN_HXGD_F43=OFF` 可编译关闭 F43；设备不支持 FP32 preserve、288 lane、
@@ -414,3 +494,44 @@ Debug/Release GEMM原4e-5判据、window validation及显式layer通过，新增
 ### 首层 dW 三输入通道共享 dY（2026-12-07）
 
 精确形状的 132 路径将三个 C owner 合为 384 线程工作组，25,600 字节 shared、4160 组；保留每 lane 10 sum、双 batch 发布及原归约顺序。完整入口 β0/β1 比 pairpub 快 1.95%/6.73%，同轮 strict FP32 比值 1.645×/1.600×，仍高于 1.10×。不改常量前向、不部署普通 DLL。计数、尾组与同步证明、逐位检查与回归见主工程 experiments\hxgd-first-dw-c3pub-r1\report.md。
+
+### CCCC FP32 索引算子
+
+- 因果注意力使用 CCCC CUDA 的有限掩码值 `-1e9`，条件为 `k - q > pos_offset`；反向沿用按 K 维分组的 softmax backward，并按前向保存的偏移将被常数覆盖的分数梯度清零（包括整行都被覆盖的情况）。独立掩码管线每工作组处理一行，仅遍历需要写入的后缀，避免每个元素求行列坐标；行网格超限时保留原标量路径。RTX 5090 的 50×257×263 签名，部分掩码 Vulkan 6.926/6.961 对 CUDA 12.169/12.293 µs（0.569/0.566 倍），全掩码 7.286/7.283 对 12.396/13.907 µs（0.588/0.524 倍），两种均达标。
+- Embedding 的有效 ID 按 CUDA 向零截断。反向在设备已启用 `VK_EXT_shader_atomic_float` 的 storage-buffer FP32 atomic add 时，每个有效元素执行一次 `OpAtomicFAddEXT`；其他设备保留原 32 位整数 CAS 回退。两条路径的重复 ID 累加顺序均不定。CUDA 对无效 ID 未做越界检查，Vulkan 输出零且忽略其梯度。Tile 对 WHCN 四轴取模，反向对所有副本求和，Tile/Embedding 只在 `keepWeight == 0` 时覆盖旧梯度，与 CCCC CUDA 一致。
+- RouteSelect 保留 CCCC 原有的主机端 ID 校验，按分支分派。共享梯度的第一个分支应用 `keepWeight`，后续只累加。最近邻按独立整数高宽比例复制，反向求块内梯度和，并在 `beta == 0` 时不读取旧梯度。反平均池化包含除法和 NaN 过滤，不能作为等价替代。RTX 5090 的最近邻前向为 Vulkan 58.221/58.342 对 CUDA 43.166/49.747 µs（1.349/1.173 倍，未达标）；行分块候选为 60.064/64.395 µs，无收益，已撤回。反向两个 β 为 11.38–11.61 对 15.13–15.97 µs，均达标。RouteSelect 两分支前向 20.851/20.846 对 14.502/13.834 µs（1.438/1.507 倍）；共享梯度反向为 21.12–21.30 对 14.45–15.89 µs，均未达标。上述 RouteSelect 时间不包含框架主机校验，尚未归因 GPU 残余差距。
+- Embedding 反向覆盖模式使用 Vulkan `vkCmdFillBuffer` 清零 dW 视图，不写同一分配的相邻元素。填充与 scatter 在同一命令缓冲区：先排序先前使用该范围的命令，再将写入对原子累加和后续读取可见；计时窗口包含清零。累加模式不填充，公开 `vkdnnMemset` 路径不变。8192×257 权重、B16/T257、重复 ID 的覆盖反向从约 330 µs（CAS）降至约 25 µs（原生原子加、标量清零），再降至约 14.50 µs（设备填充）。最终两次 Vulkan 14.502/14.501 对 CUDA 14.418/16.577 µs（1.006/0.875 倍），但另一批匹配测试中约 14.50 对 12.35–14.49 µs，一对达到 1.174 倍；保留明确的 Vulkan 加速，不将该签名记作稳定通过。
+- `vkdnn.indexing` 覆盖错位与全掩码、softmax 梯度、重复 ID、同步/异步清零与累加交替、非整数 Tile 尺寸、共享梯度路由、非对称最近邻比例及非零缓冲偏移。
+
+#### Release CUDA 对照基准（Windows）
+
+在 Visual Studio 18 2026 x64 的单独构建目录 `build\indexing-cuda-release` 配置 `VKDNN_INDEXING_CUDA_BENCH=ON`、`VKDNN_WINDOW_TIMING=ON`、`BUILD_TESTING=OFF`、`VKDNN_CCCC_ROOT=C:\project\cccc` 和 `CMAKE_CUDA_ARCHITECTURES=120-real`（RTX 5090，其他 GPU 请改为相应架构），选择 CUDA 13.2 toolset。用 CMake Tools 选择 Release 并构建 `vkdnn_indexing_cuda_bench`。该目标直接编译本机 CCCC 的 `cccc-cuda/cuda_functions.cu`，不复制源码，不使用旧 DLL，不给 `vkdnn` 增加 CUDA 依赖。记录该源文件的 SHA-256，避免不同 CCCC 工作树混用。运行时确保 CUDA 13.2 的 `bin\x64` 在 `PATH`。
+
+```powershell
+$env:PATH = "$env:CUDA_PATH\bin\x64;$env:PATH"
+$env:NVIDIA_TF32_OVERRIDE = '0'
+$bench = '.\build\indexing-cuda-release\Release\vkdnn_indexing_cuda_bench.exe'
+& $bench --help
+# 先核对 NVIDIA adapter 的 LUID；用相同选项逐进程串行 Vulkan / CUDA / CUDA / Vulkan。
+$devices = & $bench --devices-only --backend both --vk-device 0 --cuda-device 0
+if ($LASTEXITCODE) { throw 'Vulkan/CUDA GPU identity check failed' }
+$devices
+$luid = [regex]::Match(($devices -join "`n"), '\bluid=([0-9a-f]{16})\b').Groups[1].Value
+if (!$luid) { throw 'No adapter LUID was reported' }
+foreach ($backend in 'vkdnn', 'cuda', 'cuda', 'vkdnn') {
+    & $bench --backend $backend --vk-device 0 --cuda-device 0 --expect-luid $luid --warmup 8 --samples 7 --calls 16
+    if ($LASTEXITCODE) { throw "Benchmark failed: $backend" }
+}
+```
+
+- 合跑要求 Vulkan/CUDA LUID 相同；分开跑时 `--expect-luid` 锁定同一 GPU。每个后端单独与 CPU 检查一次（有限二进制分数，梯度加和无舍入误差）；随后只给 GPU 常驻数据计时。预热、分配、窗口前恢复输入输出、传输、读回和检查都不纳入计时。窗口内重复调用，累加型梯度不在窗口内部额外归零；算子语义要求的归零仍在窗口内。
+- `gpu_us` 为每个完整算子的 GPU 窗口中位数，`wall_us` 为独立的提交到完成墙钟中位数；两者均按窗口调用数归一。Vulkan 时间从首个 dispatch 到队列尾，CUDA event 区间围住同一非阻塞流的实际调用，不是 CUDA Graph。两者均可能含队列空闲，不能直接归因于单 kernel 或硬件瓶颈。正式门槛按两对各签名的 `Vulkan gpu_us / CUDA gpu_us <= 1.10`，不是墙钟比值或跨算子平均。
+- 用实际 CCCC FP32 标量 CUDA 核，无 cuBLAS/cuDNN、TF32 或 Tensor Core；固定 α=1。最近邻覆盖奇数输入和非对称整数倍率，β=0 时只比较有限旧梯度：CCCC CUDA 仍读取旧值，NaN/Inf 与 Vulkan 不等价。Embedding 覆盖重复及词表边界，含向零截断的分数 ID；截断后越界或非有限 ID 不计时，CUDA 无安全检查。Tile/Embedding 的 CUDA β=0 计入 CCCC 使用的 `cudaMemsetAsync`，Vulkan 的内部清零或覆盖计入同一窗口。Tile 叠加所有四轴；RouteSelect 计两分支和共享梯度，第一分支应用 β，后续 β=1，不含框架额外的主机 ID 校验。Causal 使用固定 `-1e9`（包括全掩码）；CCCC CUDA 没有等价的清零梯度入口，不比较 causal backward、其他掩码值或会引发 CUDA 整数溢出的偏移。所选形状是隔离合成签名，并非整网验收。
+
+### CCCC 全局 MoE 分组、时间嵌入
+
+`vkdnnMoeGlobalGroupForwardEx` 使用 CCCC CUDA 的 FP32 NCHW 裁剪特征、严格 `>` 路由、每批计数、EMA 和空簇选最远样本规则。CUDA 同一更新 kernel 会读写其他线程正在原地修改的质心；CPU fallback 则按组顺序观察已部分更新的质心。Vulkan 固定为整个更新开始前的共同快照，并在下一分派提交，不依赖跨组执行顺序。归约与 CUDA 的 FP32 原子累加顺序可能不同，特别接近的路由分数不保证逐位一致。空池化格沿用 CUDA 的 NaN、第 0 组默认路由行为。调用方拥有缓冲区，普通分派不回读输入、计数或质心。
+
+`vkdnnSinTimeEmbedForwardEx` 预处理已在主机的 `base` 标量；张量数据、频率、角度及三角函数均在 GPU。对调度器常见时间步先将角度折到 `[-π/4, π/4]`，再用多项式避免驱动原生三角函数降角误差；非常大的角度使用驱动实现。奇数宽度尾元素固定为零，无时间梯度。
+
+独立回归 `vkdnn.routing_embedding` 与 CCCC `cccc-test --vulkan-routing-embedding <隔离构建目录>` 不需要 CUDA 或硬件 Vulkan。若要单独比较 FP32 性能，Windows x64 配置 `VKDNN_MOE_GLOBAL_GROUP_CUDA_BENCH=ON`、`VKDNN_WINDOW_TIMING=ON` 和 `VKDNN_CCCC_ROOT`，用支持 CUDA 13.2 的 VS 工具集构建 Release 目标 `vkdnn_moe_global_group_cuda_bench`。执行时传同一 Windows 适配器的 Vulkan/CUDA 序号，输出 1/2/4 级模式及冻结/更新两种设定的 Vulkan/CUDA GPU 窗口与墙钟（µs/次）。对照直接编译 CCCC `cuda_functions.cu`；定时输入确保各组都有样本，从而不比较 CUDA 的空簇数据竞争，也不含初始化/诊断/保存传输。基准不参与功能回归。RTX 5090 上 B50/C50/H16/G4 的两次独立复测，grid=1 冻结为 Vulkan 29.063/28.999 对 CUDA 1470.724/1479.550 µs（约 0.020 倍）；grid=4 更新为 265.465/268.146 对 3125.626/3127.925 µs（0.085/0.086 倍）。其余四项为 0.022–0.065 倍，均达标。CUDA 参考的特征提取和输出复制由每裁剪一个线程串行执行；这里比较的是 CCCC 当前 CUDA 实现，不是 CUDA 该算法的性能上限。

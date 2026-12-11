@@ -1,0 +1,149 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { uint src[]; };
+layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
+layout(binding = 2, std430) buffer Output { uint dst[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, srcOffset, idsOffset, dstOffset;
+    uint iw, ih, ic, inum, ow, oh, oc, onum;
+    int argument;
+    float value;
+}
+p;
+
+const uint Mask = 0, EmbedForward = 1, EmbedBackward = 2, TileForward = 4, TileBackward = 5;
+const uint RouteForward = 6, RouteBackward = 7, NearestForward = 8;
+
+uvec4 coord(uint i, uvec4 dims)
+{
+    uint x = i % dims.x;
+    i /= dims.x;
+    uint y = i % dims.y;
+    i /= dims.y;
+    return uvec4(x, y, i % dims.z, i / dims.z);
+}
+
+uint offset(uvec4 pos, uvec4 dims)
+{
+    return pos.x + dims.x * (pos.y + dims.y * (pos.z + dims.z * pos.w));
+}
+
+void addGradient(uint addr, float value)
+{
+    uint old = atomicAdd(dst[addr], 0u);
+    for (;;)
+    {
+        uint replacement = floatBitsToUint(uintBitsToFloat(old) + value);
+        uint seen = atomicCompSwap(dst[addr], old, replacement);
+        if (seen == old) { return; }
+        old = seen;
+    }
+}
+
+void main()
+{
+#ifdef INDEXING_CAUSAL_ROW
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (group >= p.count / p.iw) { return; }
+    int query = int(group % p.ih);
+    if (p.argument >= int(p.iw) - 1 - query) { return; }
+    uint first = uint(max(0, p.argument + query + 1));
+    uint row = p.dstOffset + group * p.iw;
+    for (uint key = first + gl_LocalInvocationID.x; key < p.iw; key += gl_WorkGroupSize.x)
+    {
+        dst[row + key] = floatBitsToUint(p.value);
+    }
+#else
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    uint dstIndex = p.dstOffset + i;
+    if (p.op == Mask)
+    {
+        int key = int(i % p.iw), query = int((i / p.iw) % p.ih);
+        if (key - query > p.argument) { dst[dstIndex] = floatBitsToUint(p.value); }
+        return;
+    }
+    if (p.op == EmbedForward || p.op == EmbedBackward)
+    {
+        float id = ids[p.idsOffset + i / p.iw];
+        // Truncate like CUDA, but do not convert NaN/Inf or read beyond the vocabulary.
+        uint row = p.inum;
+        if (id > -1.0 && id < 2147483648.0) { row = uint(int(id)); }
+        if (row < p.inum)
+        {
+            uint j = i % p.iw + row * p.iw;
+            if (p.op == EmbedForward) { dst[dstIndex] = src[p.srcOffset + j]; }
+            else
+            {
+                addGradient(p.dstOffset + j, uintBitsToFloat(src[p.srcOffset + i]));
+            }
+        }
+        else if (p.op == EmbedForward) { dst[dstIndex] = 0u; }
+        return;
+    }
+    if (p.op == RouteForward || p.op == RouteBackward)
+    {
+        float id = ids[p.idsOffset + i / p.iw];
+        bool selected = id >= 0.0 && id < 2147483648.0 && float(int(id)) == id && int(id) == p.argument;
+        if (p.op == RouteForward)
+        {
+            if (selected) { dst[dstIndex] = src[p.srcOffset + i]; }
+        }
+        else
+        {
+            precise float old = p.value == 0.0 ? 0.0 : p.value * uintBitsToFloat(dst[dstIndex]);
+            dst[dstIndex] = floatBitsToUint(old + (selected ? uintBitsToFloat(src[p.srcOffset + i]) : 0.0));
+        }
+        return;
+    }
+    uvec4 inputDims = uvec4(p.iw, p.ih, p.ic, p.inum);
+    uvec4 outputDims = uvec4(p.ow, p.oh, p.oc, p.onum);
+    uvec4 repeats = outputDims / inputDims;
+    if (p.op == TileForward || p.op == NearestForward)
+    {
+        uvec4 pos = coord(i, outputDims);
+        if (p.op == TileForward) { pos %= inputDims; }
+        else
+        {
+            pos /= repeats;
+        }
+        dst[dstIndex] = src[p.srcOffset + offset(pos, inputDims)];
+        return;
+    }
+    uvec4 pos = coord(i, inputDims);
+    if (p.op == TileBackward)
+    {
+        precise float sum = p.value == 0.0 ? 0.0 : uintBitsToFloat(dst[dstIndex]);
+        for (uint n = 0; n < repeats.w; ++n)
+        {
+            for (uint c = 0; c < repeats.z; ++c)
+            {
+                for (uint h = 0; h < repeats.y; ++h)
+                {
+                    for (uint w = 0; w < repeats.x; ++w)
+                    {
+                        uint j = offset(pos + inputDims * uvec4(w, h, c, n), outputDims);
+                        sum += uintBitsToFloat(src[p.srcOffset + j]);
+                    }
+                }
+            }
+        }
+        dst[dstIndex] = floatBitsToUint(sum);
+    }
+    else
+    {
+        precise float sum = 0.0;
+        uint start = offset(pos * repeats, outputDims);
+        for (uint h = 0; h < repeats.y; ++h)
+        {
+            for (uint w = 0; w < repeats.x; ++w)
+            {
+                sum += uintBitsToFloat(src[p.srcOffset + start + h * p.ow + w]);
+            }
+        }
+        precise float old = p.value == 0.0 ? 0.0 : p.value * uintBitsToFloat(dst[dstIndex]);
+        dst[dstIndex] = floatBitsToUint(old + sum);
+    }
+#endif
+}

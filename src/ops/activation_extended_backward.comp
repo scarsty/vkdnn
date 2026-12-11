@@ -1,0 +1,83 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint variant = 0;
+const uint mode = variant >> 3;
+const bool propagateNan = (variant & 1u) != 0;
+const bool accumulate = (variant & 2u) != 0;
+const bool unitAlpha = (variant & 4u) != 0;
+layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { vec4 dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { vec4 dst[]; };
+layout(push_constant) uniform Params
+{
+    uint count, xOffset, dyOffset, dstOffset;
+    float alpha, beta, coef;
+}
+p;
+
+const vec4 zero = vec4(0.0);
+const vec4 one = vec4(1.0);
+const vec4 qnan = vec4(uintBitsToFloat(0x7fc00000u));
+const float seluScale = 1.0507009873554805;
+const float seluAlpha = 1.6732632423543772;
+bvec4 nanBits(vec4 v) { return greaterThan(floatBitsToUint(v) & 0x7fffffffu, uvec4(0x7f800000u)); }
+bvec4 either(bvec4 a, bvec4 b) { return mix(a, bvec4(true), b); }
+
+vec4 evaluate(vec4 v)
+{
+    bvec4 bad = nanBits(v);
+    if (mode == 3)
+    {
+        vec4 result = mix(zero, one, mix(bvec4(false), lessThan(v, vec4(p.coef)), greaterThan(v, zero)));
+        return mix(result, propagateNan ? qnan : zero, bad);
+    }
+    if (mode == 7) { return mix(vec4(p.coef), one, greaterThanEqual(v, zero)); }
+    if (mode == 13) { return mix(one, vec4(-100.0), greaterThan(abs(v), vec4(0.99))); }
+    vec4 result;
+    if (mode == 4 || mode == 8)
+    {
+        float positive = mode == 4 ? 1.0 : seluScale;
+        float negative = mode == 4 ? p.coef : seluScale * seluAlpha;
+        result = mix(negative * exp(min(v, zero)), vec4(positive), greaterThan(v, zero));
+    }
+    else if (mode == 14) { result = sign(v); }
+    else if (mode == 15)
+    {
+        vec4 e = exp(-abs(v));
+        result = mix(e / (one + e), one / (one + e), greaterThanEqual(v, zero));
+        result = mix(result, mix(zero, one, greaterThan(v, zero)), isinf(v));
+    }
+    else
+    {
+        if (mode == 10) { result = -sin(v); }
+        else if (mode == 11) { result = 0.5 + 0.5 * cos(v); }
+        else
+        {
+            result = cos(v);
+        }
+        bad = either(bad, isinf(v));
+    }
+    return mix(result, qnan, bad);
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint i = group * 64 + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    vec4 value = evaluate(x[p.xOffset + i]);
+    bvec4 bad = nanBits(value);
+    if (!unitAlpha) { bad = either(bad, nanBits(vec4(p.alpha))); }
+    if (accumulate) { bad = either(bad, nanBits(vec4(p.beta))); }
+    vec4 gradient = dy[p.dyOffset + i];
+    bad = either(bad, nanBits(gradient));
+    value = gradient * value;
+    if (!unitAlpha) { value = p.alpha * value; }
+    if (accumulate)
+    {
+        vec4 prior = dst[p.dstOffset + i];
+        bad = either(bad, nanBits(prior));
+        value += p.beta * prior;
+    }
+    dst[p.dstOffset + i] = mix(value, qnan, bad);
+}

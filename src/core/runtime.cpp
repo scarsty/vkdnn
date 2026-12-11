@@ -189,7 +189,8 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
             if ((output.offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
             const void* addresses[] = { x, y, dy };
             Pointer inputs[] = { output, output, output };
-            if (params.alpha != 0 || params.mode == 7)
+            const bool adam = params.mode == activationBackwardAdamMode;
+            if (params.alpha != 0 || adam)
             {
                 for (int i = 0; i < 3; ++i)
                 {
@@ -199,7 +200,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
                     if ((inputs[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
                     if (inputs[i].allocation == output.allocation && inputs[i].offset < output.offset + bytes
                         && output.offset < inputs[i].offset + bytes) { return vkdnnErrorNotSupported; }
-                    if (params.mode == 7)
+                    if (adam)
                     {
                         for (int j = 0; j < i; ++j)
                         {
@@ -335,6 +336,9 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
             return spatialBuffers(ctx, buffers, p);
         });
 }
+
+#include "basic_training_runtime.inc"
+#include "matrix_data_loss_runtime.inc"
 
 vkdnnError_t runtimeHostScalar(const float* pointer, float& value)
 {
@@ -728,5 +732,11 @@ vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count)
         });
 }
 
+#include "absmax_runtime.inc"
+
+#include "indexing_runtime.inc"
 #include "local_attention_runtime.inc"
 #include "moe_runtime.inc"
+#include "roi_align_runtime.inc"
+#include "routing_embedding_runtime.inc"
+#include "training_runtime.inc"

@@ -1,0 +1,310 @@
+#version 450
+#if defined(TRAINING_LRN_FORWARD_VEC4)
+#extension GL_EXT_spirv_intrinsics : require
+// SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.
+spirv_execution_mode(capabilities = [4466], 4461, 32);
+#endif
+
+layout(local_size_x = 64) in;
+#if defined(TRAINING_LRN_FORWARD_VEC4)
+layout(binding = 0, std430) readonly buffer VectorInput { vec4 av[]; };
+layout(binding = 1, std430) buffer VectorOutput { vec4 bv[]; };
+#else
+layout(binding = 0, std430) readonly buffer A { float a[]; };
+layout(binding = 1, std430) buffer B { float b[]; };
+#if defined(TRAINING_DROPOUT_FORWARD) || defined(TRAINING_DROPOUT_BACKWARD)
+layout(binding = 0, std430) readonly buffer VectorInput { vec4 av[]; };
+layout(binding = 1, std430) writeonly buffer VectorOutput { vec4 bv[]; };
+#if defined(TRAINING_DROPOUT_FORWARD)
+layout(binding = 2, std430) writeonly buffer Mask { uint masks[]; };
+#else
+layout(binding = 2, std430) readonly buffer Mask { uint masks[]; };
+#endif
+#else
+layout(binding = 2, std430) buffer C { float c[]; };
+layout(binding = 3, std430) buffer D { float d[]; };
+#endif
+#endif
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+#if defined(TRAINING_LRN_FORWARD_VEC4)
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint i = group * 64 + gl_LocalInvocationID.x;
+    if (i >= p.count / 4) { return; }
+    uint spatial = p.spatial / 4;
+    uint channel = i / spatial % p.channels;
+    uint base = p.offset[0] / 4 + i - channel * spatial;
+    uint behind = (p.inner - 1) / 2, ahead = p.inner - behind - 1;
+    uint first = channel - min(channel, behind), last = min(p.channels - 1, channel + ahead);
+    vec4 sum = vec4(0.0);
+    for (uint j = first; j <= last; ++j)
+    {
+        vec4 x = av[base + j * spatial];
+        sum += x * x;
+    }
+    vec4 normBase = vec4(p.epsilon) + p.lrnAlpha * sum;
+    // Preserve NaN from any window member instead of relying on the driver's Pow lowering.
+    vec4 normalizer = mix(pow(normBase, vec4(-p.lrnBeta)), normBase, isnan(normBase));
+    vec4 value = p.alpha * av[p.offset[0] / 4 + i] * normalizer;
+    uint dst = p.offset[1] / 4 + i;
+    if (p.beta != 0.0) { value += p.beta * bv[dst]; }
+    bv[dst] = value;
+}
+#elif defined(TRAINING_LRN_BACKWARD_TILE)
+const uint lrnTileSpace = 32, lrnTileChannels = 8, lrnMaxWindow = 16;
+shared float lrnSquares[(lrnTileChannels + 2 * (lrnMaxWindow - 1)) * lrnTileSpace];
+shared float lrnTerms[(lrnTileChannels + lrnMaxWindow - 1) * lrnTileSpace];
+shared float lrnDirect[lrnTileChannels * lrnTileSpace];
+
+void lrnBackwardTiled(uint group, uint lane)
+{
+    uint spaceTiles = (p.spatial - 1) / lrnTileSpace + 1;
+    uint channelTiles = (p.channels - 1) / lrnTileChannels + 1;
+    uint owner = group / spaceTiles;
+    uint batch = owner / channelTiles;
+    if (batch >= p.count / p.channels / p.spatial) { return; }
+    uint space = (group % spaceTiles) * lrnTileSpace + lane % lrnTileSpace;
+    uint base = batch * p.channels * p.spatial + space;
+    uint channel = (owner % channelTiles) * lrnTileChannels;
+    uint end = min(channel + lrnTileChannels, p.channels);
+    uint behind = (p.inner - 1) / 2, ahead = p.inner - behind - 1;
+    uint termBegin = channel - min(channel, ahead), termEnd = min(end + behind, p.channels);
+    uint squareBegin = termBegin - min(termBegin, behind), squareEnd = min(termEnd + ahead, p.channels);
+
+    // Compute each window's base once for the entire output tile, including its halo.
+    if (space < p.spatial)
+    {
+        for (uint j = squareBegin + lane / lrnTileSpace; j < squareEnd; j += 2)
+        {
+            float x = a[p.offset[0] + base + j * p.spatial];
+            lrnSquares[(j - squareBegin) * lrnTileSpace + lane % lrnTileSpace] = x * x;
+        }
+    }
+    barrier();
+    if (space < p.spatial)
+    {
+        for (uint j = termBegin + lane / lrnTileSpace; j < termEnd; j += 2)
+        {
+            uint first = j - min(j, behind), last = min(p.channels - 1, j + ahead);
+            float sum = 0.0;
+            for (uint k = first; k <= last; ++k)
+            {
+                sum += lrnSquares[(k - squareBegin) * lrnTileSpace + lane % lrnTileSpace];
+            }
+            float normBase = p.epsilon + p.lrnAlpha * sum;
+            uint i = base + j * p.spatial;
+            float dy = c[p.offset[2] + i];
+            lrnTerms[(j - termBegin) * lrnTileSpace + lane % lrnTileSpace] = dy * b[p.offset[1] + i] / normBase;
+            if (j >= channel && j < end)
+            {
+                lrnDirect[(j - channel) * lrnTileSpace + lane % lrnTileSpace] = dy * pow(normBase, -p.lrnBeta);
+            }
+        }
+    }
+    barrier();
+    if (space < p.spatial)
+    {
+        for (uint j = channel + lane / lrnTileSpace; j < end; j += 2)
+        {
+            uint i = base + j * p.spatial;
+            uint first = j - min(j, ahead), last = min(p.channels - 1, j + behind);
+            float sum = 0.0;
+            for (uint k = first; k <= last; ++k)
+            {
+                sum += lrnTerms[(k - termBegin) * lrnTileSpace + lane % lrnTileSpace];
+            }
+            float direct = lrnDirect[(j - channel) * lrnTileSpace + lane % lrnTileSpace];
+            float x = a[p.offset[0] + i];
+            float value = p.alpha * (direct - (2.0 * p.lrnAlpha * p.lrnBeta) * x * sum);
+            uint dst = p.offset[3] + i;
+            if (p.beta != 0.0) { value += p.beta * d[dst]; }
+            d[dst] = value;
+        }
+    }
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    lrnBackwardTiled(group, gl_LocalInvocationID.x);
+}
+#elif defined(TRAINING_DROPOUT_FORWARD) || defined(TRAINING_DROPOUT_BACKWARD)
+#if defined(TRAINING_DROPOUT_FORWARD)
+uvec4 randomBlock(uint block)
+{
+    uint low = p.counterLow + block;
+    uint high = p.counterHigh + uint(low < p.counterLow);
+    uvec4 counter = uvec4(low, high, 0, 0);
+    uvec2 key = uvec2(p.seedLow, p.seedHigh);
+    for (int r = 0; r < 10; ++r)
+    {
+        uint high0, low0, high1, low1;
+        umulExtended(0xd2511f53u, counter.x, high0, low0);
+        umulExtended(0xcd9e8d57u, counter.z, high1, low1);
+        counter = uvec4(high1 ^ counter.y ^ key.x, low1, high0 ^ counter.w ^ key.y, low0);
+        key += uvec2(0x9e3779b9u, 0xbb67ae85u);
+    }
+    return counter;
+}
+
+uint dropoutMask(uint word)
+{
+    if (p.flags == 0) { return 15; }
+    uvec4 bits = randomBlock(word);
+    if (p.activation != 0)
+    {
+        // An unaligned previous forward leaves 1–3 lanes in the current block.
+        uvec4 next = randomBlock(word + 1);
+        if (p.activation == 1) { bits = uvec4(bits.yzw, next.x); }
+        else if (p.activation == 2) { bits = uvec4(bits.zw, next.xy); }
+        else
+        {
+            bits = uvec4(bits.w, next.xyz);
+        }
+    }
+    uvec4 keep = uvec4(greaterThanEqual(bits, uvec4(p.flags)));
+    return keep.x | keep.y << 1 | keep.z << 2 | keep.w << 3;
+}
+#endif
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint word = group * 64 + gl_LocalInvocationID.x;
+    if (word > (p.count - 1) / 4) { return; }
+    uint i = word * 4;
+    uint src = p.offset[0] + i, dst = p.offset[1] + i;
+#if defined(TRAINING_DROPOUT_FORWARD)
+    uint keep = dropoutMask(word);
+    float scale = p.factor;
+    if (word == 0) { masks[p.offset[2]] = floatBitsToUint(scale); }
+    masks[p.offset[2] + 1 + word] = keep;
+#else
+    uint keep = masks[p.offset[2] + 1 + word];
+    float scale = uintBitsToFloat(masks[p.offset[2]]);
+#endif
+    if (((src | dst) & 3) == 0 && p.count - i >= 4)
+    {
+        bvec4 enabled = notEqual(uvec4(keep) & uvec4(1, 2, 4, 8), uvec4(0));
+        bv[dst / 4] = mix(vec4(0), av[src / 4] * scale, enabled);
+    }
+    else
+    {
+        for (uint j = 0; j < min(4, p.count - i); ++j)
+        {
+            float value = 0.0;
+            if ((keep & (1u << j)) != 0) { value = a[src + j] * scale; }
+            b[dst + j] = value;
+        }
+    }
+}
+#else
+const uint LrnForward = 5, LrnBackward = 6, DropoutForward = 7;
+
+float lrnBase(uint base, uint channel, uint behind, uint ahead)
+{
+    uint first = channel - min(channel, behind), last = min(p.channels - 1, channel + ahead);
+    float sum = 0.0;
+    for (uint j = first; j <= last; ++j)
+    {
+        float x = a[p.offset[0] + base + j * p.spatial];
+        sum += x * x;
+    }
+    return p.epsilon + p.lrnAlpha * sum;
+}
+
+void lrn(uint i)
+{
+    float value = 0.0;
+    if (p.alpha != 0.0)
+    {
+        uint stride = p.channels * p.spatial;
+        uint channel = i % stride / p.spatial;
+        uint base = i - channel * p.spatial;
+        uint behind = (p.inner - 1) / 2, ahead = p.inner - behind - 1;
+        float normalizer = pow(lrnBase(base, channel, behind, ahead), -p.lrnBeta);
+        float x = a[p.offset[0] + i];
+        if (p.op == LrnForward) { value = p.alpha * x * normalizer; }
+        else
+        {
+            float sum = 0.0;
+            if (p.lrnAlpha != 0.0)
+            {
+                // Reverse the asymmetric window: these are centers whose windows contain x[i].
+                uint first = channel - min(channel, ahead), last = min(p.channels - 1, channel + behind);
+                for (uint j = first; j <= last; ++j)
+                {
+                    uint at = base + j * p.spatial;
+                    sum += (c[p.offset[2] + at] * b[p.offset[1] + at]) / lrnBase(base, j, behind, ahead);
+                }
+            }
+            value = p.alpha * (c[p.offset[2] + i] * normalizer - (2.0 * p.lrnAlpha * p.lrnBeta) * x * sum);
+        }
+    }
+    if (p.op == LrnForward)
+    {
+        uint dst = p.offset[1] + i;
+        if (p.beta != 0.0) { value += p.beta * b[dst]; }
+        b[dst] = value;
+    }
+    else
+    {
+        uint dst = p.offset[3] + i;
+        if (p.beta != 0.0) { value += p.beta * d[dst]; }
+        d[dst] = value;
+    }
+}
+
+uint randomBits(uint i)
+{
+    uint low = p.counterLow + i;
+    uint high = p.counterHigh + uint(low < p.counterLow);
+    uvec4 counter = uvec4(low, high, 0, 0);
+    uvec2 key = uvec2(p.seedLow, p.seedHigh);
+    // Philox4x32-10 counter bijection, using native 32-bit high/low multiplies.
+    for (int r = 0; r < 10; ++r)
+    {
+        uint high0, low0, high1, low1;
+        umulExtended(0xd2511f53u, counter.x, high0, low0);
+        umulExtended(0xcd9e8d57u, counter.z, high1, low1);
+        counter = uvec4(high1 ^ counter.y ^ key.x, low1, high0 ^ counter.w ^ key.y, low0);
+        key += uvec2(0x9e3779b9u, 0xbb67ae85u);
+    }
+    return counter.x;
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint i = group * 64 + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    if (p.op == LrnForward || p.op == LrnBackward)
+    {
+        lrn(i);
+        return;
+    }
+    uint maskAt = p.offset[2] + i;
+    float mask;
+    if (p.op == DropoutForward)
+    {
+        mask = p.factor;
+        if (p.flags != 0 && randomBits(i) < p.flags) { mask = 0.0; }
+        c[maskAt] = mask;
+    }
+    else
+    {
+        mask = c[maskAt];
+    }
+    float value = 0.0;
+    if (mask != 0.0) { value = mask * a[p.offset[0] + i]; }
+    b[p.offset[1] + i] = value;
+}
+#endif

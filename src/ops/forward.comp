@@ -8,6 +8,7 @@ layout(push_constant) uniform Params
     float alpha, beta;
     uint xOffset, yOffset;
     uint outputC;
+    float activationCoef;
 }
 p;
 shared float reduction[64];
@@ -101,6 +102,66 @@ void softmax()
         storeY(base + j * stride, v);
     }
 }
+float extendedActivation(float v)
+{
+    if (p.mode == 3)
+    {
+        if (isNanBits(v)) { return p.nan == 0 ? 0.0 : v; }
+        return min(max(v, 0.0), p.activationCoef);
+    }
+    if (isNanBits(v)) { return v; }
+    if (p.mode == 7) { return v >= 0.0 ? v : p.activationCoef * v; }
+    if (p.mode == 4 || p.mode == 8)
+    {
+        float value = v;
+        if (v <= 0.0)
+        {
+            float e;
+            // Approximate expm1 near zero without subtracting nearly equal floats.
+            if (v > -0.125) { e = v * (1.0 + v * (0.5 + v * (1.0 / 6.0 + v * (1.0 / 24.0 + v * (1.0 / 120.0 + v / 720.0))))); }
+            else
+            {
+                e = exp(v) - 1.0;
+            }
+            float negativeScale = p.mode == 4 ? p.activationCoef : 1.6732632423543772;
+            value = negativeScale * e;
+        }
+        return p.mode == 4 ? value : 1.0507009873554805 * value;
+    }
+    if (p.mode == 14) { return uintBitsToFloat(floatBitsToUint(v) & 0x7fffffffu); }
+    if (p.mode == 15)
+    {
+        if (isinf(v)) { return max(v, 0.0); }
+        float t = exp(-abs(v));
+        float correction;
+        if (t < 0.0001) { correction = t * (1.0 - 0.5 * t); }
+        else
+        {
+            // Compensate for rounding of 1+t in log1p; only add the positive part of v.
+            precise float sum = 1.0 + t;
+            precise float roundedT = sum - 1.0;
+            correction = log(sum) * (t / roundedT);
+        }
+        return max(v, 0.0) + correction;
+    }
+    if (isinf(v)) { return uintBitsToFloat(0x7fc00000u); }
+    if (p.mode == 9) { return sin(v); }
+    if (p.mode == 10) { return cos(v); }
+    if (p.mode == 11) { return 0.5 * v + 0.5 * sin(v); }
+    if (p.mode == 12)
+    {
+        float angle = 201.06192982974676 * v;
+        if (isinf(angle)) { return uintBitsToFloat(0x7fc00000u); }
+        float wave = sin(angle);
+        float scaled = abs(wave) * 256.0;
+        float rounded = floor(scaled) + float(fract(scaled) >= 0.5);
+        return uintBitsToFloat(floatBitsToUint(rounded / 256.0) | (floatBitsToUint(wave) & 0x80000000u));
+    }
+    // Keep the two FP32 subtractions in CUDA's order, including at the discontinuities.
+    precise float shifted = v - 1.0;
+    precise float wrapped = v - 2.0 * floor(shifted * 0.5);
+    return wrapped - 2.0;
+}
 void activation(uint i)
 {
     if (p.alpha == 0.0)
@@ -109,6 +170,11 @@ void activation(uint i)
         return;
     }
     float v = loadX(i);
+    if (p.mode == 3 || p.mode == 4 || p.mode >= 7)
+    {
+        storeY(i, extendedActivation(v));
+        return;
+    }
     if (p.mode == 0 || p.mode == 2)
     {
         if (isNanBits(v))
@@ -403,11 +469,13 @@ void main()
     }
     if (p.op == 0)
     {
-        i = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x;
+        uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        if (group > (p.count - 1) / 256) { return; }
+        i = group * 256 + gl_LocalInvocationID.x;
         if (i >= p.count) { return; }
-        if (p.count - i <= 192 || p.alpha == 0.0)
+        if (p.count - i <= 192 || p.alpha == 0.0 || p.mode == 3 || p.mode == 4 || p.mode >= 7)
         {
-            for (uint k = 0; k < 4 && i + k * 64 < p.count; ++k) { activation(i + k * 64); }
+            for (uint k = 0; k < 4 && k * 64 < p.count - i; ++k) { activation(i + k * 64); }
             return;
         }
         vec4 v = vec4(loadX(i), loadX(i + 64), loadX(i + 128), loadX(i + 192));

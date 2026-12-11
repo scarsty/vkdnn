@@ -1,0 +1,64 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) writeonly buffer Output { vec4 y[]; };
+layout(binding = 2, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 3, std430) readonly buffer Bias { float bias[]; };
+layout(binding = 4, std430) writeonly buffer Mean { float mean[]; };
+layout(binding = 5, std430) writeonly buffer InvStd { float invStd[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+shared float sums[128];
+
+float reduceSum(vec4 sum, uint lane)
+{
+    sums[lane] = (sum.x + sum.y) + (sum.z + sum.w);
+    barrier();
+    for (uint step = 64; step != 0; step >>= 1)
+    {
+        if (lane < step) { sums[lane] += sums[lane + step]; }
+        barrier();
+    }
+    float value = sums[0];
+    barrier();
+    return value;
+}
+
+void main()
+{
+    uint owner = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (owner >= p.owners) { return; }
+    uint lane = gl_LocalInvocationID.x;
+    uint inner = p.inner / 4;
+    uint base = owner * inner;
+    uint xd = p.offset[0] / 4 + base;
+    uint yd = p.offset[1] / 4 + base;
+    vec4 sum = vec4(0.0);
+    for (uint j = lane; j < inner; j += 128) { sum += x[xd + j]; }
+    float m = reduceSum(sum, lane) / float(p.inner);
+    sum = vec4(0.0);
+    for (uint j = lane; j < inner; j += 128)
+    {
+        vec4 centered = x[xd + j] - m;
+        sum += centered * centered;
+    }
+    float inv = inversesqrt(reduceSum(sum, lane) / float(p.inner) + p.epsilon);
+    if (lane == 0)
+    {
+        mean[p.offset[4] + owner] = m;
+        invStd[p.offset[5] + owner] = inv;
+    }
+    uint spatial = p.spatial / 4;
+    for (uint j = lane; j < inner; j += 128)
+    {
+        uint channel = ((base + j) / spatial) % p.channels;
+        vec4 normalized = (x[xd + j] - m) * inv;
+        y[yd + j] = scale[p.offset[2] + channel] * normalized + bias[p.offset[3] + channel];
+    }
+}

@@ -1,0 +1,179 @@
+#include "training_internal.h"
+
+namespace vkdnnTraining
+{
+using namespace vkdnnRuntime;
+
+static const uint32_t normalizationSpirv[] =
+#include "training_normalization_spv.inc"
+    ;
+static const uint32_t batchInferenceVec4Spirv[] =
+#include "training_batch_inference_vec4_spv.inc"
+    ;
+static const uint32_t groupForwardVec4Spirv[] =
+#include "training_group_forward_vec4_spv.inc"
+    ;
+static const uint32_t pointwiseSpirv[] =
+#include "training_pointwise_spv.inc"
+    ;
+static const uint32_t lrnForwardVec4Spirv[] =
+#include "training_lrn_forward_vec4_spv.inc"
+    ;
+static const uint32_t lrnBackwardTileSpirv[] =
+#include "training_lrn_backward_tile_spv.inc"
+    ;
+static const uint32_t dropoutForwardSpirv[] =
+#include "training_dropout_forward_spv.inc"
+    ;
+static const uint32_t dropoutBackwardSpirv[] =
+#include "training_dropout_backward_spv.inc"
+    ;
+
+enum BatchStage : uint32_t
+{
+    BatchStatsPartial = 1,
+    BatchStatsMerge,
+    BatchTrainApply,
+    BatchGradPartial,
+    BatchGradMerge,
+    BatchGradApply
+};
+
+static constexpr uint32_t batchShard = 1024;
+
+static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* memory, Params p, uint32_t parts, uint32_t groups)
+{
+    auto& scratch = context->batchNormPartial;
+    const size_t bytes = size_t(4) * (groups + uint64_t(p.owners)) * sizeof(float);
+    if (!scratch || scratch->size < bytes)
+    {
+        if (scratch)
+        {
+            auto status = freeMemory(context, scratch);
+            if (status != vkdnnSuccess) { return status; }
+            scratch = nullptr;
+        }
+        auto status = allocateMemory(context, &scratch, bytes);
+        if (status != vkdnnSuccess) { return status; }
+    }
+    p.counterLow = parts;
+    const auto maxX = context->properties.limits.maxComputeWorkGroupCount[0];
+    auto stage = [&](BatchStage phase, uint32_t count, uint32_t binding)
+    {
+        vkdnnMemory_t buffers[8];
+        std::copy_n(memory, 8, buffers);
+        buffers[binding] = scratch;
+        return dispatchBuffers(context, buffers, 8, normalizationSpirv, sizeof(normalizationSpirv), &p, sizeof(p),
+            std::min(count, maxX), (count - 1) / maxX + 1, phase);
+    };
+    if (p.op == BatchTrain || !(p.flags & 2u))
+    {
+        auto status = stage(BatchStatsPartial, groups, 7);
+        if (status != vkdnnSuccess) { return status; }
+        status = stage(BatchStatsMerge, p.owners, 1);
+        if (status != vkdnnSuccess) { return status; }
+    }
+    if (p.op == BatchTrain) { return stage(BatchTrainApply, groups, 7); }
+    auto status = stage(BatchGradPartial, groups, 4);
+    if (status != vkdnnSuccess) { return status; }
+    status = stage(BatchGradMerge, p.owners, 1);
+    if (status != vkdnnSuccess) { return status; }
+    return stage(BatchGradApply, groups, 4);
+}
+
+vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params& p)
+{
+    const auto& limits = context->properties.limits;
+    const bool normalization = p.op <= GroupBackward;
+    const bool dropout = p.op == DropoutForward || p.op == DropoutBackward;
+    uint32_t bindings = 4;
+    if (normalization) { bindings = 8; }
+    if (dropout) { bindings = 3; }
+    if (limits.maxPerStageDescriptorStorageBuffers < bindings || limits.maxDescriptorSetStorageBuffers < bindings
+        || limits.maxPerStageResources < bindings || limits.maxComputeWorkGroupSize[0] < 64
+        || limits.maxComputeWorkGroupInvocations < 64)
+    {
+        return vkdnnErrorNotSupported;
+    }
+    // Positive LRN alpha keeps a finite window's normalization base in Pow's domain.
+    if (p.op == LrnForward && context->preserveFloat32 && std::isnormal(p.alpha) && std::isfinite(p.beta)
+        && p.lrnAlpha > 0 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0)
+    {
+        const uint32_t groups = (p.count - 1) / 256 + 1;
+        const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+        const uint32_t y = (groups - 1) / x + 1;
+        if (y <= limits.maxComputeWorkGroupCount[1])
+        {
+            return dispatchBuffers(context, memory, 2, lrnForwardVec4Spirv, sizeof(lrnForwardVec4Spirv), &p, sizeof(p), x, y);
+        }
+    }
+    if (p.op == LrnBackward && p.alpha != 0 && p.lrnAlpha != 0 && p.channels > 1 && p.spatial >= 32
+        && limits.maxComputeSharedMemorySize >= (8 + 2 * 15 + 8 + 15 + 8) * 32 * sizeof(float))
+    {
+        const uint32_t spaceTiles = (p.spatial - 1) / 32 + 1;
+        const uint32_t channelTiles = (p.channels - 1) / 8 + 1;
+        const uint32_t groups = (p.count / p.channels / p.spatial) * channelTiles * spaceTiles;
+        const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+        const uint32_t y = (groups - 1) / x + 1;
+        if (y <= limits.maxComputeWorkGroupCount[1])
+        {
+            return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, sizeof(lrnBackwardTileSpirv), &p, sizeof(p), x, y);
+        }
+    }
+    if ((p.op == BatchTrain || p.op == BatchBackward) && p.activation == 0 && p.inner > batchShard)
+    {
+        const uint32_t parts = (p.inner - 1) / batchShard + 1;
+        const uint32_t shards = parts * p.owners;
+        const uint64_t scratchWords = 4 * (shards + uint64_t(p.owners));
+        const uint64_t grid = uint64_t(limits.maxComputeWorkGroupCount[0]) * limits.maxComputeWorkGroupCount[1];
+        if (scratchWords <= UINT32_MAX && scratchWords * sizeof(float) <= limits.maxStorageBufferRange && shards <= grid)
+        {
+            return dispatchBatchSpatial(context, memory, p, parts, shards);
+        }
+    }
+    if (p.op == BatchInference && p.activation == 0 && p.spatial >= 128 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0)
+    {
+        auto vector = p;
+        vector.counterLow = (p.spatial - 1) / 256 + 1;
+        vector.counterHigh = (p.count / p.spatial) * vector.counterLow;
+        const uint32_t x = std::min(vector.counterHigh, limits.maxComputeWorkGroupCount[0]);
+        const uint32_t y = (vector.counterHigh - 1) / x + 1;
+        if (y <= limits.maxComputeWorkGroupCount[1])
+        {
+            return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, sizeof(batchInferenceVec4Spirv),
+                &vector, sizeof(vector), x, y);
+        }
+    }
+    if (p.op == GroupForward && p.inner >= 512 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0
+        && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
+        && limits.maxComputeSharedMemorySize >= 128 * sizeof(float))
+    {
+        const uint32_t x = std::min(p.owners, limits.maxComputeWorkGroupCount[0]);
+        const uint32_t y = (p.owners - 1) / x + 1;
+        if (y <= limits.maxComputeWorkGroupCount[1])
+        {
+            return dispatchBuffers(context, memory, 6, groupForwardVec4Spirv, sizeof(groupForwardVec4Spirv), &p, sizeof(p), x, y);
+        }
+    }
+    if (dropout)
+    {
+        const uint32_t groups = (p.count - 1) / 256 + 1;
+        const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+        const uint32_t y = (groups - 1) / x + 1;
+        if (p.op == DropoutForward)
+        {
+            return dispatchBuffers(context, memory, bindings, dropoutForwardSpirv, sizeof(dropoutForwardSpirv), &p, sizeof(p), x, y);
+        }
+        return dispatchBuffers(context, memory, bindings, dropoutBackwardSpirv, sizeof(dropoutBackwardSpirv), &p, sizeof(p), x, y);
+    }
+    const bool perElement = !normalization || p.op == BatchInference;
+    const uint32_t groups = perElement ? (p.count - 1) / 64 + 1 : p.owners;
+    const uint32_t groupsX = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+    const uint32_t groupsY = (groups - 1) / groupsX + 1;
+    if (normalization)
+    {
+        return dispatchBuffers(context, memory, bindings, normalizationSpirv, sizeof(normalizationSpirv), &p, sizeof(p), groupsX, groupsY);
+    }
+    return dispatchBuffers(context, memory, bindings, pointwiseSpirv, sizeof(pointwiseSpirv), &p, sizeof(p), groupsX, groupsY);
+}
+}    //namespace vkdnnTraining

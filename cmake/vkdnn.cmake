@@ -1,0 +1,277 @@
+# Also invoked in script mode by the shader build rules.
+if(CMAKE_SCRIPT_MODE_FILE)
+    foreach(tool GLSLC SPIRV_DIS SPIRV_AS SPIRV_VAL)
+        if(NOT DEFINED ${tool})
+            message(FATAL_ERROR "Missing shader tool: ${tool}")
+        endif()
+    endforeach()
+    set(flags --target-env=vulkan1.2 -O)
+    if(WEIGHTS)
+        list(APPEND flags -DDX_F43_WEIGHTS=1)
+    endif()
+    if(SOFTMAX_DIRECTION STREQUAL "backward")
+        list(APPEND flags -DSOFTMAX_BACKWARD)
+    endif()
+    if(SOFTMAX_VECTOR)
+        list(APPEND flags -DSOFTMAX_VECTOR)
+    endif()
+    execute_process(COMMAND "${GLSLC}" ${flags} "${SOURCE}" -o "${OUTPUT}.raw.spv" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${SPIRV_DIS}" "${OUTPUT}.raw.spv" -o "${OUTPUT}.raw.asm" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}.raw.asm" assembly)
+    string(REGEX MATCHALL "%[0-9]+ = OpF(Mul|Add|Sub) " operations "${assembly}")
+    set(decorations "")
+    foreach(operation IN LISTS operations)
+        string(REGEX MATCH "%[0-9]+" id "${operation}")
+        if(NOT assembly MATCHES "OpDecorate ${id} NoContraction[\r\n]")
+            string(APPEND decorations "               OpDecorate ${id} NoContraction\n")
+        endif()
+    endforeach()
+    string(FIND "${assembly}" "               OpDecorate" position)
+    if(position LESS 0)
+        message(FATAL_ERROR "No SPIR-V annotation section")
+    endif()
+    string(SUBSTRING "${assembly}" 0 ${position} prefix)
+    string(SUBSTRING "${assembly}" ${position} -1 suffix)
+    set(assembly "${prefix}${decorations}${suffix}")
+    string(REPLACE "OpCapability Shader" "OpCapability SignedZeroInfNanPreserve\n               OpCapability Shader" assembly "${assembly}")
+    string(REGEX REPLACE "(OpExecutionMode (%[0-9]+) LocalSize [^\r\n]+)" "\\1\n               OpExecutionMode \\2 SignedZeroInfNanPreserve 32" assembly "${assembly}")
+    file(WRITE "${OUTPUT}.asm" "${assembly}")
+    execute_process(COMMAND "${SPIRV_AS}" --preserve-numeric-ids --target-env spv1.5 "${OUTPUT}.asm" -o "${OUTPUT}.spv" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${SPIRV_VAL}" --target-env vulkan1.2 "${OUTPUT}.spv" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}.spv" bytes HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])([0-9a-f][0-9a-f])([0-9a-f][0-9a-f])([0-9a-f][0-9a-f])" "0x\\4\\3\\2\\1," words "${bytes}")
+    file(WRITE "${OUTPUT}" "{${words}}")
+    return()
+endif()
+
+# Basic training
+foreach(module basic_training basic_training_pair)
+    set(flags)
+    if(module STREQUAL "basic_training_pair")
+        list(APPEND flags -DBASIC_TRAINING_PAIR)
+    endif()
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O ${flags} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/basic_training.comp" -o "${output}"
+        DEPENDS src/ops/basic_training.comp VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
+
+# Absmax
+set(absmax_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/absmax_spv.inc")
+add_custom_command(OUTPUT "${absmax_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/absmax.comp" -o "${absmax_spv}"
+    DEPENDS src/ops/absmax.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${absmax_spv}")
+if(BUILD_TESTING)
+    add_executable(vkdnn_absmax_test tests/absmax_test.cpp)
+    target_link_libraries(vkdnn_absmax_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_absmax_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.absmax COMMAND vkdnn_absmax_test)
+    set_tests_properties(vkdnn.absmax PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+
+# Local attention
+set(local_attention_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/local_attention_spv.inc")
+add_custom_command(OUTPUT "${local_attention_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/local_attention.comp" -o "${local_attention_spv}"
+    DEPENDS src/ops/local_attention.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${local_attention_spv}")
+if(BUILD_TESTING)
+    add_executable(vkdnn_local_attention_test tests/local_attention_test.cpp)
+    target_link_libraries(vkdnn_local_attention_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_local_attention_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.local_attention COMMAND vkdnn_local_attention_test)
+    set_tests_properties(vkdnn.local_attention PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+
+# Training primitives
+foreach(module training_normalization training_batch_inference_vec4 training_group_forward_vec4 training_pointwise
+        training_lrn_forward_vec4 training_lrn_backward_tile training_dropout_forward training_dropout_backward)
+    set(source "src/ops/${module}.comp")
+    set(flags)
+    if(module STREQUAL "training_lrn_forward_vec4")
+        set(source src/ops/training_pointwise.comp)
+        set(flags -DTRAINING_LRN_FORWARD_VEC4)
+    elseif(module STREQUAL "training_lrn_backward_tile")
+        set(source src/ops/training_pointwise.comp)
+        set(flags -DTRAINING_LRN_BACKWARD_TILE)
+    elseif(module STREQUAL "training_dropout_forward")
+        set(source src/ops/training_pointwise.comp)
+        set(flags -DTRAINING_DROPOUT_FORWARD)
+    elseif(module STREQUAL "training_dropout_backward")
+        set(source src/ops/training_pointwise.comp)
+        set(flags -DTRAINING_DROPOUT_BACKWARD)
+    endif()
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O ${flags} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -o "${output}"
+        DEPENDS "${source}" VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
+if(BUILD_TESTING)
+    add_executable(vkdnn_training_primitives_test tests/training_primitives_test.cpp)
+    target_compile_features(vkdnn_training_primitives_test PRIVATE cxx_std_17)
+    target_link_libraries(vkdnn_training_primitives_test PRIVATE vkdnn)
+    set_target_properties(vkdnn_training_primitives_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    add_test(NAME vkdnn.training_primitives COMMAND vkdnn_training_primitives_test)
+    set_tests_properties(vkdnn.training_primitives PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Indexing
+set(indexing_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/indexing_spv.inc")
+add_custom_command(OUTPUT "${indexing_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/indexing.comp" -o "${indexing_spv}"
+    DEPENDS src/ops/indexing.comp VERBATIM)
+set(embedding_backward_atomic_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/embedding_backward_atomic_spv.inc")
+add_custom_command(OUTPUT "${embedding_backward_atomic_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/embedding_backward_atomic.comp" -o "${embedding_backward_atomic_spv}"
+    DEPENDS src/ops/embedding_backward_atomic.comp VERBATIM)
+set(indexing_causal_row_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/indexing_causal_row_spv.inc")
+add_custom_command(OUTPUT "${indexing_causal_row_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DINDEXING_CAUSAL_ROW -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/indexing.comp" -o "${indexing_causal_row_spv}"
+    DEPENDS src/ops/indexing.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${indexing_spv}" "${embedding_backward_atomic_spv}" "${indexing_causal_row_spv}")
+if(BUILD_TESTING)
+    add_executable(vkdnn_indexing_test tests/indexing_test.cpp)
+    target_link_libraries(vkdnn_indexing_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_indexing_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.indexing COMMAND vkdnn_indexing_test)
+    set_tests_properties(vkdnn.indexing PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+
+# Routing embedding
+foreach(shader IN ITEMS moe_global_group sin_time_embed)
+    set(spv "${CMAKE_CURRENT_BINARY_DIR}/generated/${shader}_spv.inc")
+    add_custom_command(OUTPUT "${spv}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${shader}.comp" -o "${spv}"
+        DEPENDS "src/ops/${shader}.comp" VERBATIM)
+    target_sources(vkdnn PRIVATE "${spv}")
+endforeach()
+if(BUILD_TESTING)
+    add_executable(vkdnn_routing_embedding_test tests/routing_embedding_test.cpp)
+    target_link_libraries(vkdnn_routing_embedding_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_routing_embedding_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.routing_embedding COMMAND vkdnn_routing_embedding_test)
+    set_tests_properties(vkdnn.routing_embedding PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+
+option(VKDNN_MOE_GLOBAL_GROUP_CUDA_BENCH "Build a comparison against the real CCCC CUDA global grouping" OFF)
+if(VKDNN_MOE_GLOBAL_GROUP_CUDA_BENCH)
+    if(NOT WIN32 OR NOT VKDNN_WINDOW_TIMING)
+        message(FATAL_ERROR "Global-group comparison requires Windows adapter LUIDs and VKDNN_WINDOW_TIMING=ON")
+    endif()
+    set(VKDNN_CCCC_ROOT "" CACHE PATH "Path to the CCCC checkout")
+    set(cccc_cuda "${VKDNN_CCCC_ROOT}/cccc-cuda")
+    if(NOT EXISTS "${cccc_cuda}/cuda_functions.cu" OR NOT EXISTS "${cccc_cuda}/cuda_functions.h")
+        message(FATAL_ERROR "VKDNN_CCCC_ROOT must contain cccc-cuda/cuda_functions.{cu,h}")
+    endif()
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES 120-real CACHE STRING "CUDA GPU architectures for the global-group comparison")
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit 13.2 REQUIRED)
+    add_executable(vkdnn_moe_global_group_cuda_bench tests/moe_global_group_cuda_bench.cpp "${cccc_cuda}/cuda_functions.cu")
+    target_include_directories(vkdnn_moe_global_group_cuda_bench PRIVATE "${cccc_cuda}")
+    target_compile_features(vkdnn_moe_global_group_cuda_bench PRIVATE cxx_std_17 cuda_std_17)
+    target_compile_definitions(vkdnn_moe_global_group_cuda_bench PRIVATE VKDNN_WINDOW_TIMING)
+    target_link_libraries(vkdnn_moe_global_group_cuda_bench PRIVATE vkdnn CUDA::cudart)
+    set_target_properties(vkdnn_moe_global_group_cuda_bench PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
+endif()
+
+# Matrix data loss
+set(conversion "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_data_spv.inc")
+set(cross_entropy "${CMAKE_CURRENT_BINARY_DIR}/generated/cross_entropy_spv.inc")
+add_custom_command(OUTPUT "${conversion}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_data.comp" -o "${conversion}"
+    DEPENDS src/ops/convert_data.comp VERBATIM)
+add_custom_command(OUTPUT "${cross_entropy}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+        -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/cross_entropy.comp -DOUTPUT=${cross_entropy}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+    DEPENDS src/ops/cross_entropy.comp cmake/vkdnn.cmake VERBATIM)
+target_sources(vkdnn PRIVATE "${conversion}" "${cross_entropy}")
+
+if(BUILD_TESTING)
+    add_executable(vkdnn_matrix_data_loss_test tests/matrix_data_loss_test.cpp)
+    target_link_libraries(vkdnn_matrix_data_loss_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_matrix_data_loss_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.matrix_data_loss COMMAND vkdnn_matrix_data_loss_test)
+    set_tests_properties(vkdnn.matrix_data_loss PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+
+# Indexing cuda bench
+option(VKDNN_INDEXING_CUDA_BENCH "Build an FP32 indexing comparison against the CCCC CUDA kernels" OFF)
+if(VKDNN_INDEXING_CUDA_BENCH)
+    # Standalone opt-in target; the vkdnn library itself never links CUDA.
+    if(NOT WIN32)
+        message(FATAL_ERROR "The indexing comparison requires Windows adapter LUIDs")
+    endif()
+    if(NOT VKDNN_WINDOW_TIMING)
+        message(FATAL_ERROR "The indexing comparison requires VKDNN_WINDOW_TIMING=ON")
+    endif()
+    set(VKDNN_CCCC_ROOT "" CACHE PATH "Path to the CCCC checkout (not cccc-lite)")
+    set(cccc_cuda "${VKDNN_CCCC_ROOT}/cccc-cuda")
+    if(NOT EXISTS "${cccc_cuda}/cuda_functions.cu" OR NOT EXISTS "${cccc_cuda}/cuda_functions.h")
+        message(FATAL_ERROR "Set VKDNN_CCCC_ROOT to a CCCC checkout containing cccc-cuda/cuda_functions.{cu,h}")
+    endif()
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES 120-real CACHE STRING "CUDA GPU architectures for the indexing benchmark")
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit 13.2 REQUIRED)
+
+    add_executable(vkdnn_indexing_cuda_bench
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/indexing_cuda_bench.cpp"
+        "${cccc_cuda}/cuda_functions.cu")
+    target_include_directories(vkdnn_indexing_cuda_bench PRIVATE "${cccc_cuda}")
+    target_compile_definitions(vkdnn_indexing_cuda_bench PRIVATE VKDNN_WINDOW_TIMING)
+    target_compile_features(vkdnn_indexing_cuda_bench PRIVATE cxx_std_17 cuda_std_17)
+    target_link_libraries(vkdnn_indexing_cuda_bench PRIVATE vkdnn CUDA::cudart)
+    set_target_properties(vkdnn_indexing_cuda_bench PROPERTIES
+        CXX_EXTENSIONS OFF CUDA_EXTENSIONS OFF CUDA_RUNTIME_LIBRARY Shared
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+
+# Roi align
+set(roi_align_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/roi_align_spv.inc")
+add_custom_command(OUTPUT "${roi_align_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/roi_align.comp" -o "${roi_align_spv}"
+    DEPENDS src/ops/roi_align.comp VERBATIM)
+set(roi_align_backward_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/roi_align_backward_atomic_spv.inc")
+add_custom_command(OUTPUT "${roi_align_backward_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DROI_ALIGN_NATIVE_BACKWARD -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/roi_align.comp" -o "${roi_align_backward_spv}"
+    DEPENDS src/ops/roi_align.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${roi_align_spv}" "${roi_align_backward_spv}")
+if(BUILD_TESTING)
+    add_executable(vkdnn_roi_align_test tests/roi_align_test.cpp)
+    target_link_libraries(vkdnn_roi_align_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_roi_align_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.roi_align COMMAND vkdnn_roi_align_test)
+    set_tests_properties(vkdnn.roi_align PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+
+set(VKDNN_ROI_ALIGN_CUDA_LIBRARY "" CACHE FILEPATH "Existing CCCC CUDA library for the optional ROI Align benchmark")
+if(VKDNN_ROI_ALIGN_CUDA_LIBRARY)
+    if(NOT VKDNN_WINDOW_TIMING)
+        message(FATAL_ERROR "ROI Align comparison requires VKDNN_WINDOW_TIMING")
+    endif()
+    find_package(CUDAToolkit 13.2 REQUIRED)
+    add_executable(vkdnn_roi_align_bench tests/roi_align_benchmark.cpp)
+    target_compile_definitions(vkdnn_roi_align_bench PRIVATE VKDNN_WINDOW_TIMING)
+    target_compile_features(vkdnn_roi_align_bench PRIVATE cxx_std_17)
+    target_link_libraries(vkdnn_roi_align_bench PRIVATE vkdnn "${VKDNN_ROI_ALIGN_CUDA_LIBRARY}" CUDA::cudart)
+endif()

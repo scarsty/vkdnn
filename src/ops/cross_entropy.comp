@@ -1,0 +1,44 @@
+#version 450
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Prediction { float prediction[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Target { float target[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Output { float outputValue[]; };
+layout(push_constant) uniform Params
+{
+    uint count, predictionOffset, targetOffset, outputOffset, binary;
+    float bias, scale;
+}
+p;
+
+float logarithm(float x)
+{
+    uint bits = floatBitsToUint(x);
+    uint absolute = bits & 0x7fffffffu;
+    // GLSL log is undefined for nonpositive arguments; the CUDA expression uses IEEE log.
+    if (absolute == 0u) { return uintBitsToFloat(0xff800000u); }
+    if ((bits >> 31u) != 0u || absolute > 0x7f800000u) { return uintBitsToFloat(0x7fc00000u); }
+    if (absolute == 0x7f800000u) { return x; }
+    if (absolute < 0x00800000u) { return log(float(absolute)) - 149.0 * log(2.0); }
+    return log(x);
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (p.count - 1u) / 128u) { return; }
+    uint i = group * 128u + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    float x = prediction[p.predictionOffset + i];
+    float y = target[p.targetOffset + i];
+    float first = logarithm(x + p.bias);
+    if (p.binary != 0u)
+    {
+        float second = logarithm((1.0 - x) + p.bias);
+        outputValue[p.outputOffset + i] = -p.scale * (y * first + (1.0 - y) * second);
+    }
+    else
+    {
+        outputValue[p.outputOffset + i] = (-p.scale * y) * first;
+    }
+}
