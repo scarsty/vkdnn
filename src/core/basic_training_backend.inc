@@ -6,6 +6,18 @@ static const uint32_t basicTrainingSpirv[] =
 static const uint32_t basicTrainingPairSpirv[] =
 #include "basic_training_pair_spv.inc"
     ;
+static const uint32_t basicTrainingL1Vec4Spirv[] =
+#include "basic_training_l1_vec4_spv.inc"
+    ;
+static const uint32_t basicTrainingKlVec4Spirv[] =
+#include "basic_training_kl_vec4_spv.inc"
+    ;
+static const uint32_t basicTrainingReparamVec4Spirv[] =
+#include "basic_training_reparam_vec4_spv.inc"
+    ;
+static const uint32_t basicTrainingRmsPropVec4Spirv[] =
+#include "basic_training_rmsprop_vec4_spv.inc"
+    ;
 
 namespace vkdnnRuntime
 {
@@ -13,6 +25,59 @@ vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory,
 {
     constexpr uint32_t lanes = 128;
     const auto& limits = context->properties.limits;
+    if (context->preserveFloat32 && (p.count % 4 == 0)
+        && limits.maxComputeWorkGroupSize[0] >= lanes && limits.maxComputeWorkGroupInvocations >= lanes)
+    {
+        const uint32_t* code = nullptr;
+        size_t codeBytes = 0;
+        uint32_t bindings = 0;
+        switch (p.op)
+        {
+        case BasicTrainingOp::l1Backward:
+            code = basicTrainingL1Vec4Spirv;
+            codeBytes = sizeof(basicTrainingL1Vec4Spirv);
+            bindings = 3;
+            break;
+        case BasicTrainingOp::klBackward:
+            code = basicTrainingKlVec4Spirv;
+            codeBytes = sizeof(basicTrainingKlVec4Spirv);
+            bindings = 2;
+            break;
+        case BasicTrainingOp::reparamForward:
+            code = basicTrainingReparamVec4Spirv;
+            codeBytes = sizeof(basicTrainingReparamVec4Spirv);
+            bindings = 4;
+            break;
+        case BasicTrainingOp::rmsProp:
+            code = basicTrainingRmsPropVec4Spirv;
+            codeBytes = sizeof(basicTrainingRmsPropVec4Spirv);
+            bindings = 3;
+            break;
+        default: break;
+        }
+        if (code && limits.maxPerStageDescriptorStorageBuffers >= bindings && limits.maxDescriptorSetStorageBuffers >= bindings
+            && limits.maxPerStageResources >= bindings)
+        {
+            struct
+            {
+                uint32_t count, offset[4];
+                float alpha, beta;
+            } vector{ p.count / 4, {}, p.alpha, p.beta };
+            bool aligned = true;
+            for (uint32_t i = 0; i < bindings; ++i)
+            {
+                aligned = aligned && p.offset[i] % 4 == 0;
+                vector.offset[i] = p.offset[i] / 4;
+            }
+            const uint32_t groups = (vector.count - 1) / lanes + 1;
+            const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+            const uint32_t y = (groups - 1) / x + 1;
+            if (aligned && y <= limits.maxComputeWorkGroupCount[1])
+            {
+                return dispatchBuffers(context, memory, bindings, code, codeBytes, &vector, sizeof(vector), x, y);
+            }
+        }
+    }
     const auto groups = (p.count - 1) / lanes + 1;
     const auto x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
     const auto y = (groups - 1) / x + 1;

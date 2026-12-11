@@ -59,6 +59,89 @@ void main()
     bv[dst] = value;
 }
 #elif defined(TRAINING_LRN_BACKWARD_TILE)
+layout(constant_id = 0) const uint lrnBackwardVariant = 0;
+layout(binding = 0, std430) readonly buffer LrnInput { vec4 lrnX[]; };
+layout(binding = 1, std430) readonly buffer LrnOutput { vec4 lrnY[]; };
+layout(binding = 2, std430) readonly buffer LrnOutputGradient { vec4 lrnDy[]; };
+layout(binding = 3, std430) buffer LrnInputGradient { vec4 lrnDx[]; };
+
+struct LrnBackwardTerm
+{
+    vec4 term, normBase, dy;
+};
+
+vec4 lrnRegisterSquare(uint base, uint stride, int channel)
+{
+    if (uint(channel) >= p.channels) { return vec4(0.0); }
+    vec4 x = lrnX[base + uint(channel) * stride];
+    return x * x;
+}
+
+LrnBackwardTerm lrnRegisterTerm(uint xBase, uint yBase, uint dyBase, uint stride, int channel,
+                                inout vec4 s0, inout vec4 s1, inout vec4 s2, inout vec4 s3)
+{
+    vec4 s4 = lrnRegisterSquare(xBase, stride, channel + 2);
+    vec4 sum = (((s0 + s1) + s2) + s3) + s4;
+    s0 = s1;
+    s1 = s2;
+    s2 = s3;
+    s3 = s4;
+    if (uint(channel) >= p.channels) { return LrnBackwardTerm(vec4(0.0), vec4(0.0), vec4(0.0)); }
+    vec4 normBase = vec4(p.epsilon) + p.lrnAlpha * sum;
+    uint i = uint(channel) * stride;
+    vec4 dy = lrnDy[dyBase + i];
+    return LrnBackwardTerm(dy * lrnY[yBase + i] / normBase, normBase, dy);
+}
+
+vec4 lrnRegisterSum(vec4 t0, vec4 t1, vec4 t2, vec4 t3, vec4 t4)
+{
+    return ((((vec4(0.0) + t0) + t1) + t2) + t3) + t4;
+}
+
+void lrnRegisterStore(uint x, uint dx, LrnBackwardTerm center, vec4 sum)
+{
+    vec4 direct = center.dy * pow(center.normBase, vec4(-p.lrnBeta));
+    vec4 value = p.alpha * (direct - (2.0 * p.lrnAlpha * p.lrnBeta) * lrnX[x] * sum);
+    if (lrnBackwardVariant == 2) { value += p.beta * lrnDx[dx]; }
+    lrnDx[dx] = value;
+}
+
+void lrnBackwardRegister()
+{
+    const uint channelsPerTile = 4;
+    uint stride = p.spatial / 4;
+    uint space = gl_WorkGroupID.x * 64 + gl_LocalInvocationID.x;
+    if (space >= stride) { return; }
+    uint tiles = (p.channels - 1) / channelsPerTile + 1;
+    uint batch = gl_WorkGroupID.y / tiles;
+    int channel = int((gl_WorkGroupID.y % tiles) * channelsPerTile);
+    uint start = batch * p.channels * stride + space;
+    uint x = p.offset[0] / 4 + start, y = p.offset[1] / 4 + start, dy = p.offset[2] / 4 + start, dx = p.offset[3] / 4 + start;
+
+    // Shift window members through registers, but sum each window independently: an Inf or NaN must not leak into later windows.
+    vec4 s0 = lrnRegisterSquare(x, stride, channel - 4), s1 = lrnRegisterSquare(x, stride, channel - 3);
+    vec4 s2 = lrnRegisterSquare(x, stride, channel - 2), s3 = lrnRegisterSquare(x, stride, channel - 1);
+    LrnBackwardTerm t0 = lrnRegisterTerm(x, y, dy, stride, channel - 2, s0, s1, s2, s3);
+    LrnBackwardTerm t1 = lrnRegisterTerm(x, y, dy, stride, channel - 1, s0, s1, s2, s3);
+    LrnBackwardTerm t2 = lrnRegisterTerm(x, y, dy, stride, channel, s0, s1, s2, s3);
+    LrnBackwardTerm t3 = lrnRegisterTerm(x, y, dy, stride, channel + 1, s0, s1, s2, s3);
+    LrnBackwardTerm t4 = lrnRegisterTerm(x, y, dy, stride, channel + 2, s0, s1, s2, s3);
+    uint i = uint(channel) * stride;
+    lrnRegisterStore(x + i, dx + i, t2, lrnRegisterSum(t0.term, t1.term, t2.term, t3.term, t4.term));
+    if (uint(channel + 1) >= p.channels) { return; }
+    t0 = lrnRegisterTerm(x, y, dy, stride, channel + 3, s0, s1, s2, s3);
+    i += stride;
+    lrnRegisterStore(x + i, dx + i, t3, lrnRegisterSum(t1.term, t2.term, t3.term, t4.term, t0.term));
+    if (uint(channel + 2) >= p.channels) { return; }
+    t1 = lrnRegisterTerm(x, y, dy, stride, channel + 4, s0, s1, s2, s3);
+    i += stride;
+    lrnRegisterStore(x + i, dx + i, t4, lrnRegisterSum(t2.term, t3.term, t4.term, t0.term, t1.term));
+    if (uint(channel + 3) >= p.channels) { return; }
+    t2 = lrnRegisterTerm(x, y, dy, stride, channel + 5, s0, s1, s2, s3);
+    i += stride;
+    lrnRegisterStore(x + i, dx + i, t0, lrnRegisterSum(t3.term, t4.term, t0.term, t1.term, t2.term));
+}
+
 const uint lrnTileSpace = 32, lrnTileChannels = 8, lrnMaxWindow = 16;
 shared float lrnSquares[(lrnTileChannels + 2 * (lrnMaxWindow - 1)) * lrnTileSpace];
 shared float lrnTerms[(lrnTileChannels + lrnMaxWindow - 1) * lrnTileSpace];
@@ -133,6 +216,11 @@ void lrnBackwardTiled(uint group, uint lane)
 
 void main()
 {
+    if (lrnBackwardVariant != 0)
+    {
+        lrnBackwardRegister();
+        return;
+    }
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     lrnBackwardTiled(group, gl_LocalInvocationID.x);
 }

@@ -94,14 +94,14 @@ void compare(const Device& actual, const std::vector<double>& expected)
     }
 }
 
-void batch(vkdnnHandle_t handle, vkdnnBatchNormMode_t mode, int n = 3, int c = 4, int h = 5, int w = 7)
+void batch(vkdnnHandle_t handle, vkdnnBatchNormMode_t mode, int n = 3, int c = 4, int h = 5, int w = 7, int alignment = 1)
 {
     const int spatial = h * w, count = n * c * spatial;
     bool activation = mode == VKDNN_BATCHNORM_PER_ACTIVATION;
     int owners = activation ? c * spatial : c, inner = count / owners;
     Descriptor full(n, c, h, w), param;
     DNN(vkdnnDeriveBNTensorDescriptor(param.d, full.d, mode));
-    Device x(count), y(count), dy(count), dx(count), scale(owners), bias(owners), runningMean(owners), runningVar(owners), savedMean(owners), savedInv(owners), ds(owners), db(owners);
+    Device x(count, alignment), y(count, alignment), dy(count), dx(count), scale(owners), bias(owners), runningMean(owners), runningVar(owners), savedMean(owners), savedInv(owners), ds(owners), db(owners);
     auto hx = signal(count, 17), hy = signal(count, 11), hd = signal(count, 7), hs = signal(owners, 19), hb = signal(owners, 23);
     x.put(hx);
     dy.put(hd);
@@ -228,19 +228,22 @@ void batchInferenceVector(vkdnnHandle_t handle)
     compare(y, std::vector<double>(count));
 }
 
-void batchNonfinite(vkdnnHandle_t handle)
+void batchNonfinite(vkdnnHandle_t handle, int n = 2, int spatial = 1024, int alignment = 1)
 {
-    constexpr int n = 2, channels = 2, spatial = 1024, count = n * channels * spatial;
+    constexpr int channels = 2;
+    const int count = n * channels * spatial;
     constexpr auto mode = VKDNN_BATCHNORM_SPATIAL;
     Descriptor full(n, channels, 1, spatial), param;
     DNN(vkdnnDeriveBNTensorDescriptor(param.d, full.d, mode));
-    Device x(count), y(count), dy(count), dx(count), scale(channels), bias(channels), runningMean(channels), runningVar(channels);
+    Device x(count, alignment), y(count, alignment), dy(count), dx(count), scale(channels), bias(channels), runningMean(channels), runningVar(channels);
     Device mean(channels), inv(channels), ds(channels), db(channels);
     constexpr float common = 1048576.0f;
     std::vector<float> input(count, 2.0f);
     input[spatial / 2] = Device::nan();
-    std::fill_n(input.begin() + spatial, spatial, common + 1.0f);
-    std::fill_n(input.begin() + 3 * spatial, spatial, common - 1.0f);
+    for (int batch = 0; batch < n; ++batch)
+    {
+        std::fill_n(input.begin() + (batch * channels + 1) * spatial, spatial, common + (batch % 2 == 0 ? 1.0f : -1.0f));
+    }
     x.put(input);
     dy.put(std::vector<float>(count, 1.0f));
     scale.put({ 1.0f, 1.0f });
@@ -272,7 +275,8 @@ void batchNonfinite(vkdnnHandle_t handle)
     }
     auto dsResult = ds.get();
     CHECK(std::isnan(dsResult[0]) && dsResult[1] == 0.0f);
-    compare(db, { n * spatial, n * spatial });
+    const double samples = double(n) * spatial;
+    compare(db, { samples, samples });
     DNN(vkdnnBatchNormalizationBackward(handle, mode, &zero, &zero, &zero, &zero, full.d, x.data(), full.d, dy.data(), full.d, dx.data(), param.d,
         scale.data(), ds.data(), db.data(), eps, nullptr, nullptr));
     compare(dx, std::vector<double>(count));
@@ -383,6 +387,56 @@ void lrn(vkdnnHandle_t handle)
         derivative[i] = da * (f(a, nullptr) - f(b, nullptr)) / (a[i] - b[i]) + db * old[i];
     }
     compare(dx, derivative);
+    DNN(vkdnnDestroyLRNDescriptor(desc));
+}
+
+void lrnBackwardTile(vkdnnHandle_t handle, int spatial, unsigned width, bool aligned)
+{
+    constexpr int n = 42, channels = 49;
+    constexpr double alpha = 0.4, beta = 0.6, k = 1.1;
+    const int count = n * channels * spatial;
+    const int offset = aligned ? 4 : 1;
+    Descriptor full(n, channels, 1, spatial);
+    Device x(count, offset), y(count, offset * 2), dy(count, offset * 3), dx(count, offset * 4);
+    const auto hx = signal(count, 11), hy = signal(count, 13), hd = signal(count, 17), old = signal(count, 5);
+    x.put(hx);
+    y.put(hy);
+    dy.put(hd);
+    vkdnnLRNDescriptor_t desc;
+    DNN(vkdnnCreateLRNDescriptor(&desc));
+    DNN(vkdnnSetLRNDescriptor(desc, width, alpha, beta, k));
+    const int behind = int(width - 1) / 2, ahead = int(width) - behind - 1;
+    std::vector<double> base(count), term(count), expected(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const int c = i / spatial % channels;
+        double sum = 0;
+        for (int j = std::max(0, c - behind); j <= std::min(channels - 1, c + ahead); ++j)
+        {
+            const double v = hx[i + (j - c) * spatial];
+            sum += v * v;
+        }
+        base[i] = k + alpha / width * sum;
+        term[i] = double(hd[i]) * hy[i] / base[i];
+    }
+    const float da = -0.75f;
+    for (const float db : { zero, 0.625f })
+    {
+        if (db != 0) { dx.put(old); }
+        DNN(vkdnnLRNCrossChannelBackward(handle, desc, VKDNN_LRN_CROSS_CHANNEL_DIM1, &da, full.d, y.data(), full.d, dy.data(), full.d, x.data(), &db, full.d, dx.data()));
+        for (int i = 0; i < count; ++i)
+        {
+            const int c = i / spatial % channels;
+            double sum = 0;
+            for (int j = std::max(0, c - ahead); j <= std::min(channels - 1, c + behind); ++j)
+            {
+                sum += term[i + (j - c) * spatial];
+            }
+            const double direct = hd[i] * std::pow(base[i], -beta);
+            expected[i] = da * (direct - 2 * alpha / width * beta * hx[i] * sum) + db * old[i];
+        }
+        compare(dx, expected);
+    }
     DNN(vkdnnDestroyLRNDescriptor(desc));
 }
 
@@ -520,12 +574,20 @@ int main(int argc, char** argv)
     batch(handle, VKDNN_BATCHNORM_SPATIAL);
     batch(handle, VKDNN_BATCHNORM_PER_ACTIVATION);
     batchNonfinite(handle);
+    batchNonfinite(handle, 6, 256, 4);
     batchInferenceVector(handle);
     batch(handle, VKDNN_BATCHNORM_SPATIAL, 5, 3, 32, 32);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 9, 7, 16, 16, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL_PERSISTENT, 13, 5, 12, 12, 4);
     batch(handle, VKDNN_BATCHNORM_SPATIAL_PERSISTENT, 7, 5, 17, 19);
     group(handle);
     group(handle, 20, 12);
     lrn(handle);
+    lrnBackwardTile(handle, 252, 5, true);
+    lrnBackwardTile(handle, 256, 5, true);
+    lrnBackwardTile(handle, 260, 5, true);
+    lrnBackwardTile(handle, 256, 5, false);
+    lrnBackwardTile(handle, 69, 16, false);
     lrnForwardVector(handle, 68, 4, 8, 4, true);
     lrnForwardVector(handle, 20, 8, 4, 16, false);
     lrnForwardVector(handle, 19, 4, 8, 5, false);

@@ -61,6 +61,9 @@ static const uint32_t forwardSpirv[] =
 static const uint32_t backwardSpirv[] =
 #include "backward_spv.inc"
     ;
+static const uint32_t activationExtendedForwardSpirv[] =
+#include "activation_extended_forward_spv.inc"
+    ;
 static const uint32_t activationExtendedBackwardSpirv[] =
 #include "activation_extended_backward_spv.inc"
     ;
@@ -335,6 +338,7 @@ struct vkdnnContext
     bool preserveFloat32 = false;
     bool storageFloat32AtomicAdd = false;
     bool biasChunkSupported = false;
+    bool batchTrainPlaneSupported = false;
     bool softmaxSubgroupSupported = false;
     bool pointDwSubgroupSupported = false;
     bool bf16CooperativeSupported = false;
@@ -1118,9 +1122,30 @@ static vkdnnError_t dispatchSoftmaxSubgroup(ContextHandle context, vkdnnMemory_t
     }
     return dispatchBuffers(context, buffers, 2, softmaxForwardSpirv, sizeof(softmaxForwardSpirv), &push, sizeof(push), groupsX, groupsY, spec);
 }
+static vkdnnError_t dispatchExtendedActivationForward(ContextHandle context, vkdnnMemory_t* buffers, const ComputeParams& params)
+{
+    struct Push
+    {
+        uint32_t count, xOffset, yOffset;
+        float coef;
+    } push{ params.count / 4, params.xOffset / 4, params.yOffset / 4, params.activationCoef };
+    constexpr uint32_t vectorsPerGroup = 128 * 2;
+    uint32_t groups = (push.count - 1u) / vectorsPerGroup + 1u;
+    uint32_t groupsX = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+    uint32_t groupsY = (groups - 1u) / groupsX + 1u;
+    uint32_t spec = uint32_t(params.mode == VKDNN_ACTIVATION_ELU) | (uint32_t(params.mode == VKDNN_ACTIVATION_ELU || params.nan == VKDNN_PROPAGATE_NAN) << 1);
+    return dispatchBuffers(context, buffers, 2, activationExtendedForwardSpirv, sizeof(activationExtendedForwardSpirv), &push, sizeof(push), groupsX, groupsY, spec);
+}
+
 vkdnnError_t vkdnnRuntime::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const ComputeParams& params)
 {
     vkdnnMemory_t buffers[] = { x, y };
+    if (params.op == 0 && (params.mode == VKDNN_ACTIVATION_CLIPPED_RELU || params.mode == VKDNN_ACTIVATION_ELU)
+        && context->properties.limits.maxComputeWorkGroupSize[0] >= 128 && context->properties.limits.maxComputeWorkGroupInvocations >= 128
+        && params.alpha == 1 && params.beta == 0 && ((params.count | params.xOffset | params.yOffset) & 3u) == 0)
+    {
+        return dispatchExtendedActivationForward(context, buffers, params);
+    }
     uint32_t groups = (params.count + 63u) / 64u;
     uint32_t groupsY = 1;
     if (params.op == 9 && params.alpha == 1 && params.beta == 0 && context->preserveFloat32
@@ -3393,6 +3418,9 @@ vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
         subgroupProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
         VkPhysicalDeviceFloatControlsProperties controls{};
         controls.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+        VkPhysicalDeviceSubgroupSizeControlProperties subgroupSizes{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES };
+        const bool spirv16 = std::min(app.apiVersion, context->properties.apiVersion) >= VK_API_VERSION_1_3;
+        if (spirv16) { controls.pNext = &subgroupSizes; }
         subgroup.pNext = &controls;
         subgroupProperties.pNext = &subgroup;
         vkGetPhysicalDeviceProperties2(context->physical, &subgroupProperties);
@@ -3407,6 +3435,11 @@ vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
         constexpr VkSubgroupFeatureFlags softmaxOps = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT;
         constexpr uint32_t workgroupSize = softmaxLanes * softmaxRowsPerGroup;
         const auto& limits = context->properties.limits;
+        // SPIR-V 1.6 guarantees full subgroups for an aligned group size, but allows varying subgroup widths.
+        context->batchTrainPlaneSupported = spirv16 && context->biasChunkSupported && context->preserveFloat32
+            && subgroupSizes.minSubgroupSize == 32 && subgroupSizes.maxSubgroupSize == 32
+            && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
+            && subgroupSizes.maxComputeWorkgroupSubgroups >= 4 && limits.maxComputeSharedMemorySize >= 2 * sizeof(float);
         context->softmaxSubgroupSupported = context->preserveFloat32 && subgroup.subgroupSize == softmaxLanes
             && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
             && (subgroup.supportedOperations & softmaxOps) == softmaxOps

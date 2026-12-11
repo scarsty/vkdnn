@@ -81,6 +81,12 @@ add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_SPV}"
     DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_SPV}")
+set(ACTIVATION_EXTENDED_FORWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_forward_spv.inc")
+add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_FORWARD_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_forward.comp" -o "${ACTIVATION_EXTENDED_FORWARD_SPV}"
+    DEPENDS src/ops/activation_extended_forward.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_FORWARD_SPV}")
 set(POOL_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/pool_pair_spv.inc")
 add_custom_command(OUTPUT "${POOL_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/pool_pair.comp" -o "${POOL_PAIR_SPV}"

@@ -9,7 +9,6 @@
 namespace
 {
 constexpr size_t count = 259;
-constexpr size_t stride = count + 17;
 constexpr float guard = -9876.5f;
 using Values = std::vector<float>;
 
@@ -26,8 +25,10 @@ struct Fixture
 {
     vkdnnHandle_t handle{};
     float* buffer{};
+    const size_t elements, stride;
+    const bool aligned;
 
-    Fixture()
+    explicit Fixture(size_t elements = count, bool aligned = false) : elements(elements), stride((elements + 19) & ~size_t(3)), aligned(aligned)
     {
         void* storage = nullptr;
         check(vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS, "create handle");
@@ -43,19 +44,21 @@ struct Fixture
         check(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS, "destroy handle");
     }
 
-    float* at(size_t slot) const { return buffer + slot * stride + slot + 1; }
+    float* at(size_t slot) const { return buffer + slot * stride + (aligned ? 4 : slot + 1); }
 
     void put(size_t slot, const Values& values) const
     {
-        check(vkdnnMemcpy(at(slot), values.data(), count * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload slice");
+        check(values.size() == elements, "invalid upload size");
+        check(vkdnnMemcpy(at(slot), values.data(), elements * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload slice");
     }
 
     void expect(size_t slot, const Values& expected, const char* what) const
     {
-        Values actual(count + 2);
+        check(expected.size() == elements, "invalid expectation size");
+        Values actual(elements + 2);
         check(vkdnnMemcpy(actual.data(), at(slot) - 1, actual.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download slice");
         check(actual.front() == guard && actual.back() == guard, "slice guard overwritten");
-        for (size_t i = 0; i < count; ++i)
+        for (size_t i = 0; i < elements; ++i)
         {
             const auto want = expected[i], got = actual[i + 1];
             bool close = got == want;
@@ -108,7 +111,7 @@ void elementwise(const Fixture& f)
     f.expect(0, want, "zero-limit threshold and in-place subtraction");
 
     check(vkdnnSignEx(f.handle, count, f.at(0), f.at(0) + 1, 1, 0) == VKDNN_STATUS_NOT_SUPPORTED, "reject shifted output alias");
-    check(vkdnnSignEx(f.handle, count, f.at(0), f.buffer + 6 * stride - 1, 1, 0) == VKDNN_STATUS_BAD_PARAM, "reject short output range");
+    check(vkdnnSignEx(f.handle, count, f.at(0), f.buffer + 6 * f.stride - 1, 1, 0) == VKDNN_STATUS_BAD_PARAM, "reject short output range");
     check(vkdnnSignEx(f.handle, count, a.data(), f.at(2), 1, 0) == VKDNN_STATUS_BAD_PARAM, "reject non-device buffer");
     check(vkdnnSignEx(f.handle, 0, nullptr, nullptr, 1, 0) == VKDNN_STATUS_SUCCESS, "empty operation");
 }
@@ -150,6 +153,7 @@ void maximum(const Fixture& f)
 
 void losses(const Fixture& f)
 {
+    const auto count = f.elements;
     Values a(count), y(count), gradient(count), want(count);
     for (size_t i = 0; i < count; ++i)
     {
@@ -157,8 +161,13 @@ void losses(const Fixture& f)
         y[i] = 0.25f;
         gradient[i] = 0.25f + float(i % 3);
     }
-    a[1] = y[1] = std::numeric_limits<float>::infinity();
-    a[3] = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    a[1] = y[1] = inf;
+    a[3] = nan;
+    a[5] = inf;
+    a[7] = -inf;
+    a[8] = -0.0f;
+    y[8] = 0.0f;
     f.put(0, a);
     f.put(1, y);
     f.put(2, gradient);
@@ -177,12 +186,25 @@ void losses(const Fixture& f)
     for (size_t i = 0; i < count; ++i) { want[i] = -0.25f * want[i] + 0.625f * 0.5f * (std::exp(a[i]) - 1.0f); }
     f.expect(2, want, "KL gradient and accumulation");
 
-    gradient.assign(count, std::numeric_limits<float>::quiet_NaN());
+    gradient[0] = nan;
+    if (f.aligned && count % 4 == 0)
+    {
+        gradient[1] = inf;
+        gradient[2] = -inf;
+    }
+    gradient[8] = -0.0f;
     f.put(2, gradient);
     check(vkdnnL1LossBackwardEx(f.handle, count, f.at(0), f.at(1), f.at(2), 0.625f, 0) == VKDNN_STATUS_SUCCESS, "L1 beta zero launch");
-    f.expect(2, gradient, "L1 beta zero preserves old NaNs as CUDA does");
+    for (size_t i = 0; i < count; ++i)
+    {
+        const float diff = a[i] - y[i];
+        want[i] = 0.0f * gradient[i] + 0.625f * (float(diff > 0) - float(diff < 0));
+    }
+    f.expect(2, want, "L1 beta zero still reads old gradients");
+    f.put(2, gradient);
     check(vkdnnKlLvBackwardEx(f.handle, count, f.at(0), f.at(2), 0.625f, 0) == VKDNN_STATUS_SUCCESS, "KL beta zero launch");
-    f.expect(2, gradient, "KL beta zero preserves old NaNs as CUDA does");
+    for (size_t i = 0; i < count; ++i) { want[i] = 0.0f * gradient[i] + 0.625f * 0.5f * (std::exp(a[i]) - 1.0f); }
+    f.expect(2, want, "KL beta zero still reads old gradients");
 }
 
 void solvers(const Fixture& f)
@@ -216,28 +238,78 @@ void solvers(const Fixture& f)
     check(vkdnnAdaDeltaUpdateEx(f.handle, count, f.at(0), f.at(1), f.at(1), f.at(2), rho, epsilon) == VKDNN_STATUS_NOT_SUPPORTED, "reject overlapping optimizer states");
 }
 
-void reparam(const Fixture& f)
+void rmsProp(const Fixture& f)
 {
-    Values mean(count), lv(count), noise(count), dy(count), z(count), dMean(count), dLv(count);
+    const auto count = f.elements;
+    constexpr float rho = 0.9f, epsilon = 1e-5f;
+    Values gradient(count), state(count, 0.375f), update(count);
+    f.put(1, state);
+    for (size_t step = 0; step < 3; ++step)
+    {
+        for (size_t i = 0; i < count; ++i) { gradient[i] = float(int((i + step) % 17) - 7) * 0.125f; }
+        gradient[0] = -0.0f;
+        f.put(0, gradient);
+        const auto dst = step % 2 == 0 ? 2u : 0u;
+        check(vkdnnRmsPropUpdateEx(f.handle, count, f.at(0), f.at(1), f.at(dst), rho, epsilon) == VKDNN_STATUS_SUCCESS, "RMSProp launch");
+        for (size_t i = 0; i < count; ++i)
+        {
+            const float g = gradient[i];
+            state[i] = rho * state[i] + g * g * (1.0f - rho);
+            update[i] = g / std::sqrt(state[i] + epsilon);
+        }
+        f.expect(1, state, "RMSProp vector state");
+        f.expect(dst, update, "RMSProp direction (including exact gradient alias and signed zero)");
+        if (dst != 0) { f.expect(0, gradient, "RMSProp preserves non-aliased input gradient"); }
+    }
+    check(vkdnnRmsPropUpdateEx(f.handle, count, f.at(0), f.at(0), f.at(2), rho, epsilon) == VKDNN_STATUS_NOT_SUPPORTED,
+        "reject RMSProp exact state/gradient alias");
+    check(vkdnnRmsPropUpdateEx(f.handle, count, f.at(0), f.at(1), f.at(1), rho, epsilon) == VKDNN_STATUS_NOT_SUPPORTED,
+        "reject RMSProp exact state/update alias");
+    check(vkdnnRmsPropUpdateEx(f.handle, count, f.at(0), f.at(0) + 4, f.at(2), rho, epsilon) == VKDNN_STATUS_NOT_SUPPORTED,
+        "reject RMSProp partial state/gradient overlap");
+    check(vkdnnRmsPropUpdateEx(f.handle, count, f.at(0), f.at(1), f.at(1) + 4, rho, epsilon) == VKDNN_STATUS_NOT_SUPPORTED,
+        "reject RMSProp partial state/update overlap");
+    check(vkdnnRmsPropUpdateEx(f.handle, count, f.at(0), f.at(1), f.at(0) + 4, rho, epsilon) == VKDNN_STATUS_NOT_SUPPORTED,
+        "reject RMSProp partial gradient/update overlap");
+}
+
+void reparamForward(const Fixture& f)
+{
+    const auto count = f.elements;
+    Values mean(count), lv(count), noise(count), z(count);
     for (size_t i = 0; i < count; ++i)
     {
         mean[i] = float(i % 5);
         lv[i] = float(int(i % 7) - 3) * 0.5f;
         noise[i] = float(int(i % 13) - 6) * 0.25f;
-        dy[i] = float(int(i % 9) - 4);
         z[i] = mean[i] + std::exp(0.5f * lv[i]) * noise[i];
+    }
+    f.put(0, mean);
+    f.put(1, lv);
+    f.put(2, noise);
+    check(vkdnnReparamForwardEx(f.handle, count, f.at(0), f.at(1), f.at(2), f.at(0)) == VKDNN_STATUS_SUCCESS, "in-place reparam forward launch");
+    f.expect(0, z, "reparam forward with supplied noise");
+    check(vkdnnReparamForwardEx(f.handle, count, f.at(0), f.at(1), f.at(2), f.at(0) + 4) == VKDNN_STATUS_NOT_SUPPORTED,
+        "reject shifted reparam alias even at vector alignment");
+}
+
+void reparam(const Fixture& f)
+{
+    Values lv(count), noise(count), dy(count), dMean(count), dLv(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        lv[i] = float(int(i % 7) - 3) * 0.5f;
+        noise[i] = float(int(i % 13) - 6) * 0.25f;
+        dy[i] = float(int(i % 9) - 4);
         dMean[i] = 1 + 0.5f * dy[i];
         dLv[i] = 2 - 0.75f * dy[i] * std::exp(0.5f * lv[i]) * 0.5f * noise[i];
     }
-    f.put(0, mean);
     f.put(1, lv);
     f.put(2, noise);
     f.put(3, dy);
     f.put(4, Values(count, 1));
     f.put(5, Values(count, 2));
-    check(vkdnnReparamForwardEx(f.handle, count, f.at(0), f.at(1), f.at(2), f.at(0)) == VKDNN_STATUS_SUCCESS, "reparam forward launch");
     check(vkdnnReparamBackwardEx(f.handle, count, f.at(1), f.at(2), f.at(3), f.at(4), f.at(5), 0.5f, -0.75f) == VKDNN_STATUS_SUCCESS, "reparam backward launch");
-    f.expect(0, z, "reparam forward with supplied noise");
     f.expect(4, dMean, "reparam dMean");
     f.expect(5, dLv, "reparam dLogVariance");
     check(vkdnnReparamBackwardEx(f.handle, count, f.at(1), f.at(2), f.at(3), f.at(4), nullptr, 1.0f, 0.0f) == VKDNN_STATUS_SUCCESS, "reparam backward skips disabled gradient");
@@ -257,6 +329,16 @@ int main()
     maximum(fixture);
     losses(fixture);
     solvers(fixture);
+    reparamForward(fixture);
     reparam(fixture);
+
+    constexpr size_t fullVectors = 524;
+    Fixture aligned(fullVectors, true), shifted(fullVectors, false), tail(fullVectors + 1, true);
+    for (const auto* layout : { &aligned, &shifted, &tail })
+    {
+        losses(*layout);
+        reparamForward(*layout);
+        rmsProp(*layout);
+    }
     return 0;
 }

@@ -1,0 +1,53 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+
+spirv_execution_mode(capabilities = [4466], 4461, 32);
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer First { vec4 a[]; };
+#if defined(BASIC_TRAINING_KL) || defined(BASIC_TRAINING_RMSPROP)
+layout(set = 0, binding = 1, std430) buffer Second { vec4 b[]; };
+#else
+layout(set = 0, binding = 1, std430) readonly buffer Second { vec4 b[]; };
+#endif
+#if defined(BASIC_TRAINING_L1)
+layout(set = 0, binding = 2, std430) buffer Third { vec4 c[]; };
+#elif defined(BASIC_TRAINING_RMSPROP)
+layout(set = 0, binding = 2, std430) writeonly buffer Third { vec4 c[]; };
+#elif defined(BASIC_TRAINING_REPARAM)
+layout(set = 0, binding = 2, std430) readonly buffer Third { vec4 c[]; };
+layout(set = 0, binding = 3, std430) writeonly buffer Fourth { vec4 d[]; };
+#endif
+
+layout(push_constant) uniform Params
+{
+    uint count, offset[4];
+    float alpha, beta;
+}
+p;
+
+void main()
+{
+    const uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 128u + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    const vec4 first = a[p.offset[0] + i];
+    const uint secondIndex = p.offset[1] + i;
+#if defined(BASIC_TRAINING_L1)
+    const vec4 diff = first - b[secondIndex];
+    const vec4 negative = mix(vec4(0.0), vec4(-1.0), lessThan(diff, vec4(0.0)));
+    const vec4 signValue = mix(negative, vec4(1.0), greaterThan(diff, vec4(0.0)));
+    const uint dst = p.offset[2] + i;
+    const vec4 oldGradient = c[dst];
+    c[dst] = mix(p.beta * oldGradient + p.alpha * signValue, oldGradient, isnan(oldGradient));
+#elif defined(BASIC_TRAINING_KL)
+    const vec4 oldGradient = b[secondIndex];
+    b[secondIndex] = mix(p.beta * oldGradient + (p.alpha * 0.5) * (exp(first) - 1.0), oldGradient, isnan(oldGradient));
+#elif defined(BASIC_TRAINING_REPARAM)
+    d[p.offset[3] + i] = first + exp(b[secondIndex] * 0.5) * c[p.offset[2] + i];
+#elif defined(BASIC_TRAINING_RMSPROP)
+    const vec4 gradientSquare = b[secondIndex] * p.alpha + first * first * (1.0 - p.alpha);
+    b[secondIndex] = gradientSquare;
+    c[p.offset[2] + i] = first / sqrt(gradientSquare + p.beta);
+#else
+#error A basic training operation must be selected
+#endif
+}

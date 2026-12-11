@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <vector>
@@ -268,6 +269,39 @@ void nearest(vkdnnHandle_t handle)
     }
     wideY.expect(ref);
 }
+
+void nearestForwardPair(vkdnnHandle_t handle)
+{
+    const uint32_t patterns[]{ 0x80000000u, 0x7f800000u, 0xff800000u, 0x7fc00011u, 1u };
+    for (const int w : { 1, 30, 31, 32, 33 })
+    {
+        constexpr int n = 2, c = 2, h = 3, inputPrefix = 2;
+        const int sh = w == 1 ? 1 : 3;
+        const int sw = w == 30 ? 1 : 2;
+        const int oh = h * sh, ow = w * sw;
+        Buffer x(inputPrefix + n * c * h * w);
+        std::vector<float> src(inputPrefix + n * c * h * w, -111.0f);
+        for (int i = inputPrefix; i < int(src.size()); ++i)
+        {
+            const uint32_t bits = i % 7 < 5 ? patterns[i % 7] : 0x3f000000u + uint32_t(i);
+            std::memcpy(&src[i], &bits, sizeof(bits));
+        }
+        x.put(src);
+        for (const int outputPrefix : { 1, 2 })
+        {
+            Buffer y(outputPrefix + n * c * oh * ow + 1, -222.0f);
+            ok(vkdnnNearestUpsampleForwardEx(handle, { n, c, h, w, x.data() + inputPrefix, nullptr }, { n, c, oh, ow, y.data() + outputPrefix, nullptr }));
+            const auto actual = y.get();
+            for (int i = 0; i < n * c * oh * ow; ++i)
+            {
+                const int source = ((i / (ow * oh)) * h + i / ow % oh / sh) * w + i % ow / sw;
+                check(std::memcmp(&actual[outputPrefix + i], &src[inputPrefix + source], sizeof(float)) == 0, "nearest forward bits");
+            }
+            for (int i = 0; i < outputPrefix; ++i) { check(actual[i] == -222.0f, "nearest forward prefix"); }
+            check(actual.back() == -222.0f, "nearest forward suffix");
+        }
+    }
+}
 }    //namespace
 
 int main()
@@ -282,5 +316,6 @@ int main()
     tile(handle);
     route(handle);
     nearest(handle);
+    nearestForwardPair(handle);
     ok(vkdnnDestroy(handle));
 }

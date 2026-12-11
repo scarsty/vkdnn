@@ -1,0 +1,54 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint variant = 0;
+const bool elu = (variant & 1u) != 0;
+const bool propagateNan = (variant & 2u) != 0;
+layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer Output { vec4 y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, xOffset, yOffset;
+    float coef;
+}
+p;
+
+const vec4 zero = vec4(0.0);
+
+vec4 evaluateElu(vec4 v, uvec4 bits)
+{
+    vec4 e = exp(min(v, zero)) - 1.0;
+    bvec4 nearZero = mix(bvec4(false), greaterThan(v, vec4(-0.125)), lessThanEqual(v, zero));
+    if (any(nearZero))
+    {
+        // Use the scalar route's expm1 polynomial on exactly the same interval.
+        vec4 t = mix(zero, v, nearZero);
+        vec4 nearExp = t * (1.0 + t * (0.5 + t * (1.0 / 6.0 + t * (1.0 / 24.0 + t * (1.0 / 120.0 + t / 720.0)))));
+        e = mix(e, nearExp, nearZero);
+    }
+    bvec4 nonpositive = mix(equal(bits, uvec4(0u)), bvec4(true), greaterThanEqual(bits, uvec4(0x80000000u)));
+    return mix(v, p.coef * e, nonpositive);
+}
+
+void processVector(uint i)
+{
+    vec4 v = x[p.xOffset + i];
+    uvec4 bits = floatBitsToUint(v);
+    bvec4 bad = greaterThan(bits & 0x7fffffffu, uvec4(0x7f800000u));
+    vec4 result;
+    if (elu) { result = evaluateElu(v, bits); }
+    else
+    {
+        result = uintBitsToFloat(min(mix(bits, uvec4(0u), greaterThanEqual(bits, uvec4(0x80000000u))), uvec4(floatBitsToUint(abs(p.coef)))));
+    }
+    y[p.yOffset + i] = mix(result, propagateNan ? v : zero, bad);
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint i = group * (2u * gl_WorkGroupSize.x) + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    processVector(i);
+    i += gl_WorkGroupSize.x;
+    if (i < p.count) { processVector(i); }
+}

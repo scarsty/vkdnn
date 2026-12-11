@@ -176,6 +176,101 @@ static void testExtendedActivations(vkdnnHandle_t handle)
     for (auto buffer : data) { RT(vkdnnFree(buffer)); }
     std::puts("Extended activations, CUDA surrogate gradients and coefficients passed");
 }
+static void testExtendedForwardRoutes(vkdnnHandle_t handle)
+{
+    constexpr int alignedCount = 1540, capacity = alignedCount + 8;
+    constexpr float guard = -17.25f;
+    constexpr size_t bytes = capacity * sizeof(float);
+    const float samples[] = { -INFINITY, -3, std::nextafter(-0.125f, -1.0f), -0.125f, std::nextafter(-0.125f, 0.0f),
+        -1e-8f, -0.0f, 0.0f, 0x1p-149f, 1e-20f, 0.75f, 1.5f, 9, INFINITY, NAN };
+    std::vector<float> x(capacity), y(capacity), actual(capacity);
+    void* input = nullptr;
+    void* output = nullptr;
+    RT(vkdnnMalloc(&input, bytes));
+    RT(vkdnnMalloc(&output, bytes));
+    vkdnnTensorDescriptor_t tensor = nullptr;
+    vkdnnActivationDescriptor_t activation = nullptr;
+    OK(vkdnnCreateTensorDescriptor(&tensor));
+    OK(vkdnnCreateActivationDescriptor(&activation));
+    struct Route
+    {
+        int count, inputOffset, outputOffset;
+        float alpha, beta;
+    };
+    const Route routes[] = { { alignedCount, 4, 8, 1, 0 }, { alignedCount, 4, 0, 1, -0.0f },
+        { alignedCount - 1, 4, 4, 1, 0 }, { alignedCount, 1, 4, 1, 0 }, { alignedCount, 4, 1, 1, 0 },
+        { alignedCount, 4, 4, -1.25f, 0 }, { alignedCount, 4, 4, 1, 0.5f }, { alignedCount, 4, 4, 0, 0.5f } };
+    for (auto mode : { VKDNN_ACTIVATION_CLIPPED_RELU, VKDNN_ACTIVATION_ELU })
+    {
+        const bool elu = mode == VKDNN_ACTIVATION_ELU;
+        for (float coef : { 1.5f, 0.0f, elu ? -2.5f : 0.25f, elu ? 1e8f : 6.f })
+        {
+            for (auto nan : { VKDNN_NOT_PROPAGATE_NAN, VKDNN_PROPAGATE_NAN })
+            {
+                OK(vkdnnSetActivationDescriptor(activation, mode, nan, coef));
+                for (const auto& route : routes)
+                {
+                    std::fill(x.begin(), x.end(), guard);
+                    std::fill(y.begin(), y.end(), guard);
+                    for (int i = 0; i < route.count; ++i)
+                    {
+                        x[route.inputOffset + i] = samples[i % (sizeof(samples) / sizeof(*samples))];
+                        y[route.outputOffset + i] = NAN;
+                        if (route.beta != 0 && i % 7 != 0) { y[route.outputOffset + i] = float(i % 11) * 0.125f; }
+                    }
+                    auto* inputRange = static_cast<float*>(input) + route.inputOffset;
+                    auto* outputRange = static_cast<float*>(output) + route.outputOffset;
+                    RT(vkdnnMemcpy(input, x.data(), bytes, vkdnnMemcpyHostToDevice));
+                    RT(vkdnnMemcpy(output, y.data(), bytes, vkdnnMemcpyHostToDevice));
+                    OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 1, route.count));
+                    OK(vkdnnActivationForward(handle, activation, &route.alpha, tensor, route.alpha == 0 ? nullptr : inputRange, &route.beta, tensor, outputRange));
+                    RT(vkdnnMemcpy(actual.data(), output, bytes, vkdnnMemcpyDeviceToHost));
+                    for (int i = 0; i < capacity; ++i)
+                    {
+                        const int index = i - route.outputOffset;
+                        if (index < 0 || index >= route.count)
+                        {
+                            REQUIRE(actual[i] == guard);
+                            continue;
+                        }
+                        const float source = x[route.inputOffset + index];
+                        double expected = 0;
+                        if (route.alpha != 0)
+                        {
+                            double value = source;
+                            if (std::isnan(source))
+                            {
+                                if (!elu && nan == VKDNN_NOT_PROPAGATE_NAN) { value = 0; }
+                            }
+                            else if (!elu) { value = std::clamp(source, 0.0f, coef); }
+                            else if (source <= 0) { value = coef * std::expm1(double(source)); }
+                            expected = route.alpha * value;
+                        }
+                        if (route.beta != 0) { expected += route.beta * y[i]; }
+                        compare(actual[i], expected);
+                        if (route.alpha == 1 && route.beta == 0 && source == 0 && elu)
+                        {
+                            REQUIRE(std::signbit(actual[i]) == std::signbit(expected));
+                        }
+                        if (route.alpha == 1 && route.beta == 0 && (route.count | route.inputOffset | route.outputOffset) % 4 == 0
+                            && source == 0x1p-149f && (elu || coef > 0))
+                        {
+                            REQUIRE(std::memcmp(&actual[i], &source, sizeof(float)) == 0);
+                        }
+                    }
+                }
+            }
+        }
+        const float one = 1, zero = 0;
+        OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 1, alignedCount));
+        REQUIRE(vkdnnActivationForward(handle, activation, &one, tensor, input, &zero, tensor, input) == VKDNN_STATUS_NOT_SUPPORTED);
+    }
+    OK(vkdnnDestroyActivationDescriptor(activation));
+    OK(vkdnnDestroyTensorDescriptor(tensor));
+    RT(vkdnnFree(input));
+    RT(vkdnnFree(output));
+}
+
 int main()
 {
     int devices = 0;
@@ -194,6 +289,7 @@ int main()
     vkdnnTensorDescriptor_t tensor = nullptr, unset = nullptr, different = nullptr;
     OK(vkdnnCreate(&handle));
     testExtendedActivations(handle);
+    testExtendedForwardRoutes(handle);
     {
         void* data = nullptr;
         void* gradient = nullptr;

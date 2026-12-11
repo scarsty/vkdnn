@@ -58,6 +58,17 @@ foreach(module basic_training basic_training_pair)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 
+foreach(kind l1 kl reparam rmsprop)
+    string(TOUPPER "${kind}" op)
+    set(source src/ops/basic_training_vec4.comp)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/basic_training_${kind}_vec4_spv.inc")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DBASIC_TRAINING_${op} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -o "${output}"
+        DEPENDS "${source}" VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
+
 # Absmax
 set(absmax_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/absmax_spv.inc")
 add_custom_command(OUTPUT "${absmax_spv}"
@@ -123,6 +134,13 @@ if(BUILD_TESTING)
 endif()
 
 # Indexing
+set(batch_train_plane_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/training_batch_train_plane_spv.inc")
+add_custom_command(OUTPUT "${batch_train_plane_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/training_batch_train_plane.comp" -o "${batch_train_plane_spv}"
+    DEPENDS src/ops/training_batch_train_plane.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${batch_train_plane_spv}")
+
 set(indexing_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/indexing_spv.inc")
 add_custom_command(OUTPUT "${indexing_spv}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
@@ -138,7 +156,12 @@ add_custom_command(OUTPUT "${indexing_causal_row_spv}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DINDEXING_CAUSAL_ROW -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/indexing.comp" -o "${indexing_causal_row_spv}"
     DEPENDS src/ops/indexing.comp VERBATIM)
-target_sources(vkdnn PRIVATE "${indexing_spv}" "${embedding_backward_atomic_spv}" "${indexing_causal_row_spv}")
+set(nearest_forward_pair_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/nearest_forward_pair_spv.inc")
+add_custom_command(OUTPUT "${nearest_forward_pair_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/nearest_forward_pair.comp" -o "${nearest_forward_pair_spv}"
+    DEPENDS src/ops/nearest_forward_pair.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${indexing_spv}" "${embedding_backward_atomic_spv}" "${indexing_causal_row_spv}" "${nearest_forward_pair_spv}")
 if(BUILD_TESTING)
     add_executable(vkdnn_indexing_test tests/indexing_test.cpp)
     target_link_libraries(vkdnn_indexing_test PRIVATE vkdnn)

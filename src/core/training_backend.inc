@@ -7,6 +7,9 @@ using namespace vkdnnRuntime;
 static const uint32_t normalizationSpirv[] =
 #include "training_normalization_spv.inc"
     ;
+static const uint32_t batchTrainPlaneSpirv[] =
+#include "training_batch_train_plane_spv.inc"
+    ;
 static const uint32_t batchInferenceVec4Spirv[] =
 #include "training_batch_inference_vec4_spv.inc"
     ;
@@ -41,10 +44,9 @@ enum BatchStage : uint32_t
 
 static constexpr uint32_t batchShard = 1024;
 
-static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* memory, Params p, uint32_t parts, uint32_t groups)
+static vkdnnError_t ensureBatchScratch(ContextHandle context, size_t bytes)
 {
     auto& scratch = context->batchNormPartial;
-    const size_t bytes = size_t(4) * (groups + uint64_t(p.owners)) * sizeof(float);
     if (!scratch || scratch->size < bytes)
     {
         if (scratch)
@@ -56,6 +58,37 @@ static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* m
         auto status = allocateMemory(context, &scratch, bytes);
         if (status != vkdnnSuccess) { return status; }
     }
+    return vkdnnSuccess;
+}
+
+static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t* memory, Params p, uint32_t partial, uint32_t apply)
+{
+    constexpr uint32_t planeStats = 1, mergeApply = 2;
+    const size_t bytes = (p.count / p.spatial + uint64_t(p.channels)) * 4 * sizeof(float);
+    auto status = ensureBatchScratch(context, bytes);
+    if (status != vkdnnSuccess) { return status; }
+    auto scratch = context->batchNormPartial;
+    const auto maxX = context->properties.limits.maxComputeWorkGroupCount[0];
+    auto stage = [&](uint32_t phase, uint32_t count, uint32_t binding)
+    {
+        vkdnnMemory_t buffers[8];
+        std::copy_n(memory, 8, buffers);
+        buffers[binding] = scratch;
+        p.counterHigh = count;
+        return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p),
+            std::min(count, maxX), (count - 1) / maxX + 1, phase);
+    };
+    status = stage(planeStats, partial, 7);
+    if (status != vkdnnSuccess) { return status; }
+    return stage(mergeApply, apply, 2);
+}
+
+static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* memory, Params p, uint32_t parts, uint32_t groups)
+{
+    const size_t bytes = size_t(4) * (groups + uint64_t(p.owners)) * sizeof(float);
+    auto status = ensureBatchScratch(context, bytes);
+    if (status != vkdnnSuccess) { return status; }
+    auto scratch = context->batchNormPartial;
     p.counterLow = parts;
     const auto maxX = context->properties.limits.maxComputeWorkGroupCount[0];
     auto stage = [&](BatchStage phase, uint32_t count, uint32_t binding)
@@ -68,13 +101,13 @@ static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* m
     };
     if (p.op == BatchTrain || !(p.flags & 2u))
     {
-        auto status = stage(BatchStatsPartial, groups, 7);
+        status = stage(BatchStatsPartial, groups, 7);
         if (status != vkdnnSuccess) { return status; }
         status = stage(BatchStatsMerge, p.owners, 1);
         if (status != vkdnnSuccess) { return status; }
     }
     if (p.op == BatchTrain) { return stage(BatchTrainApply, groups, 7); }
-    auto status = stage(BatchGradPartial, groups, 4);
+    status = stage(BatchGradPartial, groups, 4);
     if (status != vkdnnSuccess) { return status; }
     status = stage(BatchGradMerge, p.owners, 1);
     if (status != vkdnnSuccess) { return status; }
@@ -107,6 +140,19 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             return dispatchBuffers(context, memory, 2, lrnForwardVec4Spirv, sizeof(lrnForwardVec4Spirv), &p, sizeof(p), x, y);
         }
     }
+    constexpr uint32_t lrnRegisterSpatial = 64 * 4;
+    if (p.op == LrnBackward && p.inner == 5 && p.channels > 1 && p.spatial >= 32 && p.spatial <= lrnRegisterSpatial
+        && std::isnormal(p.alpha) && std::isfinite(p.beta) && p.lrnAlpha > 0
+        && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0
+        && limits.maxComputeSharedMemorySize >= (8 + 2 * 15 + 8 + 15 + 8) * 32 * sizeof(float))
+    {
+        const uint32_t y = (p.count / p.channels / p.spatial) * ((p.channels - 1) / 4 + 1);
+        if (y >= 512 && y <= limits.maxComputeWorkGroupCount[1])
+        {
+            return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, sizeof(lrnBackwardTileSpirv),
+                &p, sizeof(p), 1, y, p.beta == 0 ? 1u : 2u);
+        }
+    }
     if (p.op == LrnBackward && p.alpha != 0 && p.lrnAlpha != 0 && p.channels > 1 && p.spatial >= 32
         && limits.maxComputeSharedMemorySize >= (8 + 2 * 15 + 8 + 15 + 8) * 32 * sizeof(float))
     {
@@ -118,6 +164,22 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         if (y <= limits.maxComputeWorkGroupCount[1])
         {
             return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, sizeof(lrnBackwardTileSpirv), &p, sizeof(p), x, y);
+        }
+    }
+    if (p.op == BatchTrain && p.activation == 0 && p.inner > batchShard
+        && p.spatial >= 32 * 4 && p.spatial <= 2 * 32 * 4 && p.inner / p.spatial <= 2 * 32
+        && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0 && context->batchTrainPlaneSupported)
+    {
+        const uint32_t planes = p.count / p.spatial;
+        const uint32_t partial = (planes - 1) / 4 + 1;
+        auto tiled = p;
+        tiled.counterLow = (p.inner / p.spatial - 1) / 4 + 1;
+        const uint32_t apply = p.channels * tiled.counterLow;
+        const auto maxX = limits.maxComputeWorkGroupCount[0], maxY = limits.maxComputeWorkGroupCount[1];
+        const uint64_t bytes = (planes + uint64_t(p.channels)) * 4 * sizeof(float);
+        if (bytes <= limits.maxStorageBufferRange && (partial - 1) / maxX < maxY && (apply - 1) / maxX < maxY)
+        {
+            return dispatchBatchTrainPlane(context, memory, tiled, partial, apply);
         }
     }
     if ((p.op == BatchTrain || p.op == BatchBackward) && p.activation == 0 && p.inner > batchShard)

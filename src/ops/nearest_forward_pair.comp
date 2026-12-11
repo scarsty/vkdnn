@@ -1,0 +1,28 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { uint src[]; };
+layout(binding = 1, std430) writeonly buffer Output { uvec2 dst[]; };
+layout(push_constant) uniform Params
+{
+    uint pairs, srcOffset, dstPairOffset, width;
+    uvec2 rowDivisor, inputRowDivisor;
+}
+p;
+
+uint quotient(uint doubled, uvec2 divisor)
+{
+    uint high, low;
+    umulExtended(doubled, divisor.x, high, low);
+    return high >> divisor.y;
+}
+
+void main()
+{
+    uint pair = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (pair >= p.pairs) { return; }
+    uint row = quotient(pair << 1u, p.rowDivisor);
+    uint inputRow = quotient(pair << 1u, p.inputRowDivisor);
+    // The flattened output row count is a multiple of sh per plane, so floor(row/sh) crosses planes correctly.
+    uint source = pair - (row - inputRow) * p.width;
+    dst[p.dstPairOffset + pair] = uvec2(src[p.srcOffset + source]);
+}
