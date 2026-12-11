@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -133,53 +134,99 @@ void testWideConversionEdges(vkdnnHandle_t handle)
     }
 }
 
-void testCrossEntropy(vkdnnHandle_t handle)
+void testAlignedBf16Widening(vkdnnHandle_t handle)
 {
-    constexpr size_t count = 259;
+    constexpr uint32_t count = 65538, srcOffset = 2, dstOffset = 4, guard = 0x1789abcdu;
+    std::vector<uint16_t> narrow(count + srcOffset);
+    std::vector<uint32_t> wide(count + dstOffset + 2, guard);
+    DeviceBuffer src(narrow.size() * sizeof(uint16_t)), dst(wide.size() * sizeof(uint32_t));
+    for (uint32_t i = 0; i < count; ++i) { narrow[srcOffset + i] = uint16_t(i); }
+    put(src.as<uint16_t>(), narrow.data(), narrow.size());
+    put(dst.as<uint32_t>(), wide.data(), wide.size());
+    check(vkdnnConvertDataEx(handle, count, src.as<uint16_t>(srcOffset), VKDNN_DATA_BFLOAT16,
+              dst.as<uint32_t>(dstOffset), VKDNN_DATA_FLOAT)
+            == VKDNN_STATUS_SUCCESS,
+        "aligned BF16 widening dispatch");
+    get(wide.data(), dst.as<uint32_t>(), wide.size());
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        check(wide[dstOffset + i] == (uint32_t(narrow[srcOffset + i]) << 16), "aligned BF16 widening bits");
+    }
+    for (uint32_t i = 0; i < dstOffset; ++i) { check(wide[i] == guard, "aligned BF16 widening prefix"); }
+    check(wide[dstOffset + count] == guard && wide.back() == guard, "aligned BF16 widening suffix");
+}
+
+void testCrossEntropy(vkdnnHandle_t handle, size_t count = 259, size_t offset = 1, bool extended = false)
+{
     constexpr float guard = -125;
     const auto inf = std::numeric_limits<float>::infinity();
     const auto nan = std::numeric_limits<float>::quiet_NaN();
     const std::array<float, 10> samples{ 0.0f, 1.0f, -0.5f, 1.5f, inf, -inf, nan, 0.125f, 0.75f, 0.995f };
-    std::vector<float> x(count), y(count), got(count + 2), guarded(count + 2, guard);
+    const float tiny = std::numeric_limits<float>::denorm_min();
+    const float normal = std::numeric_limits<float>::min();
+    const std::array<float, 9> edges{ -0.0f, tiny, -tiny, normal, -normal, normal - tiny, 1.0f - 0x1p-24f, 1.0f + 0x1p-23f, 1.25f };
+    std::vector<float> x(count), y(count), got(count + offset + 1), guarded(got.size(), guard);
     for (size_t i = 0; i < count; ++i)
     {
         x[i] = samples[i % samples.size()];
+        if (extended && (i / samples.size()) % 2 == 1) { x[i] = edges[i % edges.size()]; }
+        if (extended && i % 14 == 11) { x[i] = tiny; }
         y[i] = float(i % 13) / 12;
+        if (extended && i == 165) { x[i] = normal; }
+        if (extended && i % 31 == 14) { y[i] = -0.0f; }
+        if (extended && i % 31 == 15) { y[i] = nan; }
+        if (extended && i % 31 == 16) { y[i] = inf; }
     }
-    DeviceBuffer prediction((count + 2) * sizeof(float)), target((count + 2) * sizeof(float)), output((count + 2) * sizeof(float));
-    auto* a = prediction.as<float>(1);
-    auto* b = target.as<float>(1);
+    const size_t bytes = got.size() * sizeof(float);
+    DeviceBuffer prediction(bytes), target(bytes), output(bytes);
+    auto* a = prediction.as<float>(offset);
+    auto* b = target.as<float>(offset);
     for (int binary : { 0, 1 })
     {
-        for (const auto& config : { std::array<float, 2>{ 0.0f, -2.25f }, std::array<float, 2>{ 0.125f, 0.0f }, std::array<float, 2>{ 0.125f, 0.75f } })
+        std::vector<std::array<float, 2>> configs{ { 0.0f, -2.25f }, { 0.125f, 0.0f }, { 0.125f, 0.75f } };
+        if (extended)
+        {
+            configs.insert(configs.end(), { { -0.0f, 2.25f }, { 0.125f, -0.0f }, { tiny, 0.5f }, { -normal, 0.5f }, { -1.0f, -0.5f }, { nan, 1.0f } });
+        }
+        for (const auto& config : configs)
         {
             const float bias = config[0], scale = config[1];
-            put(prediction.as<float>(), guarded.data(), guarded.size());
-            put(target.as<float>(), guarded.data(), guarded.size());
-            put(output.as<float>(), guarded.data(), guarded.size());
-            put(a, x.data(), count);
-            put(b, y.data(), count);
-            auto* dst = binary ? b : output.as<float>(1);
-            check(vkdnnCrossEntropyForwardEx(handle, count, a, b, dst, bias, scale, binary) == VKDNN_STATUS_SUCCESS, "cross entropy dispatch");
-            get(got.data(), dst - 1, got.size());
-            check(got.front() == guard && got.back() == guard, "loss overwrote guard");
-            for (size_t i = 0; i < count; ++i)
+            for (int alias = 0; alias < (extended ? 3 : 1); ++alias)
             {
-                const float first = std::log(x[i] + bias);
-                float expected = (-scale * y[i]) * first;
-                if (binary) { expected = -scale * (y[i] * first + (1 - y[i]) * std::log((1 - x[i]) + bias)); }
-                const auto value = got[i + 1];
-                bool equal;
-                if (std::isnan(expected)) { equal = std::isnan(value); }
-                else if (!std::isfinite(expected) || expected == 0) { equal = value == expected && std::signbit(value) == std::signbit(expected); }
-                else
+                put(prediction.as<float>(), guarded.data(), guarded.size());
+                put(target.as<float>(), guarded.data(), guarded.size());
+                put(output.as<float>(), guarded.data(), guarded.size());
+                put(a, x.data(), count);
+                put(b, y.data(), count);
+                auto* dst = binary ? b : output.as<float>(offset);
+                if (extended)
                 {
-                    equal = std::abs(value - expected) < 2e-5f;
+                    if (alias == 0) { dst = output.as<float>(offset); }
+                    if (alias == 1) { dst = a; }
+                    if (alias == 2) { dst = b; }
                 }
-                if (!equal)
+                check(vkdnnCrossEntropyForwardEx(handle, count, a, b, dst, bias, scale, binary) == VKDNN_STATUS_SUCCESS, "cross entropy dispatch");
+                get(got.data(), dst - offset, got.size());
+                for (size_t i = 0; i < offset; ++i) { check(got[i] == guard, "loss overwrote prefix"); }
+                check(got.back() == guard, "loss overwrote suffix");
+                for (size_t i = 0; i < count; ++i)
                 {
-                    std::fprintf(stderr, "binary=%d bias=%g scale=%g loss[%zu]: got %.9g, expected %.9g\n", binary, bias, scale, i, value, expected);
-                    std::exit(1);
+                    const float first = std::log(x[i] + bias);
+                    float expected = (-scale * y[i]) * first;
+                    if (binary) { expected = -scale * (y[i] * first + (1 - y[i]) * std::log((1 - x[i]) + bias)); }
+                    const auto value = got[i + offset];
+                    bool equal;
+                    if (std::isnan(expected)) { equal = std::isnan(value); }
+                    else if (!std::isfinite(expected) || expected == 0) { equal = value == expected && std::signbit(value) == std::signbit(expected); }
+                    else
+                    {
+                        equal = std::abs(value - expected) < 2e-5f;
+                    }
+                    if (!equal)
+                    {
+                        std::fprintf(stderr, "count=%zu offset=%zu binary=%d bias=%a scale=%a loss[%zu] x=%a y=%a: got %.9g, expected %.9g\n", count, offset, binary, bias, scale, i, x[i], y[i], value, expected);
+                        std::exit(1);
+                    }
                 }
             }
         }
@@ -187,6 +234,37 @@ void testCrossEntropy(vkdnnHandle_t handle)
     check(vkdnnCrossEntropyForwardEx(handle, 0, nullptr, nullptr, nullptr, 0, 0, 1) == VKDNN_STATUS_SUCCESS, "empty cross entropy");
     check(vkdnnCrossEntropyForwardEx(handle, count, a, b, a + 1, 0, 1, 0) == VKDNN_STATUS_NOT_SUPPORTED, "overlapping loss output");
     check(vkdnnCrossEntropyForwardEx(handle, count, a, b, a, 0, 1, 2) == VKDNN_STATUS_BAD_PARAM, "invalid loss mode");
+}
+
+void testCrossEntropyBenchmarkInput(vkdnnHandle_t handle, size_t count)
+{
+    std::vector<float> x(count + 1), y(count + 1), aligned(count), scalar(count);
+    uint32_t state = 0x12a558c7u;
+    for (size_t i = 0; i < count; ++i)
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        const float sample = (static_cast<float>(state >> 16) + 0.5f - 32768.0f) * (1.0f / 32768.0f);
+        x[i] = 0.5f + sample * 0.25f;
+        y[i] = float(i & 1u);
+    }
+    const size_t bytes = x.size() * sizeof(float);
+    DeviceBuffer prediction(bytes), target(bytes), output(bytes);
+    for (int binary : { 0, 1 })
+    {
+        for (size_t offset : { 0u, 1u })
+        {
+            auto* a = prediction.as<float>(offset);
+            auto* b = target.as<float>(offset);
+            auto* dst = output.as<float>(offset);
+            put(a, x.data(), count);
+            put(b, y.data(), count);
+            check(vkdnnCrossEntropyForwardEx(handle, count, a, b, dst, 0.001f, 0.5f, binary) == VKDNN_STATUS_SUCCESS, "benchmark loss dispatch");
+            get((offset ? scalar : aligned).data(), dst, count);
+        }
+        check(std::memcmp(aligned.data(), scalar.data(), count * sizeof(float)) == 0, "benchmark loss changed scalar result bits");
+    }
 }
 
 void testColumnPrimitives()
@@ -232,7 +310,13 @@ int main()
         check(vkdnnSetExecutionMode(mode) == vkdnnSuccess, "set execution mode");
         testConversions(handle);
         testWideConversionEdges(handle);
+        testAlignedBf16Widening(handle);
         testCrossEntropy(handle);
+        testCrossEntropy(handle, 524, 4, true);
+        testCrossEntropy(handle, 524, 1, true);
+        testCrossEntropy(handle, 525, 4, true);
+        testCrossEntropyBenchmarkInput(handle, 50 * 50 * 16 * 16);
+        testCrossEntropyBenchmarkInput(handle, 50 * 50 * 32 * 32);
         testColumnPrimitives();
     }
     check(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS, "destroy DNN handle");

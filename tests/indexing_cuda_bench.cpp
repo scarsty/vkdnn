@@ -73,7 +73,7 @@ constexpr Case cases[] = {
 
 struct Options
 {
-    bool vk = true, cuda = true, help = false, devicesOnly = false;
+    bool vk = true, cuda = true, help = false, devicesOnly = false, routePair = false;
     int vkDevice = 0, cudaDevice = 0, warmup = 8, samples = 7, calls = 16;
     std::vector<std::string_view> selected;
     std::string_view expectLuid;
@@ -84,7 +84,8 @@ void usage()
     std::puts(
         "Usage: vkdnn_indexing_cuda_bench [--backend both|vkdnn|cuda] [--case NAME ...]\n"
         "       [--vk-device N] [--cuda-device N] [--expect-luid 16_HEX_DIGITS] [--devices-only]\n"
-        "       [--warmup N] [--samples N] [--calls N]\n"
+        "       [--warmup N] [--samples N] [--calls N] [--route-pair]\n"
+        "--route-pair uses Vulkan fusion for RouteSelect; CUDA always uses two CCCC launches.\n"
         "Default: both, ordinals 0, 8 warmups, 7 samples, 16 calls/sample.\n"
         "In both mode adapter LUIDs must match; for split runs verify the printed LUID or set --expect-luid.\n"
         "GPU and wall medians are in microseconds per complete operator (both branches for RouteSelect).\n"
@@ -117,6 +118,11 @@ Options parse(int argc, char** argv)
         if (flag == "--devices-only")
         {
             o.devicesOnly = true;
+            continue;
+        }
+        if (flag == "--route-pair")
+        {
+            o.routePair = true;
             continue;
         }
         if (++i == argc) { throw std::runtime_error("Missing value for " + std::string(flag)); }
@@ -243,7 +249,7 @@ public:
         return luid;
     }
 
-    explicit Vulkan(int device)
+    explicit Vulkan(int device, bool routePair) : routePair_(routePair)
     {
         CHECK(vkdnnSetDevice(device));
         CHECK(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
@@ -287,9 +293,17 @@ public:
             }
             break;
         case Op::Route:
-            CHECK(vkdnnRouteSelectEx(h, x, static_cast<const float*>(m.ids), y, 0, c.backward, c.beta));
-            CHECK(vkdnnRouteSelectEx(h, c.x.view(m.branch, m.x), static_cast<const float*>(m.ids), y, 1, c.backward, 1));
+        {
+            const auto ids = static_cast<const float*>(m.ids);
+            const auto second = c.x.view(m.branch, m.x);
+            if (routePair_) { CHECK(vkdnnRouteSelectPairEx(h, x, second, ids, y, 0, 1, c.backward, c.beta)); }
+            else
+            {
+                CHECK(vkdnnRouteSelectEx(h, x, ids, y, 0, c.backward, c.beta));
+                CHECK(vkdnnRouteSelectEx(h, second, ids, y, 1, c.backward, 1));
+            }
             break;
+        }
         }
     }
 
@@ -306,6 +320,7 @@ public:
 
 private:
     Resource<vkdnnHandle_t, vkdnnDestroy> handle_;
+    bool routePair_;
 };
 
 class Cuda
@@ -589,12 +604,13 @@ int main(int argc, char** argv)
         }
         if (o.vk && o.cuda && vkLuid != cudaLuid) { throw std::runtime_error("Vulkan and CUDA adapter LUIDs do not match"); }
         if (o.devicesOnly) { return 0; }
+        if (o.vk) { std::printf("route_pair_vulkan=%d\n", int(o.routePair)); }
         for (const auto& c : cases)
         {
             if (!o.selected.empty() && std::find(o.selected.begin(), o.selected.end(), c.name) == o.selected.end()) { continue; }
             const HostData host(c);
             Sample vk{}, cuda{};
-            if (o.vk) { vk = run(Vulkan(o.vkDevice), c, o, host); }
+            if (o.vk) { vk = run(Vulkan(o.vkDevice, o.routePair), c, o, host); }
             if (o.cuda) { cuda = run(Cuda(o.cudaDevice), c, o, host); }
             if (o.vk && o.cuda)
             {

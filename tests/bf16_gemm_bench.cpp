@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -48,13 +49,16 @@ constexpr Shape shapes[] = {
     { "sq1024", 1024, 1024, 1024, 1, false, false, 64 },
     { "sq2048", 2048, 2048, 2048, 1, false, false, 16 },
     { "sq4096", 4096, 4096, 4096, 1, false, false, 4 },
+    { "nn4096x1024x2048", 4096, 1024, 2048, 1, false, false, 16 },
+    { "tn2048x4096x1024", 2048, 4096, 1024, 1, true, false, 16 },
+    { "nt2048x1024x4096", 2048, 1024, 4096, 1, false, true, 16 },
     { "nt50x256x256-b50", 50, 256, 256, 50, false, true, 64 },
     { "tn256x256x50-b50", 256, 256, 50, 50, true, false, 64 },
 };
 
 struct Options
 {
-    bool vulkan = true, cuda = true, graph = true, check = true, help = false;
+    bool vulkan = true, cuda = true, graph = true, check = true, help = false, fp32 = false;
     int vkDevice = 0, cudaDevice = 0, warmup = 8, samples = 7, calls = 0;
     std::vector<std::string_view> cases;
 };
@@ -63,9 +67,10 @@ void usage()
 {
     std::puts(
         "Usage: bf16_gemm_bench [--backend both|vkdnn|cuda] [--cuda-timing graph|stream]\n"
-        "       [--vk-device INDEX] [--cuda-device INDEX] [--case NAME ...]\n"
+        "       [--precision bf16|fp32] [--vk-device INDEX] [--cuda-device INDEX] [--case NAME ...]\n"
         "       [--warmup N] [--samples N] [--calls N] [--no-check]\n"
-        "Defaults: both, graph, device 0 on each backend, warmup 8, samples 7, all cases.\n"
+        "Defaults: both, graph, BF16, device 0 on each backend, warmup 8, samples 7, all cases.\n"
+        "FP32 uses cuBLAS pedantic math, without TF32 or reduced-precision reduction.\n"
         "gpu_us and wall_us are medians in microseconds per API call (the whole batch for a batched case).\n"
         "vkdnn: first dispatch entry to queue tail; queue gaps may be included.\n"
         "CUDA graph: event nodes bracket a replay, excluding capture/upload and per-call CPU submission.\n"
@@ -109,6 +114,11 @@ Options parse(int argc, char** argv)
             {
                 if (value != "graph" && value != "stream") { throw std::runtime_error("Expected --cuda-timing graph|stream"); }
                 options.graph = value == "graph";
+            }
+            else if (flag == "--precision")
+            {
+                if (value != "fp32" && value != "bf16") { throw std::runtime_error("Expected --precision bf16|fp32"); }
+                options.fp32 = value == "fp32";
             }
             else if (flag == "--vk-device") { options.vkDevice = readInt(flag, value, 0, 999); }
             else if (flag == "--cuda-device") { options.cudaDevice = readInt(flag, value, 0, 999); }
@@ -227,10 +237,24 @@ public:
     void clear(void* dst, size_t bytes) const { BENCH_CHECK(vkdnnMemset(dst, 0, bytes)); }
     void sync() const { BENCH_CHECK(vkdnnDeviceSynchronize()); }
 
-    void gemm(const Shape& s, const void* a, const void* b, void* c) const
+    void gemm(const Shape& s, const void* a, const void* b, void* c, bool fp32) const
     {
         const auto opA = s.transA ? VKBLAS_OP_T : VKBLAS_OP_N;
         const auto opB = s.transB ? VKBLAS_OP_T : VKBLAS_OP_N;
+        if (fp32)
+        {
+            if (s.batch == 1)
+            {
+                BENCH_CHECK(vkblasSgemm(handle_.get(), opA, opB, s.m, s.n, s.k, &alpha, static_cast<const float*>(a), s.lda(),
+                    static_cast<const float*>(b), s.ldb(), &beta, static_cast<float*>(c), s.ldc()));
+            }
+            else
+            {
+                BENCH_CHECK(vkblasSgemmStridedBatched(handle_.get(), opA, opB, s.m, s.n, s.k, &alpha, static_cast<const float*>(a), s.lda(), s.strideA(),
+                    static_cast<const float*>(b), s.ldb(), s.strideB(), &beta, static_cast<float*>(c), s.ldc(), s.strideC(), s.batch));
+            }
+            return;
+        }
         if (s.batch == 1)
         {
             BENCH_CHECK(vkblasGemmEx(handle_.get(), opA, opB, s.m, s.n, s.k, &alpha, a, VKDNN_DATA_BFLOAT16, s.lda(),
@@ -316,20 +340,21 @@ public:
     void clear(void* dst, size_t bytes) const { BENCH_CHECK(cudaMemsetAsync(dst, 0, bytes, stream_.get())); }
     void sync() const { BENCH_CHECK(cudaStreamSynchronize(stream_.get())); }
 
-    void gemm(const Shape& s, const void* a, const void* b, void* c) const
+    void gemm(const Shape& s, const void* a, const void* b, void* c, bool fp32) const
     {
         const auto opA = s.transA ? CUBLAS_OP_T : CUBLAS_OP_N;
         const auto opB = s.transB ? CUBLAS_OP_T : CUBLAS_OP_N;
+        const auto input = fp32 ? CUDA_R_32F : CUDA_R_16BF;
+        const auto compute = fp32 ? CUBLAS_COMPUTE_32F_PEDANTIC : CUBLAS_COMPUTE_32F;
         if (s.batch == 1)
         {
-            BENCH_CHECK(cublasGemmEx(handle_.get(), opA, opB, s.m, s.n, s.k, &alpha, a, CUDA_R_16BF, s.lda(),
-                b, CUDA_R_16BF, s.ldb(), &beta, c, CUDA_R_32F, s.ldc(), CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+            BENCH_CHECK(cublasGemmEx(handle_.get(), opA, opB, s.m, s.n, s.k, &alpha, a, input, s.lda(),
+                b, input, s.ldb(), &beta, c, CUDA_R_32F, s.ldc(), compute, CUBLAS_GEMM_DEFAULT));
         }
         else
         {
-            BENCH_CHECK(cublasGemmStridedBatchedEx(handle_.get(), opA, opB, s.m, s.n, s.k, &alpha, a, CUDA_R_16BF, s.lda(), s.strideA(),
-                b, CUDA_R_16BF, s.ldb(), s.strideB(), &beta, c, CUDA_R_32F, s.ldc(), s.strideC(), s.batch,
-                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+            BENCH_CHECK(cublasGemmStridedBatchedEx(handle_.get(), opA, opB, s.m, s.n, s.k, &alpha, a, input, s.lda(), s.strideA(),
+                b, input, s.ldb(), s.strideB(), &beta, c, CUDA_R_32F, s.ldc(), s.strideC(), s.batch, compute, CUBLAS_GEMM_DEFAULT));
         }
     }
 
@@ -394,19 +419,26 @@ uint32_t next(uint32_t& state)
     return state;
 }
 
-std::vector<uint16_t> makeInput(size_t size, uint32_t seed)
+template <typename T>
+std::vector<T> makeInput(size_t size, uint32_t seed)
 {
     static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559);
-    std::vector<uint16_t> result(size);
+    std::vector<T> result(size);
     for (auto& value : result)
     {
         const float f = (static_cast<int>(next(seed) >> 8) - 0x800000) * (1.0f / 0x800000);
-        uint32_t bits;
-        std::memcpy(&bits, &f, sizeof(bits));
-        value = static_cast<uint16_t>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);    // Round to nearest, ties to even.
+        if constexpr (std::is_same_v<T, float>) { value = f; }
+        else
+        {
+            uint32_t bits;
+            std::memcpy(&bits, &f, sizeof(bits));
+            value = static_cast<uint16_t>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);    // Round to nearest, ties to even.
+        }
     }
     return result;
 }
+
+float decode(float value) { return value; }
 
 float decode(uint16_t value)
 {
@@ -416,7 +448,8 @@ float decode(uint16_t value)
     return f;
 }
 
-void checkResult(const char* backend, const Shape& s, const std::vector<uint16_t>& a, const std::vector<uint16_t>& b, const std::vector<float>& c)
+template <typename T>
+void checkResult(const char* backend, const Shape& s, const std::vector<T>& a, const std::vector<T>& b, const std::vector<float>& c)
 {
     constexpr int count = 24;
     double maxAbs = 0;
@@ -444,11 +477,12 @@ void checkResult(const char* backend, const Shape& s, const std::vector<uint16_t
         }
         const double actual = c[batch * s.strideC() + row + col * s.ldc()];
         const double error = std::abs(expected - actual);
-        if (!std::isfinite(actual) || error > 0.002 + 0.0002 * std::abs(expected))
+        const double limit = std::is_same_v<T, float> ? 4e-5 * (1 + std::abs(expected)) : 0.002 + 0.0002 * std::abs(expected);
+        if (!std::isfinite(actual) || error > limit)
         {
             std::fprintf(stderr, "check failed: case=%s backend=%s batch=%d row=%d col=%d actual=%.9g expected=%.9g\n",
                 s.name, backend, batch, row, col, actual, expected);
-            throw std::runtime_error("Sampled GEMM result does not match the BF16 CPU reference");
+            throw std::runtime_error("Sampled GEMM result does not match the CPU double reference");
         }
         maxAbs = std::max(maxAbs, error);
     }
@@ -461,9 +495,9 @@ double median(std::vector<double>& values)
     return (values[(values.size() - 1) / 2] + values[values.size() / 2]) / 2;
 }
 
-template <typename Backend>
+template <typename Backend, typename T>
 double run(const Backend& backend, const char* timing, const Options& options, const Shape& s,
-    const std::vector<uint16_t>& a, const std::vector<uint16_t>& b)
+    const std::vector<T>& a, const std::vector<T>& b)
 {
     typename Backend::Buffer da, db, dc;
     const auto cSize = static_cast<size_t>(s.strideC()) * s.batch;
@@ -476,7 +510,7 @@ double run(const Backend& backend, const char* timing, const Options& options, c
 
     auto call = [&]()
     {
-        backend.gemm(s, da.get(), db.get(), dc.get());
+        backend.gemm(s, da.get(), db.get(), dc.get(), std::is_same_v<T, float>);
     };
     for (int i = 0; i < options.warmup; ++i) { call(); }
     backend.sync();
@@ -533,16 +567,25 @@ int main(int argc, char** argv)
             if (vk->luid == Luid{} || cuda->luid == Luid{}) { std::fputs("Warning: adapter LUID unavailable; verify device identity.\n", stderr); }
             else if (vk->luid != cuda->luid) { throw std::runtime_error("Device LUIDs differ; select the same adapter with --vk-device and --cuda-device"); }
         }
-        std::printf("config layout=column_major inputs=bf16_rne output=fp32 accum=fp32 alpha=%g beta=%g warmup=%d discarded_samples=1 check=%d\n",
-            alpha, beta, options.warmup, options.check);
+        std::printf("config layout=column_major inputs=%s output=fp32 accum=fp32 cuda_math=%s alpha=%g beta=%g warmup=%d discarded_samples=1 check=%d\n",
+            options.fp32 ? "fp32" : "bf16_rne", options.fp32 ? "32f_pedantic" : "32f_no_reduced_reduction", alpha, beta, options.warmup, options.check);
         for (const auto& s : shapes)
         {
             if (!options.cases.empty() && std::find(options.cases.begin(), options.cases.end(), s.name) == options.cases.end()) { continue; }
-            const auto a = makeInput(static_cast<size_t>(s.strideA()) * s.batch, 0x12345678u);
-            const auto b = makeInput(static_cast<size_t>(s.strideB()) * s.batch, 0x87654321u);
             double vkUs = 0, cudaUs = 0;
-            if (vk) { vkUs = run(*vk, Vulkan::timing, options, s, a, b); }
-            if (cuda) { cudaUs = run(*cuda, Cuda::timing(options), options, s, a, b); }
+            auto runPrecision = [&](auto element)
+            {
+                using T = decltype(element);
+                const auto a = makeInput<T>(static_cast<size_t>(s.strideA()) * s.batch, 0x12345678u);
+                const auto b = makeInput<T>(static_cast<size_t>(s.strideB()) * s.batch, 0x87654321u);
+                if (vk) { vkUs = run(*vk, Vulkan::timing, options, s, a, b); }
+                if (cuda) { cudaUs = run(*cuda, Cuda::timing(options), options, s, a, b); }
+            };
+            if (options.fp32) { runPrecision(float{}); }
+            else
+            {
+                runPrecision(uint16_t{});
+            }
             if (vk && cuda)
             {
                 const double ratio = vkUs / cudaUs;

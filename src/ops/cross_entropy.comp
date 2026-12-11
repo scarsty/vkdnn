@@ -1,9 +1,15 @@
 #version 450
 
 layout(local_size_x = 128) in;
+#ifdef CROSS_ENTROPY_ALIGNED
+layout(set = 0, binding = 0, std430) readonly buffer Prediction { vec4 prediction[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Target { vec4 target[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Output { vec4 outputValue[]; };
+#else
 layout(set = 0, binding = 0, std430) readonly buffer Prediction { float prediction[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Target { float target[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Output { float outputValue[]; };
+#endif
 layout(push_constant) uniform Params
 {
     uint count, predictionOffset, targetOffset, outputOffset, binary;
@@ -11,34 +17,111 @@ layout(push_constant) uniform Params
 }
 p;
 
-float logarithm(float x)
+#ifndef CROSS_ENTROPY_ALIGNED
+float raiseTiny(uint bits, uint absolute)
 {
-    uint bits = floatBitsToUint(x);
-    uint absolute = bits & 0x7fffffffu;
+    if (absolute == 0u) { return uintBitsToFloat(bits); }
+    if (absolute >= 0x00800000u) { return uintBitsToFloat(bits + (24u << 23u)); }
+    const float magnitude = float(absolute) * uintBitsToFloat(0x01000000u);
+    return uintBitsToFloat(floatBitsToUint(magnitude) | (bits & 0x80000000u));
+}
+#endif
+
+uint addBias(float value)
+{
+    const uint biasBits = floatBitsToUint(p.bias);
+    const uint biasAbs = biasBits & 0x7fffffffu;
+    // Log treats both signed zeros identically; adding a zero can flush a subnormal input.
+    if (biasAbs == 0u) { return floatBitsToUint(value); }
+#ifndef CROSS_ENTROPY_ALIGNED
+    // Below 2^-102, adjacent normals may still differ by less than FP32 min normal.
+    const uint nearZeroLimit = 0x0c800000u;
+    if (biasAbs <= nearZeroLimit)
+    {
+        const uint bits = floatBitsToUint(value);
+        const uint absolute = bits & 0x7fffffffu;
+        if (absolute <= nearZeroLimit)
+        {
+            // At this scale even the smallest nonzero FP32 sum is normal on a flushing device.
+            precise float raised = raiseTiny(bits, absolute) + raiseTiny(biasBits, biasAbs);
+            const uint sum = floatBitsToUint(raised);
+            const uint magnitude = sum & 0x7fffffffu;
+            if (magnitude == 0u) { return sum; }
+            const uint exponent = magnitude >> 23u;
+            if (exponent > 24u) { return sum - (24u << 23u); }
+            return (sum & 0x80000000u) | (((magnitude & 0x007fffffu) | 0x00800000u) >> (25u - exponent));
+        }
+    }
+#endif
+    precise float argument = value + p.bias;
+    return floatBitsToUint(argument);
+}
+
+float logarithm(uint bits)
+{
+    const uint minNormal = 0x00800000u;
+    const uint directMin = 0x08000000u;
+    const uint infinity = 0x7f800000u;
+    if (bits - directMin < infinity - directMin) { return log(uintBitsToFloat(bits)); }
+    if (bits - minNormal < directMin - minNormal)
+    {
+        // The lowest normal powers of two have no mantissa term. Round exponent * ln(2) once.
+        if ((bits & 0x007fffffu) == 0u)
+        {
+            const float exponent = float(int(bits >> 23u) - 127);
+            const float ln2High = uintBitsToFloat(0x3f317200u);
+            const float ln2Low = uintBitsToFloat(0x35bfbe8eu);
+            precise float value = exponent * ln2High + exponent * ln2Low;
+            return value;
+        }
+        return log(uintBitsToFloat(bits));
+    }
+    const uint absolute = bits & 0x7fffffffu;
     // GLSL log is undefined for nonpositive arguments; the CUDA expression uses IEEE log.
     if (absolute == 0u) { return uintBitsToFloat(0xff800000u); }
     if ((bits >> 31u) != 0u || absolute > 0x7f800000u) { return uintBitsToFloat(0x7fc00000u); }
-    if (absolute == 0x7f800000u) { return x; }
-    if (absolute < 0x00800000u) { return log(float(absolute)) - 149.0 * log(2.0); }
-    return log(x);
+    if (absolute == 0x7f800000u) { return uintBitsToFloat(bits); }
+    return log(float(absolute)) - 149.0 * log(2.0);
+}
+
+float crossEntropy(float x, float y)
+{
+    precise float value = (-p.scale * y) * logarithm(addBias(x));
+    return value;
+}
+
+float binaryCrossEntropy(float x, float y)
+{
+    const float first = logarithm(addBias(x));
+    precise float complement = 1.0 - x;
+    const float second = logarithm(addBias(complement));
+    precise float value = -p.scale * (y * first + (1.0 - y) * second);
+    return value;
 }
 
 void main()
 {
-    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    if (group > (p.count - 1u) / 128u) { return; }
-    uint i = group * 128u + gl_LocalInvocationID.x;
+#ifdef CROSS_ENTROPY_ALIGNED
+    const uint i = gl_GlobalInvocationID.x;
     if (i >= p.count) { return; }
-    float x = prediction[p.predictionOffset + i];
-    float y = target[p.targetOffset + i];
-    float first = logarithm(x + p.bias);
-    if (p.binary != 0u)
-    {
-        float second = logarithm((1.0 - x) + p.bias);
-        outputValue[p.outputOffset + i] = -p.scale * (y * first + (1.0 - y) * second);
-    }
+    const vec4 x = prediction[p.predictionOffset + i];
+    const vec4 y = target[p.targetOffset + i];
+#ifdef CROSS_ENTROPY_BINARY
+    outputValue[p.outputOffset + i] = vec4(binaryCrossEntropy(x.x, y.x), binaryCrossEntropy(x.y, y.y), binaryCrossEntropy(x.z, y.z), binaryCrossEntropy(x.w, y.w));
+#else
+    outputValue[p.outputOffset + i] = vec4(crossEntropy(x.x, y.x), crossEntropy(x.y, y.y), crossEntropy(x.z, y.z), crossEntropy(x.w, y.w));
+#endif
+#else
+    const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (p.count - 1u) / 128u) { return; }
+    const uint i = group * 128u + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    const float x = prediction[p.predictionOffset + i];
+    const float y = target[p.targetOffset + i];
+    if (p.binary != 0u) { outputValue[p.outputOffset + i] = binaryCrossEntropy(x, y); }
     else
     {
-        outputValue[p.outputOffset + i] = (-p.scale * y) * first;
+        outputValue[p.outputOffset + i] = crossEntropy(x, y);
     }
+#endif
 }

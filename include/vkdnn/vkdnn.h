@@ -653,6 +653,13 @@ VKDNN_API vkdnnStatus_t vkdnnTileBackwardEx(vkdnnHandle_t handle, vkdnnTensorVie
  * Forward leaves unmatched samples untouched. Backward scales all prior branch gradients by beta
  * and adds the output gradient to matched samples. beta=0 ignores prior gradients. */
 VKDNN_API vkdnnStatus_t vkdnnRouteSelectEx(vkdnnHandle_t handle, vkdnnTensorView branch, const float* ids, vkdnnTensorView output, int branchIndex, int backward, float beta);
+/* Ordered fusion of two distinct nonnegative RouteSelect branch indices.
+ * Forward is equivalent to the first and second branch calls in order. Backward requires
+ * identical first/second gradient views, with beta for the first and 1 for the second.
+ * The written range must not overlap any input; unmatched or invalid IDs keep their
+ * single-branch behavior. This does not replace caller validation of routing IDs. */
+VKDNN_API vkdnnStatus_t vkdnnRouteSelectPairEx(vkdnnHandle_t handle, vkdnnTensorView first, vkdnnTensorView second,
+    const float* ids, vkdnnTensorView output, int firstIndex, int secondIndex, int backward, float beta);
 /* Nearest upsampling repeats each element over a rectangular spatial block; N and C are unchanged.
  * Backward sums each block and adds beta times the prior input gradient (ignored for beta=0). */
 VKDNN_API vkdnnStatus_t vkdnnNearestUpsampleForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);

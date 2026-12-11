@@ -7,13 +7,18 @@
   <ItemGroup>
     <VkDnnShader Include="forward;backward;gemm;gemm_tn;rms;rms_backward_dx;spatial;local_attention" />
     <VkDnnShader Include="activation_extended_forward;activation_extended_backward" Flags="-O" />
+    <VkDnnShader Include="activation_extended_backward_pair" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR" />
     <VkDnnShader Include="training_normalization;training_pointwise" Flags="-O" />
+    <VkDnnShader Include="training_lrn_forward_window;training_lrn_backward_terms" Flags="-O" />
+    <VkDnnShader Include="training_batch_grad_apply_plane" Flags="-O" />
     <VkDnnShader Include="training_batch_train_plane" TargetEnv="vulkan1.3" Flags="-O" />
     <VkDnnShader Include="training_batch_inference_vec4;training_group_forward_vec4" Flags="-O" />
+    <VkDnnShader Include="training_batch_inference_vec4_128" Source="ops\training_batch_inference_vec4.comp" Flags="-O -DTRAINING_BATCH_INFERENCE_128" />
     <VkDnnShader Include="training_lrn_forward_vec4" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_LRN_FORWARD_VEC4" />
     <VkDnnShader Include="training_lrn_backward_tile" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_LRN_BACKWARD_TILE" />
     <VkDnnShader Include="training_dropout_forward" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_FORWARD" />
     <VkDnnShader Include="training_dropout_backward" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_BACKWARD" />
+    <VkDnnShader Include="training_dropout_backward_128" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_BACKWARD -DTRAINING_DROPOUT_BACKWARD_128" />
     <VkDnnShader Include="pool_pair;gemm_narrow_output_tn;gemm_short_reduction_nt;gemm_narrow_output_nn;gemm_skinny;convolution_dw;convolution_dw_winograd_fused;convolution_dw_paired;convolution_dw_pad_paired;convolution_dw_winograd_fused_paired;pad_local;pad_local_register;pad_local_register_vec2;convolution_direct_tiled;convolution_dw_row_reduce;convolution_dx_split_channels;convolution_implicit_backward;convolution_dw_fused;convolution_dw_shuffle;convolution_fft" Flags="-O" />
     <VkDnnShader Include="basic_training" Flags="-O" />
     <VkDnnShader Include="basic_training_l1_vec4" Source="ops\basic_training_vec4.comp" Flags="-O -DBASIC_TRAINING_L1" />
@@ -39,14 +44,23 @@
     <VkDnnShader Include="convolution_point_panel" Preserve="true" />
     <VkDnnShader Include="convolution_point_dw_subgroup" Preserve="true" />
     <VkDnnShader Include="convolution_first_dw" Preserve="true" />
-    <VkDnnShader Include="softmax_subgroup_forward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector" />
+    <VkDnnShader Include="softmax_subgroup_forward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector" />
+
     <VkDnnShader Include="softmax_subgroup_backward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector -SoftmaxBackward" />
     <VkDnnShader Include="absmax" Flags="-O" />
     <VkDnnShader Include="indexing;embedding_backward_atomic;nearest_forward_pair" Flags="-O" />
+    <VkDnnShader Include="route_pair_forward" Source="ops\route_pair.comp" Flags="-O" />
+    <VkDnnShader Include="route_pair_backward" Source="ops\route_pair.comp" Flags="-O -DROUTE_PAIR_BACKWARD" />
     <VkDnnShader Include="indexing_causal_row" Source="ops\indexing.comp" Flags="-O -DINDEXING_CAUSAL_ROW" />
     <VkDnnShader Include="moe_global_group;sin_time_embed" Flags="-O" />
-    <VkDnnShader Include="convert_data" Flags="-O" />
+    <VkDnnShader Include="convert_data;convert_bf16_to_fp32_aligned" Flags="-O" />
+    <VkDnnShader Include="convert_quad_f32_bf16" Source="ops\convert_data_quad.comp" Flags="-O -DCONVERT_F32_BF16" />
+    <VkDnnShader Include="convert_quad_f16_f32" Source="ops\convert_data_quad.comp" Flags="-O -DCONVERT_F16_F32" />
+    <VkDnnShader Include="convert_quad_f16_bf16" Source="ops\convert_data_quad.comp" Flags="-O -DCONVERT_F16_BF16" />
+    <VkDnnShader Include="convert_quad_bf16_f16" Source="ops\convert_data_quad.comp" Flags="-O -DCONVERT_BF16_F16" />
     <VkDnnShader Include="cross_entropy" Preserve="true" />
+    <VkDnnShader Include="cross_entropy_aligned" Source="ops\cross_entropy.comp" Preserve="true" Flags="-CrossEntropyAligned" />
+    <VkDnnShader Include="cross_entropy_binary_aligned" Source="ops\cross_entropy.comp" Preserve="true" Flags="-CrossEntropyAligned -CrossEntropyBinary" />
     <VkDnnShader Include="roi_align" Flags="-O" />
     <VkDnnShader Include="roi_align_backward_atomic" Source="ops\roi_align.comp" Flags="-O -DROI_ALIGN_NATIVE_BACKWARD" />
     <VkDnnShader Update="@(VkDnnShader)">

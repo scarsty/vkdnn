@@ -14,7 +14,9 @@ struct IndexingParams
         RouteForward,
         RouteBackward,
         NearestForward,
-        NearestBackward
+        NearestBackward,
+        RoutePairForward,
+        RoutePairBackward
     };
     uint32_t op, count, offset[3];
     uint32_t input[4], output[4];

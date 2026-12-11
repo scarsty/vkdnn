@@ -6,6 +6,12 @@ if(CMAKE_SCRIPT_MODE_FILE)
         endif()
     endforeach()
     set(flags --target-env=vulkan1.2 -O)
+    if(CROSS_ENTROPY_ALIGNED)
+        list(APPEND flags -DCROSS_ENTROPY_ALIGNED)
+    endif()
+    if(CROSS_ENTROPY_BINARY)
+        list(APPEND flags -DCROSS_ENTROPY_BINARY)
+    endif()
     if(WEIGHTS)
         list(APPEND flags -DDX_F43_WEIGHTS=1)
     endif()
@@ -100,11 +106,15 @@ if(BUILD_TESTING)
 endif()
 
 # Training primitives
-foreach(module training_normalization training_batch_inference_vec4 training_group_forward_vec4 training_pointwise
-        training_lrn_forward_vec4 training_lrn_backward_tile training_dropout_forward training_dropout_backward)
+foreach(module training_normalization training_batch_inference_vec4 training_batch_inference_vec4_128 training_group_forward_vec4 training_pointwise
+        training_lrn_forward_vec4 training_lrn_backward_tile training_lrn_forward_window training_lrn_backward_terms
+        training_batch_grad_apply_plane training_dropout_forward training_dropout_backward training_dropout_backward_128)
     set(source "src/ops/${module}.comp")
     set(flags)
-    if(module STREQUAL "training_lrn_forward_vec4")
+    if(module STREQUAL "training_batch_inference_vec4_128")
+        set(source src/ops/training_batch_inference_vec4.comp)
+        set(flags -DTRAINING_BATCH_INFERENCE_128)
+    elseif(module STREQUAL "training_lrn_forward_vec4")
         set(source src/ops/training_pointwise.comp)
         set(flags -DTRAINING_LRN_FORWARD_VEC4)
     elseif(module STREQUAL "training_lrn_backward_tile")
@@ -116,6 +126,9 @@ foreach(module training_normalization training_batch_inference_vec4 training_gro
     elseif(module STREQUAL "training_dropout_backward")
         set(source src/ops/training_pointwise.comp)
         set(flags -DTRAINING_DROPOUT_BACKWARD)
+    elseif(module STREQUAL "training_dropout_backward_128")
+        set(source src/ops/training_pointwise.comp)
+        set(flags -DTRAINING_DROPOUT_BACKWARD -DTRAINING_DROPOUT_BACKWARD_128)
     endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     add_custom_command(OUTPUT "${output}"
@@ -162,12 +175,29 @@ add_custom_command(OUTPUT "${nearest_forward_pair_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/nearest_forward_pair.comp" -o "${nearest_forward_pair_spv}"
     DEPENDS src/ops/nearest_forward_pair.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${indexing_spv}" "${embedding_backward_atomic_spv}" "${indexing_causal_row_spv}" "${nearest_forward_pair_spv}")
+foreach(direction IN ITEMS forward backward)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/route_pair_${direction}_spv.inc")
+    set(flags)
+    if(direction STREQUAL "backward")
+        list(APPEND flags -DROUTE_PAIR_BACKWARD)
+    endif()
+    add_custom_command(OUTPUT "${output}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O ${flags} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/route_pair.comp" -o "${output}"
+        DEPENDS src/ops/route_pair.comp VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
 if(BUILD_TESTING)
     add_executable(vkdnn_indexing_test tests/indexing_test.cpp)
     target_link_libraries(vkdnn_indexing_test PRIVATE vkdnn)
     target_compile_features(vkdnn_indexing_test PRIVATE cxx_std_17)
     add_test(NAME vkdnn.indexing COMMAND vkdnn_indexing_test)
     set_tests_properties(vkdnn.indexing PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    add_executable(vkdnn_route_pair_test tests/route_pair_test.cpp)
+    target_link_libraries(vkdnn_route_pair_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_route_pair_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.route_pair COMMAND vkdnn_route_pair_test)
+    set_tests_properties(vkdnn.route_pair PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 
 # Routing embedding
@@ -212,19 +242,43 @@ endif()
 
 # Matrix data loss
 set(conversion "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_data_spv.inc")
-set(cross_entropy "${CMAKE_CURRENT_BINARY_DIR}/generated/cross_entropy_spv.inc")
 add_custom_command(OUTPUT "${conversion}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_data.comp" -o "${conversion}"
     DEPENDS src/ops/convert_data.comp VERBATIM)
-add_custom_command(OUTPUT "${cross_entropy}"
+foreach(module cross_entropy cross_entropy_aligned cross_entropy_binary_aligned)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
+    set(flags)
+    if(module MATCHES "_aligned$")
+        list(APPEND flags -DCROSS_ENTROPY_ALIGNED=ON)
+    endif()
+    if(module STREQUAL "cross_entropy_binary_aligned")
+        list(APPEND flags -DCROSS_ENTROPY_BINARY=ON)
+    endif()
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+            -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+            ${flags} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/cross_entropy.comp -DOUTPUT=${output}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+        DEPENDS src/ops/cross_entropy.comp cmake/vkdnn.cmake VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
+set(convert_bf16_aligned "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_bf16_to_fp32_aligned_spv.inc")
+add_custom_command(OUTPUT "${convert_bf16_aligned}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-    COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
-        -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
-        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/cross_entropy.comp -DOUTPUT=${cross_entropy}
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
-    DEPENDS src/ops/cross_entropy.comp cmake/vkdnn.cmake VERBATIM)
-target_sources(vkdnn PRIVATE "${conversion}" "${cross_entropy}")
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_bf16_to_fp32_aligned.comp" -o "${convert_bf16_aligned}"
+    DEPENDS src/ops/convert_bf16_to_fp32_aligned.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${conversion}" "${convert_bf16_aligned}")
+foreach(format f32_bf16 f16_f32 f16_bf16 bf16_f16)
+    string(TOUPPER "${format}" upper_format)
+    set(quad "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_quad_${format}_spv.inc")
+    add_custom_command(OUTPUT "${quad}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DCONVERT_${upper_format} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_data_quad.comp" -o "${quad}"
+        DEPENDS src/ops/convert_data_quad.comp VERBATIM)
+    target_sources(vkdnn PRIVATE "${quad}")
+endforeach()
 
 if(BUILD_TESTING)
     add_executable(vkdnn_matrix_data_loss_test tests/matrix_data_loss_test.cpp)
@@ -232,6 +286,11 @@ if(BUILD_TESTING)
     target_compile_features(vkdnn_matrix_data_loss_test PRIVATE cxx_std_17)
     add_test(NAME vkdnn.matrix_data_loss COMMAND vkdnn_matrix_data_loss_test)
     set_tests_properties(vkdnn.matrix_data_loss PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    add_executable(vkdnn_convert_bits_test tests/convert_bits_test.cpp)
+    target_link_libraries(vkdnn_convert_bits_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_convert_bits_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.convert_bits COMMAND vkdnn_convert_bits_test --allow-physical-gpu)
+    set_tests_properties(vkdnn.convert_bits PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 
 # Indexing cuda bench

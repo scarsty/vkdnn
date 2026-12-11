@@ -129,3 +129,32 @@ vkdnnStatus_t vkdnnRouteSelectEx(vkdnnHandle_t handle, vkdnnTensorView branch, c
             return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes));
         });
 }
+
+vkdnnStatus_t vkdnnRouteSelectPairEx(vkdnnHandle_t handle, vkdnnTensorView first, vkdnnTensorView second,
+    const float* ids, vkdnnTensorView output, int firstIndex, int secondIndex, int backward, float beta)
+{
+    return guarded([&]
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            const auto count = viewCount(first);
+            const auto sameShape = [&](const vkdnnTensorView& view)
+            {
+                return view.n == first.n && view.c == first.c && view.h == first.h && view.w == first.w;
+            };
+            if (!count || firstIndex < 0 || secondIndex < 0 || firstIndex == secondIndex || !sameShape(second) || !sameShape(output)
+                || (backward && first.gradient != second.gradient))
+            {
+                return VKDNN_STATUS_BAD_PARAM;
+            }
+            IndexingParams p{};
+            p.op = backward ? IndexingParams::RoutePairBackward : IndexingParams::RoutePairForward;
+            p.count = count;
+            p.input[0] = count / first.n;
+            p.input[1] = uint32_t(secondIndex);
+            p.argument = firstIndex;
+            p.value = beta;
+            const void* addresses[] = { backward ? output.gradient : first.data, ids, backward ? first.gradient : output.data, second.data };
+            const uint32_t sizes[] = { count, uint32_t(first.n), count, backward ? 0u : count };
+            return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes));
+        });
+}

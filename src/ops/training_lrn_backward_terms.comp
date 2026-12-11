@@ -1,0 +1,76 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+
+spirv_execution_mode(capabilities = [4466], 4461, 32);
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint overwrite = 0;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) readonly buffer Output { vec4 y[]; };
+layout(binding = 2, std430) readonly buffer OutputGradient { vec4 dy[]; };
+layout(binding = 3, std430) buffer InputGradient { vec4 dx[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+const uint vectors = 8, tile = 12;
+shared vec4 terms[(tile + 4) * vectors];
+
+vec4 square(uint base, uint stride, int channel)
+{
+    if (uint(channel) >= p.channels) { return vec4(0.0); }
+    vec4 v = x[base + uint(channel) * stride];
+    precise vec4 result = v * v;
+    return result;
+}
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint stride = p.spatial / 4;
+    uint space = gl_WorkGroupID.x * vectors + lane % vectors;
+    uint tiles = (p.channels - 1) / tile + 1;
+    uint batch = gl_WorkGroupID.y / tiles;
+    uint channelSlot = lane / vectors;
+    int channel = int((gl_WorkGroupID.y % tiles) * tile + channelSlot) - 2;
+    bool valid = uint(channel) < p.channels && space < stride;
+    uint start = batch * p.channels * stride + space;
+    uint i = 0;
+    vec4 center = vec4(0.0), upstream = vec4(0.0), normBase = vec4(0.0), term = vec4(0.0);
+    if (valid)
+    {
+        i = start + uint(channel) * stride;
+        uint base = p.offset[0] / 4 + start;
+        center = x[p.offset[0] / 4 + i];
+        precise vec4 sum = vec4(0.0);
+        sum += square(base, stride, channel - 2);
+        sum += square(base, stride, channel - 1);
+        sum += center * center;
+        sum += square(base, stride, channel + 1);
+        sum += square(base, stride, channel + 2);
+        precise vec4 baseValue = vec4(p.epsilon) + p.lrnAlpha * sum;
+        normBase = baseValue;
+        upstream = dy[p.offset[2] / 4 + i];
+        precise vec4 product = upstream * y[p.offset[1] / 4 + i];
+        term = product / normBase;
+    }
+    // The only shared data are the window terms, not squares or direct derivatives.
+    terms[lane] = term;
+    barrier();
+    if (!valid || channelSlot < 2 || channelSlot >= tile + 2) { return; }
+
+    precise vec4 sum = vec4(0.0);
+    if (channel >= 2) { sum += terms[lane - 2 * vectors]; }
+    if (channel >= 1) { sum += terms[lane - vectors]; }
+    sum += term;
+    if (uint(channel + 1) < p.channels) { sum += terms[lane + vectors]; }
+    if (uint(channel + 2) < p.channels) { sum += terms[lane + 2 * vectors]; }
+    precise vec4 direct = upstream * pow(normBase, vec4(-p.lrnBeta));
+    precise vec4 value = p.alpha * (direct - ((2.0 * p.lrnAlpha * p.lrnBeta) * center) * sum);
+    uint dst = p.offset[3] / 4 + i;
+    if (overwrite == 0) { value += p.beta * dx[dst]; }
+    dx[dst] = value;
+}

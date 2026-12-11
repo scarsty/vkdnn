@@ -271,6 +271,63 @@ static void testExtendedForwardRoutes(vkdnnHandle_t handle)
     RT(vkdnnFree(output));
 }
 
+static void testPairedBackwardTail(vkdnnHandle_t handle)
+{
+    constexpr int count = 1028, offset = 4, capacity = count + 2 * offset;
+    constexpr size_t bytes = capacity * sizeof(float);
+    constexpr float guard = -23.0f, alpha = -1.25f, beta = 0.5f;
+    float samples[] = { -1, -0.0f, 0x1p-149f, 0.5f, 1.5f, INFINITY, NAN };
+    std::vector<float> input(capacity, guard), gradient(capacity, -0.5f), prior(capacity, guard), output(capacity);
+    for (int i = 0; i < count; ++i)
+    {
+        input[offset + i] = samples[i % (sizeof(samples) / sizeof(*samples))];
+        prior[offset + i] = (i % 7) * 0.125f;
+    }
+    void* device[4]{};
+    for (auto& ptr : device) { RT(vkdnnMalloc(&ptr, bytes)); }
+    auto at = [&](int index)
+    {
+        return static_cast<float*>(device[index]) + offset;
+    };
+    RT(vkdnnMemcpy(device[0], input.data(), bytes, vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(device[1], gradient.data(), bytes, vkdnnMemcpyHostToDevice));
+    vkdnnTensorDescriptor_t tensor = nullptr;
+    vkdnnActivationDescriptor_t activation = nullptr;
+    OK(vkdnnCreateTensorDescriptor(&tensor));
+    OK(vkdnnCreateActivationDescriptor(&activation));
+    OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 1, count));
+    for (auto mode : { VKDNN_ACTIVATION_ELU, VKDNN_ACTIVATION_CLIPPED_RELU })
+    {
+        constexpr float coefficient = 1.5f;
+        OK(vkdnnSetActivationDescriptor(activation, mode, VKDNN_PROPAGATE_NAN, coefficient));
+        RT(vkdnnMemcpy(device[3], prior.data(), bytes, vkdnnMemcpyHostToDevice));
+        OK(vkdnnActivationBackward(handle, activation, &alpha, tensor, at(2), tensor, at(1), tensor, at(0), &beta, tensor, at(3)));
+        RT(vkdnnMemcpy(output.data(), device[3], bytes, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < capacity; ++i)
+        {
+            if (i < offset || i >= count + offset)
+            {
+                REQUIRE(output[i] == guard);
+                continue;
+            }
+            const float value = input[i];
+            float derivative = value;
+            if (!std::isnan(value))
+            {
+                if (mode == VKDNN_ACTIVATION_ELU) { derivative = value > 0 ? 1.0f : coefficient * std::exp(value); }
+                else
+                {
+                    derivative = value > 0 && value < coefficient ? 1.0f : 0.0f;
+                }
+            }
+            compare(output[i], alpha * (gradient[i] * derivative) + beta * prior[i]);
+        }
+    }
+    OK(vkdnnDestroyActivationDescriptor(activation));
+    OK(vkdnnDestroyTensorDescriptor(tensor));
+    for (auto ptr : device) { RT(vkdnnFree(ptr)); }
+}
+
 int main()
 {
     int devices = 0;
@@ -290,6 +347,7 @@ int main()
     OK(vkdnnCreate(&handle));
     testExtendedActivations(handle);
     testExtendedForwardRoutes(handle);
+    testPairedBackwardTail(handle);
     {
         void* data = nullptr;
         void* gradient = nullptr;

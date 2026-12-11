@@ -1,5 +1,9 @@
 #version 450
+#if defined(TRAINING_BATCH_INFERENCE_128)
+layout(local_size_x = 128) in;
+#else
 layout(local_size_x = 64) in;
+#endif
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) buffer Output { vec4 y[]; };
 layout(binding = 2, std430) readonly buffer Scale { float scale[]; };
@@ -20,7 +24,7 @@ void main()
     if (group >= p.counterHigh) { return; }
     uint tiles = p.counterLow;
     uint plane = group / tiles;
-    uint j = (group % tiles) * 64 + gl_LocalInvocationID.x;
+    uint j = (group % tiles) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     uint spatial = p.spatial / 4;
     if (j >= spatial) { return; }
     uint i = plane * spatial + j;

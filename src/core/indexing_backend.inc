@@ -16,6 +16,13 @@ const uint32_t nearestForwardPairSpirv[] =
 #include "nearest_forward_pair_spv.inc"
     ;
 
+const uint32_t routePairForwardSpirv[] =
+#include "route_pair_forward_spv.inc"
+    ;
+const uint32_t routePairBackwardSpirv[] =
+#include "route_pair_backward_spv.inc"
+    ;
+
 struct NearestForwardPairDivisor
 {
     uint32_t multiplier, shift;
@@ -67,6 +74,26 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
         }
     }
     const auto groups = (p.count - 1) / 64 + 1;
+    const uint32_t x = std::min(groups, limit), y = (groups - 1) / x + 1;
+    if (p.op == IndexingParams::RoutePairForward)
+    {
+        return dispatchBuffers(ctx, memory, 4, routePairForwardSpirv, sizeof(routePairForwardSpirv), &p, sizeof(p), x, y);
+    }
+    if (p.op == IndexingParams::RoutePairBackward)
+    {
+        if (ctx->preserveFloat32)
+        {
+            return dispatchBuffers(ctx, memory, 3, routePairBackwardSpirv, sizeof(routePairBackwardSpirv), &p, sizeof(p), x, y);
+        }
+        // Retain exactly the ordered legacy calls when the device cannot request FP32 preservation.
+        auto branch = p;
+        branch.op = IndexingParams::RouteBackward;
+        const auto status = dispatchBuffers(ctx, memory, 3, indexingSpirv, sizeof(indexingSpirv), &branch, sizeof(branch), x, y);
+        if (status != vkdnnSuccess) { return status; }
+        branch.argument = int32_t(p.input[1]);
+        branch.value = 1.0f;
+        return dispatchBuffers(ctx, memory, 3, indexingSpirv, sizeof(indexingSpirv), &branch, sizeof(branch), x, y);
+    }
     const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };
     const auto* preclear = clearElements ? &clear : nullptr;
     if (p.op == IndexingParams::EmbedBackward && ctx->storageFloat32AtomicAdd)

@@ -1,0 +1,57 @@
+#version 450
+#ifdef ROUTE_PAIR_BACKWARD
+#extension GL_EXT_spirv_intrinsics : require
+// SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.
+spirv_execution_mode(capabilities = [4466], 4461, 32);
+#endif
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer FirstInput { uint src[]; };
+layout(binding = 1, std430) readonly buffer Indices { uint ids[]; };
+#ifdef ROUTE_PAIR_BACKWARD
+layout(binding = 2, std430) buffer Output { uint dst[]; };
+#else
+layout(binding = 2, std430) writeonly buffer Output { uint dst[]; };
+layout(binding = 3, std430) readonly buffer SecondInput { uint src2[]; };
+#endif
+layout(push_constant) uniform Params
+{
+    uint op, count, srcOffset, idsOffset, dstOffset;
+    uint sampleSize, secondBranch, unusedInput2, unusedInput3;
+    uint secondOffset, unusedOutput1, unusedOutput2, unusedOutput3;
+    int firstBranch;
+    float beta;
+}
+p;
+
+int branchId(uint raw)
+{
+    if ((raw & 0x7fffffffu) == 0u) { return 0; }
+    // Convert only positive normal FP32 in [1, 2^31); reject all other bit patterns.
+    if (raw < 0x3f800000u || raw >= 0x4f000000u) { return -1; }
+    float id = uintBitsToFloat(raw);
+    int converted = int(id);
+    return float(converted) == id ? converted : -1;
+}
+
+void main()
+{
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    int selected = branchId(ids[p.idsOffset + i / p.sampleSize]);
+    bool first = selected == p.firstBranch;
+    bool second = selected == int(p.secondBranch);
+    uint outIndex = p.dstOffset + i;
+#ifdef ROUTE_PAIR_BACKWARD
+    float value = 0.0;
+    if (first || second) { value = uintBitsToFloat(src[p.srcOffset + i]); }
+    precise float scaled = 0.0;
+    if (p.beta != 0.0) { scaled = p.beta * uintBitsToFloat(dst[outIndex]); }
+    // Both +0 operations are significant, including for a signed zero or a NaN.
+    precise float intermediate = scaled + (first ? value : 0.0);
+    precise float result = 1.0 * intermediate + (second ? value : 0.0);
+    dst[outIndex] = floatBitsToUint(result);
+#else
+    if (first) { dst[outIndex] = src[p.srcOffset + i]; }
+    else if (second) { dst[outIndex] = src2[p.secondOffset + i]; }
+#endif
+}

@@ -1,0 +1,57 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+spirv_execution_mode(capabilities = [4466], 4461, 32);
+
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) readonly buffer GradOutput { vec4 dy[]; };
+layout(binding = 2, std430) buffer GradInput { vec4 dx[]; };
+layout(binding = 3, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 4, std430) readonly buffer Scratch { vec2 scratch[]; };
+layout(binding = 6, std430) readonly buffer SavedMean { float savedMean[]; };
+layout(binding = 7, std430) readonly buffer SavedInv { float savedInv[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+const uint Lanes = 32, Planes = 4;
+
+void apply(uint i, vec2 stats, vec2 average, float gain)
+{
+    uint dst = p.offset[2] / 4 + i;
+    vec4 value = vec4(0.0);
+    if (p.alpha != 0.0)
+    {
+        vec4 xhat = (x[p.offset[0] / 4 + i] - stats.x) * stats.y;
+        value = p.alpha * (gain * (dy[p.offset[1] / 4 + i] - average.y - xhat * average.x));
+    }
+    if (p.beta != 0.0) { value += p.beta * dx[dst]; }
+    dx[dst] = value;
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (group >= p.counterHigh) { return; }
+    uint plane = group * Planes + gl_LocalInvocationID.x / Lanes;
+    uint width = p.spatial / 4;
+    uint lane = gl_LocalInvocationID.x % Lanes;
+    if (plane >= p.count / p.spatial || lane >= width) { return; }
+    uint channel = plane % p.channels;
+    uint statsBase = 2 * p.owners * p.counterLow;
+    vec2 stats;
+    if ((p.flags & 2) != 0) { stats = vec2(savedMean[p.offset[6] + channel], savedInv[p.offset[7] + channel]); }
+    else
+    {
+        stats = scratch[statsBase + channel];
+    }
+    vec2 average = scratch[statsBase + p.owners + channel];
+    float gain = scale[p.offset[3] + channel] * stats.y;
+    uint i = plane * width + lane;
+    apply(i, stats, average, gain);
+    if (lane + Lanes < width) { apply(i + Lanes, stats, average, gain); }
+}

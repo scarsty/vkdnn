@@ -10,10 +10,12 @@ vkdnnError_t runtimeIndexing(int device, IndexingParams p, const void* const* ad
     return guarded([&](Runtime& state)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
-            Pointer pointers[3]{};
-            vkdnnMemory_t buffers[3]{};
-            for (int i = 2; i >= 0; --i)
+            Pointer pointers[4]{};
+            vkdnnMemory_t buffers[4]{};
+            const bool pairForward = p.op == IndexingParams::RoutePairForward;
+            for (int i : { 2, 1, 0, 3 })
             {
+                if (i == 3 && !pairForward) { break; }
                 if (!sizes[i])
                 {
                     buffers[i] = buffers[2];
@@ -28,7 +30,12 @@ vkdnnError_t runtimeIndexing(int device, IndexingParams p, const void* const* ad
                 if (i != 2 && ptr.allocation == pointers[2].allocation && ptr.offset < pointers[2].offset + size_t(sizes[2]) * sizeof(float)
                     && pointers[2].offset < ptr.offset + bytes) { return vkdnnErrorNotSupported; }
                 buffers[i] = ptr.allocation->memory;
-                p.offset[i] = uint32_t(ptr.offset / sizeof(float));
+                const auto offset = uint32_t(ptr.offset / sizeof(float));
+                if (i == 3) { p.output[0] = offset; }
+                else
+                {
+                    p.offset[i] = offset;
+                }
             }
             auto context = pointers[2].allocation->context;
             return indexingDispatch(context, buffers, p, clear ? sizes[2] : 0);

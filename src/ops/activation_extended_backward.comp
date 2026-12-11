@@ -1,5 +1,9 @@
 #version 450
+#ifdef ACTIVATION_BACKWARD_PAIR
+layout(local_size_x = 128) in;
+#else
 layout(local_size_x = 64) in;
+#endif
 layout(constant_id = 0) const uint variant = 0;
 const uint mode = variant >> 3;
 const bool propagateNan = (variant & 1u) != 0;
@@ -26,9 +30,19 @@ bvec4 either(bvec4 a, bvec4 b) { return mix(a, bvec4(true), b); }
 vec4 evaluate(vec4 v)
 {
     bvec4 bad = nanBits(v);
+#ifdef ACTIVATION_BACKWARD_PAIR
+    // Compare positive FP32 encodings so subnormal inputs and clipping limits do not depend on FTZ.
+    uvec4 bits = floatBitsToUint(v);
+    bvec4 positiveInput = lessThan(bits - uvec4(1u), uvec4(0x7fffffffu));
+#endif
     if (mode == 3)
     {
+#ifdef ACTIVATION_BACKWARD_PAIR
+        bvec4 belowLimit = lessThan(bits, uvec4(floatBitsToUint(p.coef) & 0x7fffffffu));
+        vec4 result = mix(zero, one, mix(bvec4(false), belowLimit, positiveInput));
+#else
         vec4 result = mix(zero, one, mix(bvec4(false), lessThan(v, vec4(p.coef)), greaterThan(v, zero)));
+#endif
         return mix(result, propagateNan ? qnan : zero, bad);
     }
     if (mode == 7) { return mix(vec4(p.coef), one, greaterThanEqual(v, zero)); }
@@ -38,7 +52,11 @@ vec4 evaluate(vec4 v)
     {
         float positive = mode == 4 ? 1.0 : seluScale;
         float negative = mode == 4 ? p.coef : seluScale * seluAlpha;
+#ifdef ACTIVATION_BACKWARD_PAIR
+        result = mix(negative * exp(min(v, zero)), vec4(positive), positiveInput);
+#else
         result = mix(negative * exp(min(v, zero)), vec4(positive), greaterThan(v, zero));
+#endif
     }
     else if (mode == 14) { result = sign(v); }
     else if (mode == 15)
@@ -60,11 +78,8 @@ vec4 evaluate(vec4 v)
     return mix(result, qnan, bad);
 }
 
-void main()
+void processVector(uint i)
 {
-    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint i = group * 64 + gl_LocalInvocationID.x;
-    if (i >= p.count) { return; }
     vec4 value = evaluate(x[p.xOffset + i]);
     bvec4 bad = nanBits(value);
     if (!unitAlpha) { bad = either(bad, nanBits(vec4(p.alpha))); }
@@ -80,4 +95,20 @@ void main()
         value += p.beta * prior;
     }
     dst[p.dstOffset + i] = mix(value, qnan, bad);
+}
+
+void main()
+{
+#ifdef ACTIVATION_BACKWARD_PAIR
+    uint i = gl_WorkGroupID.x * (2u * gl_WorkGroupSize.x) + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    processVector(i);
+    i += gl_WorkGroupSize.x;
+    if (i < p.count) { processVector(i); }
+#else
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    processVector(i);
+#endif
 }

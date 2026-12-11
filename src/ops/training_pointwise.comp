@@ -5,7 +5,11 @@
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 #endif
 
+#if defined(TRAINING_DROPOUT_BACKWARD_128)
+layout(local_size_x = 128) in;
+#else
 layout(local_size_x = 64) in;
+#endif
 #if defined(TRAINING_LRN_FORWARD_VEC4)
 layout(binding = 0, std430) readonly buffer VectorInput { vec4 av[]; };
 layout(binding = 1, std430) buffer VectorOutput { vec4 bv[]; };
@@ -78,7 +82,7 @@ vec4 lrnRegisterSquare(uint base, uint stride, int channel)
 }
 
 LrnBackwardTerm lrnRegisterTerm(uint xBase, uint yBase, uint dyBase, uint stride, int channel,
-                                inout vec4 s0, inout vec4 s1, inout vec4 s2, inout vec4 s3)
+    inout vec4 s0, inout vec4 s1, inout vec4 s2, inout vec4 s3)
 {
     vec4 s4 = lrnRegisterSquare(xBase, stride, channel + 2);
     vec4 sum = (((s0 + s1) + s2) + s3) + s4;
@@ -266,7 +270,7 @@ uint dropoutMask(uint word)
 void main()
 {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    uint word = group * 64 + gl_LocalInvocationID.x;
+    uint word = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     if (word > (p.count - 1) / 4) { return; }
     uint i = word * 4;
     uint src = p.offset[0] + i, dst = p.offset[1] + i;

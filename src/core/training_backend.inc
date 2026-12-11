@@ -13,6 +13,9 @@ static const uint32_t batchTrainPlaneSpirv[] =
 static const uint32_t batchInferenceVec4Spirv[] =
 #include "training_batch_inference_vec4_spv.inc"
     ;
+static const uint32_t batchInferenceVec4WideSpirv[] =
+#include "training_batch_inference_vec4_128_spv.inc"
+    ;
 static const uint32_t groupForwardVec4Spirv[] =
 #include "training_group_forward_vec4_spv.inc"
     ;
@@ -25,11 +28,23 @@ static const uint32_t lrnForwardVec4Spirv[] =
 static const uint32_t lrnBackwardTileSpirv[] =
 #include "training_lrn_backward_tile_spv.inc"
     ;
+static const uint32_t batchGradApplyPlaneSpirv[] =
+#include "training_batch_grad_apply_plane_spv.inc"
+    ;
+static const uint32_t lrnForwardWindowSpirv[] =
+#include "training_lrn_forward_window_spv.inc"
+    ;
+static const uint32_t lrnBackwardTermsSpirv[] =
+#include "training_lrn_backward_terms_spv.inc"
+    ;
 static const uint32_t dropoutForwardSpirv[] =
 #include "training_dropout_forward_spv.inc"
     ;
 static const uint32_t dropoutBackwardSpirv[] =
 #include "training_dropout_backward_spv.inc"
+    ;
+static const uint32_t dropoutBackward128Spirv[] =
+#include "training_dropout_backward_128_spv.inc"
     ;
 
 enum BatchStage : uint32_t
@@ -83,6 +98,22 @@ static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t
     return stage(mergeApply, apply, 2);
 }
 
+static bool batchGradApplyPlaneGrid(ContextHandle context, const Params& p, uint32_t& groups)
+{
+    constexpr uint32_t lanes = 128, vectorWidth = 4;
+    const auto& limits = context->properties.limits;
+    if (!context->preserveFloat32 || context->properties.apiVersion < VK_API_VERSION_1_2
+        || limits.maxComputeWorkGroupInvocations < lanes || limits.maxComputeWorkGroupSize[0] < lanes
+        || p.spatial < lanes || p.spatial > 2 * lanes || ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & (vectorWidth - 1)) != 0)
+    {
+        return false;
+    }
+    if (context->properties.vendorID != 0x10de) { return false; }
+    const uint32_t planes = p.count / p.spatial;
+    groups = (planes - 1) / 4 + 1;
+    return (groups - 1) / limits.maxComputeWorkGroupCount[0] < limits.maxComputeWorkGroupCount[1];
+}
+
 static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* memory, Params p, uint32_t parts, uint32_t groups)
 {
     const size_t bytes = size_t(4) * (groups + uint64_t(p.owners)) * sizeof(float);
@@ -111,6 +142,16 @@ static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* m
     if (status != vkdnnSuccess) { return status; }
     status = stage(BatchGradMerge, p.owners, 1);
     if (status != vkdnnSuccess) { return status; }
+    uint32_t apply;
+    if (batchGradApplyPlaneGrid(context, p, apply))
+    {
+        vkdnnMemory_t buffers[8];
+        std::copy_n(memory, 8, buffers);
+        buffers[4] = scratch;
+        p.counterHigh = apply;
+        return dispatchBuffers(context, buffers, 8, batchGradApplyPlaneSpirv, sizeof(batchGradApplyPlaneSpirv), &p, sizeof(p),
+            std::min(apply, maxX), (apply - 1) / maxX + 1);
+    }
     return stage(BatchGradApply, groups, 4);
 }
 
@@ -128,6 +169,37 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     {
         return vkdnnErrorNotSupported;
     }
+    constexpr uint32_t lrnRegisterSpatial = 64 * 4;
+    if ((p.op == LrnForward || p.op == LrnBackward) && p.inner == 5 && p.channels > 1 && p.spatial > lrnRegisterSpatial
+        && context->preserveFloat32 && std::isnormal(p.alpha) && std::isfinite(p.beta) && std::isnormal(p.lrnAlpha) && p.lrnAlpha > 0)
+    {
+        const bool forward = p.op == LrnForward;
+        const uint32_t offsets = p.spatial | p.offset[0] | p.offset[1] | (forward ? 0 : p.offset[2] | p.offset[3]);
+        const uint32_t batch = p.count / p.channels / p.spatial;
+        const uint32_t spec = p.beta == 0 ? 1u : 0u;
+        if ((offsets & 3u) == 0)
+        {
+            if (forward)
+            {
+                const uint32_t x = (p.spatial - 1) / (64 * 4) + 1;
+                const uint32_t y = batch * ((p.channels - 1) / 4 + 1);
+                if (x <= limits.maxComputeWorkGroupCount[0] && y <= limits.maxComputeWorkGroupCount[1])
+                {
+                    return dispatchBuffers(context, memory, 2, lrnForwardWindowSpirv, sizeof(lrnForwardWindowSpirv), &p, sizeof(p), x, y, spec);
+                }
+            }
+            else if (limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
+                && limits.maxComputeSharedMemorySize >= 128 * 4 * sizeof(float))
+            {
+                const uint32_t x = (p.spatial - 1) / (8 * 4) + 1;
+                const uint32_t y = batch * ((p.channels - 1) / 12 + 1);
+                if (x <= limits.maxComputeWorkGroupCount[0] && y <= limits.maxComputeWorkGroupCount[1])
+                {
+                    return dispatchBuffers(context, memory, bindings, lrnBackwardTermsSpirv, sizeof(lrnBackwardTermsSpirv), &p, sizeof(p), x, y, spec);
+                }
+            }
+        }
+    }
     // Positive LRN alpha keeps a finite window's normalization base in Pow's domain.
     if (p.op == LrnForward && context->preserveFloat32 && std::isnormal(p.alpha) && std::isfinite(p.beta)
         && p.lrnAlpha > 0 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0)
@@ -140,7 +212,6 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             return dispatchBuffers(context, memory, 2, lrnForwardVec4Spirv, sizeof(lrnForwardVec4Spirv), &p, sizeof(p), x, y);
         }
     }
-    constexpr uint32_t lrnRegisterSpatial = 64 * 4;
     if (p.op == LrnBackward && p.inner == 5 && p.channels > 1 && p.spatial >= 32 && p.spatial <= lrnRegisterSpatial
         && std::isnormal(p.alpha) && std::isfinite(p.beta) && p.lrnAlpha > 0
         && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0
@@ -195,13 +266,20 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (p.op == BatchInference && p.activation == 0 && p.spatial >= 128 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0)
     {
+        const bool wide = p.spatial >= 512 && context->properties.vendorID == 0x10de
+            && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
         auto vector = p;
-        vector.counterLow = (p.spatial - 1) / 256 + 1;
+        vector.counterLow = (p.spatial - 1) / (wide ? 512 : 256) + 1;
         vector.counterHigh = (p.count / p.spatial) * vector.counterLow;
         const uint32_t x = std::min(vector.counterHigh, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (vector.counterHigh - 1) / x + 1;
         if (y <= limits.maxComputeWorkGroupCount[1])
         {
+            if (wide)
+            {
+                return dispatchBuffers(context, memory, 6, batchInferenceVec4WideSpirv, sizeof(batchInferenceVec4WideSpirv),
+                    &vector, sizeof(vector), x, y);
+            }
             return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, sizeof(batchInferenceVec4Spirv),
                 &vector, sizeof(vector), x, y);
         }
@@ -219,12 +297,18 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (dropout)
     {
-        const uint32_t groups = (p.count - 1) / 256 + 1;
+        const bool wide = p.op == DropoutBackward && p.count >= 512 && context->properties.vendorID == 0x10de
+            && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
+        const uint32_t groups = (p.count - 1) / (wide ? 512 : 256) + 1;
         const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (groups - 1) / x + 1;
         if (p.op == DropoutForward)
         {
             return dispatchBuffers(context, memory, bindings, dropoutForwardSpirv, sizeof(dropoutForwardSpirv), &p, sizeof(p), x, y);
+        }
+        if (wide)
+        {
+            return dispatchBuffers(context, memory, bindings, dropoutBackward128Spirv, sizeof(dropoutBackward128Spirv), &p, sizeof(p), x, y);
         }
         return dispatchBuffers(context, memory, bindings, dropoutBackwardSpirv, sizeof(dropoutBackwardSpirv), &p, sizeof(p), x, y);
     }

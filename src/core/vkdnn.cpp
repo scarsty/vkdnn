@@ -67,6 +67,9 @@ static const uint32_t activationExtendedForwardSpirv[] =
 static const uint32_t activationExtendedBackwardSpirv[] =
 #include "activation_extended_backward_spv.inc"
     ;
+static const uint32_t activationExtendedBackwardPairSpirv[] =
+#include "activation_extended_backward_pair_spv.inc"
+    ;
 static const uint32_t rmsSpirv[] =
 #include "rms_spv.inc"
     ;
@@ -999,11 +1002,21 @@ static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vk
         uint32_t count, xOffset, dyOffset, dxOffset;
         float alpha, beta, coef;
     } push{ params.count / 4, params.xOffset / 4, params.dyOffset / 4, params.dxOffset / 4, params.alpha, params.beta, params.activationCoef };
-    uint32_t groups = (push.count - 1u) / 64u + 1u;
-    uint32_t groupsX = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
-    uint32_t groupsY = (groups - 1u) / groupsX + 1u;
+    const auto& limits = context->properties.limits;
     uint32_t spec = (params.mode << 3) | uint32_t(params.mode == VKDNN_ACTIVATION_CLIPPED_RELU && params.nan == VKDNN_PROPAGATE_NAN)
         | (uint32_t(params.beta != 0) << 1) | (uint32_t(params.alpha == 1) << 2);
+    constexpr uint32_t pairLanes = 128;
+    constexpr uint32_t vectorsPerGroup = 2 * pairLanes;
+    uint32_t pairGroups = (push.count - 1u) / vectorsPerGroup + 1u;
+    if ((params.mode == VKDNN_ACTIVATION_ELU || params.mode == VKDNN_ACTIVATION_CLIPPED_RELU)
+        && pairGroups <= limits.maxComputeWorkGroupCount[0]
+        && limits.maxComputeWorkGroupInvocations >= pairLanes && limits.maxComputeWorkGroupSize[0] >= pairLanes)
+    {
+        return dispatchBuffers(context, buffers, 3, activationExtendedBackwardPairSpirv, sizeof(activationExtendedBackwardPairSpirv), &push, sizeof(push), pairGroups, 1, spec);
+    }
+    uint32_t groups = (push.count - 1u) / 64u + 1u;
+    uint32_t groupsX = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+    uint32_t groupsY = (groups - 1u) / groupsX + 1u;
     return dispatchBuffers(context, buffers, 3, activationExtendedBackwardSpirv, sizeof(activationExtendedBackwardSpirv), &push, sizeof(push), groupsX, groupsY, spec);
 }
 

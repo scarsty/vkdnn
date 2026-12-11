@@ -1,0 +1,60 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+
+spirv_execution_mode(capabilities = [4466], 4461, 32);
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint overwrite = 0;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) buffer Output { vec4 y[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+vec4 loadChannel(uint base, uint stride, int channel)
+{
+    if (uint(channel) >= p.channels) { return vec4(0.0); }
+    return x[base + uint(channel) * stride];
+}
+
+void storeChannel(uint dst, vec4 center, vec4 s0, vec4 s1, vec4 s2, vec4 s3, vec4 s4)
+{
+    // Each result has its own ordered sum; never subtract a departing square.
+    precise vec4 sum = ((((vec4(0.0) + s0) + s1) + s2) + s3) + s4;
+    precise vec4 normBase = vec4(p.epsilon) + p.lrnAlpha * sum;
+    vec4 normalizer = mix(pow(normBase, vec4(-p.lrnBeta)), normBase, isnan(normBase));
+    precise vec4 value = (p.alpha * center) * normalizer;
+    if (overwrite == 0) { value += p.beta * y[dst]; }
+    y[dst] = value;
+}
+
+void main()
+{
+    const uint tile = 4;
+    uint stride = p.spatial / 4;
+    uint space = gl_WorkGroupID.x * 64 + gl_LocalInvocationID.x;
+    if (space >= stride) { return; }
+    uint tiles = (p.channels - 1) / tile + 1;
+    uint batch = gl_WorkGroupID.y / tiles;
+    int channel = int((gl_WorkGroupID.y % tiles) * tile);
+    uint start = batch * p.channels * stride + space;
+    uint base = p.offset[0] / 4 + start;
+    uint dst = p.offset[1] / 4 + start + uint(channel) * stride;
+
+    vec4 x0 = loadChannel(base, stride, channel - 2), x1 = loadChannel(base, stride, channel - 1);
+    vec4 x2 = loadChannel(base, stride, channel), x3 = loadChannel(base, stride, channel + 1);
+    vec4 x4 = loadChannel(base, stride, channel + 2), x5 = loadChannel(base, stride, channel + 3);
+    vec4 x6 = loadChannel(base, stride, channel + 4), x7 = loadChannel(base, stride, channel + 5);
+    precise vec4 s0 = x0 * x0, s1 = x1 * x1, s2 = x2 * x2, s3 = x3 * x3;
+    precise vec4 s4 = x4 * x4, s5 = x5 * x5, s6 = x6 * x6, s7 = x7 * x7;
+    storeChannel(dst, x2, s0, s1, s2, s3, s4);
+    if (uint(channel + 1) >= p.channels) { return; }
+    storeChannel(dst + stride, x3, s1, s2, s3, s4, s5);
+    if (uint(channel + 2) >= p.channels) { return; }
+    storeChannel(dst + 2 * stride, x4, s2, s3, s4, s5, s6);
+    if (uint(channel + 3) >= p.channels) { return; }
+    storeChannel(dst + 3 * stride, x5, s3, s4, s5, s6, s7);
+}

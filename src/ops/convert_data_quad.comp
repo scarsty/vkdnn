@@ -1,0 +1,108 @@
+#version 450
+
+layout(local_size_x = 128) in;
+#if defined(CONVERT_F32_BF16)
+layout(set = 0, binding = 0, std430) readonly buffer Source { uvec4 src[]; };
+#else
+layout(set = 0, binding = 0, std430) readonly buffer Source { uvec2 src[]; };
+#endif
+#if defined(CONVERT_F16_F32)
+layout(set = 0, binding = 1, std430) writeonly buffer Destination { uvec4 dst[]; };
+#else
+layout(set = 0, binding = 1, std430) writeonly buffer Destination { uvec2 dst[]; };
+#endif
+layout(push_constant) uniform Params
+{
+    uint jobs, srcQuadOffset, dstQuadOffset;
+}
+p;
+
+uvec4 unpackWords(uvec2 words)
+{
+    return uvec4(words.x & 0xffffu, words.x >> 16u, words.y & 0xffffu, words.y >> 16u);
+}
+
+uvec2 packWords(uvec4 bits)
+{
+    return bits.xz | (bits.yw << 16u);
+}
+
+uvec4 roundEven(uvec4 value, uvec4 shift)
+{
+    return (value + ((uvec4(1u) << (shift - 1u)) - 1u) + ((value >> shift) & 1u)) >> shift;
+}
+
+uvec4 narrowBf16(uvec4 bits)
+{
+    uvec4 rounded = (bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u;
+    return mix(rounded, uvec4(0x7fffu), greaterThan(bits & 0x7fffffffu, uvec4(0x7f800000u)));
+}
+
+uvec4 widenHalf(uvec4 bits)
+{
+    uvec4 exponent = (bits >> 10u) & 31u;
+    uvec4 fraction = bits & 1023u;
+    uvec4 sign = (bits & 0x8000u) << 16u;
+    uvec4 normal = sign | ((exponent + 112u) << 23u) | (fraction << 13u);
+    // Clamp the findMSB input so even the zero lane has a defined shift.
+    uvec4 normalize = 10u - uvec4(findMSB(max(fraction, uvec4(1u))));
+    uvec4 subnormal = sign | ((113u - normalize) << 23u) | (((fraction << normalize) & 1023u) << 13u);
+    subnormal = mix(subnormal, sign, equal(fraction, uvec4(0u)));
+    uvec4 special = mix(sign | 0x7f800000u, uvec4(0x7fffffffu), notEqual(fraction, uvec4(0u)));
+    return mix(mix(normal, subnormal, equal(exponent, uvec4(0u))), special, equal(exponent, uvec4(31u)));
+}
+
+uvec4 halfToBf16(uvec4 bits)
+{
+    uvec4 sign = bits & 0x8000u;
+    uvec4 magnitude = bits & 0x7fffu;
+    uvec4 fraction = bits & 1023u;
+    uvec4 normal = 0x3800u + roundEven(magnitude, uvec4(3u));
+    uvec4 normalize = 10u - uvec4(findMSB(max(fraction, uvec4(1u))));
+    uvec4 subnormal = ((113u - normalize) << 7u) + roundEven((fraction << normalize) & 1023u, uvec4(3u));
+    subnormal = mix(subnormal, uvec4(0u), equal(fraction, uvec4(0u)));
+    uvec4 result = sign | mix(normal, subnormal, lessThan(magnitude, uvec4(0x0400u)));
+    result = mix(result, sign | 0x7f80u, equal(magnitude, uvec4(0x7c00u)));
+    return mix(result, uvec4(0x7fffu), greaterThan(magnitude, uvec4(0x7c00u)));
+}
+
+uvec4 bf16ToHalf(uvec4 bits)
+{
+    uvec4 sign = bits & 0x8000u;
+    uvec4 magnitude = bits & 0x7fffu;
+    // BF16's seven mantissa bits fit FP16 exactly in the normal exponent range.
+    uvec4 normal = (magnitude - 0x3800u) << 3u;
+    uvec4 shift = 126u - clamp(magnitude >> 7u, uvec4(102u), uvec4(112u));
+    uvec4 subnormal = roundEven(((magnitude & 0x7fu) | 0x80u) << 16u, shift);
+    uvec4 result = mix(subnormal, normal, greaterThanEqual(magnitude, uvec4(0x3880u)));
+    result = mix(result, uvec4(0u), lessThan(magnitude, uvec4(0x3300u)));
+    result = mix(result, uvec4(0x7c00u), greaterThanEqual(magnitude, uvec4(0x4780u)));
+    return mix(sign | result, uvec4(0x7fffu), greaterThan(magnitude, uvec4(0x7f80u)));
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.jobs) { return; }
+#if defined(CONVERT_F32_BF16)
+    dst[p.dstQuadOffset + i] = packWords(narrowBf16(src[p.srcQuadOffset + i]));
+#else
+    uvec2 words = src[p.srcQuadOffset + i];
+    uvec4 bits = unpackWords(words);
+#if defined(CONVERT_F16_F32)
+    uvec4 exponent = (bits >> 10u) & 31u;
+    if (all(notEqual(exponent, uvec4(0u))) && all(notEqual(exponent, uvec4(31u))))
+    {
+        dst[p.dstQuadOffset + i] = floatBitsToUint(vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y)));
+        return;
+    }
+    dst[p.dstQuadOffset + i] = widenHalf(bits);
+#elif defined(CONVERT_F16_BF16)
+    dst[p.dstQuadOffset + i] = packWords(halfToBf16(bits));
+#elif defined(CONVERT_BF16_F16)
+    dst[p.dstQuadOffset + i] = packWords(bf16ToHalf(bits));
+#else
+#error Missing quad conversion format
+#endif
+#endif
+}

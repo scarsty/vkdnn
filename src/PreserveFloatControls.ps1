@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Output,
     [switch]$Weights,
     [switch]$SoftmaxVector,
-    [switch]$SoftmaxBackward
+    [switch]$SoftmaxBackward,
+    [switch]$CrossEntropyAligned,
+    [switch]$CrossEntropyBinary
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +27,8 @@ try {
     if ($Weights) { $flags += '-DDX_F43_WEIGHTS=1' }
     if ($SoftmaxVector) { $flags += '-DSOFTMAX_VECTOR' }
     if ($SoftmaxBackward) { $flags += '-DSOFTMAX_BACKWARD' }
+    if ($CrossEntropyAligned) { $flags += '-DCROSS_ENTROPY_ALIGNED' }
+    if ($CrossEntropyBinary) { $flags += '-DCROSS_ENTROPY_BINARY' }
     Invoke-ShaderTool glslc ($flags + @($Source, '-o', $raw))
     Invoke-ShaderTool spirv-dis @($raw, '-o', $assemblyFile)
 
