@@ -141,6 +141,29 @@ void embedding(vkdnnHandle_t handle)
     dy.expect({ 1, 2, 3, 4, 5, 6, 7, 8, 99, 99, 99, 99 });
 }
 
+void embeddingForwardRow(vkdnnHandle_t handle)
+{
+    constexpr int width = 129, vocab = 3, tokens = 7;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    Buffer ids{ 2.75f, -0.5f, nan, -1, 3, std::numeric_limits<float>::infinity(), 2 };
+    Buffer table(width * vocab), output(width * tokens);
+    std::vector<float> weights(width * vocab), expected(width * tokens);
+    for (size_t i = 0; i < weights.size(); ++i)
+    {
+        const uint32_t bits = i % 5 == 0 ? 0x80000000u : 0x7fc00000u + uint32_t(i);
+        std::memcpy(&weights[i], &bits, sizeof(bits));
+    }
+    table.put(weights);
+    const int rows[]{ 2, 0, -1, -1, -1, -1, 2 };
+    for (int i = 0; i < tokens; ++i)
+    {
+        if (rows[i] >= 0) { std::memcpy(expected.data() + i * width, weights.data() + rows[i] * width, width * sizeof(float)); }
+    }
+    ok(vkdnnEmbeddingForwardEx(handle, { 1, 1, 1, tokens, ids.data(), nullptr }, { vocab, 1, 1, width, table.data(), nullptr }, { 1, 1, tokens, width, output.data(), nullptr }));
+    const auto actual = output.get();
+    check(std::memcmp(actual.data(), expected.data(), expected.size() * sizeof(float)) == 0, "embedding row bits");
+}
+
 void embeddingBackwardTail(vkdnnHandle_t handle)
 {
     constexpr int width = 257, vocab = 5, tokens = 37;
@@ -312,6 +335,7 @@ int main()
     ok(vkdnnCreate(&handle));
     attention(handle);
     embedding(handle);
+    embeddingForwardRow(handle);
     embeddingBackwardTail(handle);
     tile(handle);
     route(handle);

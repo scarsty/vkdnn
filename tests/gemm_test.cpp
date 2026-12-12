@@ -510,6 +510,18 @@ int main()
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1024, 0.7f, -0.4f);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1027, 0.7f, -0.4f);
     RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+    for (float beta : { -0.f, -0.5f })
+    {
+        numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 512, 128, -0.75f, beta, true);
+    }
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 512, 129, 0.75f, -0.f, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 128, 0.75f, -0.f, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 160, -0.75f, -0.5f, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 129, 0.75f, -0.f, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 128, 0.75f, -0.f, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 160, -0.75f, -0.5f, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 129, 0.75f, -0.f, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 128, 0.75f, -0.f);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_C, 1, 1, 1, -1, 2);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 17, 9, 0, std::numeric_limits<float>::quiet_NaN(), 0);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 17, 9, 0, 1, -2);

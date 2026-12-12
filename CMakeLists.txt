@@ -87,6 +87,12 @@ add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DACTIVATION_BACKWARD_PAIR -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}"
     DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}")
+set(ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_wide_spv.inc")
+add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DACTIVATION_BACKWARD_PAIR -DACTIVATION_BACKWARD_WIDE -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}"
+    DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}")
 set(ACTIVATION_EXTENDED_FORWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_forward_spv.inc")
 add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_FORWARD_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
@@ -145,7 +151,7 @@ find_program(VKDNN_SPIRV_VAL NAMES spirv-val HINTS "${VKDNN_VULKAN_BIN}" REQUIRE
 if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
-foreach(module convolution_bias_chunk convolution_bias_merge pool_backward_wide reverse_pool_backward_pair)
+foreach(module convolution_bias_chunk convolution_bias_merge pool_backward_wide reverse_pool_backward_pair convolution_dw_stride_direct_wide convolution_dw_stride_packed_merge convolution_dw_row_aligned convolution_dw_stride_channel_vector convolution_dw_stride_tap_merge gemm_tn_register_tile gemm_nn_register_tile gemm_nt_register_tile)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}

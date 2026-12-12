@@ -1,0 +1,96 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint W = 1;
+layout(constant_id = 1) const uint H = 1;
+layout(constant_id = 2) const uint OW = 8;
+layout(constant_id = 3) const uint OH = 1;
+layout(constant_id = 4) const uint C = 1;
+layout(constant_id = 5) const uint K = 1;
+layout(constant_id = 8) const uint N = 1;
+layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { vec4 dy[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Partial { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared vec4 partial[320], reduced[40];
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    uint tapRow = group % 5;
+    group /= 5;
+    uint owners = ((K + 3) / 4) * C;
+    uint split = group / owners, ic = group % C, oc = group % owners / C * 4;
+    vec4 sum0 = vec4(0), sum1 = vec4(0), sum2 = vec4(0), sum3 = vec4(0), sum4 = vec4(0);
+    uint columns = OW / 8, tiles = N * OH * columns;
+    uint span = ((tiles + 63) / 64 + p.nan - 1) / p.nan * 64;
+    uint end = min(tiles, (split + 1) * span);
+    for (uint tile = split * span + lane; tile < end; tile += 64)
+    {
+        uint col = tile % columns * 8, row = tile / columns % OH, batch = tile / columns / OH;
+        uint iy = row * 2 + tapRow - 2;
+        if (iy >= H) { continue; }
+        uint src = p.aOffset + ((batch * C + ic) * H + iy) * W + col * 2;
+        vec4 inputs[5];
+        [[unroll]] for (uint j = 0; j < 4; ++j) { inputs[j] = x[src / 4 + j]; }
+        if (col != 0) { inputs[4] = x[src / 4 - 1]; }
+        [[unroll]] for (uint q = 0; q < 2; ++q)
+        {
+            vec4 a = vec4(0), b = vec4(0), c = vec4(0), d = vec4(0);
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                if (oc + j < K)
+                {
+                    uint dst = p.bOffset + ((batch * K + oc + j) * OH + row) * OW + col;
+                    vec4 grad = dy[dst / 4 + q];
+                    a[j] = grad.x;
+                    b[j] = grad.y;
+                    c[j] = grad.z;
+                    d[j] = grad.w;
+                }
+            }
+            vec4 left = inputs[2 * q], right = inputs[2 * q + 1];
+            if (q != 0 || col != 0)
+            {
+                vec4 previous = inputs[(2 * q + 4) % 5];
+                sum0 = fma(a, vec4(previous.z), sum0);
+                sum1 = fma(a, vec4(previous.w), sum1);
+            }
+            sum0 = fma(d, vec4(right.x), fma(c, vec4(left.z), fma(b, vec4(left.x), sum0)));
+            sum1 = fma(d, vec4(right.y), fma(c, vec4(left.w), fma(b, vec4(left.y), sum1)));
+            sum2 = fma(d, vec4(right.z), fma(c, vec4(right.x), fma(b, vec4(left.z), fma(a, vec4(left.x), sum2))));
+            sum3 = fma(d, vec4(right.w), fma(c, vec4(right.y), fma(b, vec4(left.w), fma(a, vec4(left.y), sum3))));
+            sum4 = fma(c, vec4(right.z), fma(b, vec4(right.x), fma(a, vec4(left.z), sum4)));
+            if (q == 0) { sum4 = fma(d, vec4(inputs[2].x), sum4); }
+            else if (col + 8 < OW) { sum4 = fma(d, vec4(x[src / 4 + 4].x), sum4); }
+        }
+    }
+    partial[lane] = sum0;
+    partial[lane + 64] = sum1;
+    partial[lane + 128] = sum2;
+    partial[lane + 192] = sum3;
+    partial[lane + 256] = sum4;
+    barrier();
+    if (lane < 40)
+    {
+        uint at = lane / 8 * 64 + lane % 8;
+        vec4 a = (partial[at] + partial[at + 32]) + (partial[at + 16] + partial[at + 48]);
+        vec4 b = (partial[at + 8] + partial[at + 40]) + (partial[at + 24] + partial[at + 56]);
+        reduced[lane] = a + b;
+    }
+    barrier();
+    if (lane < 20 && oc + lane / 5 < K)
+    {
+        uint at = lane % 5 * 8, k = lane / 5;
+        float a = (reduced[at][k] + reduced[at + 4][k]) + (reduced[at + 2][k] + reduced[at + 6][k]);
+        float b = (reduced[at + 1][k] + reduced[at + 5][k]) + (reduced[at + 3][k] + reduced[at + 7][k]);
+        y[split * p.count + ((oc + k) * C + ic) * 25 + tapRow * 5 + lane % 5] = a + b;
+    }
+}

@@ -1,0 +1,76 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint betaZero = 0;
+shared vec4 tileA[32][17];
+shared vec4 tileB[32][16];
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint rowGroup = gl_WorkGroupID.x * 16;
+    uint colGroup = gl_WorkGroupID.y * 64;
+    uint rowLane = lane % 16, colLane = lane / 16;
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
+    uint aStart = p.aOffset / 4 + rowGroup + rowLane;
+    uint bStart = p.bOffset / 4 + (colGroup + lane / 8) * ldb + lane % 8;
+    precise vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
+
+    for (uint base = 0; base < p.k; base += 32)
+    {
+        [[unroll]] for (uint part = 0; part < 4; ++part)
+        {
+            uint ak = colLane + 8 * part;
+            tileA[ak][rowLane] = a[aStart + (base + ak) * lda];
+            uint bk = lane % 8, bc = lane / 8 + 16 * part;
+            vec4 bv = b[bStart + base / 4 + (16 * part) * ldb];
+            // XOR changes the shared bank quartet for each four-element K vector.
+            uint bcGroup = bc / 4 ^ bk, bcComponent = bc % 4;
+            tileB[4 * bk][bcGroup][bcComponent] = bv.x;
+            tileB[4 * bk + 1][bcGroup][bcComponent] = bv.y;
+            tileB[4 * bk + 2][bcGroup][bcComponent] = bv.z;
+            tileB[4 * bk + 3][bcGroup][bcComponent] = bv.w;
+        }
+        barrier();
+        [[unroll]] for (uint block = 0; block < 8; ++block)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint k = block * 4 + j;
+                vec4 av = tileA[k][rowLane];
+                vec4 lo = tileB[k][(2 * colLane) ^ block];
+                vec4 hi = tileB[k][(2 * colLane + 1) ^ block];
+                sums[0] = fma(av, vec4(lo.x), sums[0]);
+                sums[1] = fma(av, vec4(lo.y), sums[1]);
+                sums[2] = fma(av, vec4(lo.z), sums[2]);
+                sums[3] = fma(av, vec4(lo.w), sums[3]);
+                sums[4] = fma(av, vec4(hi.x), sums[4]);
+                sums[5] = fma(av, vec4(hi.y), sums[5]);
+                sums[6] = fma(av, vec4(hi.z), sums[6]);
+                sums[7] = fma(av, vec4(hi.w), sums[7]);
+            }
+        }
+        barrier();
+    }
+
+    uint cStart = p.cOffset / 4 + rowGroup + rowLane + (colGroup + 8 * colLane) * ldc;
+    [[unroll]] for (uint i = 0; i < 8; ++i)
+    {
+        uint index = cStart + i * ldc;
+        precise vec4 value = p.alpha * sums[i];
+        if (betaZero == 0) { value += p.beta * c[index]; }
+        c[index] = value;
+    }
+}

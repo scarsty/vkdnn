@@ -42,6 +42,7 @@
     <VkDnnShader Include="dx_f43" Source="ops\dx-f43.comp" Preserve="true" />
     <VkDnnShader Include="dx_f43_weights" Source="ops\dx-f43.comp" Preserve="true" Flags="-Weights" />
     <VkDnnShader Include="convolution_bias_chunk;convolution_bias_merge;pool_backward_wide;reverse_pool_backward_pair" Preserve="true" />
+    <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_tap_merge;gemm_tn_register_tile;gemm_nn_register_tile;gemm_nt_register_tile" Preserve="true" />
     <VkDnnShader Include="convolution_point_panel" Preserve="true" />
     <VkDnnShader Include="convolution_point_dw_subgroup" Preserve="true" />
     <VkDnnShader Include="convolution_first_dw" Preserve="true" />

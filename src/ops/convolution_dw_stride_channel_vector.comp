@@ -1,0 +1,105 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Partial { float partial[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float gradPanel[32][65];
+shared vec4 inputPanel[32][17];
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint part = group % p.cOffset, tile = group / p.cOffset;
+    uint tap = tile % 9, cTiles = (p.c + 63) / 64, ic = tile / 9 % cTiles * 64, oc = tile / 9 / cTiles * 64;
+    if (oc >= p.k) { return; }
+    uint physicalTap = p.mode == 0 ? 8 - tap : tap;
+    int jy = int(physicalTap / 3) - int(p.ph), jx = int(physicalTap % 3) - int(p.pw);
+    int y0 = clamp((1 - jy) / 2, 0, int(p.oh)), x0 = clamp((1 - jx) / 2, 0, int(p.ow));
+    int y1 = clamp((int(p.h) - jy + 1) / 2, y0, int(p.oh));
+    int x1 = clamp((int(p.w) - jx + 1) / 2, x0, int(p.ow));
+    uint width = uint(x1 - x0), rows = uint(y1 - y0), area = width * rows, reduction = p.n * area;
+    uint stride = (reduction + p.cOffset - 1) / p.cOffset, end = min(reduction, (part + 1) * stride);
+    uint inputArea = p.h * p.w, gradArea = p.oh * p.ow;
+    uint row = lane / 8, col = lane % 8;
+    vec4 sums[4];
+    [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = vec4(0); }
+    for (uint base = part * stride; base < end; base += 32)
+    {
+        uint spatial = lane % 32, t = base + spatial;
+        if (t < end)
+        {
+            uint bn = t / area, yr = t / width % rows + uint(y0), xr = t % width + uint(x0);
+            uint srcX = p.aOffset + (bn * p.c + ic) * inputArea + uint(int(2 * yr) + jy) * p.w + uint(int(2 * xr) + jx);
+            uint srcY = p.bOffset + (bn * p.k + oc) * gradArea + yr * p.ow + xr;
+            if (p.c - ic >= 64 && p.k - oc >= 64)
+            {
+                uint channel = lane / 32;
+                [[unroll]] for (uint j = channel; j < channel + 16; j += 8)
+                {
+                    uint first = j * 4;
+                    vec4 value;
+                    [[unroll]] for (uint i = 0; i < 4; ++i)
+                    {
+                        value[i] = x[srcX + (first + i) * inputArea];
+                        float grad = dy[srcY + (first + i) * gradArea];
+                        gradPanel[spatial][first + i] = grad;
+                    }
+                    inputPanel[spatial][j] = value;
+                }
+            }
+            else
+            {
+                uint channel = lane / 32;
+                [[unroll]] for (uint j = channel; j < channel + 16; j += 8)
+                {
+                    uint first = j * 4;
+                    vec4 value = vec4(0);
+                    [[unroll]] for (uint i = 0; i < 4; ++i)
+                    {
+                        if (ic + first + i < p.c) { value[i] = x[srcX + (first + i) * inputArea]; }
+                        float grad = 0;
+                        if (oc + first + i < p.k) { grad = dy[srcY + (first + i) * gradArea]; }
+                        gradPanel[spatial][first + i] = grad;
+                    }
+                    inputPanel[spatial][j] = value;
+                }
+            }
+        }
+        barrier();
+        for (uint j = 0; j < min(32u, end - base); ++j)
+        {
+            vec4 first = inputPanel[j][col], second = inputPanel[j][col + 8];
+            [[unroll]] for (uint r = 0; r < 2; ++r)
+            {
+                uint channel = row + r * 32;
+                vec4 grad = vec4(gradPanel[j][channel]);
+                sums[r * 2] = fma(grad, first, sums[r * 2]);
+                sums[r * 2 + 1] = fma(grad, second, sums[r * 2 + 1]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint r = 0; r < 2; ++r)
+    {
+        uint k = oc + row + 32 * r;
+        if (k >= p.k) { continue; }
+        [[unroll]] for (uint c = 0; c < 4; ++c)
+        {
+            uint channel = ic + col * 4 + c;
+            uint dst = part * p.count + tap * (p.count / 9) + k * p.c + channel;
+            if (channel < p.c) { partial[dst] = sums[r * 2][c]; }
+            if (channel + 32 < p.c) { partial[dst + 32] = sums[r * 2 + 1][c]; }
+        }
+    }
+}

@@ -340,6 +340,28 @@ int registerTileTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTens
     }
     return 0;
 }
+void checkStrideDwCancellation(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int n = 8, h = 64, c = 64, k = 128, oh = h / 2;
+    set(xd, n, c, h, h);
+    set(yd, n, k, oh, oh);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    Buffer x(n * c * h * h, 3), dy(n * k * oh * oh, 5), dw(k * c * 9, 7);
+    std::vector<float> input(x.size), grad(dy.size);
+    input[h * h + h + 1] = 1073741824.f;
+    input[h * h + h + 3] = 1.f;
+    grad[oh * oh + oh + 1] = 1.f;
+    x.put(input);
+    dy.put(grad);
+    const float alpha = 1.25f;
+    for (float beta : { 0.f, -.5f })
+    {
+        dw.put(std::vector<float>(dw.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1, nullptr, 0, &beta, fd, dw.p));
+        REQUIRE(dw.get()[(c + 1) * 9 + 2] == alpha + beta * 2);
+    }
+}
 int main(int argc, char** argv)
 {
     int devices = 0;
@@ -382,6 +404,7 @@ int main(int argc, char** argv)
         OK(vkdnnDestroy(handle));
         return result;
     }
+    checkStrideDwCancellation(handle, xd, yd, fd, cd);
     OK(vkdnnCreatePoolingDescriptor(&pd));
     set(wrong, 1, 1, 1, 1);
     {

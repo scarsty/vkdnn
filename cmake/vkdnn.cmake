@@ -159,6 +159,18 @@ add_custom_command(OUTPUT "${indexing_spv}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/indexing.comp" -o "${indexing_spv}"
     DEPENDS src/ops/indexing.comp VERBATIM)
+set(embedding_row_forward_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/embedding_row_forward_spv.inc")
+add_custom_command(OUTPUT "${embedding_row_forward_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/embedding_row_forward.comp" -o "${embedding_row_forward_spv}"
+    DEPENDS src/ops/embedding_row_forward.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${embedding_row_forward_spv}")
+set(embedding_row_accumulate_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/embedding_row_accumulate_spv.inc")
+add_custom_command(OUTPUT "${embedding_row_accumulate_spv}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/embedding_row_accumulate.comp" -o "${embedding_row_accumulate_spv}"
+    DEPENDS src/ops/embedding_row_accumulate.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${embedding_row_accumulate_spv}")
 set(embedding_backward_atomic_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/embedding_backward_atomic_spv.inc")
 add_custom_command(OUTPUT "${embedding_backward_atomic_spv}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
