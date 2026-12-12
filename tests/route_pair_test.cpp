@@ -170,6 +170,40 @@ void pair(vkdnnHandle_t handle, int sample)
         require(sameBits(readAlias[i], id == float(firstId) || id == float(secondId) ? a[i] : prior[i]), "read/read alias is safe");
     }
 }
+void batch(vkdnnHandle_t handle)
+{
+    Buffer route(4, 1), a(4, 1), b(4, 2), c(4, 3), y(4, 1), dy(4, 2), dx(5, 1);
+    route.put({ 2, 0, 1, 3 });
+    a.put({ 1, 2, 3, 4 });
+    b.put({ 5, 6, 7, 8 });
+    c.put({ 9, 10, 11, 12 });
+    y.put({ -1, -1, -1, -1 });
+    dy.put({ 1, 2, 4, 8 });
+    const vkdnnTensorView output{ 4, 1, 1, 1, y.data(), dy.data() };
+    vkdnnRouteSelectBranch branches[]{
+        { { 4, 1, 1, 1, a.data(), dx.data() }, 0, 0.25f },
+        { { 4, 1, 1, 1, c.data(), dx.data() }, 2, 1.0f },
+        { { 4, 1, 1, 1, b.data(), dx.data() }, 1, 1.0f },
+    };
+    ok(vkdnnRouteSelectBatchEx(handle, 0, nullptr, nullptr, {}, 1));
+    ok(vkdnnRouteSelectBatchEx(handle, 2, branches, route.data(), output, 0));
+    require(y.get() == std::vector<float>{ 9, 2, -1, -1 }, "batch forward skips omitted branches");
+    ok(vkdnnRouteSelectBatchEx(handle, 3, branches, route.data(), output, 0));
+    require(y.get() == std::vector<float>{ 9, 2, 7, -1 }, "batch forward with third branch");
+
+    for (auto& branch : branches) { branch.tensor.data = nullptr; }
+    dx.put({ 4, 8, 12, 16, 20 });
+    ok(vkdnnRouteSelectBatchEx(handle, 3, branches, route.data(), output, 1));
+    require(dx.get() == std::vector<float>{ 2, 4, 7, 4, 20 }, "ordered batch backward without input data");
+    branches[1].beta = 0.5f;
+    dx.put({ 4, 8, 12, 16, 20 });
+    ok(vkdnnRouteSelectBatchEx(handle, 2, branches, route.data(), output, 1));
+    require(dx.get() == std::vector<float>{ 1.5f, 2, 1.5f, 2, 20 }, "distinct beta must not fuse shared gradient");
+    branches[1].tensor.gradient = dx.data() + 1;
+    dx.put({ 4, 8, 12, 16, 20 });
+    ok(vkdnnRouteSelectBatchEx(handle, 2, branches, route.data(), output, 1));
+    require(dx.get() == std::vector<float>{ 1, 3, 1.5f, 2, 10 }, "partially overlapping gradients preserve dispatch order");
+}
 }    //namespace
 
 int main()
@@ -182,6 +216,7 @@ int main()
     {
         require(vkdnnSetExecutionMode(mode) == vkdnnSuccess, "set execution mode");
         for (int sample : { 1, 67, 259 }) { pair(handle, sample); }
+        batch(handle);
     }
     ok(vkdnnDestroy(handle));
 }

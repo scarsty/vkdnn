@@ -653,6 +653,20 @@ VKDNN_API vkdnnStatus_t vkdnnTileBackwardEx(vkdnnHandle_t handle, vkdnnTensorVie
  * Forward leaves unmatched samples untouched. Backward scales all prior branch gradients by beta
  * and adds the output gradient to matched samples. beta=0 ignores prior gradients. */
 VKDNN_API vkdnnStatus_t vkdnnRouteSelectEx(vkdnnHandle_t handle, vkdnnTensorView branch, const float* ids, vkdnnTensorView output, int branchIndex, int backward, float beta);
+typedef struct vkdnnRouteSelectBranch
+{
+    vkdnnTensorView tensor;
+    int index;
+    float beta;
+} vkdnnRouteSelectBranch;
+
+/* Execute a host array of RouteSelect branches in order. Indices are nonnegative;
+ * omitted branches are not processed. Each entry has the same beta semantics as
+ * vkdnnRouteSelectEx, including when gradients alias. The library may fuse equivalent
+ * calls. Backward only uses the gradient pointers. The caller still validates IDs.
+ * Stops on error without rolling back completed dispatches. An empty list is a no-op. */
+VKDNN_API vkdnnStatus_t vkdnnRouteSelectBatchEx(vkdnnHandle_t handle, size_t branchCount, const vkdnnRouteSelectBranch* branches,
+    const float* ids, vkdnnTensorView output, int backward);
 /* Ordered fusion of two distinct nonnegative RouteSelect branch indices.
  * Forward is equivalent to the first and second branch calls in order. Backward requires
  * identical first/second gradient views, with beta for the first and 1 for the second.

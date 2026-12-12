@@ -108,25 +108,65 @@ vkdnnStatus_t vkdnnNearestUpsampleBackwardEx(vkdnnHandle_t handle, vkdnnTensorVi
     return repeatTensor(handle, input, output, true, true, beta);
 }
 
+namespace
+{
+bool routeSelectSameShape(const vkdnnTensorView& a, const vkdnnTensorView& b)
+{
+    return a.n == b.n && a.c == b.c && a.h == b.h && a.w == b.w;
+}
+
+vkdnnStatus_t routeSelectDispatch(int device, uint32_t count, const vkdnnRouteSelectBranch& first,
+    const vkdnnRouteSelectBranch* second, const float* ids, const vkdnnTensorView& output, bool backward)
+{
+    IndexingParams p{};
+    p.op = backward ? IndexingParams::RouteBackward : IndexingParams::RouteForward;
+    if (second)
+    {
+        p.op = backward ? IndexingParams::RoutePairBackward : IndexingParams::RoutePairForward;
+        p.input[1] = uint32_t(second->index);
+    }
+    p.count = count;
+    p.input[0] = count / output.n;
+    p.argument = first.index;
+    p.value = first.beta;
+    const void* addresses[] = { backward ? output.gradient : first.tensor.data, ids,
+        backward ? first.tensor.gradient : output.data, second ? second->tensor.data : nullptr };
+    const uint32_t sizes[] = { count, uint32_t(output.n), count, second && !backward ? count : 0u };
+    return mapStatus(runtimeIndexing(device, p, addresses, sizes));
+}
+
+bool routeSelectDisjoint(const void* first, size_t firstBytes, const void* second, size_t secondBytes)
+{
+    const auto a = reinterpret_cast<uintptr_t>(first), b = reinterpret_cast<uintptr_t>(second);
+    if (!a || !b) { return false; }
+    return a >= b ? a - b >= secondBytes : b - a >= firstBytes;
+}
+
+bool canFuseRouteSelect(uint32_t count, const vkdnnRouteSelectBranch& first, const vkdnnRouteSelectBranch& second,
+    const float* ids, const vkdnnTensorView& output, bool backward)
+{
+    if (first.index == second.index) { return false; }
+    const size_t bytes = size_t(count) * sizeof(float), idBytes = size_t(output.n) * sizeof(float);
+    if (backward)
+    {
+        return second.beta == 1 && first.tensor.gradient == second.tensor.gradient
+            && routeSelectDisjoint(first.tensor.gradient, bytes, output.gradient, bytes)
+            && routeSelectDisjoint(first.tensor.gradient, bytes, ids, idBytes);
+    }
+    return routeSelectDisjoint(output.data, bytes, first.tensor.data, bytes)
+        && routeSelectDisjoint(output.data, bytes, second.tensor.data, bytes)
+        && routeSelectDisjoint(output.data, bytes, ids, idBytes);
+}
+}    //namespace
+
 vkdnnStatus_t vkdnnRouteSelectEx(vkdnnHandle_t handle, vkdnnTensorView branch, const float* ids, vkdnnTensorView output, int branchIndex, int backward, float beta)
 {
     return guarded([&]
         {
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto count = viewCount(branch);
-            if (!count || branchIndex < 0 || output.n != branch.n || output.c != branch.c || output.h != branch.h || output.w != branch.w)
-            {
-                return VKDNN_STATUS_BAD_PARAM;
-            }
-            IndexingParams p{};
-            p.op = backward ? IndexingParams::RouteBackward : IndexingParams::RouteForward;
-            p.count = count;
-            p.input[0] = count / branch.n;
-            p.argument = branchIndex;
-            p.value = beta;
-            const void* addresses[] = { backward ? output.gradient : branch.data, ids, backward ? branch.gradient : output.data };
-            const uint32_t sizes[] = { count, uint32_t(branch.n), count };
-            return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes));
+            if (!count || branchIndex < 0 || !routeSelectSameShape(branch, output)) { return VKDNN_STATUS_BAD_PARAM; }
+            return routeSelectDispatch(handle->device, count, { branch, branchIndex, beta }, nullptr, ids, output, backward != 0);
         });
 }
 
@@ -137,24 +177,42 @@ vkdnnStatus_t vkdnnRouteSelectPairEx(vkdnnHandle_t handle, vkdnnTensorView first
         {
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto count = viewCount(first);
-            const auto sameShape = [&](const vkdnnTensorView& view)
-            {
-                return view.n == first.n && view.c == first.c && view.h == first.h && view.w == first.w;
-            };
-            if (!count || firstIndex < 0 || secondIndex < 0 || firstIndex == secondIndex || !sameShape(second) || !sameShape(output)
+            if (!count || firstIndex < 0 || secondIndex < 0 || firstIndex == secondIndex
+                || !routeSelectSameShape(first, second) || !routeSelectSameShape(first, output)
                 || (backward && first.gradient != second.gradient))
             {
                 return VKDNN_STATUS_BAD_PARAM;
             }
-            IndexingParams p{};
-            p.op = backward ? IndexingParams::RoutePairBackward : IndexingParams::RoutePairForward;
-            p.count = count;
-            p.input[0] = count / first.n;
-            p.input[1] = uint32_t(secondIndex);
-            p.argument = firstIndex;
-            p.value = beta;
-            const void* addresses[] = { backward ? output.gradient : first.data, ids, backward ? first.gradient : output.data, second.data };
-            const uint32_t sizes[] = { count, uint32_t(first.n), count, backward ? 0u : count };
-            return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes));
+            const vkdnnRouteSelectBranch other{ second, secondIndex, 1.0f };
+            return routeSelectDispatch(handle->device, count, { first, firstIndex, beta }, &other, ids, output, backward != 0);
+        });
+}
+
+vkdnnStatus_t vkdnnRouteSelectBatchEx(vkdnnHandle_t handle, size_t branchCount, const vkdnnRouteSelectBranch* branches,
+    const float* ids, vkdnnTensorView output, int backward)
+{
+    return guarded([&]
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (branchCount == 0) { return VKDNN_STATUS_SUCCESS; }
+            const auto count = viewCount(output);
+            if (!count || !branches) { return VKDNN_STATUS_BAD_PARAM; }
+            for (size_t i = 0; i < branchCount; ++i)
+            {
+                if (branches[i].index < 0 || !routeSelectSameShape(branches[i].tensor, output)) { return VKDNN_STATUS_BAD_PARAM; }
+            }
+            for (size_t i = 0; i < branchCount;)
+            {
+                const auto& branch = branches[i];
+                const vkdnnRouteSelectBranch* second = nullptr;
+                if (i + 1 < branchCount && canFuseRouteSelect(count, branch, branches[i + 1], ids, output, backward != 0))
+                {
+                    second = &branches[i + 1];
+                }
+                const auto status = routeSelectDispatch(handle->device, count, branch, second, ids, output, backward != 0);
+                if (status != VKDNN_STATUS_SUCCESS) { return status; }
+                i += second ? 2 : 1;
+            }
+            return VKDNN_STATUS_SUCCESS;
         });
 }

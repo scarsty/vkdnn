@@ -1,5 +1,5 @@
 #version 450
-layout(local_size_x = 128) in;
+layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint variant = 0;
 const bool elu = (variant & 1u) != 0;
 const bool propagateNan = (variant & 2u) != 0;
@@ -46,9 +46,7 @@ void processVector(uint i)
 void main()
 {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint i = group * (2u * gl_WorkGroupSize.x) + gl_LocalInvocationID.x;
+    uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
     processVector(i);
-    i += gl_WorkGroupSize.x;
-    if (i < p.count) { processVector(i); }
 }

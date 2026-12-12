@@ -8,6 +8,7 @@
     <VkDnnShader Include="forward;backward;gemm;gemm_tn;rms;rms_backward_dx;spatial;local_attention" />
     <VkDnnShader Include="activation_extended_forward;activation_extended_backward" Flags="-O" />
     <VkDnnShader Include="activation_extended_backward_pair" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR" />
+    <VkDnnShader Include="activation_extended_backward_wide" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR -DACTIVATION_BACKWARD_WIDE" />
     <VkDnnShader Include="training_normalization;training_pointwise" Flags="-O" />
     <VkDnnShader Include="training_lrn_forward_window;training_lrn_backward_terms" Flags="-O" />
     <VkDnnShader Include="training_batch_grad_apply_plane" Flags="-O" />
@@ -48,6 +49,8 @@
 
     <VkDnnShader Include="softmax_subgroup_backward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector -SoftmaxBackward" />
     <VkDnnShader Include="absmax" Flags="-O" />
+    <VkDnnShader Include="embedding_row_forward" Flags="-O" />
+    <VkDnnShader Include="embedding_row_accumulate" Flags="-O" />
     <VkDnnShader Include="indexing;embedding_backward_atomic;nearest_forward_pair" Flags="-O" />
     <VkDnnShader Include="route_pair_forward" Source="ops\route_pair.comp" Flags="-O" />
     <VkDnnShader Include="route_pair_backward" Source="ops\route_pair.comp" Flags="-O -DROUTE_PAIR_BACKWARD" />

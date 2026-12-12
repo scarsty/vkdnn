@@ -71,9 +71,17 @@ constexpr Case cases[] = {
     { "route-bwd-shared-beta025", Op::Route, true, { 31, 17, 50, 50 }, { 31, 17, 50, 50 }, 0.25f },
 };
 
+enum class RouteMode
+{
+    Single,
+    Pair,
+    Batch
+};
+
 struct Options
 {
-    bool vk = true, cuda = true, help = false, devicesOnly = false, routePair = false;
+    bool vk = true, cuda = true, help = false, devicesOnly = false;
+    RouteMode routeMode = RouteMode::Single;
     int vkDevice = 0, cudaDevice = 0, warmup = 8, samples = 7, calls = 16;
     std::vector<std::string_view> selected;
     std::string_view expectLuid;
@@ -84,8 +92,8 @@ void usage()
     std::puts(
         "Usage: vkdnn_indexing_cuda_bench [--backend both|vkdnn|cuda] [--case NAME ...]\n"
         "       [--vk-device N] [--cuda-device N] [--expect-luid 16_HEX_DIGITS] [--devices-only]\n"
-        "       [--warmup N] [--samples N] [--calls N] [--route-pair]\n"
-        "--route-pair uses Vulkan fusion for RouteSelect; CUDA always uses two CCCC launches.\n"
+        "       [--warmup N] [--samples N] [--calls N] [--route-pair | --route-batch]\n"
+        "Select the Vulkan RouteSelect entry point; CUDA always uses two CCCC launches.\n"
         "Default: both, ordinals 0, 8 warmups, 7 samples, 16 calls/sample.\n"
         "In both mode adapter LUIDs must match; for split runs verify the printed LUID or set --expect-luid.\n"
         "GPU and wall medians are in microseconds per complete operator (both branches for RouteSelect).\n"
@@ -120,9 +128,10 @@ Options parse(int argc, char** argv)
             o.devicesOnly = true;
             continue;
         }
-        if (flag == "--route-pair")
+        if (flag == "--route-pair" || flag == "--route-batch")
         {
-            o.routePair = true;
+            if (o.routeMode != RouteMode::Single) { throw std::runtime_error("Specify only one RouteSelect entry point"); }
+            o.routeMode = flag == "--route-pair" ? RouteMode::Pair : RouteMode::Batch;
             continue;
         }
         if (++i == argc) { throw std::runtime_error("Missing value for " + std::string(flag)); }
@@ -249,7 +258,7 @@ public:
         return luid;
     }
 
-    explicit Vulkan(int device, bool routePair) : routePair_(routePair)
+    explicit Vulkan(int device, RouteMode routeMode) : routeMode_(routeMode)
     {
         CHECK(vkdnnSetDevice(device));
         CHECK(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
@@ -296,7 +305,12 @@ public:
         {
             const auto ids = static_cast<const float*>(m.ids);
             const auto second = c.x.view(m.branch, m.x);
-            if (routePair_) { CHECK(vkdnnRouteSelectPairEx(h, x, second, ids, y, 0, 1, c.backward, c.beta)); }
+            if (routeMode_ == RouteMode::Batch)
+            {
+                const vkdnnRouteSelectBranch branches[]{ { x, 0, c.beta }, { second, 1, 1.0f } };
+                CHECK(vkdnnRouteSelectBatchEx(h, 2, branches, ids, y, c.backward));
+            }
+            else if (routeMode_ == RouteMode::Pair) { CHECK(vkdnnRouteSelectPairEx(h, x, second, ids, y, 0, 1, c.backward, c.beta)); }
             else
             {
                 CHECK(vkdnnRouteSelectEx(h, x, ids, y, 0, c.backward, c.beta));
@@ -320,7 +334,7 @@ public:
 
 private:
     Resource<vkdnnHandle_t, vkdnnDestroy> handle_;
-    bool routePair_;
+    RouteMode routeMode_;
 };
 
 class Cuda
@@ -604,13 +618,13 @@ int main(int argc, char** argv)
         }
         if (o.vk && o.cuda && vkLuid != cudaLuid) { throw std::runtime_error("Vulkan and CUDA adapter LUIDs do not match"); }
         if (o.devicesOnly) { return 0; }
-        if (o.vk) { std::printf("route_pair_vulkan=%d\n", int(o.routePair)); }
+        if (o.vk) { std::printf("route_pair_vulkan=%d route_batch_vulkan=%d\n", int(o.routeMode == RouteMode::Pair), int(o.routeMode == RouteMode::Batch)); }
         for (const auto& c : cases)
         {
             if (!o.selected.empty() && std::find(o.selected.begin(), o.selected.end(), c.name) == o.selected.end()) { continue; }
             const HostData host(c);
             Sample vk{}, cuda{};
-            if (o.vk) { vk = run(Vulkan(o.vkDevice, o.routePair), c, o, host); }
+            if (o.vk) { vk = run(Vulkan(o.vkDevice, o.routeMode), c, o, host); }
             if (o.cuda) { cuda = run(Cuda(o.cudaDevice), c, o, host); }
             if (o.vk && o.cuda)
             {

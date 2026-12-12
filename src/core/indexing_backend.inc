@@ -12,6 +12,14 @@ static const uint32_t embeddingBackwardAtomicSpirv[] =
 
 namespace
 {
+const uint32_t embeddingRowForwardSpirv[] =
+#include "embedding_row_forward_spv.inc"
+    ;
+
+const uint32_t embeddingRowAccumulateSpirv[] =
+#include "embedding_row_accumulate_spv.inc"
+    ;
+
 const uint32_t nearestForwardPairSpirv[] =
 #include "nearest_forward_pair_spv.inc"
     ;
@@ -63,6 +71,19 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
                 nearestForwardPairDivisor(p.output[0]), nearestForwardPairDivisor(p.output[0] * rowsPerInput) };
             vkdnnMemory_t buffers[]{ memory[0], memory[2] };
             return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, sizeof(nearestForwardPairSpirv), &pair, sizeof(pair), x, y);
+        }
+    }
+    if ((p.op == IndexingParams::EmbedForward || (p.op == IndexingParams::EmbedBackward && !clearElements && ctx->storageFloat32AtomicAdd)) && p.input[0] >= 64 && p.input[0] <= 1024)
+    {
+        const uint32_t tokens = p.count / p.input[0], x = std::min(tokens, limit), y = (tokens - 1) / x + 1;
+        if (y <= ctx->properties.limits.maxComputeWorkGroupCount[1])
+        {
+            const uint32_t row[]{ tokens, p.input[0], p.offset[0], p.offset[1], p.offset[2], p.input[3] };
+            if (p.op == IndexingParams::EmbedForward)
+            {
+                return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, sizeof(embeddingRowForwardSpirv), &row, sizeof(row), x, y);
+            }
+            return dispatchBuffers(ctx, memory, 3, embeddingRowAccumulateSpirv, sizeof(embeddingRowAccumulateSpirv), &row, sizeof(row), x, y);
         }
     }
     if (p.op == IndexingParams::Mask)

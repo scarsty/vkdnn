@@ -1,0 +1,24 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { uint src[]; };
+layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
+layout(binding = 2, std430) writeonly buffer Output { uint dst[]; };
+layout(push_constant) uniform Params
+{
+    uint tokens, width, srcOffset, idsOffset, dstOffset, rows;
+}
+p;
+
+void main()
+{
+    uint token = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (token >= p.tokens) { return; }
+    float id = ids[p.idsOffset + token];
+    uint row = p.rows;
+    if (id > -1.0 && id < 2147483648.0) { row = uint(int(id)); }
+    uint base = token * p.width;
+    for (uint feature = gl_LocalInvocationID.x; feature < p.width; feature += gl_WorkGroupSize.x)
+    {
+        dst[p.dstOffset + base + feature] = row < p.rows ? src[p.srcOffset + row * p.width + feature] : 0u;
+    }
+}

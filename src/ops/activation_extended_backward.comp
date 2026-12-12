@@ -1,5 +1,7 @@
 #version 450
-#ifdef ACTIVATION_BACKWARD_PAIR
+#ifdef ACTIVATION_BACKWARD_WIDE
+layout(local_size_x = 512) in;
+#elif defined(ACTIVATION_BACKWARD_PAIR)
 layout(local_size_x = 128) in;
 #else
 layout(local_size_x = 64) in;
@@ -80,6 +82,20 @@ vec4 evaluate(vec4 v)
 
 void processVector(uint i)
 {
+#ifdef ACTIVATION_BACKWARD_WIDE
+    if (mode == 4 && unitAlpha && !accumulate)
+    {
+        vec4 inputValue = x[p.xOffset + i];
+        vec4 gradient = dy[p.dyOffset + i];
+        uvec4 bits = floatBitsToUint(inputValue);
+        bvec4 positive = lessThan(bits - uvec4(1u), uvec4(0x7fffffffu));
+        vec4 derivative = mix(p.coef * exp(inputValue), one, positive);
+        vec4 product = gradient * derivative;
+        bvec4 bad = greaterThan(max(bits & 0x7fffffffu, floatBitsToUint(gradient) & 0x7fffffffu), uvec4(0x7f800000u));
+        dst[p.dstOffset + i] = mix(product, qnan, either(bad, nanBits(derivative)));
+        return;
+    }
+#endif
     vec4 value = evaluate(x[p.xOffset + i]);
     bvec4 bad = nanBits(value);
     if (!unitAlpha) { bad = either(bad, nanBits(vec4(p.alpha))); }
@@ -99,7 +115,10 @@ void processVector(uint i)
 
 void main()
 {
-#ifdef ACTIVATION_BACKWARD_PAIR
+#ifdef ACTIVATION_BACKWARD_WIDE
+    uint i = gl_GlobalInvocationID.x;
+    if (i < p.count) { processVector(i); }
+#elif defined(ACTIVATION_BACKWARD_PAIR)
     uint i = gl_WorkGroupID.x * (2u * gl_WorkGroupSize.x) + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
     processVector(i);

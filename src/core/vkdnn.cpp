@@ -70,6 +70,9 @@ static const uint32_t activationExtendedBackwardSpirv[] =
 static const uint32_t activationExtendedBackwardPairSpirv[] =
 #include "activation_extended_backward_pair_spv.inc"
     ;
+static const uint32_t activationExtendedBackwardWideSpirv[] =
+#include "activation_extended_backward_wide_spv.inc"
+    ;
 static const uint32_t rmsSpirv[] =
 #include "rms_spv.inc"
     ;
@@ -1005,11 +1008,17 @@ static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vk
     const auto& limits = context->properties.limits;
     uint32_t spec = (params.mode << 3) | uint32_t(params.mode == VKDNN_ACTIVATION_CLIPPED_RELU && params.nan == VKDNN_PROPAGATE_NAN)
         | (uint32_t(params.beta != 0) << 1) | (uint32_t(params.alpha == 1) << 2);
+    const bool clippedOrElu = params.mode == VKDNN_ACTIVATION_ELU || params.mode == VKDNN_ACTIVATION_CLIPPED_RELU;
+    constexpr uint32_t wideLanes = 512;
+    uint32_t wideGroups = (push.count - 1u) / wideLanes + 1u;
+    if (clippedOrElu && wideGroups <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupInvocations >= wideLanes && limits.maxComputeWorkGroupSize[0] >= wideLanes)
+    {
+        return dispatchBuffers(context, buffers, 3, activationExtendedBackwardWideSpirv, sizeof(activationExtendedBackwardWideSpirv), &push, sizeof(push), wideGroups, 1, spec);
+    }
     constexpr uint32_t pairLanes = 128;
     constexpr uint32_t vectorsPerGroup = 2 * pairLanes;
     uint32_t pairGroups = (push.count - 1u) / vectorsPerGroup + 1u;
-    if ((params.mode == VKDNN_ACTIVATION_ELU || params.mode == VKDNN_ACTIVATION_CLIPPED_RELU)
-        && pairGroups <= limits.maxComputeWorkGroupCount[0]
+    if (clippedOrElu && pairGroups <= limits.maxComputeWorkGroupCount[0]
         && limits.maxComputeWorkGroupInvocations >= pairLanes && limits.maxComputeWorkGroupSize[0] >= pairLanes)
     {
         return dispatchBuffers(context, buffers, 3, activationExtendedBackwardPairSpirv, sizeof(activationExtendedBackwardPairSpirv), &push, sizeof(push), pairGroups, 1, spec);
@@ -1142,7 +1151,7 @@ static vkdnnError_t dispatchExtendedActivationForward(ContextHandle context, vkd
         uint32_t count, xOffset, yOffset;
         float coef;
     } push{ params.count / 4, params.xOffset / 4, params.yOffset / 4, params.activationCoef };
-    constexpr uint32_t vectorsPerGroup = 128 * 2;
+    constexpr uint32_t vectorsPerGroup = 256;
     uint32_t groups = (push.count - 1u) / vectorsPerGroup + 1u;
     uint32_t groupsX = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
     uint32_t groupsY = (groups - 1u) / groupsX + 1u;
@@ -1154,7 +1163,7 @@ vkdnnError_t vkdnnRuntime::computeBuffers(ContextHandle context, vkdnnMemory_t x
 {
     vkdnnMemory_t buffers[] = { x, y };
     if (params.op == 0 && (params.mode == VKDNN_ACTIVATION_CLIPPED_RELU || params.mode == VKDNN_ACTIVATION_ELU)
-        && context->properties.limits.maxComputeWorkGroupSize[0] >= 128 && context->properties.limits.maxComputeWorkGroupInvocations >= 128
+        && context->properties.limits.maxComputeWorkGroupSize[0] >= 256 && context->properties.limits.maxComputeWorkGroupInvocations >= 256
         && params.alpha == 1 && params.beta == 0 && ((params.count | params.xOffset | params.yOffset) & 3u) == 0)
     {
         return dispatchExtendedActivationForward(context, buffers, params);
