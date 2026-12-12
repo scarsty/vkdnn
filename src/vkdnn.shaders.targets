@@ -32,6 +32,8 @@
     <VkDnnShader Include="gemm_bf16_workgroup_k32" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32" />
     <VkDnnShader Include="gemm_bf16_workgroup_k64" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64" />
     <VkDnnShader Include="gemm_bf16_workgroup_k128" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128" />
+    <VkDnnShader Include="gemm_bf16_workgroup_static_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128 -DVKDNN_BF16_STATIC_NN" />
+    <VkDnnShader Include="gemm_bf16_workgroup_full_tile" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16;gemm_bf16_cooperative;gemm_batched_nt_row_pair;gemm_batched_nn_row_pair;gemm_batched_tn_row_pair;gemm_batched_tn_vec2_load;gemm_batched_tn_vec2_epilogue" Flags="-O" />
     <VkDnnShader Include="convolution_tile" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1" />
     <VkDnnShader Include="convolution_winograd" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1" />
@@ -43,7 +45,10 @@
     <VkDnnShader Include="dx_f43_weights" Source="ops\dx-f43.comp" Preserve="true" Flags="-Weights" />
     <VkDnnShader Include="convolution_bias_chunk;convolution_bias_merge;pool_backward_wide;reverse_pool_backward_pair" Preserve="true" />
     <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_tap_merge;gemm_tn_register_tile;gemm_nn_register_tile;gemm_nt_register_tile" Preserve="true" />
+    <VkDnnShader Include="convolution_stride_forward_panel;convolution_dx_stride_ordered_phase" Preserve="true" />
     <VkDnnShader Include="convolution_point_panel" Preserve="true" />
+    <VkDnnShader Include="convolution_point_batch" Preserve="true" />
+    <VkDnnShader Include="convolution_point_batch_filter" Source="ops\convolution_point_batch.comp" Preserve="true" Flags="-PointFilter" />
     <VkDnnShader Include="convolution_point_dw_subgroup" Preserve="true" />
     <VkDnnShader Include="convolution_first_dw" Preserve="true" />
     <VkDnnShader Include="softmax_subgroup_forward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector" />

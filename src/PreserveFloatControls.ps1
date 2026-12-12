@@ -6,7 +6,8 @@ param(
     [switch]$SoftmaxVector,
     [switch]$SoftmaxBackward,
     [switch]$CrossEntropyAligned,
-    [switch]$CrossEntropyBinary
+    [switch]$CrossEntropyBinary,
+    [switch]$PointFilter
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +30,7 @@ try {
     if ($SoftmaxBackward) { $flags += '-DSOFTMAX_BACKWARD' }
     if ($CrossEntropyAligned) { $flags += '-DCROSS_ENTROPY_ALIGNED' }
     if ($CrossEntropyBinary) { $flags += '-DCROSS_ENTROPY_BINARY' }
+    if ($PointFilter) { $flags += '-DPOINT_FILTER=1' }
     Invoke-ShaderTool glslc ($flags + @($Source, '-o', $raw))
     Invoke-ShaderTool spirv-dis @($raw, '-o', $assemblyFile)
 

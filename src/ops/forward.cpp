@@ -285,7 +285,7 @@ bool dataAlgorithm(vkdnnConvolutionBwdDataAlgo_t algo, vkdnnTensorDescriptor_t x
         while (height < outputHeight + f->h - 1) { height *= 2; }
         return p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1 && width * height <= 1024 && uint64_t(x->h) * x->w <= 1024;
     }
-    if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL) { return pointPanelGeometry(f, p); }
+    if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH) { return pointPanelGeometry(f, p); }
     bool specialized = specializedConvolution(x, f, p, algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED ? 2 : 1);
     return algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER || ((algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_1) && p->groups == 1) || ((algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED) && specialized);
 }
@@ -293,7 +293,7 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
 {
     uint64_t groups = uint64_t(f->count) * uint32_t(algo);
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER) { return true; }
-    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP)
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH)
     {
         return f->h == 1 && f->w == 1 && p->sh == 1 && p->sw == 1 && p->ph == 0 && p->pw == 0
             && p->groups == 1 && uint64_t(x->h) * x->w % 32 == 0;
@@ -341,9 +341,11 @@ vkdnnStatus_t vkdnnGetConvolutionBackwardDataWorkspaceSize(vkdnnHandle_t handle,
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
             if (!bytes) { return VKDNN_STATUS_BAD_PARAM; }
             if (!dataAlgorithm(algo, x, f, p)) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL)
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH)
             {
-                s = mapStatus(runtimeCheckPointPanel(handle->device, backwardParams(x, f, p, y, 1)));
+                auto q = backwardParams(x, f, p, y, 1);
+                q.nan = uint32_t(algo);
+                s = mapStatus(runtimeCheckPointPanel(handle->device, q));
                 if (s != VKDNN_STATUS_SUCCESS) { return s; }
             }
             *bytes = 0;
@@ -360,6 +362,14 @@ vkdnnStatus_t vkdnnGetConvolutionBackwardFilterWorkspaceSize(vkdnnHandle_t handl
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
             if (!bytes) { return VKDNN_STATUS_BAD_PARAM; }
             if (!filterAlgorithm(algo, x, f, p)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH)
+            {
+                auto q = backwardParams(x, f, p, y, 2);
+                q.count = f->count;
+                q.nan = uint32_t(algo);
+                s = mapStatus(runtimeCheckPointPanel(handle->device, q));
+                if (s != VKDNN_STATUS_SUCCESS) { return s; }
+            }
             *bytes = 0;
             return VKDNN_STATUS_SUCCESS;
         });
@@ -838,8 +848,8 @@ vkdnnStatus_t vkdnnGetConvolutionForwardWorkspaceSize(vkdnnHandle_t handle, vkdn
             if (!bytes) { return VKDNN_STATUS_BAD_PARAM; }
             auto s = convolutionOutput(p, x, f, y);
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
-            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING && algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT && algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && algo != VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL && !pointPanelGeometry(f, p)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING && algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT && algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && algo != VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL && algo != VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH) && !pointPanelGeometry(f, p)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING && (p->sh != 1 || p->sw != 1 || f->h > 5 || f->w > 5)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT)
             {
@@ -854,9 +864,11 @@ vkdnnStatus_t vkdnnGetConvolutionForwardWorkspaceSize(vkdnnHandle_t handle, vkdn
             s = mapStatus(vkdnnGetDevice(&device));
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
             if (device != handle->device) { return VKDNN_STATUS_BAD_PARAM; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL)
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH)
             {
-                s = mapStatus(runtimeCheckPointPanel(handle->device, backwardParams(x, f, p, y, 0)));
+                auto q = backwardParams(x, f, p, y, 0);
+                q.nan = uint32_t(algo);
+                s = mapStatus(runtimeCheckPointPanel(handle->device, q));
                 if (s != VKDNN_STATUS_SUCCESS) { return s; }
             }
             *bytes = 0;
@@ -873,8 +885,8 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             auto s = convolutionOutput(p, x, f, y);
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
-            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING && algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT && algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && algo != VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL && !pointPanelGeometry(f, p)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING && algo != VKDNN_CONVOLUTION_FWD_ALGO_FFT && algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_GEMM && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && algo != VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && algo != VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL && algo != VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH) && !pointPanelGeometry(f, p)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING && (p->sh != 1 || p->sw != 1 || f->h > 5 || f->w > 5)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT)
             {
@@ -912,7 +924,7 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
             q.dw = p->dw;
             q.groups = p->groups;
             q.mode = p->mode;
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL) { q.nan = uint32_t(algo); }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH) { q.nan = uint32_t(algo); }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM) { q.nan = 15; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_GEMM) { q.nan = 20; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT) { q.nan = 306; }

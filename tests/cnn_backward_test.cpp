@@ -226,6 +226,66 @@ int pointPanelTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensor
     }
     return 0;
 }
+void checkPointBatch(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr auto fwd = VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH;
+    constexpr auto dxAlgo = VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH;
+    constexpr auto dwAlgo = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH;
+    constexpr int n = 8, c = 33, k = 35, h = 32, w = 64, area = h * w;
+    constexpr float alpha = 1.25f, zero = -0.f, beta = 0.5f;
+    set(xd, n, c, h, w);
+    set(yd, n, k, h, w);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 1, 1));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    size_t workspace = 1;
+    const auto status = vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, fwd, &workspace);
+    if (status == VKDNN_STATUS_NOT_SUPPORTED) { return; }
+    OK(status);
+    REQUIRE(workspace == 0);
+    OK(vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, fd, yd, cd, xd, dxAlgo, &workspace));
+    OK(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, dwAlgo, &workspace));
+    Buffer x(n * c * area, 1), dy(n * k * area, 3), f(c * k, 5), y(dy.size, 7), dx(x.size, 9), dw(f.size, 11);
+    std::vector<float> input(x.size), grad(dy.size), weights(f.size);
+    const auto xValue = [c](int ic)
+    {
+        return ic == c - 1 ? -2.f : 1.f;
+    };
+    const auto dyValue = [k](int oc)
+    {
+        return oc == k - 1 ? 3.f : 0.5f;
+    };
+    for (int i = 0; i < x.size; ++i) { input[i] = xValue(i / area % c); }
+    for (int i = 0; i < dy.size; ++i) { grad[i] = dyValue(i / area % k); }
+    for (int i = 0; i < f.size; ++i) { weights[i] = float(i % 5 - 2); }
+    x.put(input);
+    dy.put(grad);
+    f.put(weights);
+    y.put(std::vector<float>(y.size, NAN));
+    dx.put(std::vector<float>(dx.size, NAN));
+    dw.put(std::vector<float>(dw.size, 2.f));
+    OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, fwd, nullptr, 0, &zero, yd, y.p));
+    OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, f.p, yd, dy.p, cd, dxAlgo, nullptr, 0, &zero, xd, dx.p));
+    OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, dwAlgo, nullptr, 0, &beta, fd, dw.p));
+    std::vector<float> yExpected(k), dxExpected(c);
+    const auto wGradient = dw.get();
+    for (int oc = 0; oc < k; ++oc)
+    {
+        for (int ic = 0; ic < c; ++ic)
+        {
+            const int i = oc * c + ic;
+            yExpected[oc] += weights[i] * xValue(ic);
+            dxExpected[ic] += weights[i] * dyValue(oc);
+            REQUIRE(wGradient[i] == alpha * (n * area) * xValue(ic) * dyValue(oc) + 2.f * beta);
+        }
+    }
+    const auto yActual = y.get(), dxActual = dx.get();
+    for (int i = 0; i < y.size; ++i) { REQUIRE(yActual[i] == alpha * yExpected[i / area % k]); }
+    for (int i = 0; i < dx.size; ++i) { REQUIRE(dxActual[i] == alpha * dxExpected[i / area % c]); }
+    set(xd, n, c, h + 1, w + 1);
+    set(yd, n, k, h + 1, w + 1);
+    REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, fwd, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
+    REQUIRE(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, dwAlgo, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
+}
 int registerTileTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr auto algo = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
@@ -404,6 +464,7 @@ int main(int argc, char** argv)
         OK(vkdnnDestroy(handle));
         return result;
     }
+    checkPointBatch(handle, xd, yd, fd, cd);
     checkStrideDwCancellation(handle, xd, yd, fd, cd);
     OK(vkdnnCreatePoolingDescriptor(&pd));
     set(wrong, 1, 1, 1, 1);
@@ -1451,6 +1512,43 @@ int main(int argc, char** argv)
                 double expected = double(alpha) * reference[i] + double(beta) * old[i];
                 REQUIRE(std::abs(double(actual[i]) - expected) <= .0002 + .003 * std::abs(expected));
             }
+        }
+    }
+    {
+        constexpr int width = 16, channels = 64, filters = 128, outputWidth = width / 2;
+        constexpr float alpha = 1.25f, large = 0x1p25f;
+        set(xd, 1, channels, width, width);
+        set(yd, 1, filters, outputWidth, outputWidth);
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, filters, channels, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        Buffer x(channels * width * width, 3), w(filters * channels * 9, 7), y(filters * outputWidth * outputWidth, 5);
+        std::vector<float> input(x.size), weights(w.size), gradient(y.size);
+        constexpr int inputCenter = 4 * width + 4, outputCenter = 2 * outputWidth + 2;
+        input[inputCenter - 1] = 1;
+        input[inputCenter + 1] = large;
+        weights[3] = 1;
+        x.put(input);
+        w.put(weights);
+        for (float beta : { -0.0f, 1.0f })
+        {
+            y.put(std::vector<float>(y.size, beta == 0 ? NAN : 2.0f));
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, w.p, cd,
+                VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, y.p));
+            REQUIRE(y.get()[outputCenter] == alpha + 2 * beta);
+        }
+        weights[3] = 0;
+        weights[4] = weights[(32 * channels) * 9 + 4] = weights[(48 * channels) * 9 + 4] = 1;
+        gradient[outputCenter] = large;
+        gradient[32 * outputWidth * outputWidth + outputCenter] = -large;
+        gradient[48 * outputWidth * outputWidth + outputCenter] = 1;
+        w.put(weights);
+        y.put(gradient);
+        for (float beta : { -0.0f, 1.0f })
+        {
+            x.put(std::vector<float>(x.size, beta == 0 ? NAN : 2.0f));
+            OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, w.p, yd, y.p, cd,
+                VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, x.p));
+            REQUIRE(x.get()[inputCenter] == alpha + 2 * beta);
         }
     }
     // Tiny convolution isolates NaN products, alpha=0 scaling and failed-call output preservation.

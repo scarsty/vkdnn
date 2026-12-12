@@ -1,0 +1,104 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0, std430) readonly buffer Input { float src[]; };
+layout(binding = 1, std430) readonly buffer Weights { float weight[]; };
+layout(binding = 2, std430) buffer Output { float outValue[]; };
+
+#ifdef POINT_FILTER
+layout(push_constant) uniform Parameters
+{
+    uint area, channels, outputs, batches, parts, srcOffset, weightOffset;
+}
+p;
+shared float aPanel[32][33];
+shared float bPanel[32][32];
+
+void main()
+{
+    uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
+    uint lane = gl_LocalInvocationIndex, tile = gl_WorkGroupID.y, part = tile % p.parts;
+    uint ic = gl_WorkGroupID.x * 32, oc = tile / p.parts * 32;
+    uint span = p.batches * p.area / p.parts;
+    vec4 sum = vec4(0);
+    for (uint base = part * span; base < (part + 1) * span; base += 32)
+    {
+        uint batch = base / p.area, pos = base % p.area;
+        for (uint q = 0; q < 4; ++q)
+        {
+            uint j = lane / 32 + q * 8, s = lane % 32;
+            aPanel[j][s] = ic + j < p.channels ? src[p.srcOffset + (batch * p.channels + ic + j) * p.area + pos + s] : 0;
+            bPanel[j][s] = oc + j < p.outputs ? weight[p.weightOffset + (batch * p.outputs + oc + j) * p.area + pos + s] : 0;
+        }
+        barrier();
+        for (uint s = 0; s < 32; ++s)
+        {
+            vec2 a = vec2(aPanel[x][s], aPanel[x + 16][s]);
+            vec2 b = vec2(bPanel[y][s], bPanel[y + 16][s]);
+            sum = fma(a.xyxy, b.xxyy, sum);
+        }
+        barrier();
+    }
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint ci = ic + x + (i % 2) * 16, co = oc + y + (i / 2) * 16;
+        if (ci < p.channels && co < p.outputs) { outValue[(co * p.channels + ci) * p.parts + part] = sum[i]; }
+    }
+}
+#else
+layout(push_constant) uniform Parameters
+{
+    uint area, channels, outputs, batches, transposeWeights, srcOffset, weightOffset, dstOffset;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint spatialSize = 128;
+layout(constant_id = 1) const uint outputChannels = 1;
+layout(constant_id = 2) const uint reduction = 1;
+layout(constant_id = 3) const uint transposed = 0;
+shared float aPanel[32][33];
+shared float bPanel[32][32];
+
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, row = gl_WorkGroupID.x * 128;
+    uint outputTiles = (outputChannels + 31) / 32;
+    uint batch = gl_WorkGroupID.y / outputTiles, col = gl_WorkGroupID.y % outputTiles * 32;
+    uint srcBase = p.srcOffset + batch * reduction * spatialSize;
+    uint dstBase = p.dstOffset + batch * outputChannels * spatialSize;
+    vec4 acc[4];
+    for (uint j = 0; j < 4; ++j) { acc[j] = vec4(0); }
+    for (uint base = 0; base < reduction; base += 8)
+    {
+        for (uint q = 0; q < 4; ++q)
+        {
+            uint i = lane + q * 256, r = base + i / 128;
+            aPanel[i / 32][i % 32] = r < reduction ? src[srcBase + r * spatialSize + row + i % 128] : 0;
+        }
+        uint cc = col + lane / 8, r = base + lane % 8;
+        uint index = transposed == 0 ? cc * reduction + r : r * outputChannels + cc;
+        bPanel[lane / 8][lane % 8] = cc < outputChannels && r < reduction ? weight[p.weightOffset + index] : 0;
+        barrier();
+        for (uint k = 0; k < 8; ++k)
+        {
+            vec4 av;
+            for (uint i = 0; i < 4; ++i) { av[i] = aPanel[k * 4 + i][lane % 32]; }
+            for (uint j = 0; j < 4; ++j) { acc[j] = fma(av, vec4(bPanel[lane / 32 + j * 8][k]), acc[j]); }
+        }
+        barrier();
+    }
+    for (uint j = 0; j < 4; ++j)
+    {
+        uint cc = col + lane / 32 + j * 8;
+        if (cc >= outputChannels) { continue; }
+        for (uint i = 0; i < 4; ++i)
+        {
+            uint at = dstBase + cc * spatialSize + row + lane % 32 + i * 32;
+            float v = p.alpha * acc[j][i];
+            if (p.beta != 0.0) { v += p.beta * outValue[at]; }
+            outValue[at] = nanBits(v) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+    }
+}
+#endif

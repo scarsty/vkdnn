@@ -641,6 +641,9 @@ int main()
     bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 53, 71, 49, 3, false, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_C, VKBLAS_OP_T, 97, 65, 17, 2, true, 0.f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 53, 129, 128, 3, false, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 128, 128, 1, true, -0.0f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 128, 192, 2, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 127, 128, 192, 2, false, 0.25f);
     bf16Validation(handle);
     std::puts("PASS: BF16 inputs, FP32 output, batched/transposed views, guards and zero-access semantics");
     OK(vkblasDestroy(handle));

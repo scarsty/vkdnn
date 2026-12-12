@@ -22,7 +22,11 @@ p;
 #define TYPE_A coopmat<bfloat16_t, gl_ScopeWorkgroup, ROWS, DEPTH, gl_MatrixUseA>
 #define TYPE_B coopmat<bfloat16_t, gl_ScopeWorkgroup, DEPTH, COLS, gl_MatrixUseB>
 #define TYPE_C coopmat<float, gl_ScopeWorkgroup, ROWS, COLS, gl_MatrixUseAccumulator>
+#ifdef VKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP
+#define CLAMP gl_CooperativeMatrixClampModeUndefinedNV
+#else
 #define CLAMP gl_CooperativeMatrixClampModeConstantNV
+#endif
 
 void main()
 {
@@ -36,8 +40,10 @@ void main()
     tensorLayoutNV<2, CLAMP> cLayout = createTensorLayoutNV(2, CLAMP);
     aLayout = setTensorLayoutDimensionNV(aLayout, p.k, p.m);
     bLayout = setTensorLayoutDimensionNV(bLayout, p.n, p.k);
+#ifndef VKDNN_BF16_STATIC_NN
     if (p.transa != 0) { aLayout = setTensorLayoutDimensionNV(aLayout, p.m, p.k); }
     if (p.transb != 0) { bLayout = setTensorLayoutDimensionNV(bLayout, p.k, p.n); }
+#endif
     cLayout = setTensorLayoutDimensionNV(cLayout, p.n, p.m);
     aLayout = setTensorLayoutStrideNV(aLayout, p.lda, 1);
     bLayout = setTensorLayoutStrideNV(bLayout, p.ldb, 1);
@@ -48,6 +54,10 @@ void main()
     {
         TYPE_A aTile;
         TYPE_B bTile;
+#ifdef VKDNN_BF16_STATIC_NN
+        coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
+        coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
+#else
         if (p.transa == 0)
         {
             coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
@@ -64,6 +74,7 @@ void main()
         {
             coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
         }
+#endif
         sum = coopMatMulAdd(aTile, bTile, sum);
     }
     cLayout = sliceTensorLayoutNV(cLayout, col, COLS, row, ROWS);

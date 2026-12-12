@@ -14,6 +14,7 @@
 - 自有 `.comp` shader 也必须使用上述规则按 C++ 模式 clang-format（标准输入配合 `--assume-filename=shader.cpp`），同模式严格校验，并重新编译及测试；不批量改动第三方参考快照。
 - GLSL 必须单独覆盖 `RemoveSemicolon: false`，避免 C++ 格式化删除 buffer block 的必要分号；具体继承命令见 DEVELOPMENT.md。
 - GPU 相关改动需运行实际测试，资源/同步改动应启用 Vulkan validation layers；设备不可用时报告跳过，不能冒充通过。
+- 优化按 [正式接入和达标分开验收](DEVELOPMENT.md#正式接入和达标分开验收)：对最新正式 Vulkan 的同场提速明显超过波动、正确性与回归通过，就接入，不等待追平 CUDA。CUDA 对标门槛只决定是否记作达标。
 - 算子文件、构建模块和宿主符号按算法或数据流命名，不用输入张量尺寸命名。不得新增固定输入形状白名单、写死的张量地址步幅或网格；迁移旧实现按 DEVELOPMENT.md 的清理清单逐项验收，不能以改名、默认回退或放宽校验代替泛化。
 
 ## 已确认决策
