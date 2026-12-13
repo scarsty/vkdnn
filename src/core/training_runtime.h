@@ -1,6 +1,8 @@
+#pragma once
+
 #include "training_internal.h"
 
-namespace vkdnnTraining
+namespace vkdnn
 {
 vkdnnError_t dispatch(ContextHandle, vkdnnMemory_t*, const Params&);
 
@@ -37,4 +39,4 @@ vkdnnError_t run(int device, Params p, const Argument (&args)[8])
             return dispatch(ptr[0].allocation->context, memory, p);
         });
 }
-}    //namespace vkdnnTraining
+}    //namespace vkdnn

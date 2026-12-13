@@ -1,3 +1,5 @@
+#pragma once
+
 #include "basic_training_internal.h"
 
 static const uint32_t basicTrainingSpirv[] =
@@ -19,7 +21,7 @@ static const uint32_t basicTrainingRmsPropVec4Spirv[] =
 #include "basic_training_rmsprop_vec4_spv.inc"
     ;
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory, const BasicTrainingParams& p)
 {
@@ -88,4 +90,4 @@ vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory,
     if (pair) { return dispatchBuffers(context, memory, buffers, basicTrainingPairSpirv, sizeof(basicTrainingPairSpirv), &p, sizeof(p), x, y); }
     return dispatchBuffers(context, memory, buffers, basicTrainingSpirv, sizeof(basicTrainingSpirv), &p, sizeof(p), x, y);
 }
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn

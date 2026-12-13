@@ -2,7 +2,7 @@
 
 #include "vkdnn/vkdnn.h"
 
-namespace vkdnnTraining
+namespace vkdnn
 {
 enum Operation : uint32_t
 {
@@ -32,4 +32,4 @@ struct Argument
 };
 
 vkdnnError_t run(int device, Params params, const Argument (&args)[8]);
-}    //namespace vkdnnTraining
+}    //namespace vkdnn

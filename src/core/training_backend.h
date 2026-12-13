@@ -1,9 +1,9 @@
+#pragma once
+
 #include "training_internal.h"
 
-namespace vkdnnTraining
+namespace vkdnn
 {
-using namespace vkdnnRuntime;
-
 static const uint32_t normalizationSpirv[] =
 #include "training_normalization_spv.inc"
     ;
@@ -15,6 +15,12 @@ static const uint32_t batchInferenceVec4Spirv[] =
     ;
 static const uint32_t batchInferenceVec4WideSpirv[] =
 #include "training_batch_inference_vec4_128_spv.inc"
+    ;
+static const uint32_t batchInferenceGridSpirv[] =
+#include "training_batch_inference_vec4_batch_spv.inc"
+    ;
+static const uint32_t batchInferenceGridWideSpirv[] =
+#include "training_batch_inference_vec4_batch_128_spv.inc"
     ;
 static const uint32_t groupForwardVec4Spirv[] =
 #include "training_group_forward_vec4_spv.inc"
@@ -271,6 +277,20 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         auto vector = p;
         vector.counterLow = (p.spatial - 1) / (wide ? 512 : 256) + 1;
         vector.counterHigh = (p.count / p.spatial) * vector.counterLow;
+        // For complete power-of-two tiles, one grid row per batch avoids two integer divisions.
+        // Large input/output pairs and destination accumulation showed no consistent gain.
+        constexpr uint32_t gridElementLimit = 96u * 1024 * 1024 / (2 * sizeof(float));
+        const uint32_t tiles = vector.counterLow;
+        const uint32_t batches = p.count / p.spatial / p.channels;
+        if (context->properties.vendorID == 0x10de && p.spatial % (wide ? 512 : 256) == 0 && (tiles & (tiles - 1)) == 0
+            && tiles <= limits.maxComputeWorkGroupCount[0] / p.channels && batches <= limits.maxComputeWorkGroupCount[1] && p.beta == 0.0f && p.count <= gridElementLimit)
+        {
+            vector.counterLow = 0;
+            for (uint32_t t = tiles; t > 1; t >>= 1) { ++vector.counterLow; }
+            const auto* code = wide ? batchInferenceGridWideSpirv : batchInferenceGridSpirv;
+            const size_t size = wide ? sizeof(batchInferenceGridWideSpirv) : sizeof(batchInferenceGridSpirv);
+            return dispatchBuffers(context, memory, 6, code, size, &vector, sizeof(vector), tiles * p.channels, batches);
+        }
         const uint32_t x = std::min(vector.counterHigh, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (vector.counterHigh - 1) / x + 1;
         if (y <= limits.maxComputeWorkGroupCount[1])
@@ -322,4 +342,4 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     return dispatchBuffers(context, memory, bindings, pointwiseSpirv, sizeof(pointwiseSpirv), &p, sizeof(p), groupsX, groupsY);
 }
-}    //namespace vkdnnTraining
+}    //namespace vkdnn

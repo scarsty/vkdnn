@@ -1,3 +1,5 @@
+#pragma once
+
 #include "matrix_data_loss_internal.h"
 
 static const uint32_t crossEntropySpirv[] =
@@ -26,7 +28,7 @@ static const uint32_t convertQuadBf16F16[] =
 #include "convert_quad_bf16_f16_spv.inc"
     ;
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 namespace
 {
@@ -121,4 +123,4 @@ vkdnnError_t crossEntropyBuffers(ContextHandle context, vkdnnMemory_t* memory, c
     }
     return dispatchMatrixDataLoss(context, memory, 3, crossEntropySpirv, sizeof(crossEntropySpirv), &p, sizeof(p), p.count);
 }
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn

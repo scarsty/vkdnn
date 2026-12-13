@@ -1,3 +1,5 @@
+#pragma once
+
 #include "matrix_data_loss_internal.h"
 
 namespace

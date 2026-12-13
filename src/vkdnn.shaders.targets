@@ -15,6 +15,8 @@
     <VkDnnShader Include="training_batch_train_plane" TargetEnv="vulkan1.3" Flags="-O" />
     <VkDnnShader Include="training_batch_inference_vec4;training_group_forward_vec4" Flags="-O" />
     <VkDnnShader Include="training_batch_inference_vec4_128" Source="ops\training_batch_inference_vec4.comp" Flags="-O -DTRAINING_BATCH_INFERENCE_128" />
+    <VkDnnShader Include="training_batch_inference_vec4_batch" Source="ops\training_batch_inference_vec4.comp" Flags="-O -DTRAINING_BATCH_INFERENCE_GRID" />
+    <VkDnnShader Include="training_batch_inference_vec4_batch_128" Source="ops\training_batch_inference_vec4.comp" Flags="-O -DTRAINING_BATCH_INFERENCE_GRID -DTRAINING_BATCH_INFERENCE_128" />
     <VkDnnShader Include="training_lrn_forward_vec4" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_LRN_FORWARD_VEC4" />
     <VkDnnShader Include="training_lrn_backward_tile" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_LRN_BACKWARD_TILE" />
     <VkDnnShader Include="training_dropout_forward" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_FORWARD" />
@@ -49,7 +51,7 @@
     <VkDnnShader Include="dx_f43" Source="ops\dx-f43.comp" Preserve="true" />
     <VkDnnShader Include="dx_f43_weights" Source="ops\dx-f43.comp" Preserve="true" Flags="-Weights" />
     <VkDnnShader Include="convolution_bias_chunk;convolution_bias_merge;pool_backward_wide;reverse_pool_backward_pair" Preserve="true" />
-    <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_slim;convolution_dw_stride_rgb_panel;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_vector_partial;convolution_dw_stride_tap_merge;convolution_dw_stride_transpose_merge;gemm_tn_register_tile;gemm_tn_square_panel;gemm_nn_register_tile;gemm_nn_vector_panel;gemm_nn_square_panel;gemm_nn_row_panel;gemm_nn_column_panel;gemm_nt_register_tile;gemm_nt_wide_panel;gemm_nt_square_panel;gemm_nt_column_panel" Preserve="true" />
+    <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_slim;convolution_dw_stride_rgb_panel;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_vector_partial;convolution_dw_stride_tap_merge;convolution_dw_stride_transpose_merge;gemm_tn_register_tile;gemm_tn_square_panel;gemm_nn_register_tile;gemm_nn_vector_panel;gemm_nn_square_panel;gemm_nn_row_panel;gemm_nn_short_row_panel;gemm_nn_column_panel;gemm_nn_tall_column_panel;gemm_nt_register_tile;gemm_nt_wide_panel;gemm_nt_square_panel;gemm_nt_column_panel" Preserve="true" />
     <VkDnnShader Include="convolution_stride_forward_panel;convolution_stride_forward_block;convolution_stride_forward_packed;convolution_stride_forward_rgb;convolution_dx_stride_ordered_phase;convolution_dx_stride_compact_phase;convolution_dx_stride_weight_panel;convolution_dx_stride_packed_phase;convolution_dx_stride_rgb" Preserve="true" />
     <VkDnnShader Include="convolution_point_panel" Preserve="true" />
     <VkDnnShader Include="convolution_point_batch" Preserve="true" />

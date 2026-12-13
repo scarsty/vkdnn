@@ -1,5 +1,7 @@
+#pragma once
+
 #include "local_attention_internal.h"
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t localAttentionDispatch(ContextHandle, vkdnnMemory_t*, const LocalAttentionParams&);
 }

@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../core/matrix_data_loss_internal.h"
 
 vkdnnStatus_t vkdnnConvertDataEx(vkdnnHandle_t handle, size_t count, const void* source, vkdnnDataType_t sourceType, void* destination, vkdnnDataType_t destinationType)

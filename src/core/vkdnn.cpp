@@ -139,8 +139,14 @@ static const uint32_t gemmNnSquarePanelSpirv[] =
 static const uint32_t gemmNnRowPanelSpirv[] =
 #include "gemm_nn_row_panel_spv.inc"
     ;
+static const uint32_t gemmNnShortRowPanelSpirv[] =
+#include "gemm_nn_short_row_panel_spv.inc"
+    ;
 static const uint32_t gemmNnColumnPanelSpirv[] =
 #include "gemm_nn_column_panel_spv.inc"
+    ;
+static const uint32_t gemmNnTallColumnPanelSpirv[] =
+#include "gemm_nn_tall_column_panel_spv.inc"
     ;
 static const uint32_t gemmNtRegisterTileSpirv[] =
 #include "gemm_nt_register_tile_spv.inc"
@@ -328,7 +334,7 @@ static const uint32_t convolutionFftSpirv[] =
 #include "convolution_fft_spv.inc"
     ;
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 struct vkdnnMemory
 {
@@ -356,7 +362,7 @@ struct vkdnnContext
         void add(uint64_t sequence, const uint64_t* ticks, double period, uint64_t mask, bool batchStart)
         {
             completed.emplace(sequence, std::array<uint64_t, 3>{ ticks[0], ticks[1], uint64_t(batchStart) });
-            auto& statistics = vkdnnProfile::statistics();
+            auto& statistics = vkdnn::statistics();
             std::lock_guard<std::mutex> lock(statistics.mutex);
             while (completed.count(collected))
             {
@@ -417,7 +423,7 @@ struct vkdnnContext
                 return;
             }
             timeline->add(sequence, ticks, timestampPeriod, timestampMask, batchStart);
-            auto& statistics = vkdnnProfile::statistics();
+            auto& statistics = vkdnn::statistics();
             std::lock_guard<std::mutex> lock(statistics.mutex);
             auto& entry = statistics.entries[category];
             ++entry.calls;
@@ -538,8 +544,8 @@ struct vkdnnContext
     }
 };
 
-}    //namespace vkdnnRuntime
-using namespace vkdnnRuntime;
+}    //namespace vkdnn
+using namespace vkdnn;
 
 static vkdnnError_t flushSubmissions(ContextHandle context)
 {
@@ -877,7 +883,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
                 + ";kw=" + std::to_string(shape.kw) + ";sh=" + std::to_string(shape.sh)
                 + ";sw=" + std::to_string(shape.sw) + ";groups=" + std::to_string(shape.groups);
         }
-        else if (code == gemmSpirv || code == gemmTnSpirv || code == gemmTnRegisterTileSpirv || code == gemmTnSquarePanelSpirv || code == gemmNnRegisterTileSpirv || code == gemmNnVectorPanelSpirv || code == gemmNnSquarePanelSpirv || code == gemmNnRowPanelSpirv || code == gemmNnColumnPanelSpirv || code == gemmNtRegisterTileSpirv || code == gemmNtWidePanelSpirv || code == gemmNtSquarePanelSpirv || code == gemmNtColumnPanelSpirv || code == gemmBatchSpirv)
+        else if (code == gemmSpirv || code == gemmTnSpirv || code == gemmTnRegisterTileSpirv || code == gemmTnSquarePanelSpirv || code == gemmNnRegisterTileSpirv || code == gemmNnVectorPanelSpirv || code == gemmNnSquarePanelSpirv || code == gemmNnRowPanelSpirv || code == gemmNnShortRowPanelSpirv || code == gemmNnColumnPanelSpirv || code == gemmNnTallColumnPanelSpirv || code == gemmNtRegisterTileSpirv || code == gemmNtWidePanelSpirv || code == gemmNtSquarePanelSpirv || code == gemmNtColumnPanelSpirv || code == gemmBatchSpirv)
         {
             const auto& shape = *static_cast<const GemmParams*>(params);
             submission->category = "gpu.gemm." + std::to_string(shape.transa)
@@ -977,7 +983,9 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         else if (code == gemmNnVectorPanelSpirv) { shaderName = "gemm_nn_vector_panel"; }
         else if (code == gemmNnSquarePanelSpirv) { shaderName = "gemm_nn_square_panel"; }
         else if (code == gemmNnRowPanelSpirv) { shaderName = "gemm_nn_row_panel"; }
+        else if (code == gemmNnShortRowPanelSpirv) { shaderName = "gemm_nn_short_row_panel"; }
         else if (code == gemmNnColumnPanelSpirv) { shaderName = "gemm_nn_column_panel"; }
+        else if (code == gemmNnTallColumnPanelSpirv) { shaderName = "gemm_nn_tall_column_panel"; }
         else if (code == gemmNtRegisterTileSpirv) { shaderName = "gemm_nt_register_tile"; }
         else if (code == gemmNtWidePanelSpirv) { shaderName = "gemm_nt_wide_panel"; }
         else if (code == gemmNtSquarePanelSpirv) { shaderName = "gemm_nt_square_panel"; }
@@ -1078,7 +1086,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         submission->batchStart = context->queuedSubmissionCount == 0;
 #ifdef VKDNN_STAGE_PROFILE
         {
-            auto& statistics = vkdnnProfile::statistics();
+            auto& statistics = vkdnn::statistics();
             std::lock_guard<std::mutex> lock(statistics.mutex);
             ++statistics.entries["queries.submitted"].calls;
         }
@@ -1114,7 +1122,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers, const SpatialParams& p)
+vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers, const SpatialParams& p)
 {
     if (p.op == 4 && p.w % 2 == 0 && p.h % 2 == 0 && p.w * p.h * p.c >= 1024)
     {
@@ -1140,7 +1148,7 @@ vkdnnError_t vkdnnRuntime::spatialBuffers(ContextHandle context, vkdnnMemory_t* 
     auto limit = context->properties.limits.maxComputeWorkGroupCount[0];
     return dispatchBuffers(context, buffers, 4, spatialSpirv, sizeof(spatialSpirv), &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1);
 }
-vkdnnError_t vkdnnRuntime::rmsBuffers(ContextHandle context, vkdnnMemory_t* buffers, const RmsParams& p, uint32_t count)
+vkdnnError_t vkdnn::rmsBuffers(ContextHandle context, vkdnnMemory_t* buffers, const RmsParams& p, uint32_t count)
 {
     if (count <= context->properties.limits.maxComputeWorkGroupCount[0] && p.width >= 32)
     {
@@ -1151,7 +1159,7 @@ vkdnnError_t vkdnnRuntime::rmsBuffers(ContextHandle context, vkdnnMemory_t* buff
     return dispatchBuffers(context, buffers, 4, rmsSpirv, sizeof(rmsSpirv), &p, sizeof(p), (count - 1) / 64 + 1, 1);
 }
 
-bool vkdnnRuntime::useRmsBackwardDx(ContextHandle context, uint32_t rows, uint32_t width)
+bool vkdnn::useRmsBackwardDx(ContextHandle context, uint32_t rows, uint32_t width)
 {
     const auto& limits = context->properties.limits;
     // Match the old cooperative route and keep one dy*scale product per lane.
@@ -1161,7 +1169,7 @@ bool vkdnnRuntime::useRmsBackwardDx(ContextHandle context, uint32_t rows, uint32
         && limits.maxPerStageResources >= rmsBackwardDxBindings;
 }
 
-vkdnnError_t vkdnnRuntime::rmsBackwardDxBuffers(ContextHandle context, vkdnnMemory_t* buffers,
+vkdnnError_t vkdnn::rmsBackwardDxBuffers(ContextHandle context, vkdnnMemory_t* buffers,
     const RmsBackwardDxParams& p, uint32_t rows)
 {
     return dispatchBuffers(context, buffers, rmsBackwardDxBindings, rmsBackwardDxSpirv, sizeof(rmsBackwardDxSpirv), &p, sizeof(p), rows, 1);
@@ -1205,7 +1213,7 @@ static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vk
     return dispatchBuffers(context, buffers, 3, activationExtendedBackwardSpirv, sizeof(activationExtendedBackwardSpirv), &push, sizeof(push), groupsX, groupsY, spec);
 }
 
-vkdnnError_t vkdnnRuntime::activationBackwardBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y,
+vkdnnError_t vkdnn::activationBackwardBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y,
     vkdnnMemory_t dy, vkdnnMemory_t dx, const ActivationBackwardParams& params)
 {
     if (useExtendedActivationVectors(params.mode, params.count, params.xOffset | params.dyOffset | params.dxOffset, params.alpha))
@@ -1219,8 +1227,8 @@ vkdnnError_t vkdnnRuntime::activationBackwardBuffers(ContextHandle context, vkdn
     return dispatchBuffers(context, buffers, 4, backwardSpirv, sizeof(backwardSpirv), &params, sizeof(params), groupsX, (groups - 1u) / groupsX + 1u);
 }
 
-#include "basic_training_backend.inc"
-#include "matrix_data_loss_backend.inc"
+#include "basic_training_backend.h"
+#include "matrix_data_loss_backend.h"
 
 // First-use trials write only private storage. Include dispatch, dependencies and submission
 // in the timed batch, and warm both pipelines before comparing their median costs.
@@ -1335,7 +1343,7 @@ static vkdnnError_t dispatchExtendedActivationForward(ContextHandle context, vkd
     return dispatchBuffers(context, buffers, 2, activationExtendedForwardSpirv, sizeof(activationExtendedForwardSpirv), &push, sizeof(push), groupsX, groupsY, spec);
 }
 
-vkdnnError_t vkdnnRuntime::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const ComputeParams& params)
+vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const ComputeParams& params)
 {
     vkdnnMemory_t buffers[] = { x, y };
     if (params.op == 0 && (params.mode == VKDNN_ACTIVATION_CLIPPED_RELU || params.mode == VKDNN_ACTIVATION_ELU)
@@ -1530,7 +1538,7 @@ static vkdnnError_t convolutionPointBatchFilter(ContextHandle context, vkdnnMemo
     return dispatchBuffers(context, outputs, 3, convolutionSpirv, sizeof(convolutionSpirv), &merge, sizeof(merge), std::min(p.count, context->properties.limits.maxComputeWorkGroupCount[0]), finalRows);
 }
 
-vkdnnError_t vkdnnRuntime::checkPointPanel(ContextHandle context, const ConvolutionParams& p)
+vkdnnError_t vkdnn::checkPointPanel(ContextHandle context, const ConvolutionParams& p)
 {
     uint32_t groupsX, groupsY;
     if (p.nan == pointBatch) { return pointBatchGrid(context, p, groupsX, groupsY) ? vkdnnSuccess : vkdnnErrorNotSupported; }
@@ -2889,7 +2897,7 @@ static vkdnnError_t convolutionBiasChunks(ContextHandle context, vkdnnMemory_t x
     return dispatchBuffers(context, output, 2, convolutionBiasMergeSpirv, sizeof(convolutionBiasMergeSpirv),
         &merge, sizeof(merge), params.k, 1);
 }
-vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params,
+vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params,
     std::vector<std::pair<uint32_t, double>>* timings, bool fastFind, bool bestOnly)
 {
 #if defined(VKDNN_GPU_LABELS) || defined(VKDNN_STAGE_PROFILE)
@@ -3263,7 +3271,7 @@ vkdnnError_t vkdnnRuntime::convolutionBuffers(ContextHandle context, vkdnnMemory
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
+vkdnnError_t vkdnn::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
 {
     const auto& limits = context->properties.limits;
     const bool cooperative = context->bf16CooperativeSupported && params.k >= 16 && params.m >= 32 && params.n >= 32;
@@ -3365,7 +3373,7 @@ vkdnnError_t vkdnnRuntime::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t 
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
+vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
 {
     const auto& properties = context->properties;
     if (properties.limits.maxComputeWorkGroupInvocations < 256
@@ -3403,6 +3411,12 @@ vkdnnError_t vkdnnRuntime::gemmBuffers(ContextHandle context, vkdnnMemory_t a, v
                     const uint32_t columnGroups = (params.n + panelColumns - 1) / panelColumns;
                     if (params.k <= 4096 && uint64_t(groupsM / 2) * columnGroups <= 330 && columnGroups <= limits.maxComputeWorkGroupCount[1])
                     {
+                        // A 256-row tile reuses the same B panel for both halves.
+                        constexpr uint32_t tallPanelBytes = 2 * 16 * (256 + panelColumns) * sizeof(float);
+                        if (groupsM % 4 == 0 && limits.maxComputeSharedMemorySize >= tallPanelBytes)
+                        {
+                            return dispatchBuffers(context, buffers, 3, gemmNnTallColumnPanelSpirv, sizeof(gemmNnTallColumnPanelSpirv), &params, sizeof(params), groupsM / 4, columnGroups, uint32_t(params.beta == 0.0f));
+                        }
                         return dispatchBuffers(context, buffers, 3, gemmNnColumnPanelSpirv, sizeof(gemmNnColumnPanelSpirv), &params, sizeof(params), groupsM / 2, columnGroups, uint32_t(params.beta == 0.0f));
                     }
                     return dispatchBuffers(context, buffers, 3, gemmTnSquarePanelSpirv, sizeof(gemmTnSquarePanelSpirv), &params, sizeof(params), groupsM / 2, groupsN / 2, uint32_t(params.beta == 0.0f));
@@ -3416,6 +3430,12 @@ vkdnnError_t vkdnnRuntime::gemmBuffers(ContextHandle context, vkdnnMemory_t a, v
                 constexpr uint64_t gridLimit = 1020;
                 if (limits.maxComputeSharedMemorySize >= rowPanelBytes && squareGroups > gridLimit && panelGroups <= gridLimit)
                 {
+                    // Skip unused work in a short final row panel for long reductions.
+                    const uint32_t tailRows = params.m % panelRows;
+                    if (params.k >= 3072 && tailRows != 0 && tailRows <= 16)
+                    {
+                        return dispatchBuffers(context, buffers, 3, gemmNnShortRowPanelSpirv, sizeof(gemmNnShortRowPanelSpirv), &params, sizeof(params), rowGroups, groupsN / 2, uint32_t(params.beta == 0.0f));
+                    }
                     return dispatchBuffers(context, buffers, 3, gemmNnRowPanelSpirv, sizeof(gemmNnRowPanelSpirv), &params, sizeof(params), rowGroups, groupsN / 2, uint32_t(params.beta == 0.0f));
                 }
                 return dispatchBuffers(context, buffers, 3, gemmNnSquarePanelSpirv, sizeof(gemmNnSquarePanelSpirv), &params, sizeof(params), groupsM / 2, groupsN / 2, uint32_t(params.beta == 0.0f));
@@ -4138,9 +4158,9 @@ static bool supportsBf16Cooperative(VkInstance instance, VkPhysicalDevice physic
         });
 }
 
-#include "roi_align_device_features.inc"
+#include "roi_align_device_features.h"
 
-vkdnnError_t vkdnnRuntime::createContext(ContextHandle* handle, int device)
+vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
 {
     if (!handle || device < 0) { return vkdnnErrorInvalidValue; }
     try
@@ -4387,7 +4407,7 @@ struct ReductionSamples
     }
 };
 #endif
-vkdnnError_t vkdnnRuntime::reduceBuffers(ContextHandle handle, vkdnnMemory_t first, vkdnnMemory_t second,
+vkdnnError_t vkdnn::reduceBuffers(ContextHandle handle, vkdnnMemory_t first, vkdnnMemory_t second,
     float* output, const GemmParams& params)
 {
 #ifdef VKDNN_REDUCE_SAMPLE
@@ -4450,7 +4470,7 @@ vkdnnError_t vkdnnRuntime::reduceBuffers(ContextHandle handle, vkdnnMemory_t fir
     return resultStatus(result);
 }
 
-vkdnnError_t vkdnnRuntime::destroyContext(ContextHandle handle)
+vkdnnError_t vkdnn::destroyContext(ContextHandle handle)
 {
     if (handle && handle->batchNormPartial)
     {
@@ -4483,14 +4503,14 @@ vkdnnError_t vkdnnRuntime::destroyContext(ContextHandle handle)
     return status;
 }
 
-vkdnnError_t vkdnnRuntime::setExecutionMode(ContextHandle handle, vkdnnExecutionMode mode)
+vkdnnError_t vkdnn::setExecutionMode(ContextHandle handle, vkdnnExecutionMode mode)
 {
     auto status = synchronizeContext(handle);
     if (status == vkdnnSuccess) { handle->asynchronous = mode == vkdnnExecutionAsynchronous; }
     return status;
 }
 
-vkdnnError_t vkdnnRuntime::synchronizeContext(ContextHandle handle)
+vkdnnError_t vkdnn::synchronizeContext(ContextHandle handle)
 {
     if (!handle) { return vkdnnErrorInvalidValue; }
     auto status = flushSubmissions(handle);
@@ -4509,7 +4529,7 @@ vkdnnError_t vkdnnRuntime::synchronizeContext(ContextHandle handle)
 }
 
 #ifdef VKDNN_WINDOW_TIMING
-vkdnnError_t vkdnnRuntime::windowBegin(ContextHandle handle)
+vkdnnError_t vkdnn::windowBegin(ContextHandle handle)
 {
     if (!handle || handle->windowActive) { return vkdnnErrorInvalidValue; }
     auto status = synchronizeContext(handle);
@@ -4534,7 +4554,7 @@ vkdnnError_t vkdnnRuntime::windowBegin(ContextHandle handle)
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::windowEnd(ContextHandle handle, double* microseconds)
+vkdnnError_t vkdnn::windowEnd(ContextHandle handle, double* microseconds)
 {
     if (!handle || !microseconds || !handle->windowActive) { return vkdnnErrorInvalidValue; }
     handle->windowActive = false;
@@ -4567,7 +4587,7 @@ vkdnnError_t vkdnnRuntime::windowEnd(ContextHandle handle, double* microseconds)
 }
 #endif
 
-vkdnnError_t vkdnnRuntime::allocateMemory(ContextHandle handle, vkdnnMemory_t* memory, size_t bytes)
+vkdnnError_t vkdnn::allocateMemory(ContextHandle handle, vkdnnMemory_t* memory, size_t bytes)
 {
     if (!handle || !memory || !bytes || bytes > std::numeric_limits<size_t>::max() - 3)
     {
@@ -4592,7 +4612,7 @@ vkdnnError_t vkdnnRuntime::allocateMemory(ContextHandle handle, vkdnnMemory_t* m
     } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; }
 }
 
-vkdnnError_t vkdnnRuntime::freeMemory(ContextHandle handle, vkdnnMemory_t memory)
+vkdnnError_t vkdnn::freeMemory(ContextHandle handle, vkdnnMemory_t memory)
 {
     if (!handle || !memory || !handle->allocations.count(memory)) { return vkdnnErrorInvalidValue; }
     if (handle->asynchronous)
@@ -4606,19 +4626,19 @@ vkdnnError_t vkdnnRuntime::freeMemory(ContextHandle handle, vkdnnMemory_t memory
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnnRuntime::copyHtoD(ContextHandle handle, vkdnnMemory_t dst, size_t offset, const void* src, size_t bytes)
+vkdnnError_t vkdnn::copyHtoD(ContextHandle handle, vkdnnMemory_t dst, size_t offset, const void* src, size_t bytes)
 {
     if (!src || !validRange(handle, dst, offset, bytes)) { return vkdnnErrorInvalidValue; }
     return transfer(handle, dst, offset, const_cast<void*>(src), bytes, true);
 }
 
-vkdnnError_t vkdnnRuntime::copyDtoH(ContextHandle handle, void* dst, vkdnnMemory_t src, size_t offset, size_t bytes)
+vkdnnError_t vkdnn::copyDtoH(ContextHandle handle, void* dst, vkdnnMemory_t src, size_t offset, size_t bytes)
 {
     if (!dst || !validRange(handle, src, offset, bytes)) { return vkdnnErrorInvalidValue; }
     return transfer(handle, src, offset, dst, bytes, false);
 }
 
-vkdnnError_t vkdnnRuntime::copyDtoD(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, vkdnnMemory_t src, size_t srcOffset, size_t bytes)
+vkdnnError_t vkdnn::copyDtoD(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, vkdnnMemory_t src, size_t srcOffset, size_t bytes)
 {
     if (!validRange(handle, dst, dstOffset, bytes) || !validRange(handle, src, srcOffset, bytes))
     {
@@ -4632,7 +4652,7 @@ vkdnnError_t vkdnnRuntime::copyDtoD(ContextHandle handle, vkdnnMemory_t dst, siz
     return copyBuffer(handle, dst->buffer, dstOffset, src->buffer, srcOffset, bytes);
 }
 
-vkdnnError_t vkdnnRuntime::copyDtoD2D(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, size_t dstPitch,
+vkdnnError_t vkdnn::copyDtoD2D(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, size_t dstPitch,
     vkdnnMemory_t src, size_t srcOffset, size_t srcPitch, size_t width, size_t height)
 {
     std::vector<VkBufferCopy> regions(height);
@@ -4640,7 +4660,7 @@ vkdnnError_t vkdnnRuntime::copyDtoD2D(ContextHandle handle, vkdnnMemory_t dst, s
     return copyBufferRegions(handle, dst->buffer, src->buffer, static_cast<uint32_t>(height), regions.data());
 }
 
-vkdnnError_t vkdnnRuntime::setMemory(ContextHandle handle, vkdnnMemory_t memory, size_t offset, int value, size_t bytes)
+vkdnnError_t vkdnn::setMemory(ContextHandle handle, vkdnnMemory_t memory, size_t offset, int value, size_t bytes)
 {
     if (!validRange(handle, memory, offset, bytes)) { return vkdnnErrorInvalidValue; }
     if (!bytes) { return vkdnnSuccess; }
@@ -4651,11 +4671,11 @@ vkdnnError_t vkdnnRuntime::setMemory(ContextHandle handle, vkdnnMemory_t memory,
     } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; }
 }
 
-#include "absmax_backend.inc"
+#include "absmax_backend.h"
 
-#include "indexing_backend.inc"
-#include "local_attention_backend.inc"
-#include "moe_backend.inc"
-#include "roi_align_backend.inc"
-#include "routing_embedding_backend.inc"
-#include "training_backend.inc"
+#include "indexing_backend.h"
+#include "local_attention_backend.h"
+#include "moe_backend.h"
+#include "roi_align_backend.h"
+#include "routing_embedding_backend.h"
+#include "training_backend.h"

@@ -1,6 +1,8 @@
+#pragma once
+
 #include "basic_training_internal.h"
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t basicTrainingDispatch(ContextHandle, vkdnnMemory_t*, const BasicTrainingParams&);
 }

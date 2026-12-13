@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../core/roi_align_internal.h"
 
 namespace

@@ -1,3 +1,5 @@
+#pragma once
+
 static VkPhysicalDeviceShaderAtomicFloatFeaturesEXT storageFloat32AtomicAddFeatures(VkPhysicalDevice physical)
 {
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT };

@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../core/indexing_internal.h"
 
 namespace

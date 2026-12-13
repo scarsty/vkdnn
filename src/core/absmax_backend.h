@@ -1,10 +1,12 @@
+#pragma once
+
 #include "absmax_internal.h"
 
 static const uint32_t absMaxSpirv[] =
 #include "absmax_spv.inc"
     ;
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t absMaxDispatch(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const AbsMaxParams& params)
 {
@@ -41,4 +43,4 @@ vkdnnError_t absMaxIndex(ContextHandle context, vkdnnMemory_t x, const AbsMaxPar
     vkUnmapMemory(context->device, reduction.allocation);
     return resultStatus(vkStatus);
 }
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn

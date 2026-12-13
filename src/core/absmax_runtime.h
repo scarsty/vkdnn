@@ -1,3 +1,5 @@
+#pragma once
+
 #include "absmax_internal.h"
 
 vkdnnError_t runtimeAbsMax(int device, int rows, int columns, const float* x, float* y)

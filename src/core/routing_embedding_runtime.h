@@ -1,10 +1,12 @@
+#pragma once
+
 #include "routing_embedding_internal.h"
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t moeGlobalGroupDispatch(ContextHandle, vkdnnMemory_t*, MoeGlobalGroupParams, bool);
 vkdnnError_t sinTimeEmbedDispatch(ContextHandle, vkdnnMemory_t*, const SinTimeEmbedParams&);
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn
 
 namespace
 {

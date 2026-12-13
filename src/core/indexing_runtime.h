@@ -1,6 +1,8 @@
+#pragma once
+
 #include "indexing_internal.h"
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t indexingDispatch(ContextHandle, vkdnnMemory_t*, const IndexingParams&, uint32_t clearElements);
 }

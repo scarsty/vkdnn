@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../core/moe_internal.h"
 #include "vkdnn/vkdnn.h"
 vkdnnStatus_t vkdnnGetMoeLayout(vkdnnMoeKind kind, const vkdnnMoeShape* d, vkdnnMoeLayout* out)

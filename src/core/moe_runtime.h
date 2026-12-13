@@ -1,5 +1,7 @@
+#pragma once
+
 #include "moe_internal.h"
-vkdnnError_t moeDispatch(vkdnnRuntime::ContextHandle, vkdnnRuntime::vkdnnMemory_t, const MoePush&);
+vkdnnError_t moeDispatch(vkdnn::ContextHandle, vkdnn::vkdnnMemory_t, const MoePush&);
 vkdnnError_t moeRun(int device, void* arena, size_t bytes, MoePush p, const uint32_t* stages, const uint32_t* counts, unsigned length)
 {
     return guarded([&](Runtime& state)

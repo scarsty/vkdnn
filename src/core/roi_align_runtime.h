@@ -1,6 +1,8 @@
+#pragma once
+
 #include "roi_align_internal.h"
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t roiAlignDispatch(ContextHandle context, vkdnnMemory_t* buffers, const RoiAlignParams& params);
 }
@@ -33,6 +35,6 @@ vkdnnError_t runtimeRoiAlign(int device, RoiAlignParams params, const void* cons
                     return vkdnnErrorNotSupported;
                 }
             }
-            return vkdnnRuntime::roiAlignDispatch(dst.allocation->context, buffers, params);
+            return vkdnn::roiAlignDispatch(dst.allocation->context, buffers, params);
         });
 }

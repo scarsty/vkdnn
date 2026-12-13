@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../core/routing_embedding_internal.h"
 
 vkdnnStatus_t vkdnnMoeGlobalGroupForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,

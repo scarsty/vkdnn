@@ -17,6 +17,36 @@ layout(constant_id = 0) const uint betaZero = 0;
 shared vec4 tileA[32][32];
 shared vec4 tileB[32][24];
 shared float last[32][8];
+void loadRows(uint lane, uint rowGroup, uint lda, uint ping, uint base)
+{
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        uint q = lane % 16 + i % 2 * 16, k = lane / 16 + i / 2 * 8;
+        tileA[ping + k][q] = a[p.aOffset / 4 + rowGroup + q + (base + k) * lda];
+    }
+}
+void loadColumns(uint bStart, uint ldb, uint loadK, uint coordinate, uint ping, uint base)
+{
+    uint bOffset = bStart + base / 4;
+    vec4 b0 = b[bOffset], b1 = b[bOffset + ldb], b2 = b[bOffset + 2 * ldb], b3 = b[bOffset + 3 * ldb];
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        uint k = ping + 4 * loadK + i;
+        if (coordinate < 24)
+        {
+            tileB[k][coordinate] = vec4(b0[i], b1[i], b2[i], b3[i]);
+        }
+        else if (coordinate < 26)
+        {
+            uint idx = 4 * (coordinate - 24);
+            last[k][idx] = b0[i];
+            last[k][idx + 1] = b1[i];
+            last[k][idx + 2] = b2[i];
+            last[k][idx + 3] = b3[i];
+        }
+    }
+}
+
 void main()
 {
     // Each lane owns eight rows and three groups of four columns plus one scalar column.
@@ -34,51 +64,36 @@ void main()
     uint loadK = lane % 4, coordinate = lane / 4;
     // Clamp unused loads in the last panel. Only valid columns are written back.
     uint bStart = p.bOffset / 4 + 4 * min(colGroup + coordinate, p.n / 4 - 1) * ldb + loadK;
-    for (uint base = 0; base < p.k; base += 16)
+    loadRows(lane, rowGroup, lda, 0, 0);
+    loadColumns(bStart, ldb, loadK, coordinate, 0, 0);
+    // Reuse the other panel after all readers finish. Prefetch A and B independently.
+    for (uint start = 0; start < p.k; start += 16)
     {
-        uint ping = base % 32;
-        [[unroll]] for (uint i = 0; i < 4; i++)
-        {
-            uint q = lane % 16 + i / 2 * 16, k = lane / 16 + i % 2 * 8;
-            tileA[ping + k][q] = a[p.aOffset / 4 + rowGroup + q + (base + k) * lda];
-        }
-        uint bOffset = bStart + base / 4;
-        vec4 b0 = b[bOffset], b1 = b[bOffset + ldb], b2 = b[bOffset + 2 * ldb], b3 = b[bOffset + 3 * ldb];
-        [[unroll]] for (uint i = 0; i < 4; ++i)
-        {
-            uint k = ping + 4 * loadK + i;
-            if (coordinate < 24)
-            {
-                tileB[k][coordinate] = vec4(b0[i], b1[i], b2[i], b3[i]);
-            }
-            else if (coordinate < 26)
-            {
-                uint idx = 4 * (coordinate - 24);
-                last[k][idx] = b0[i];
-                last[k][idx + 1] = b1[i];
-                last[k][idx + 2] = b2[i];
-                last[k][idx + 3] = b3[i];
-            }
-        }
+        uint ping = start % 32;
+        uint other = 16 - ping, base = min(p.k - 16, start + 16);
         barrier();
-        [[unroll]] for (uint block = 0; block < 16; block += 8)
+        [[unroll]] for (uint k = 0; k < 16; k++)
         {
-            [[unroll]] for (uint l = 0; l < 8; l++)
+            if (k == 2)
             {
-                uint k = block + l;
-                vec4 aa = tileA[ping + k][row], au = tileA[ping + k][row + 16];
-                [[unroll]] for (uint j = 0; j < 3; j++)
-                {
-                    vec4 bb = tileB[ping + k][col + j * 8];
-                    [[unroll]] for (uint i = 0; i < 4; i++)
-                    {
-                        sums[j * 4 + i] = fma(aa, vec4(bb[i]), sums[j * 4 + i]);
-                        upper[j * 4 + i] = fma(au, vec4(bb[i]), upper[j * 4 + i]);
-                    }
-                }
-                sums[12] = fma(aa, vec4(last[ping + k][col]), sums[12]);
-                upper[12] = fma(au, vec4(last[ping + k][col]), upper[12]);
+                loadRows(lane, rowGroup, lda, other, base);
             }
+            if (k == 4)
+            {
+                loadColumns(bStart, ldb, loadK, coordinate, other, base);
+            }
+            vec4 aa = tileA[ping + k][row], au = tileA[ping + k][row + 16];
+            [[unroll]] for (uint j = 0; j < 3; j++)
+            {
+                vec4 bb = tileB[ping + k][col + j * 8];
+                [[unroll]] for (uint i = 0; i < 4; i++)
+                {
+                    sums[j * 4 + i] = fma(aa, vec4(bb[i]), sums[j * 4 + i]);
+                    upper[j * 4 + i] = fma(au, vec4(bb[i]), upper[j * 4 + i]);
+                }
+            }
+            sums[12] = fma(aa, vec4(last[ping + k][col]), sums[12]);
+            upper[12] = fma(au, vec4(last[ping + k][col]), upper[12]);
         }
     }
     [[unroll]] for (uint i = 0; i < 13; i++)

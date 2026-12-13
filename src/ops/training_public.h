@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../core/training_internal.h"
 #include <limits>
 
@@ -17,7 +19,7 @@ struct vkdnnDropoutStruct
 
 namespace
 {
-using namespace vkdnnTraining;
+using namespace vkdnn;
 std::unordered_set<vkdnnLRNDescriptor_t> lrnDescriptors;
 std::unordered_set<vkdnnDropoutDescriptor_t> dropoutDescriptors;
 

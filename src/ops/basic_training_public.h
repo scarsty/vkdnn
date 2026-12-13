@@ -1,3 +1,5 @@
+#pragma once
+
 #include "../core/basic_training_internal.h"
 
 namespace

@@ -1,3 +1,5 @@
+#pragma once
+
 #include "roi_align_internal.h"
 
 static const uint32_t roiAlignSpirv[] =
@@ -7,7 +9,7 @@ static const uint32_t roiAlignBackwardAtomicSpirv[] =
 #include "roi_align_backward_atomic_spv.inc"
     ;
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t roiAlignDispatch(ContextHandle context, vkdnnMemory_t* buffers, const RoiAlignParams& params)
 {
@@ -21,4 +23,4 @@ vkdnnError_t roiAlignDispatch(ContextHandle context, vkdnnMemory_t* buffers, con
     return dispatchBuffers(context, buffers, 3, roiAlignSpirv, sizeof(roiAlignSpirv), &params, sizeof(params),
         std::min(groups, limit), (groups - 1) / limit + 1);
 }
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn

@@ -17,7 +17,7 @@
 #include <array>
 #endif
 
-namespace vkdnnProfile
+namespace vkdnn
 {
 inline std::string callerName(const std::string& name)
 {
@@ -92,8 +92,8 @@ struct Scope
         entry.milliseconds += milliseconds;
     }
 };
-}    //namespace vkdnnProfile
-#define VKDNN_PROFILE_SCOPE(name) vkdnnProfile::Scope profileScope(name)
+}    //namespace vkdnn
+#define VKDNN_PROFILE_SCOPE(name) vkdnn::Scope profileScope(name)
 #else
 #define VKDNN_PROFILE_SCOPE(name)
 #endif

@@ -1,3 +1,5 @@
+#pragma once
+
 #include "routing_embedding_internal.h"
 
 static const uint32_t moeGlobalGroupSpirv[] =
@@ -7,7 +9,7 @@ static const uint32_t sinTimeEmbedSpirv[] =
 #include "sin_time_embed_spv.inc"
     ;
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t moeGlobalGroupDispatch(ContextHandle context, vkdnnMemory_t* buffers, MoeGlobalGroupParams p, bool initialize)
 {
@@ -51,4 +53,4 @@ vkdnnError_t sinTimeEmbedDispatch(ContextHandle context, vkdnnMemory_t* buffers,
     return dispatchBuffers(context, buffers, 2, sinTimeEmbedSpirv, sizeof(sinTimeEmbedSpirv), &p, sizeof(p),
         std::min(groups, limit), (groups - 1) / limit + 1);
 }
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn

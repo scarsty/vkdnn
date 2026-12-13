@@ -1,3 +1,5 @@
+#pragma once
+
 #include "indexing_internal.h"
 
 static const uint32_t indexingSpirv[] =
@@ -54,7 +56,7 @@ NearestForwardPairDivisor nearestForwardPairDivisor(uint32_t divisor)
 }
 }    //namespace
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const IndexingParams& p, uint32_t clearElements)
 {
@@ -123,4 +125,4 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     }
     return dispatchBuffers(ctx, memory, 3, indexingSpirv, sizeof(indexingSpirv), &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);
 }
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn

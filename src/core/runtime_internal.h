@@ -3,7 +3,7 @@
 #include "compute_internal.h"
 #include "vkdnn/vkdnn.h"
 
-namespace vkdnnRuntime
+namespace vkdnn
 {
 using ContextHandle = struct vkdnnContext*;
 using vkdnnMemory_t = struct vkdnnMemory*;
@@ -35,4 +35,4 @@ vkdnnError_t reduceBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, float*, 
 vkdnnError_t checkPointPanel(ContextHandle, const ConvolutionParams&);
 vkdnnError_t convolutionBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const ConvolutionParams&,
     std::vector<std::pair<uint32_t, double>>* timings = nullptr, bool fastFind = false, bool bestOnly = false);
-}    //namespace vkdnnRuntime
+}    //namespace vkdnn

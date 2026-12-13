@@ -1397,8 +1397,8 @@ vkdnnStatus_t vkdnnAdamUpdateEx(vkdnnHandle_t handle, vkdnnTensorView g, vkdnnTe
         });
 }
 
-#include "basic_training_public.inc"
-#include "matrix_data_loss_public.inc"
+#include "basic_training_public.h"
+#include "matrix_data_loss_public.h"
 
 vkdnnStatus_t vkdnnPoolingForward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_t pool, const void* alpha,
     vkdnnTensorDescriptor_t xd, const void* x, const void* beta, vkdnnTensorDescriptor_t yd, void* y)
@@ -1578,11 +1578,11 @@ vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t
         });
 }
 
-#include "absmax_public.inc"
+#include "absmax_public.h"
 
-#include "indexing_public.inc"
-#include "local_attention_public.inc"
-#include "moe_forward.inc"
-#include "roi_align_public.inc"
-#include "routing_embedding_public.inc"
-#include "training_public.inc"
+#include "indexing_public.h"
+#include "local_attention_public.h"
+#include "moe_forward.h"
+#include "roi_align_public.h"
+#include "routing_embedding_public.h"
+#include "training_public.h"

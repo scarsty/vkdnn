@@ -17,7 +17,7 @@
 #include <sys/mman.h>
 #endif
 
-using namespace vkdnnRuntime;
+using namespace vkdnn;
 
 namespace
 {
@@ -337,8 +337,8 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
         });
 }
 
-#include "basic_training_runtime.inc"
-#include "matrix_data_loss_runtime.inc"
+#include "basic_training_runtime.h"
+#include "matrix_data_loss_runtime.h"
 
 vkdnnError_t runtimeHostScalar(const float* pointer, float& value)
 {
@@ -732,11 +732,11 @@ vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count)
         });
 }
 
-#include "absmax_runtime.inc"
+#include "absmax_runtime.h"
 
-#include "indexing_runtime.inc"
-#include "local_attention_runtime.inc"
-#include "moe_runtime.inc"
-#include "roi_align_runtime.inc"
-#include "routing_embedding_runtime.inc"
-#include "training_runtime.inc"
+#include "indexing_runtime.h"
+#include "local_attention_runtime.h"
+#include "moe_runtime.h"
+#include "roi_align_runtime.h"
+#include "routing_embedding_runtime.h"
+#include "training_runtime.h"

@@ -21,6 +21,10 @@ p;
 void main()
 {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+#if defined(TRAINING_BATCH_INFERENCE_GRID)
+    // The host encodes log2(tiles per channel) in counterLow for full grid rows.
+    uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+#else
     if (group >= p.counterHigh) { return; }
     uint tiles = p.counterLow;
     uint plane = group / tiles;
@@ -28,10 +32,15 @@ void main()
     uint spatial = p.spatial / 4;
     if (j >= spatial) { return; }
     uint i = plane * spatial + j;
+#endif
     vec4 value = vec4(0.0);
     if (p.alpha != 0.0)
     {
+#if defined(TRAINING_BATCH_INFERENCE_GRID)
+        uint ch = gl_WorkGroupID.x >> p.counterLow;
+#else
         uint ch = plane % p.channels;
+#endif
         float inv = inversesqrt(variance[p.offset[5] + ch] + p.epsilon);
         value = p.alpha * (scale[p.offset[2] + ch] * ((x[p.offset[0] / 4 + i] - mean[p.offset[4] + ch]) * inv) + bias[p.offset[3] + ch]);
     }
