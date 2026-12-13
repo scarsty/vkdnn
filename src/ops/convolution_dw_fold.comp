@@ -1,0 +1,111 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
+layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Lookup { uint lookupData[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+float multiply(float first, float second)
+{
+    if (isnan(first) || isnan(second)) { return uintBitsToFloat(0x7fc00000u); }
+    return first * second;
+}
+uint inputOffset(uint tap, uint position)
+{
+    uint rowTap = tap / p.kw, columnTap = tap % p.kw;
+    int row = int(position / p.ow * p.sh + rowTap * p.dh) - int(p.ph);
+    int column = int(position % p.ow * p.sw + columnTap * p.dw) - int(p.pw);
+    if (row < 0 || column < 0 || row >= int(p.h) || column >= int(p.w)) { return 0xffffffffu; }
+    return uint(row) * p.w + uint(column);
+}
+
+// Merge corresponding components before the inverse transform. Each lane owns all nine taps.
+void main()
+{
+    uint linear = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+    uint count = p.count / 9;
+    if (linear >= count)
+    {
+        return;
+    }
+    uint pair = linear;
+    uint base = p.n * ((p.oh + 1) / 2) * ((p.ow + 1) / 2) * (p.c + p.k) * 16 + pair;
+    float components[16], sums[9];
+    bool exceptional = false;
+    for (uint j = 0; j < 16; j++)
+    {
+        components[j] = 0.0;
+    }
+    float errors[16];
+    for (uint j = 0; j < 16; j++)
+    {
+        errors[j] = 0.0;
+    }
+    for (uint i = 0; i < p.groups; i++)
+    {
+        for (uint j = 0; j < 16; j++)
+        {
+            float val = uintBitsToFloat(lookupData[base + (i * 16 + j) * count]) - errors[j], next = components[j] + val;
+            errors[j] = (next - components[j]) - val;
+            components[j] = next;
+        }
+    }
+    for (uint j = 0; j < 16; j++)
+    {
+        exceptional = exceptional || isnan(components[j]) || isinf(components[j]);
+    }
+    float verticalTransform[12];
+    for (uint column = 0; column < 4; ++column)
+    {
+        float combined = 0.5 * (components[4 + column] + components[8 + column]);
+        verticalTransform[column] = components[column] + combined;
+        verticalTransform[4 + column] = 0.5 * (components[4 + column] - components[8 + column]);
+        verticalTransform[8 + column] = components[12 + column] + combined;
+    }
+    for (uint tap = 0; tap < 9; ++tap)
+    {
+        uint base = tap / 3 * 4;
+        float blockSum = 0.5 * (verticalTransform[base + 1] + verticalTransform[base + 2]);
+        if (tap % 3 == 0) { blockSum += verticalTransform[base]; }
+        else if (tap % 3 == 1) { blockSum = 0.5 * (verticalTransform[base + 1] - verticalTransform[base + 2]); }
+        else
+        {
+            blockSum += verticalTransform[base + 3];
+        }
+
+        sums[tap] = blockSum;
+    }
+
+    for (uint tap = 0; tap < 9; ++tap)
+    {
+        uint index = pair * 9 + tap;
+        float sum = sums[tap];
+        if (exceptional || isnan(sum) || isinf(sum))
+        {
+            sum = 0.0;
+            uint channel = index / 9 / p.c, inputChannel = index / 9 % p.c;
+            for (uint sampleIndex = 0; sampleIndex < p.n * p.oh * p.ow; ++sampleIndex)
+            {
+                uint offset = inputOffset(index % 9, sampleIndex % (p.oh * p.ow));
+                if (offset == 0xffffffffu) { continue; }
+                uint batch = sampleIndex / (p.oh * p.ow);
+                sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+            }
+        }
+        float value = multiply(p.alpha, sum);
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + index])); }
+        if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
+        outputData[p.cOffset + index] = floatBitsToUint(value);
+    }
+    return;
+}

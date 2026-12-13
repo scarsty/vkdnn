@@ -486,6 +486,180 @@ void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTenso
     }
 }
 
+void checkAlignedRgbFilter(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int n = 8, h = 64, w = 128, k = 35, area = h * w;
+    set(xd, n, 3, h, w);
+    set(yd, n, k, h, w);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, 3, 5, 5));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 2, 2, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    Buffer x(n * 3 * area, 4), dy(n * k * area, 8), dw(k * 3 * 25, 3);
+    x.put(std::vector<float>(x.size, 1.f));
+    std::vector<float> grad(dy.size, 1.f);
+    // Opposite corners exercise both halos and the last partial group of channels.
+    grad[0] = NAN;
+    grad.back() = NAN;
+    dy.put(grad);
+    const float alpha = 1.25f;
+    for (float beta : { 0.f, -0.5f })
+    {
+        dw.put(std::vector<float>(dw.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8, nullptr, 0, &beta, fd, dw.p));
+        auto result = dw.get();
+        for (int i = 0; i < dw.size; i++)
+        {
+            int channel = i / 75, row = i / 5 % 5 - 2, col = i % 5 - 2;
+            bool bad = (channel == 0 && row >= 0 && col >= 0) || (channel == k - 1 && row <= 0 && col <= 0);
+            if (bad) { REQUIRE(std::isnan(result[i])); }
+            else
+            {
+                REQUIRE(result[i] == alpha * n * (h - std::abs(row)) * (w - std::abs(col)) + 2 * beta);
+            }
+        }
+    }
+}
+void checkLocalDxWeights(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int n = 8, h = 8, c = 128, k = 144, area = h * h;
+    set(xd, n, c, h, h);
+    set(yd, n, k, h, h);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    Buffer weights(k * c * 9, 3), dy(n * k * area, 5), dx(n * c * area, 7);
+    std::vector<float> filter(weights.size, 0.f);
+    // A single top-left tap in the last panel must not affect the bottom or right edge.
+    filter[((k - 1) * c + c - 3) * 9] = NAN;
+    weights.put(filter);
+    dy.put(std::vector<float>(dy.size, 1.f));
+    const float alpha = 1.25f;
+    for (float beta : { 0.f, -0.5f })
+    {
+        dx.put(std::vector<float>(dx.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, dx.p));
+        auto result = dx.get();
+        for (int i = 0; i < dx.size; i++)
+        {
+            bool bad = i / area % c == c - 3 && i % h < h - 1 && i / h % h < h - 1;
+            if (bad) { REQUIRE(std::isnan(result[i])); }
+            else
+            {
+                REQUIRE(result[i] == 2 * beta);
+            }
+        }
+    }
+}
+void checkComponentPanels(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int c = 16, k = 24, h = 8, w = 12, area = h * w;
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    // Three and six blocks use single-block partitions. Twelve blocks use groups of four.
+    for (int n : { 4, 8, 16 })
+    {
+        set(xd, n, c, h, w);
+        set(yd, n, k, h, w);
+        Buffer x(n * c * area, 3), dy(n * k * area, 5), dw(k * c * 9, 7);
+        std::vector<float> input(x.size), grad(dy.size);
+        for (int i = 0; i < x.size; i++)
+        {
+            input[i] = float(i % 17 - 8) / 8;
+        }
+        for (int i = 0; i < dy.size; i++)
+        {
+            grad[i] = float(i % 13 - 6) / 8;
+        }
+        x.put(input);
+        const float alpha = 1.25f;
+        for (float beta : { 0.f, -0.5f })
+        {
+            if (beta != 0)
+            {
+                grad.back() = NAN;
+            }
+            dy.put(grad);
+            dw.put(std::vector<float>(dw.size, beta == 0 ? NAN : 2.f));
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, fd, dw.p));
+            auto result = dw.get();
+            for (int i = 0; i < dw.size; i++)
+            {
+                int oc = i / 9 / c, ic = i / 9 % c, fy = i / 3 % 3 - 1, fx = i % 3 - 1;
+                double sum = 0;
+                for (int j = 0; j < n * area; j++)
+                {
+                    int row = j / w % h + fy, col = j % w + fx, b = j / area;
+                    if (row >= 0 && row < h && col >= 0 && col < w)
+                    {
+                        sum += input[(b * c + ic) * area + row * w + col] * grad[(b * k + oc) * area + j % area];
+                    }
+                }
+                if (std::isnan(sum)) { REQUIRE(std::isnan(result[i])); }
+                else
+                {
+                    REQUIRE(result[i] == alpha * sum + 2 * beta);
+                }
+            }
+        }
+    }
+}
+void checkProductPanels(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int c = 128, k = 128, h = 8, w = 8, area = h * w;
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    // Check single and multiple partitions, with NaN confined to one gradient channel.
+    for (int n : { 8, 16, 32 })
+    {
+        set(xd, n, c, h, w);
+        set(yd, n, k, h, w);
+        Buffer x(n * c * area, 3), dy(n * k * area, 5), dw(k * c * 9, 7);
+        std::vector<float> input(x.size), grad(dy.size);
+        for (int i = 0; i < x.size; i++)
+        {
+            input[i] = float(i % 17 - 8) / 8;
+        }
+        for (int i = 0; i < dy.size; i++)
+        {
+            grad[i] = float(i % 13 - 6) / 8;
+        }
+        x.put(input);
+        const float alpha = 1.25f;
+        for (float beta : { 0.f, -0.5f })
+        {
+            if (beta != 0)
+            {
+                grad.back() = NAN;
+            }
+            dy.put(grad);
+            dw.put(std::vector<float>(dw.size, beta == 0 ? NAN : 2.f));
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, fd, dw.p));
+            auto result = dw.get();
+            // Sample the other filters and check every tap of the channel containing the NaN.
+            for (int i = 0; i < dw.size; i++)
+
+            {
+                if (i < (k - 1) * c * 9 && i % 127 != 0)
+                {
+                    continue;
+                }
+                int oc = i / 9 / c, ic = i / 9 % c, fy = i / 3 % 3 - 1, fx = i % 3 - 1;
+                double sum = 0;
+                for (int j = 0; j < n * area; j++)
+                {
+                    int row = j / w % h + fy, col = j % w + fx, b = j / area;
+                    if (row >= 0 && row < h && col >= 0 && col < w)
+                    {
+                        sum += input[(b * c + ic) * area + row * w + col] * grad[(b * k + oc) * area + j % area];
+                    }
+                }
+                if (std::isnan(sum)) { REQUIRE(std::isnan(result[i])); }
+                else
+                {
+                    REQUIRE(result[i] == alpha * sum + 2 * beta);
+                }
+            }
+        }
+    }
+}
 void checkStrideDwCancellation(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr int n = 8, h = 64, c = 64, k = 128, oh = h / 2;
@@ -554,6 +728,10 @@ int main(int argc, char** argv)
     checkPointBatch<129, 51, 128>(handle, xd, yd, fd, cd);
     checkRgbWindow<3>(handle, xd, yd, fd, cd);
     checkRgbWindow<5>(handle, xd, yd, fd, cd);
+    checkAlignedRgbFilter(handle, xd, yd, fd, cd);
+    checkLocalDxWeights(handle, xd, yd, fd, cd);
+    checkProductPanels(handle, xd, yd, fd, cd);
+    checkComponentPanels(handle, xd, yd, fd, cd);
     checkStrideDwCancellation(handle, xd, yd, fd, cd);
     OK(vkdnnCreatePoolingDescriptor(&pd));
     set(wrong, 1, 1, 1, 1);

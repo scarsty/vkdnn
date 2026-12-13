@@ -15,9 +15,11 @@ layout(push_constant) uniform Params
     float gamma, delta;
 }
 p;
-// Each of the 16 Winograd components holds 32 samples of 8 channels per operand.
-shared vec4 aTile[1024], bTile[1024];
-shared float componentResults[1024];
+// Two vec4 values per sample cover eight channels for each of 16 components.
+const uint samplesPerPass = 8;
+const uint componentStride = 2 * samplesPerPass;
+shared vec4 aTile[16 * componentStride], bTile[16 * componentStride];
+
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
@@ -29,46 +31,73 @@ void main()
     uint inputChannel = groupIndex % inputBlocks * 8 + lane % 8;
     uint pair = channel * p.c + inputChannel;
 
-    // Each partition contains exactly one full block of 32 samples.
+    // Each pass covers one full block of 32 samples.
     uint componentId = lane / 8, first = lane % 2 * 4, second = (lane / 2 % 4) * 2;
 
-    [[unroll]] for (uint q = 0; q < 8; q++)
+    // The host combines one or four full blocks per partition.
+    uint passes = p.n * ((p.oh + 1) / 2) * ((p.ow + 1) / 2) / 32 / p.groups;
+    vec4 totals[2], errors[2];
+    for (uint j = 0; j < 2; j++)
     {
-        uint at = lane + q * 128, part = at / 64, index = at % 64;
-        uint base = (partitionIndex * 16 + part) * 32;
-        aTile[at] = lookupData[base * (p.c / 4) + (groupIndex % inputBlocks) * 64 + index];
-        bTile[at] = lookupData[p.groups * 128 * p.c + base * (p.k / 4) + (groupIndex / inputBlocks % outputBlocks) * 64 + index];
+        totals[j] = vec4(0);
+        errors[j] = vec4(0);
     }
-    barrier();
-    uint addrA = componentId * 64 + first / 4, addrB = componentId * 64;
-    vec4 reduced[2], correction[2];
-    [[unroll]] for (uint j = 0; j < 2; j++)
+    [[dont_unroll]] for (uint pass = 0; pass < passes; pass++)
     {
-        reduced[j] = vec4(0);
-        correction[j] = vec4(0);
-    }
-    [[dont_unroll]] for (uint off = 0; off < 32; off += 8)
-    {
-        [[unroll]] for (uint q = 0; q < 8; q++)
+        vec4 reduced[2], correction[2];
+        [[unroll]] for (uint j = 0; j < 2; j++)
         {
-            uint pos = (off + q) * 2;
-            vec4 x = aTile[addrA + pos], y = bTile[addrB + pos + second / 4];
-            [[unroll]] for (uint j = 0; j < 2; j++)
+            reduced[j] = vec4(0);
+            correction[j] = vec4(0);
+        }
+        for (uint firstSample = 0; firstSample < 32; firstSample += samplesPerPass)
+        {
+            [[unroll]] for (uint q = 0; q < samplesPerPass / 4; q++)
             {
-                vec4 adjusted = x * y[second % 4 + j] - correction[j];
-                vec4 next = reduced[j] + adjusted;
-                correction[j] = (next - reduced[j]) - adjusted;
-                reduced[j] = next;
+                uint at = lane + q * 128, part = at / componentStride, index = at % componentStride + firstSample * 2;
+                uint base = ((partitionIndex * passes + pass) * 16 + part) * 32;
+                aTile[at] = lookupData[base * (p.c / 4) + (groupIndex % inputBlocks) * 64 + index];
+                bTile[at] = lookupData[p.groups * passes * 128 * p.c + base * (p.k / 4) + (groupIndex / inputBlocks % outputBlocks) * 64 + index];
             }
+            barrier();
+            uint addrA = componentId * componentStride + first / 4, addrB = componentId * componentStride;
+            {
+                // Accumulate short FP32 dot products, then compensate the sum of the groups.
+                [[unroll]] for (uint q = 0; q < samplesPerPass; q += 4)
+                {
+                    vec4 subtotal[2];
+                    subtotal[0] = subtotal[1] = vec4(0);
+                    [[unroll]] for (uint t = 0; t < 4; ++t)
+                    {
+                        uint pos = (q + t) * 2;
+                        vec4 x = aTile[addrA + pos], y = bTile[addrB + pos + second / 4];
+                        [[unroll]] for (uint j = 0; j < 2; ++j)
+                        {
+                            subtotal[j] = fma(x, vec4(y[second % 4 + j]), subtotal[j]);
+                        }
+                    }
+                    [[unroll]] for (uint j = 0; j < 2; ++j)
+                    {
+                        vec4 adjusted = subtotal[j] - correction[j];
+                        vec4 next = reduced[j] + adjusted;
+                        correction[j] = (next - reduced[j]) - adjusted;
+                        reduced[j] = next;
+                    }
+                }
+            }
+            barrier();
         }
-    }
-    [[unroll]] for (uint j = 0; j < 2; j++)
-    {
-        [[unroll]] for (uint i = 0; i < 4; i++)
+
+        for (uint j = 0; j < 2; j++)
         {
-            componentResults[componentId * 64 + (second + j) * 8 + first + i] = reduced[j][i];
+            vec4 term = reduced[j] - errors[j];
+            vec4 next = totals[j] + term;
+            errors[j] = (next - totals[j]) - term;
+            totals[j] = next;
         }
     }
+    // Reuse the input panel only after all component products are complete.
+    for (uint j = 0; j < 2; j++) { aTile[componentId * 16 + (second + j) * 2 + first / 4] = totals[j]; }
     barrier();
     // The first 64 lanes transform one input/output channel pair each.
     if (lane >= 64)
@@ -79,7 +108,7 @@ void main()
     bool exceptional = false;
     for (uint component = 0; component < 16; ++component)
     {
-        float reduced = componentResults[component * 64 + lane];
+        float reduced = aTile[component * 16 + lane / 4][lane % 4];
         exceptional = exceptional || isnan(reduced) || isinf(reduced);
         components[component] = reduced;
     }

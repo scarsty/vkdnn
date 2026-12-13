@@ -1,0 +1,86 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
+layout(set = 0, binding = 2, std430) buffer Output { vec4 outputData[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Lookup { vec4 lookupData[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Each workgroup multiplies a 64 by 32 panel by a 32 by 64 panel for one Winograd component.
+shared vec4 aTile[512], bTile[512];
+layout(constant_id = 0) const uint passes = 8;
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint side = 64, vectors = side / 4;
+    uint part = groupIndex / ((p.c / side) * (p.k / side) * 16);
+    if (part >= p.groups)
+    {
+        return;
+    }
+    uint comp = groupIndex % 16, ic = groupIndex / 16 % (p.c / side) * side, oc = groupIndex / (16 * (p.c / side)) % (p.k / side) * side;
+
+    // Each lane owns four input channels and two rows of four output channels.
+    uint u = lane % vectors, v = lane / vectors;
+    vec4 total[8], err[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        total[j] = vec4(0);
+        err[j] = vec4(0);
+    }
+    [[dont_unroll]] for (uint pass = 0; pass < passes; ++pass)
+    {
+        uint base = ((part * passes + pass) * 16 + comp) * 8;
+        for (uint pos = lane; pos < side * 8; pos += 128)
+        {
+            // Reorder eight-channel strips into rows of sample data.
+            uint idx = (pos % 64) / 2 * vectors + (pos / 64) * 2 + pos % 2;
+            aTile[idx] = lookupData[base * p.c + ic * 8 + pos];
+            bTile[idx] = lookupData[p.groups * passes * 128 * p.c + base * p.k + oc * 8 + pos];
+        }
+        barrier();
+        // Each lane accumulates four input by eight output channels, compensating every eight samples.
+        [[dont_unroll]] for (uint first = 0; first < 32; first += 8)
+        {
+            vec4 sum[8];
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                sum[j] = vec4(0);
+            }
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                uint at = (first + j) * vectors;
+                vec4 a = aTile[at + u], b = bTile[at + v], c = bTile[at + v + 8];
+                [[unroll]] for (uint t = 0; t < 4; ++t)
+                {
+                    sum[t] = fma(a, vec4(b[t]), sum[t]);
+                    sum[4 + t] = fma(a, vec4(c[t]), sum[4 + t]);
+                }
+            }
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                vec4 val = sum[j] - err[j], next = total[j] + val;
+                err[j] = (next - total[j]) - val;
+                total[j] = next;
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        uint channel = oc + v * 4 + (j / 4) * 32 + j % 4;
+        uint addr = p.cOffset + (((part * 16 + comp) * p.k + channel) * p.c + ic + u * 4);
+        outputData[addr / 4] = total[j];
+    }
+}

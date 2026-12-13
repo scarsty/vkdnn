@@ -8,10 +8,11 @@ layout(constant_id = 5) const uint K = 1;
 layout(constant_id = 6) const uint PH = 0;
 layout(constant_id = 7) const uint PW = 0;
 layout(constant_id = 8) const uint N = 1;
-layout(constant_id = 9) const uint TRANSPOSE_KERNEL = 0;
+layout(constant_id = 9) const uint kernelFlags = 0;
 layout(constant_id = 10) const uint panel = 8;
 const uint panelElements = 16 * panel;
-const bool transposeKernel = TRANSPOSE_KERNEL != 0;
+const bool transposeKernel = (kernelFlags & 1u) != 0;
+
 layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly buffer Transformed { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Weights { float w[]; };
@@ -29,7 +30,7 @@ layout(push_constant) uniform Params
 p;
 shared float source[4096];
 shared float kernel[16 * panelElements];
-shared uint badTiles, badChannels;
+
 bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float originalWeight(uint channel, uint inputChannel, uint tap)
 {
@@ -62,6 +63,7 @@ void inputTransform(in float data[16], out float transformed[16])
 }
 void main()
 {
+    bool localWeights = p.nan == 19 && (kernelFlags & 2u) != 0;
     uint lane = gl_LocalInvocationID.x;
     uint groupIndex = gl_WorkGroupID.x;
     uint cols = (OW + 1) / 2, tiles = cols * ((OH + 1) / 2), blocks = (tiles + 15) / 16, channels = (K + 15) / 16;
@@ -72,13 +74,6 @@ void main()
     uint row = tile / cols * 2, column = tile % cols * 2;
     uint weightBase = N * C * tiles * 16;
     float sums[16];
-    bool tileBad = false, channelBad = false;
-    if (lane == 0)
-    {
-        badTiles = 0;
-        badChannels = 0;
-    }
-    barrier();
     for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
     if (p.alpha != 0.0)
     {
@@ -93,32 +88,72 @@ void main()
                 {
                     int inputRow = int(sourceTile / cols * 2 + entry / 4) - int(PH);
                     int inputColumn = int(sourceTile % cols * 2 + entry % 4) - int(PW);
-                    data[entry] = 0.0;
-                    if (inputChannel < C && uint(inputRow) < H && uint(inputColumn) < W)
+
+                    if ((kernelFlags & 2u) != 0)
                     {
-                        data[entry] = originalInput[p.aOffset + ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn)];
+                        bool valid = inputChannel < C && uint(inputRow) < H && uint(inputColumn) < W;
+                        uint idx = ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn);
+                        float value = originalInput[p.aOffset + (valid ? idx : 0u)];
+                        data[entry] = valid ? value : 0.0;
+                    }
+                    else
+                    {
+                        data[entry] = 0.0;
+                        if (inputChannel < C && uint(inputRow) < H && uint(inputColumn) < W)
+                        {
+                            data[entry] = originalInput[p.aOffset + ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn)];
+                        }
                     }
                 }
                 inputTransform(data, transformed);
                 for (uint entry = 0; entry < 16; ++entry)
                 {
                     source[entry * panelElements + lane] = transformed[entry];
-                    tileBad = tileBad || isinf(transformed[entry]) || isnan(transformed[entry]);
                 }
             }
-            for (uint entry = lane; entry < (16 * panelElements); entry += 256)
+
+            if (localWeights)
             {
-                uint component = entry / panelElements, inputChannel = firstInput + entry % panel;
-                uint outputChannel = firstChannel + entry % panelElements / panel;
-                float value = 0.0;
-                if (inputChannel < C && outputChannel < K) { value = x[weightBase + component * K * C + outputChannel * C + inputChannel]; }
-                uint kernelIndex = entry;
-                if (transposeKernel) { kernelIndex = component * panelElements + (entry % panel) * 16 + (entry % panelElements) / panel; }
-                kernel[kernelIndex] = value;
-                channelBad = channelBad || isnan(value) || isinf(value);
+                // dX reads the reversed 3x3 filter. Neighboring lanes cover adjacent original input channels.
+                uint oc = lane % 16, ic = lane / 16;
+                float temp[12], result[16];
+                for (uint j = 0; j < 3; ++j)
+                {
+                    float a = originalWeight(firstChannel + oc, firstInput + ic, j), b = originalWeight(firstChannel + oc, firstInput + ic, j + 3), c = originalWeight(firstChannel + oc, firstInput + ic, j + 6);
+                    temp[j] = a;
+                    temp[3 + j] = (a + b + c) * 0.5;
+                    temp[6 + j] = (a - b + c) * 0.5;
+                    temp[9 + j] = c;
+                }
+                for (uint j = 0; j < 4; ++j)
+                {
+                    float a = temp[3 * j], b = temp[3 * j + 1], c = temp[3 * j + 2];
+                    result[4 * j] = a;
+                    result[4 * j + 1] = (a + b + c) * 0.5;
+                    result[4 * j + 2] = (a - b + c) * 0.5;
+                    result[4 * j + 3] = c;
+                }
+                for (uint j = 0; j < 16; ++j)
+                {
+                    uint idx = transposeKernel ? lane : oc * 16 + ic;
+                    kernel[j * panelElements + idx] = result[j];
+                }
+            }
+            else
+            {
+                for (uint entry = lane; entry < (16 * panelElements); entry += 256)
+                {
+                    uint component = entry / panelElements, inputChannel = firstInput + entry % panel;
+                    uint outputChannel = firstChannel + entry % panelElements / panel;
+                    float value = 0.0;
+                    if (inputChannel < C && outputChannel < K) { value = x[weightBase + component * K * C + outputChannel * C + inputChannel]; }
+                    uint kernelIndex = entry;
+                    if (transposeKernel) { kernelIndex = component * panelElements + (entry % panel) * 16 + (entry % panelElements) / panel; }
+                    kernel[kernelIndex] = value;
+                }
             }
             barrier();
-            for (uint inputIndex = 0; inputIndex < min(panel, C - firstInput); ++inputIndex)
+            for (uint inputIndex = 0; inputIndex < ((kernelFlags & 2u) != 0 ? panel : min(panel, C - firstInput)); ++inputIndex)
             {
                 for (uint entry = 0; entry < 4; ++entry)
                 {
@@ -141,11 +176,16 @@ void main()
             source[component * 256 + outputLane] = sums[entry * 4 + slot];
         }
     }
-    if (tileBad) { atomicOr(badTiles, 1u << (lane % 16)); }
-    if (channelBad) { atomicOr(badChannels, 1u << (lane % panelElements / panel)); }
+
     barrier();
-    bool exceptional = ((badTiles >> (lane % 16)) & 1) != 0 || ((badChannels >> (lane / 16)) & 1) != 0;
-    for (uint entry = 0; entry < 16; ++entry) { sums[entry] = source[entry * 256 + lane]; }
+    // Check all components before the inverse transform, including those unused by edge outputs.
+    uint magnitude = 0;
+    for (uint entry = 0; entry < 16; ++entry)
+    {
+        sums[entry] = source[entry * 256 + lane];
+        magnitude = max(magnitude, floatBitsToUint(sums[entry]) & 0x7fffffffu);
+    }
+    bool exceptional = magnitude >= 0x7f800000u;
     if (channel >= K || tile >= tiles) { return; }
     for (uint vertical = 0; vertical < 2; ++vertical)
     {

@@ -9,6 +9,7 @@ layout(constant_id = 4) const uint C = 1;
 layout(constant_id = 5) const uint K = 1;
 layout(constant_id = 7) const uint rowsPerGroup = 1;
 layout(constant_id = 8) const uint N = 1;
+layout(constant_id = 10) const uint stride = 2;
 layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { vec4 dy[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Partial { float y[]; };
@@ -63,9 +64,45 @@ void main()
         {
             uint tapRow = rowBase + r;
 
-            uint iy = row * 2 + tapRow - 2;
+            uint iy = row * stride + tapRow - 2;
             if (iy >= H) { continue; }
-            uint src = p.aOffset + ((batch * C + ic) * H + iy) * W + col * 2;
+            uint src = p.aOffset + ((batch * C + ic) * H + iy) * W + col * stride;
+
+            if (stride == 1)
+            {
+                // Skip padded products entirely so nonfinite gradients cannot contaminate invalid taps.
+                vec4 lo = x[src / 4], hi = x[src / 4 + 1];
+                vec4 previous = vec4(0), next = vec4(0);
+                if (col != 0)
+                {
+                    previous = x[src / 4 - 1];
+                }
+                if (col + 8 < OW)
+                {
+                    next = x[src / 4 + 2];
+                }
+                [[unroll]] for (uint q = 0; q < 2; q++)
+                {
+                    vec4 left = q == 0 ? previous : lo, center = q == 0 ? lo : hi, right = q == 0 ? hi : next;
+                    vec4 a = grad0[q], b = grad1[q], c = grad2[q], d = grad3[q];
+                    if (q != 0 || col != 0)
+                    {
+                        sums[r * 5] = fma(b, vec4(left.w), fma(a, vec4(left.z), sums[r * 5]));
+                        sums[r * 5 + 1] = fma(a, vec4(left.w), sums[r * 5 + 1]);
+                    }
+                    sums[r * 5] = fma(d, vec4(center.y), fma(c, vec4(center.x), sums[r * 5]));
+                    sums[r * 5 + 1] = fma(d, vec4(center.z), fma(c, vec4(center.y), fma(b, vec4(center.x), sums[r * 5 + 1])));
+                    sums[r * 5 + 2] = fma(d, vec4(center.w), fma(c, vec4(center.z), fma(b, vec4(center.y), fma(a, vec4(center.x), sums[r * 5 + 2]))));
+                    sums[r * 5 + 3] = fma(c, vec4(center.w), fma(b, vec4(center.z), fma(a, vec4(center.y), sums[r * 5 + 3])));
+                    sums[r * 5 + 4] = fma(b, vec4(center.w), fma(a, vec4(center.z), sums[r * 5 + 4]));
+                    if (q == 0 || col + 8 < OW)
+                    {
+                        sums[r * 5 + 3] = fma(d, vec4(right.x), sums[r * 5 + 3]);
+                        sums[r * 5 + 4] = fma(d, vec4(right.y), fma(c, vec4(right.x), sums[r * 5 + 4]));
+                    }
+                }
+                continue;
+            }
             vec4 inputs[5];
             [[unroll]] for (uint j = 0; j < 4; ++j) { inputs[j] = x[src / 4 + j]; }
             if (col != 0) { inputs[4] = x[src / 4 - 1]; }

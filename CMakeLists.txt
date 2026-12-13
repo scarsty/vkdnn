@@ -233,6 +233,16 @@ add_custom_command(OUTPUT "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_component_block.comp" -o "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}"
     DEPENDS src/ops/convolution_dw_component_block.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}")
+set(CONVOLUTION_DW_FOLD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_fold_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_DW_FOLD_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_fold.comp" -o "${CONVOLUTION_DW_FOLD_SPV}"
+    DEPENDS src/ops/convolution_dw_fold.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_FOLD_SPV}")
+set(CONVOLUTION_DW_PRODUCT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_product_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_DW_PRODUCT_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_product.comp" -o "${CONVOLUTION_DW_PRODUCT_SPV}"
+    DEPENDS src/ops/convolution_dw_product.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_PRODUCT_SPV}")
 set(CONVOLUTION_DW_RGB_WINDOW_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_rgb_window_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_DW_RGB_WINDOW_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_rgb_window.comp" -o "${CONVOLUTION_DW_RGB_WINDOW_SPV}"

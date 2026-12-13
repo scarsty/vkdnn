@@ -57,15 +57,16 @@ void main()
     }
     for (uint firstSample = partitionIndex * 128; firstSample < (partitionIndex + 1) * 128; firstSample += 32)
     {
-        // Adjacent lanes cover adjacent spatial tiles of one NCHW channel.
+        // Eight lanes read adjacent spatial tiles of one NCHW channel. A second set of 64 workers covers the next eight tiles.
         for (uint tileGroup = 0; tileGroup < 32 / samplesPerPass; ++tileGroup)
         {
-            uint localSample = tileGroup * samplesPerPass + worker % samplesPerPass;
+            uint localChannel = worker / 8 % 8;
+            uint localSample = tileGroup * samplesPerPass + worker % 8 + worker / (8 * 8) * 8;
             uint sampleIndex = firstSample + localSample;
             uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
             uint row = tile / tileWidth * 2, column = tile % tileWidth * 2;
-            uint sourceChannel = inputStart + worker / samplesPerPass;
-            uint gradientChannel = outputStart + worker / samplesPerPass;
+            uint sourceChannel = inputStart + localChannel;
+            uint gradientChannel = outputStart + localChannel;
             float values[16], temporary[16], transformed[16];
             if (outputHalf == localSample / 16)
             {
@@ -93,7 +94,7 @@ void main()
                     transformed[base + 2] = temporary[base + 2] - temporary[base + 1];
                     transformed[base + 3] = temporary[base + 1] - temporary[base + 3];
                 }
-                for (uint entry = 0; entry < 16; ++entry) { componentLeft[entry * 256 + (localSample ^ (entry % 4)) * 8 + worker / samplesPerPass] = transformed[entry]; }
+                for (uint entry = 0; entry < 16; ++entry) { componentLeft[entry * 256 + (localSample ^ (entry % 4)) * 8 + localChannel] = transformed[entry]; }
             }
             if (activeOutputBlock)
             {
@@ -116,7 +117,7 @@ void main()
                     transformed[vertical * 4 + 2] = temporary[vertical * 2] - temporary[vertical * 2 + 1];
                     transformed[vertical * 4 + 3] = -temporary[vertical * 2 + 1];
                 }
-                for (uint entry = 0; entry < 16; ++entry) { componentRight[rightOffset + entry * 256 + (localSample ^ (entry % 4)) * 8 + worker / samplesPerPass] = transformed[entry]; }
+                for (uint entry = 0; entry < 16; ++entry) { componentRight[rightOffset + entry * 256 + (localSample ^ (entry % 4)) * 8 + localChannel] = transformed[entry]; }
             }
         }
         barrier();
