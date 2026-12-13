@@ -126,6 +126,31 @@ add_custom_command(OUTPUT "${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_column_panel_spv.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_COLUMN_PANEL -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_single_nn_spv.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_static_nt_spv.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NT -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_large_tile_spv.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_full_panel_spv.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
 set(SPATIAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/spatial_spv.inc")
 add_custom_command(OUTPUT "${SPATIAL_SPV}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
@@ -161,7 +186,7 @@ find_program(VKDNN_SPIRV_VAL NAMES spirv-val HINTS "${VKDNN_VULKAN_BIN}" REQUIRE
 if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
-foreach(module convolution_stride_forward_panel convolution_dx_stride_ordered_phase convolution_bias_chunk convolution_bias_merge pool_backward_wide reverse_pool_backward_pair convolution_dw_stride_direct_wide convolution_dw_stride_packed_merge convolution_dw_row_aligned convolution_dw_stride_channel_vector convolution_dw_stride_tap_merge gemm_tn_register_tile gemm_nn_register_tile gemm_nt_register_tile)
+foreach(module convolution_stride_forward_panel convolution_stride_forward_block convolution_stride_forward_packed convolution_stride_forward_rgb convolution_dx_stride_ordered_phase convolution_dx_stride_compact_phase convolution_dx_stride_weight_panel convolution_dx_stride_packed_phase convolution_dx_rgb_window convolution_dx_stride_rgb convolution_bias_chunk convolution_bias_merge pool_backward_wide reverse_pool_backward_pair convolution_dw_stride_direct_wide convolution_dw_stride_slim convolution_dw_stride_rgb_panel convolution_dw_stride_packed_merge convolution_dw_row_aligned convolution_dw_stride_channel_vector convolution_dw_stride_vector_partial convolution_dw_stride_tap_merge convolution_dw_stride_transpose_merge gemm_tn_register_tile gemm_tn_square_panel gemm_nn_register_tile gemm_nn_vector_panel gemm_nn_square_panel gemm_nn_row_panel gemm_nn_short_row_panel gemm_nn_column_panel gemm_nn_tall_column_panel gemm_nt_register_tile gemm_nt_wide_panel gemm_nt_square_panel gemm_nt_column_panel)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
@@ -203,6 +228,16 @@ add_custom_command(OUTPUT "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_implicit_backward.comp" -o "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     DEPENDS src/ops/convolution_implicit_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}")
+set(CONVOLUTION_DW_COMPONENT_BLOCK_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_component_block_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_component_block.comp" -o "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}"
+    DEPENDS src/ops/convolution_dw_component_block.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}")
+set(CONVOLUTION_DW_RGB_WINDOW_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_rgb_window_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_DW_RGB_WINDOW_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_rgb_window.comp" -o "${CONVOLUTION_DW_RGB_WINDOW_SPV}"
+    DEPENDS src/ops/convolution_dw_rgb_window.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_RGB_WINDOW_SPV}")
 set(CONVOLUTION_POINT_DW_SUBGROUP_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_dw_subgroup_spv.inc")
 add_custom_command(OUTPUT "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
@@ -219,6 +254,14 @@ add_custom_command(OUTPUT "${CONVOLUTION_POINT_PANEL_SPV}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
     DEPENDS src/ops/convolution_point_panel.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_PANEL_SPV}")
+set(CONVOLUTION_POINT_WIDE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_wide_spv.inc")
+add_custom_command(OUTPUT "${CONVOLUTION_POINT_WIDE_SPV}"
+    COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+        -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_wide.comp -DOUTPUT=${CONVOLUTION_POINT_WIDE_SPV}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+    DEPENDS src/ops/convolution_point_wide.comp cmake/vkdnn.cmake VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_WIDE_SPV}")
 foreach(kind batch batch_filter)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_${kind}_spv.inc")
     set(point_filter OFF)

@@ -1,0 +1,154 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint W = 1;
+layout(constant_id = 1) const uint H = 1;
+layout(constant_id = 2) const uint OW = 1;
+layout(constant_id = 3) const uint OH = 1;
+layout(constant_id = 4) const uint C = 1;
+layout(constant_id = 5) const uint K = 1;
+layout(constant_id = 6) const uint PH = 0;
+layout(constant_id = 7) const uint SPLIT_CHANNELS = 0;
+layout(constant_id = 8) const uint N = 1;
+layout(constant_id = 9) const uint OP = 0;
+layout(constant_id = 10) const uint STRIDE = 1;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Preserve the 64-lane reduction tree using two eight-way reductions per tap and channel.
+shared float partSum[1280], parts[160];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    if (OP == 41)
+    {
+        uint owners = ((K + 3) / 4) * C;
+        uint part = group / owners, key = group % owners, ic = key % C, oc = key / C * 4;
+        const uint taps = 2 * PH + 1;
+        vec4 sums[25];
+        for (uint j = 0; j < taps * taps; ++j) { sums[j] = vec4(0); }
+        uint columns = (OW + 1) / 2, pairs = N * OH * columns;
+        uint span = PH == 1 ? (pairs + 31u) / 32 : OH * columns;
+        uint begin = part * span, end = min(begin + span, pairs);
+        for (uint pair = begin + lane; pair < end; pair += 64)
+        {
+            uint col = pair % columns * 2, row = pair / columns % OH, batch = pair / columns / OH;
+            vec4 dy = vec4(0), dy2 = vec4(0);
+            [[unroll]] for (uint k = 0; k < 4; ++k)
+            {
+                if (oc + k < K)
+                {
+                    uint at = p.bOffset + ((batch * K + oc + k) * OH + row) * OW + col;
+                    dy[k] = w[at];
+                    if (col + 1 < OW) { dy2[k] = w[at + 1]; }
+                }
+            }
+            [[unroll]] for (uint fy = 0; fy < taps; ++fy)
+            {
+                uint iy = row * STRIDE + fy - PH;
+                if (iy >= H) { continue; }
+                uint src = p.aOffset + ((batch * C + ic) * H + iy) * W;
+                float xs[taps + STRIDE];
+                [[unroll]] for (uint t = 0; t < taps + STRIDE; ++t)
+                {
+                    uint ix = col * STRIDE + t - PH;
+                    xs[t] = ix < W ? x[src + ix] : 0;
+                }
+                [[unroll]] for (uint j = 0; j < taps; ++j)
+                {
+                    uint ix = col * STRIDE + j - PH;
+                    if (ix < W) { sums[fy * taps + j] += dy * xs[j]; }
+                    if (col + 1 < OW && ix + STRIDE < W) { sums[fy * taps + j] += dy2 * xs[j + STRIDE]; }
+                }
+            }
+        }
+        [[unroll]] for (uint fy = 0; fy < taps; fy++)
+        {
+            [[unroll]] for (uint j = 0; j < taps; j++)
+            {
+                [[unroll]] for (uint k = 0; k < 4; k++)
+                {
+                    partSum[(j * 4 + k) * 64 + lane] = sums[fy * taps + j][k];
+                }
+            }
+            barrier();
+
+            for (uint t = lane; t < taps * 32; t += 64)
+            {
+                uint at = (t / 8) * 64 + t % 8;
+                float a = (partSum[at] + partSum[at + 32]) + (partSum[at + 16] + partSum[at + 48]);
+                float b = (partSum[at + 8] + partSum[at + 40]) + (partSum[at + 24] + partSum[at + 56]);
+                parts[t] = a + b;
+            }
+            barrier();
+            for (uint t = lane; t < taps * 4; t += 64)
+            {
+                uint at = t * 8;
+                float a = (parts[at] + parts[at + 4]) + (parts[at + 2] + parts[at + 6]);
+                float b = (parts[at + 1] + parts[at + 5]) + (parts[at + 3] + parts[at + 7]);
+                uint co = oc + t % 4;
+                if (co < K)
+                {
+                    y[((co * C + ic) * taps * taps + fy * taps + t / 4) * p.nan + part] = a + b;
+                }
+            }
+            barrier();
+        }
+        return;
+    }
+    uint part = group % p.nan, key = group / p.nan, fy = key % 5, ic = key / 5 % C, oc = key / 5 / C * 4;
+    vec4 sums[5];
+    for (uint j = 0; j < 5; ++j) { sums[j] = vec4(0); }
+    for (uint i = part * 64 + lane; i < N * OH * OW; i += p.nan * 64)
+    {
+        uint col = i % OW, row = i / OW % OH + fy - 2, batch = i / OW / OH;
+        if (row >= H) { continue; }
+        vec4 dy = vec4(0);
+        [[unroll]] for (uint k = 0; k < 4; ++k)
+        {
+            if (oc + k < K) { dy[k] = w[p.bOffset + (batch * K + oc + k) * OH * OW + i % (OH * OW)]; }
+        }
+        [[unroll]] for (uint j = 0; j < 5; ++j)
+        {
+            uint ix = col + j - 2;
+            if (ix < W) { sums[j] += dy * x[p.aOffset + ((batch * C + ic) * H + row) * W + ix]; }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 5; j++)
+    {
+        [[unroll]] for (uint k = 0; k < 4; k++)
+        {
+            partSum[(j * 4 + k) * 64 + lane] = sums[j][k];
+        }
+    }
+    barrier();
+
+    for (uint t = lane; t < 160; t += 64)
+    {
+        uint at = (t / 8) * 64 + t % 8;
+        float a = (partSum[at] + partSum[at + 32]) + (partSum[at + 16] + partSum[at + 48]);
+        float b = (partSum[at + 8] + partSum[at + 40]) + (partSum[at + 24] + partSum[at + 56]);
+        parts[t] = a + b;
+    }
+    barrier();
+    for (uint t = lane; t < 20; t += 64)
+    {
+        uint at = t * 8;
+        float a = (parts[at] + parts[at + 4]) + (parts[at + 2] + parts[at + 6]);
+        float b = (parts[at + 1] + parts[at + 5]) + (parts[at + 3] + parts[at + 7]);
+        uint co = oc + t % 4;
+        if (co < K)
+        {
+            y[((co * C + ic) * 25 + fy * 5 + t / 4) * p.nan + part] = a + b;
+        }
+    }
+}

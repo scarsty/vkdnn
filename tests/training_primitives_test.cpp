@@ -604,6 +604,11 @@ int main(int argc, char** argv)
     batch(handle, VKDNN_BATCHNORM_PER_ACTIVATION);
     batchNonfinite(handle);
     batchNonfinite(handle, 6, 256, 4);
+    batchInferenceVector(handle, 64);
+    batchInferenceVector(handle, 128);
+    batchInferenceVector(handle, 256);
+    batchInferenceVector(handle, 384);
+    batchInferenceVector(handle, 512);
     batchInferenceVector(handle, 65);
     batchInferenceVector(handle, 129);
     batch(handle, VKDNN_BATCHNORM_SPATIAL, 5, 3, 32, 32);

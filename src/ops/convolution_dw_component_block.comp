@@ -1,0 +1,113 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
+layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Lookup { vec4 lookupData[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+// Each of the 16 Winograd components holds 32 samples of 8 channels per operand.
+shared vec4 aTile[1024], bTile[1024];
+shared float componentResults[1024];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint inputBlocks = (p.c + 7) / 8, outputBlocks = (p.k + 7) / 8;
+    uint partitionIndex = groupIndex / (inputBlocks * outputBlocks);
+    if (partitionIndex >= p.groups) { return; }
+    uint channel = groupIndex / inputBlocks % outputBlocks * 8 + lane / 8;
+    uint inputChannel = groupIndex % inputBlocks * 8 + lane % 8;
+    uint pair = channel * p.c + inputChannel;
+
+    // Each partition contains exactly one full block of 32 samples.
+    uint componentId = lane / 8, first = lane % 2 * 4, second = (lane / 2 % 4) * 2;
+
+    [[unroll]] for (uint q = 0; q < 8; q++)
+    {
+        uint at = lane + q * 128, part = at / 64, index = at % 64;
+        uint base = (partitionIndex * 16 + part) * 32;
+        aTile[at] = lookupData[base * (p.c / 4) + (groupIndex % inputBlocks) * 64 + index];
+        bTile[at] = lookupData[p.groups * 128 * p.c + base * (p.k / 4) + (groupIndex / inputBlocks % outputBlocks) * 64 + index];
+    }
+    barrier();
+    uint addrA = componentId * 64 + first / 4, addrB = componentId * 64;
+    vec4 reduced[2], correction[2];
+    [[unroll]] for (uint j = 0; j < 2; j++)
+    {
+        reduced[j] = vec4(0);
+        correction[j] = vec4(0);
+    }
+    [[dont_unroll]] for (uint off = 0; off < 32; off += 8)
+    {
+        [[unroll]] for (uint q = 0; q < 8; q++)
+        {
+            uint pos = (off + q) * 2;
+            vec4 x = aTile[addrA + pos], y = bTile[addrB + pos + second / 4];
+            [[unroll]] for (uint j = 0; j < 2; j++)
+            {
+                vec4 adjusted = x * y[second % 4 + j] - correction[j];
+                vec4 next = reduced[j] + adjusted;
+                correction[j] = (next - reduced[j]) - adjusted;
+                reduced[j] = next;
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 2; j++)
+    {
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            componentResults[componentId * 64 + (second + j) * 8 + first + i] = reduced[j][i];
+        }
+    }
+    barrier();
+    // The first 64 lanes transform one input/output channel pair each.
+    if (lane >= 64)
+    {
+        return;
+    }
+    float components[16], sums[9];
+    bool exceptional = false;
+    for (uint component = 0; component < 16; ++component)
+    {
+        float reduced = componentResults[component * 64 + lane];
+        exceptional = exceptional || isnan(reduced) || isinf(reduced);
+        components[component] = reduced;
+    }
+
+    float verticalTransform[12];
+    for (uint column = 0; column < 4; ++column)
+    {
+        float combined = 0.5 * (components[4 + column] + components[8 + column]);
+        verticalTransform[column] = components[column] + combined;
+        verticalTransform[4 + column] = 0.5 * (components[4 + column] - components[8 + column]);
+        verticalTransform[8 + column] = components[12 + column] + combined;
+    }
+    for (uint tap = 0; tap < 9; ++tap)
+    {
+        uint base = tap / 3 * 4;
+        float blockSum = 0.5 * (verticalTransform[base + 1] + verticalTransform[base + 2]);
+        if (tap % 3 == 0) { blockSum += verticalTransform[base]; }
+        else if (tap % 3 == 1) { blockSum = 0.5 * (verticalTransform[base + 1] - verticalTransform[base + 2]); }
+        else
+        {
+            blockSum += verticalTransform[base + 3];
+        }
+
+        sums[tap] = blockSum;
+    }
+    for (uint tap = 0; tap < 9; tap++)
+    {
+        uint address = p.cOffset + partitionIndex * p.count + pair * 9 + tap;
+        outputData[address] = exceptional ? 0x7fc00000u : floatBitsToUint(sums[tap]);
+    }
+}

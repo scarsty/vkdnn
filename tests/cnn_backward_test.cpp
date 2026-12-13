@@ -226,12 +226,13 @@ int pointPanelTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensor
     }
     return 0;
 }
+template <int c, int k, int w>
 void checkPointBatch(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr auto fwd = VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH;
     constexpr auto dxAlgo = VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH;
     constexpr auto dwAlgo = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH;
-    constexpr int n = 8, c = 33, k = 35, h = 32, w = 64, area = h * w;
+    constexpr int n = 8, h = 32, area = h * w;
     constexpr float alpha = 1.25f, zero = -0.f, beta = 0.5f;
     set(xd, n, c, h, w);
     set(yd, n, k, h, w);
@@ -246,11 +247,11 @@ void checkPointBatch(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTens
     OK(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, dwAlgo, &workspace));
     Buffer x(n * c * area, 1), dy(n * k * area, 3), f(c * k, 5), y(dy.size, 7), dx(x.size, 9), dw(f.size, 11);
     std::vector<float> input(x.size), grad(dy.size), weights(f.size);
-    const auto xValue = [c](int ic)
+    const auto xValue = [](int ic)
     {
         return ic == c - 1 ? -2.f : 1.f;
     };
-    const auto dyValue = [k](int oc)
+    const auto dyValue = [](int oc)
     {
         return oc == k - 1 ? 3.f : 0.5f;
     };
@@ -400,6 +401,91 @@ int registerTileTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTens
     }
     return 0;
 }
+template <int width>
+void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int n = 2, h = 16, w = 32, k = 35, area = h * w;
+    set(xd, n, 3, h, w);
+    set(yd, n, k, h, w);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, 3, width, width));
+    OK(vkdnnSetConvolution2dDescriptor(cd, width / 2, width / 2, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    Buffer f(k * 3 * width * width, 3), grad(n * k * area, 5), dx(n * 3 * area, 7);
+    std::vector<float> weights(f.size), dy(grad.size);
+    for (int i = 0; i < f.size; i++)
+    {
+        weights[i] = float(i % 7 - 3) / 4;
+    }
+    for (int i = 0; i < grad.size; i++)
+    {
+        dy[i] = float(i % 11 - 5) / 8;
+    }
+    grad.put(dy);
+    constexpr float alpha = 1.25f;
+    for (float beta : { 0.f, 0.5f })
+    {
+        f.put(weights);
+        dx.put(std::vector<float>(dx.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, f.p, yd, grad.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, dx.p));
+        auto result = dx.get();
+        for (int i = 0; i < dx.size; i++)
+        {
+            int b = i / (3 * area), c = i / area % 3;
+            double sum = 0;
+            for (int channel = 0; channel < k; channel++)
+            {
+                for (int y = 0; y < width; y++)
+                {
+                    for (int x = 0; x < width; x++)
+                    {
+                        int row = i / w % h + width / 2 - y, col = i % w + width / 2 - x;
+                        if (row >= 0 && row < h && col >= 0 && col < w)
+                        {
+                            sum += weights[(channel * 3 + c) * width * width + y * width + x] * dy[(b * k + channel) * area + row * w + col];
+                        }
+                    }
+                }
+            }
+            REQUIRE(result[i] == alpha * sum + 2 * beta);
+        }
+    }
+    Buffer input(n * 3 * area, 9);
+    std::vector<float> image(input.size);
+    for (int i = 0; i < input.size; i++) { image[i] = float(i % 9 - 4) / 4; }
+    input.put(image);
+    for (float beta : { 0.f, 0.5f })
+    {
+        f.put(std::vector<float>(f.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, grad.p, cd, width == 3 ? VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8, nullptr, 0, &beta, fd, f.p));
+        auto filter = f.get();
+        for (int i = 0; i < f.size; i++)
+        {
+            int channel = i / (3 * width * width), c = i / (width * width) % 3, fy = i / width % width, fx = i % width;
+            double sum = 0;
+            for (int j = 0; j < n * area; j++)
+            {
+                int row = j / w % h + fy - width / 2, col = j % w + fx - width / 2, b = j / area;
+                if (row >= 0 && row < h && col >= 0 && col < w)
+                {
+                    sum += image[(b * 3 + c) * area + row * w + col] * dy[(b * k + channel) * area + j % area];
+                }
+            }
+            REQUIRE(filter[i] == alpha * sum + 2 * beta);
+        }
+    }
+
+    // A nonfinite weight affects only pixels where its tap is inside the gradient plane.
+    weights[0] = NAN;
+    f.put(weights);
+    const float zero = 0;
+    OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, f.p, yd, grad.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &zero, xd, dx.p));
+    auto result = dx.get();
+    for (int i = 0; i < dx.size; i++)
+    {
+        bool affected = i / area % 3 == 0 && i / w % h + width / 2 < h && i % w + width / 2 < w;
+        REQUIRE(std::isnan(result[i]) == affected);
+    }
+}
+
 void checkStrideDwCancellation(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr int n = 8, h = 64, c = 64, k = 128, oh = h / 2;
@@ -464,7 +550,10 @@ int main(int argc, char** argv)
         OK(vkdnnDestroy(handle));
         return result;
     }
-    checkPointBatch(handle, xd, yd, fd, cd);
+    checkPointBatch<33, 35, 64>(handle, xd, yd, fd, cd);
+    checkPointBatch<129, 51, 128>(handle, xd, yd, fd, cd);
+    checkRgbWindow<3>(handle, xd, yd, fd, cd);
+    checkRgbWindow<5>(handle, xd, yd, fd, cd);
     checkStrideDwCancellation(handle, xd, yd, fd, cd);
     OK(vkdnnCreatePoolingDescriptor(&pd));
     set(wrong, 1, 1, 1, 1);

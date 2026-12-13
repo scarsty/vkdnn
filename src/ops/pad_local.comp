@@ -9,6 +9,8 @@ layout(constant_id = 6) const uint PH = 0;
 layout(constant_id = 7) const uint PW = 0;
 layout(constant_id = 8) const uint N = 1;
 layout(constant_id = 9) const uint TRANSPOSE_KERNEL = 0;
+layout(constant_id = 10) const uint panel = 8;
+const uint panelElements = 16 * panel;
 const bool transposeKernel = TRANSPOSE_KERNEL != 0;
 layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly buffer Transformed { float x[]; };
@@ -26,7 +28,7 @@ layout(push_constant) uniform Params
 }
 p;
 shared float source[4096];
-shared float kernel[2048];
+shared float kernel[16 * panelElements];
 shared uint badTiles, badChannels;
 bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float originalWeight(uint channel, uint inputChannel, uint tap)
@@ -80,9 +82,9 @@ void main()
     for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
     if (p.alpha != 0.0)
     {
-        for (uint firstInput = 0; firstInput < C; firstInput += 8)
+        for (uint firstInput = 0; firstInput < C; firstInput += panel)
         {
-            if (lane < 128)
+            if (lane < panelElements)
             {
                 uint inputChannel = firstInput + lane / 16;
                 uint sourceTile = firstTile + lane % 16;
@@ -100,31 +102,31 @@ void main()
                 inputTransform(data, transformed);
                 for (uint entry = 0; entry < 16; ++entry)
                 {
-                    source[entry * 128 + lane] = transformed[entry];
+                    source[entry * panelElements + lane] = transformed[entry];
                     tileBad = tileBad || isinf(transformed[entry]) || isnan(transformed[entry]);
                 }
             }
-            for (uint entry = lane; entry < 2048; entry += 256)
+            for (uint entry = lane; entry < (16 * panelElements); entry += 256)
             {
-                uint component = entry / 128, inputChannel = firstInput + entry % 8;
-                uint outputChannel = firstChannel + entry % 128 / 8;
+                uint component = entry / panelElements, inputChannel = firstInput + entry % panel;
+                uint outputChannel = firstChannel + entry % panelElements / panel;
                 float value = 0.0;
                 if (inputChannel < C && outputChannel < K) { value = x[weightBase + component * K * C + outputChannel * C + inputChannel]; }
                 uint kernelIndex = entry;
-                if (transposeKernel) { kernelIndex = component * 128 + (entry % 8) * 16 + (entry % 128) / 8; }
+                if (transposeKernel) { kernelIndex = component * panelElements + (entry % panel) * 16 + (entry % panelElements) / panel; }
                 kernel[kernelIndex] = value;
                 channelBad = channelBad || isnan(value) || isinf(value);
             }
             barrier();
-            for (uint inputIndex = 0; inputIndex < min(8u, C - firstInput); ++inputIndex)
+            for (uint inputIndex = 0; inputIndex < min(panel, C - firstInput); ++inputIndex)
             {
                 for (uint entry = 0; entry < 4; ++entry)
                 {
                     uint component = lane / 16, microTile = lane % 4 * 4, microChannel = lane % 16 / 4 * 4;
-                    uint kernelIndex = component * 128 + (microChannel + entry) * 8 + inputIndex;
-                    if (transposeKernel) { kernelIndex = component * 128 + inputIndex * 16 + microChannel + entry; }
+                    uint kernelIndex = component * panelElements + (microChannel + entry) * panel + inputIndex;
+                    if (transposeKernel) { kernelIndex = component * panelElements + inputIndex * 16 + microChannel + entry; }
                     float b = kernel[kernelIndex];
-                    for (uint j = 0; j < 4; ++j) { sums[entry * 4 + j] += source[component * 128 + inputIndex * 16 + microTile + j] * b; }
+                    for (uint j = 0; j < 4; ++j) { sums[entry * 4 + j] += source[component * panelElements + inputIndex * 16 + microTile + j] * b; }
                 }
             }
             barrier();
@@ -140,7 +142,7 @@ void main()
         }
     }
     if (tileBad) { atomicOr(badTiles, 1u << (lane % 16)); }
-    if (channelBad) { atomicOr(badChannels, 1u << (lane % 128 / 8)); }
+    if (channelBad) { atomicOr(badChannels, 1u << (lane % panelElements / panel)); }
     barrier();
     bool exceptional = ((badTiles >> (lane % 16)) & 1) != 0 || ((badChannels >> (lane / 16)) & 1) != 0;
     for (uint entry = 0; entry < 16; ++entry) { sums[entry] = source[entry * 256 + lane]; }

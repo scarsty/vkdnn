@@ -114,10 +114,11 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
     RT(vkdnnFree(da));
 }
 
-// A 136-row panel ends with eight active rows here. Two outer products give an exact reference.
+// Check the short last panel as well as the short-K fallback. Two outer products give an exact reference.
+template <int m, int n, int k>
 static void rowPanelTail(vkblasHandle_t handle)
 {
-    constexpr int m = 4224, n = 3968, k = 512, lda = m + 4, ldb = k + 4, ldc = m + 4;
+    constexpr int lda = m + 4, ldb = k + 4, ldc = m + 4;
     std::vector<float> a(4 + lda * k, 0.f), b(4 + ldb * n, 0.f), c(4 + ldc * n);
     for (int i = 0; i < m; ++i)
     {
@@ -615,9 +616,13 @@ int main()
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 160, -0.75f, -0.5f, true);
     // Complete TN panels with alternating K buffers and padded leading dimensions.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
-    rowPanelTail(handle);
+    rowPanelTail<4224, 3968, 512>(handle);
+    rowPanelTail<4224, 3968, 3072>(handle);
+    rowPanelTail<4096, 4096, 4096>(handle);
     // Column panels with padded leading dimensions and both beta specializations.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
+    // An odd number of 128-row panels keeps the shorter column kernel.
+    for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 4224, 1024, 512, -0.75f, beta, true); }
     // Complete wide NT panels with padded leading dimensions and both beta specializations.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 1024, 1024, -0.75f, beta, true); }
     // Last vector-panel grid and the next row of complete tiles, both with padded views.

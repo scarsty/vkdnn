@@ -1,0 +1,67 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0, std430) readonly buffer Input { float src[]; };
+layout(binding = 1, std430) readonly buffer Weights { float weight[]; };
+layout(binding = 2, std430) buffer Output { float outValue[]; };
+
+layout(push_constant) uniform Parameters
+{
+    uint area, channels, outputs, batches, transposeWeights, srcOffset, weightOffset, dstOffset;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint spatialSize = 128;
+layout(constant_id = 1) const uint outputChannels = 1;
+layout(constant_id = 2) const uint reduction = 1;
+layout(constant_id = 3) const uint transposed = 0;
+shared float aPanel[64][32];
+shared float bPanel[128][8];
+
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, row = gl_WorkGroupID.x * 128;
+    // The host assigns one 64-channel tile per batch.
+    uint batch = gl_WorkGroupID.y, col = 0;
+    uint srcBase = p.srcOffset + batch * reduction * spatialSize;
+    uint dstBase = p.dstOffset + batch * outputChannels * spatialSize;
+    vec4 acc[8];
+    for (uint j = 0; j < 8; ++j) { acc[j] = vec4(0); }
+    for (uint base = 0; base < reduction; base += 8)
+    {
+        // Alternate panels. The next barrier also protects the previous panel from early reuse.
+        uint slot = (base / 8) % 2 * 32;
+        [[unroll]] for (uint q = 0; q < 4; ++q)
+        {
+            uint i = lane + q * 256, r = base + i / 128;
+            aPanel[slot + i / 32][i % 32] = r < reduction ? src[srcBase + r * spatialSize + row + i % 128] : 0;
+        }
+        [[unroll]] for (uint q = 0; q < 2; q++)
+        {
+            uint cc = col + lane / 8 + 32 * q, r = base + lane % 8;
+            uint index = cc * reduction + r;
+            bPanel[2 * slot + lane / 8 + 32 * q][lane % 8] = cc < outputChannels && r < reduction ? weight[p.weightOffset + index] : 0;
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 8; ++k)
+        {
+            vec4 av;
+            for (uint i = 0; i < 4; ++i) { av[i] = aPanel[slot + k * 4 + i][lane % 32]; }
+            for (uint j = 0; j < 8; ++j) { acc[j] = fma(av, vec4(bPanel[2 * slot + lane / 32 + j * 8][k]), acc[j]); }
+        }
+    }
+    for (uint j = 0; j < 8; ++j)
+    {
+        uint cc = col + lane / 32 + j * 8;
+        if (cc >= outputChannels) { continue; }
+        for (uint i = 0; i < 4; ++i)
+        {
+            uint at = dstBase + cc * spatialSize + row + lane % 32 + i * 32;
+            float v = p.alpha * acc[j][i];
+            if (p.beta != 0.0) { v += p.beta * outValue[at]; }
+            outValue[at] = nanBits(v) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+    }
+}

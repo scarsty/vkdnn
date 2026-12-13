@@ -1,0 +1,96 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint kernel = 5;
+const uint lanes = 16, span = 4;
+shared vec4 partial[128][3];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, tile = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint plane = p.w * p.h, batch = tile / (plane / (lanes * span));
+    if (batch >= p.n)
+    {
+        return;
+    }
+    // Each group spans 64 pixels. A four-pixel window stays within its row.
+    uint pos = tile * (lanes * span) % plane + (lane % lanes) * span;
+    uint row = pos / p.w, col = pos % p.w;
+    precise vec4 sums[3];
+    [[unroll]] for (uint c = 0; c < 3; c++)
+    {
+        sums[c] = vec4(0);
+    }
+    for (uint k = lane / lanes; k < p.k; k += 8)
+    {
+        uint start = p.bOffset + (batch * p.k + k) * plane;
+        [[dont_unroll]] for (uint fy = 0; fy < kernel; fy++)
+        {
+            uint y = row + kernel / 2 - fy;
+            if (y >= p.h)
+            {
+                continue;
+            }
+            uint a = p.aOffset + k * 3 * kernel * kernel + fy * kernel;
+            // Adjacent outputs reuse overlapping horizontal taps. Invalid taps are masked after multiplication.
+            float data[span + kernel - 1];
+            [[unroll]] for (uint i = 0; i < span + kernel - 1; i++)
+            {
+                uint ix = col + i - kernel / 2;
+                data[i] = dy[start + y * p.w + min(ix, p.w - 1)];
+            }
+            [[unroll]] for (uint fx = 0; fx < kernel; fx++)
+            {
+                vec4 grad = vec4(0);
+                bvec4 valid = bvec4(false);
+                [[unroll]] for (uint j = 0; j < span; j++)
+                {
+                    grad[j] = data[kernel - 1 - fx + j];
+                    valid[j] = col + kernel / 2 + j - fx < p.w;
+                }
+                [[unroll]] for (uint c = 0; c < 3; c++)
+                {
+                    precise vec4 prod = grad * x[a + c * kernel * kernel + fx];
+                    sums[c] = mix(sums[c], sums[c] + prod, valid);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint c = 0; c < 3; c++)
+    {
+        partial[lane][c] = sums[c];
+    }
+    barrier();
+    if (lane < lanes * 3)
+    {
+        uint c = lane / lanes;
+        precise vec4 sum = vec4(0);
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            sum += partial[lane % lanes + i * lanes][c];
+        }
+        uint dst = p.cOffset + (batch * 3 + c) * plane + pos;
+        [[unroll]] for (uint j = 0; j < span; j++)
+        {
+            precise float v = p.alpha * sum[j];
+            if (p.beta != 0)
+            {
+                v += p.beta * dx[dst + j];
+            }
+            dx[dst + j] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+    }
+}

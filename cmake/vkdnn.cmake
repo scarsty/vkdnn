@@ -109,7 +109,7 @@ if(BUILD_TESTING)
 endif()
 
 # Training primitives
-foreach(module training_normalization training_batch_inference_vec4 training_batch_inference_vec4_128 training_group_forward_vec4 training_pointwise
+foreach(module training_normalization training_batch_inference_vec4 training_batch_inference_vec4_128 training_batch_inference_vec4_batch training_batch_inference_vec4_batch_128 training_group_forward_vec4 training_pointwise
         training_lrn_forward_vec4 training_lrn_backward_tile training_lrn_forward_window training_lrn_backward_terms
         training_batch_grad_apply_plane training_dropout_forward training_dropout_backward training_dropout_backward_128)
     set(source "src/ops/${module}.comp")
@@ -117,6 +117,12 @@ foreach(module training_normalization training_batch_inference_vec4 training_bat
     if(module STREQUAL "training_batch_inference_vec4_128")
         set(source src/ops/training_batch_inference_vec4.comp)
         set(flags -DTRAINING_BATCH_INFERENCE_128)
+    elseif(module STREQUAL "training_batch_inference_vec4_batch" OR module STREQUAL "training_batch_inference_vec4_batch_128")
+        set(source src/ops/training_batch_inference_vec4.comp)
+        set(flags -DTRAINING_BATCH_INFERENCE_GRID)
+        if(module STREQUAL "training_batch_inference_vec4_batch_128")
+            list(APPEND flags -DTRAINING_BATCH_INFERENCE_128)
+        endif()
     elseif(module STREQUAL "training_lrn_forward_vec4")
         set(source src/ops/training_pointwise.comp)
         set(flags -DTRAINING_LRN_FORWARD_VEC4)

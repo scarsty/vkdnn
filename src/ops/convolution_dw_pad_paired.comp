@@ -1,5 +1,12 @@
 #version 450
-layout(local_size_x = 128) in;
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128, local_size_x_id = 10) in;
+// A half-group of 64 or 128 workers covers one 8x8 channel tile for all 16 components.
+const uint workers = gl_WorkGroupSize.x / 2;
+const uint samplesPerPass = workers / 8;
+const uint lanesPerComponent = workers / 16;
+const uint outputsPerWorker = 16 / lanesPerComponent;
+const uint accumulators = 4 * outputsPerWorker;
 layout(constant_id = 0) const uint sourceWidth = 1;
 layout(constant_id = 1) const uint sourceHeight = 1;
 layout(constant_id = 2) const uint gradientWidth = 1;
@@ -29,7 +36,8 @@ shared float componentRight[8192];
 void main()
 {
     uint lane = gl_LocalInvocationID.x % 64;
-    uint outputHalf = gl_LocalInvocationID.x / 64;
+    uint worker = gl_LocalInvocationID.x % workers;
+    uint outputHalf = gl_LocalInvocationID.x / workers;
     uint rightOffset = outputHalf * 4096;
     uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint tileWidth = (gradientWidth + 1) / 2, tiles = tileWidth * ((gradientHeight + 1) / 2), samples = batches * tiles;
@@ -41,8 +49,8 @@ void main()
     uint channel = outputStart + lane / 8, inputChannel = inputStart + lane % 8;
     uint pair = channel * p.c + inputChannel;
     bool exceptional = false;
-    float totals[16], errors[16];
-    for (uint i = 0; i < 16; ++i)
+    float totals[accumulators], errors[accumulators];
+    for (uint i = 0; i < accumulators; ++i)
     {
         totals[i] = 0.0;
         errors[i] = 0.0;
@@ -50,16 +58,16 @@ void main()
     for (uint firstSample = partitionIndex * 128; firstSample < (partitionIndex + 1) * 128; firstSample += 32)
     {
         // Adjacent lanes cover adjacent spatial tiles of one NCHW channel.
-        for (uint tileGroup = 0; tileGroup < 4; ++tileGroup)
+        for (uint tileGroup = 0; tileGroup < 32 / samplesPerPass; ++tileGroup)
         {
-            uint localSample = tileGroup * 8 + lane % 8;
+            uint localSample = tileGroup * samplesPerPass + worker % samplesPerPass;
             uint sampleIndex = firstSample + localSample;
             uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
             uint row = tile / tileWidth * 2, column = tile % tileWidth * 2;
-            uint sourceChannel = inputStart + lane / 8;
-            uint gradientChannel = outputStart + lane / 8;
+            uint sourceChannel = inputStart + worker / samplesPerPass;
+            uint gradientChannel = outputStart + worker / samplesPerPass;
             float values[16], temporary[16], transformed[16];
-            if (outputHalf == tileGroup / 2)
+            if (outputHalf == localSample / 16)
             {
                 for (uint entry = 0; entry < 16; ++entry)
                 {
@@ -85,7 +93,7 @@ void main()
                     transformed[base + 2] = temporary[base + 2] - temporary[base + 1];
                     transformed[base + 3] = temporary[base + 1] - temporary[base + 3];
                 }
-                for (uint entry = 0; entry < 16; ++entry) { componentLeft[entry * 256 + (localSample ^ (entry % 4)) * 8 + lane / 8] = transformed[entry]; }
+                for (uint entry = 0; entry < 16; ++entry) { componentLeft[entry * 256 + (localSample ^ (entry % 4)) * 8 + worker / samplesPerPass] = transformed[entry]; }
             }
             if (activeOutputBlock)
             {
@@ -108,44 +116,51 @@ void main()
                     transformed[vertical * 4 + 2] = temporary[vertical * 2] - temporary[vertical * 2 + 1];
                     transformed[vertical * 4 + 3] = -temporary[vertical * 2 + 1];
                 }
-                for (uint entry = 0; entry < 16; ++entry) { componentRight[rightOffset + entry * 256 + (localSample ^ (entry % 4)) * 8 + lane / 8] = transformed[entry]; }
+                for (uint entry = 0; entry < 16; ++entry) { componentRight[rightOffset + entry * 256 + (localSample ^ (entry % 4)) * 8 + worker / samplesPerPass] = transformed[entry]; }
             }
         }
         barrier();
-        float reducedComponents[16];
+        float reducedComponents[accumulators];
         if (activeOutputBlock)
         {
             {
-                uint component = lane / 4;
-                uint localInput = (lane % 2) * 4;
-                uint localOutput = (lane % 4 / 2) * 4;
-                float reduced[16], correction[16];
-                for (uint index = 0; index < 16; ++index)
+                uint component = worker / lanesPerComponent;
+                uint localInput = (worker % 2) * 4;
+                uint localOutput = (worker % lanesPerComponent / 2) * outputsPerWorker;
+                float reduced[accumulators], correction[accumulators];
+                for (uint index = 0; index < accumulators; ++index)
                 {
                     reduced[index] = 0.0;
                     correction[index] = 0.0;
                 }
-                for (uint sampleIndex = 0; sampleIndex < 32; ++sampleIndex)
+                [[dont_unroll]] for (uint start = 0; start < 32; start += 8)
                 {
-                    uint base = component * 256 + (sampleIndex ^ (component % 4)) * 8;
-                    vec4 first, second;
-                    for (uint j = 0; j < 4; ++j)
+                    [[unroll]] for (uint q = 0; q < 8; q++)
                     {
-                        first[j] = componentLeft[base + localInput + j];
-                        second[j] = componentRight[rightOffset + base + localOutput + j];
-                    }
-                    for (uint index = 0; index < 16; ++index)
-                    {
-                        float adjusted = first[index % 4] * second[index / 4] - correction[index];
-                        float next = reduced[index] + adjusted;
-                        correction[index] = (next - reduced[index]) - adjusted;
-                        reduced[index] = next;
+                        uint sampleIndex = start + q;
+                        uint base = component * 256 + (sampleIndex ^ (component % 4)) * 8;
+                        vec4 first, second;
+                        for (uint j = 0; j < 4; ++j)
+                        {
+                            first[j] = componentLeft[base + localInput + j];
+                            if (j < outputsPerWorker)
+                            {
+                                second[j] = componentRight[rightOffset + base + localOutput + j];
+                            }
+                        }
+                        for (uint index = 0; index < accumulators; ++index)
+                        {
+                            float adjusted = first[index % 4] * second[index / 4] - correction[index];
+                            float next = reduced[index] + adjusted;
+                            correction[index] = (next - reduced[index]) - adjusted;
+                            reduced[index] = next;
+                        }
                     }
                 }
-                for (uint index = 0; index < 16; ++index) { reducedComponents[index] = reduced[index]; }
+                for (uint index = 0; index < accumulators; ++index) { reducedComponents[index] = reduced[index]; }
             }
         }
-        for (uint i = 0; i < 16; ++i)
+        for (uint i = 0; i < accumulators; ++i)
         {
             if (activeOutputBlock)
             {
@@ -160,10 +175,10 @@ void main()
     if (activeOutputBlock)
     {
         {
-            uint component = lane / 4;
-            uint localInput = (lane % 2) * 4;
-            uint localOutput = (lane % 4 / 2) * 4;
-            for (uint index = 0; index < 16; ++index)
+            uint component = worker / lanesPerComponent;
+            uint localInput = (worker % 2) * 4;
+            uint localOutput = (worker % lanesPerComponent / 2) * outputsPerWorker;
+            for (uint index = 0; index < accumulators; ++index)
             {
                 uint localPair = (localOutput + index / 4) * 8 + localInput + index % 4;
                 componentRight[rightOffset + component * 64 + localPair] = totals[index];
@@ -171,6 +186,10 @@ void main()
         }
     }
     barrier();
+    if (worker >= 64)
+    {
+        return;
+    }
     float components[16];
     if (activeOutputBlock)
     {
