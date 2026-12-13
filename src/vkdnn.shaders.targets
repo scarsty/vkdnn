@@ -34,6 +34,11 @@
     <VkDnnShader Include="gemm_bf16_workgroup_k128" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128" />
     <VkDnnShader Include="gemm_bf16_workgroup_static_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128 -DVKDNN_BF16_STATIC_NN" />
     <VkDnnShader Include="gemm_bf16_workgroup_full_tile" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_column_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_COLUMN_PANEL" />
+    <VkDnnShader Include="gemm_bf16_workgroup_single_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_static_nt" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NT" />
+    <VkDnnShader Include="gemm_bf16_workgroup_large_tile" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_full_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16;gemm_bf16_cooperative;gemm_batched_nt_row_pair;gemm_batched_nn_row_pair;gemm_batched_tn_row_pair;gemm_batched_tn_vec2_load;gemm_batched_tn_vec2_epilogue" Flags="-O" />
     <VkDnnShader Include="convolution_tile" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1" />
     <VkDnnShader Include="convolution_winograd" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1" />
@@ -44,8 +49,8 @@
     <VkDnnShader Include="dx_f43" Source="ops\dx-f43.comp" Preserve="true" />
     <VkDnnShader Include="dx_f43_weights" Source="ops\dx-f43.comp" Preserve="true" Flags="-Weights" />
     <VkDnnShader Include="convolution_bias_chunk;convolution_bias_merge;pool_backward_wide;reverse_pool_backward_pair" Preserve="true" />
-    <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_tap_merge;gemm_tn_register_tile;gemm_nn_register_tile;gemm_nt_register_tile" Preserve="true" />
-    <VkDnnShader Include="convolution_stride_forward_panel;convolution_dx_stride_ordered_phase" Preserve="true" />
+    <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_slim;convolution_dw_stride_rgb_panel;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_vector_partial;convolution_dw_stride_tap_merge;convolution_dw_stride_transpose_merge;gemm_tn_register_tile;gemm_tn_square_panel;gemm_nn_register_tile;gemm_nn_vector_panel;gemm_nn_square_panel;gemm_nn_row_panel;gemm_nn_column_panel;gemm_nt_register_tile;gemm_nt_wide_panel;gemm_nt_square_panel;gemm_nt_column_panel" Preserve="true" />
+    <VkDnnShader Include="convolution_stride_forward_panel;convolution_stride_forward_block;convolution_stride_forward_packed;convolution_stride_forward_rgb;convolution_dx_stride_ordered_phase;convolution_dx_stride_compact_phase;convolution_dx_stride_weight_panel;convolution_dx_stride_packed_phase;convolution_dx_stride_rgb" Preserve="true" />
     <VkDnnShader Include="convolution_point_panel" Preserve="true" />
     <VkDnnShader Include="convolution_point_batch" Preserve="true" />
     <VkDnnShader Include="convolution_point_batch_filter" Source="ops\convolution_point_batch.comp" Preserve="true" Flags="-PointFilter" />

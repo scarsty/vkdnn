@@ -73,7 +73,9 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, sizeof(nearestForwardPairSpirv), &pair, sizeof(pair), x, y);
         }
     }
-    if ((p.op == IndexingParams::EmbedForward || (p.op == IndexingParams::EmbedBackward && !clearElements && ctx->storageFloat32AtomicAdd)) && p.input[0] >= 64 && p.input[0] <= 1024)
+    const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };
+    const auto* preclear = clearElements ? &clear : nullptr;
+    if ((p.op == IndexingParams::EmbedForward || (p.op == IndexingParams::EmbedBackward && ctx->storageFloat32AtomicAdd)) && p.input[0] >= 64 && p.input[0] <= 1024)
     {
         const uint32_t tokens = p.count / p.input[0], x = std::min(tokens, limit), y = (tokens - 1) / x + 1;
         if (y <= ctx->properties.limits.maxComputeWorkGroupCount[1])
@@ -83,7 +85,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             {
                 return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, sizeof(embeddingRowForwardSpirv), &row, sizeof(row), x, y);
             }
-            return dispatchBuffers(ctx, memory, 3, embeddingRowAccumulateSpirv, sizeof(embeddingRowAccumulateSpirv), &row, sizeof(row), x, y);
+            return dispatchBuffers(ctx, memory, 3, embeddingRowAccumulateSpirv, sizeof(embeddingRowAccumulateSpirv), &row, sizeof(row), x, y, 0, preclear);
         }
     }
     if (p.op == IndexingParams::Mask)
@@ -115,8 +117,6 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
         branch.value = 1.0f;
         return dispatchBuffers(ctx, memory, 3, indexingSpirv, sizeof(indexingSpirv), &branch, sizeof(branch), x, y);
     }
-    const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };
-    const auto* preclear = clearElements ? &clear : nullptr;
     if (p.op == IndexingParams::EmbedBackward && ctx->storageFloat32AtomicAdd)
     {
         return dispatchBuffers(ctx, memory, 3, embeddingBackwardAtomicSpirv, sizeof(embeddingBackwardAtomicSpirv), &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);

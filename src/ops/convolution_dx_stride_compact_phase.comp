@@ -1,0 +1,116 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { float weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+const uint channels = 32, sites = 32, panel = 32;
+shared float coefficients[panel * channels];
+shared vec4 gradients[panel * (sites / 4)];
+
+vec4 addProduct(vec4 sum, float weight, vec4 grad)
+{
+    precise vec4 product = vec4(weight) * grad;
+    precise vec4 next = sum + product;
+    return next;
+}
+
+void store(uint address, float sum)
+{
+    precise float value = p.alpha * sum;
+    if (p.beta != 0.0)
+    {
+        precise float previous = p.beta * dx[address];
+        value += previous;
+    }
+    dx[address] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group >= p.count / (channels * sites)) { return; }
+    uint lane = gl_LocalInvocationID.x;
+    uint phase = group % 4, tile = group / 4;
+    uint area = p.oh * p.ow, tiles = area / sites, blocks = p.c / channels;
+    uint first = tile % tiles * sites, block = tile / tiles % blocks * channels, batch = tile / tiles / blocks;
+    uint slot = lane % (sites / 4), channel = lane / (sites / 4);
+    uvec4 pos = first + slot * 4 + uvec4(0, 1, 2, 3);
+    uvec4 row = pos / p.ow, col = pos % p.ow;
+    vec4 sum0 = vec4(0.0), sum1 = vec4(0.0);
+
+    // A 2x4 register tile reuses four gradients and two weights without changing any reduction chain.
+    for (uint ky = 1 - phase / 2; ky < 3; ky += 2)
+    {
+        for (uint kx = 1 - phase % 2; kx < 3; kx += 2)
+        {
+            uint down = (phase / 2 + 1 - ky) / 2, right = (phase % 2 + 1 - kx) / 2;
+            uint tap = ky * 3 + kx, delta = down * p.ow + right;
+            uvec4 rr = row + down, cc = col + right;
+            bvec4 valid = bvec4(rr.x < p.oh && cc.x < p.ow, rr.y < p.oh && cc.y < p.ow, rr.z < p.oh && cc.z < p.ow, rr.w < p.oh && cc.w < p.ow);
+            uvec4 loadPos = mix(uvec4(0), pos + delta, valid);
+            vec4 a = sum0, b = sum1;
+            for (uint k = 0; k < p.k; k += panel)
+            {
+                uint depth = min(panel, p.k - k);
+                [[unroll]] for (uint i = lane; i < panel * channels; i += 128)
+                {
+                    if (i < depth * channels)
+                    {
+                        coefficients[i] = weights[p.aOffset + ((k + i / channels) * p.c + block + i % channels) * 9 + tap];
+                    }
+                }
+                [[unroll]] for (uint j = channel; j < panel; j += 16)
+                {
+                    uvec4 src = p.bOffset + (batch * p.k + k + j) * area + loadPos;
+                    if (j < depth)
+                    {
+                        gradients[j * (sites / 4) + slot] = vec4(dy[src.x], dy[src.y], dy[src.z], dy[src.w]);
+                    }
+                }
+                barrier();
+                if (depth == panel)
+                {
+                    [[unroll]] for (uint j = 0; j < panel; ++j)
+                    {
+                        vec4 g = gradients[j * (sites / 4) + slot];
+                        uint i = j * channels + channel;
+                        a = addProduct(a, coefficients[i], g);
+                        b = addProduct(b, coefficients[i + 16], g);
+                    }
+                }
+                else
+                {
+                    for (uint j = 0; j < depth; ++j)
+                    {
+                        vec4 g = gradients[j * (sites / 4) + slot];
+                        uint i = j * channels + channel;
+                        a = addProduct(a, coefficients[i], g);
+                        b = addProduct(b, coefficients[i + 16], g);
+                    }
+                }
+                barrier();
+            }
+            sum0 = mix(sum0, a, valid);
+            sum1 = mix(sum1, b, valid);
+        }
+    }
+    uint stride = 16 * p.h * p.w;
+    uvec4 dst = p.cOffset + ((batch * p.c + block + channel) * p.h + 2 * row + phase / 2) * p.w + 2 * col + phase % 2;
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        store(dst[i], sum0[i]);
+        store(dst[i] + stride, sum1[i]);
+    }
+}

@@ -1,0 +1,127 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { vec2 weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint inputWidth = 64;
+layout(constant_id = 1) const uint inputHeight = 64;
+layout(constant_id = 2) const uint outputWidth = 64;
+layout(constant_id = 3) const uint outputHeight = 64;
+layout(constant_id = 4) const uint inputChannels = 64;
+layout(constant_id = 5) const uint outputChannels = 64;
+const uint channels = 32, sites = 32, panel = 32;
+shared vec2 coefficients[2 * panel * channels / 2];
+shared vec4 gradients[2 * panel * (sites / 4)];
+
+vec4 addProduct(vec4 sum, float weight, vec4 grad)
+{
+    precise vec4 product = vec4(weight) * grad;
+    precise vec4 next = sum + product;
+    return next;
+}
+
+void store(uint address, float sum)
+{
+    precise float value = p.alpha * sum;
+    if (p.beta != 0.0)
+    {
+        precise float previous = p.beta * dx[address];
+        value += previous;
+    }
+    dx[address] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group >= p.count / (channels * sites)) { return; }
+    uint lane = gl_LocalInvocationID.x;
+    // Run the four-tap phase first to balance work at the end of the grid.
+    uint tileCount = p.count / (channels * sites * 4), phase = 3 - group / tileCount, tile = group % tileCount;
+    uint area = outputHeight * outputWidth, tiles = area / sites, blocks = inputChannels / channels;
+    uint first = tile % tiles * sites, block = tile / tiles % blocks * channels, batch = tile / tiles / blocks;
+    // Eight lanes read adjacent pairs of packed input channels for the same four sites.
+    uint slot = lane / 8 % 8, channel = lane % 8 + lane / 64 * 8;
+    uvec4 pos = first + slot + uvec4(0, 8, 16, 24);
+    uvec4 row = pos / outputWidth, col = pos % outputWidth;
+    vec4 sum0 = vec4(0.0), sum1 = vec4(0.0);
+
+    // A 2x4 register tile reuses four gradients and two weights without changing any reduction chain.
+    // Alternate panels. Each barrier finishes reads of the previous panel before its next overwrite.
+    const uint panels = outputChannels % (4 * panel) == 0 ? 4 : 2;
+    for (uint ky = 1 - phase / 2; ky < 3; ky += 2)
+    {
+        for (uint kx = 1 - phase % 2; kx < 3; kx += 2)
+        {
+            uint down = (phase / 2 + 1 - ky) / 2, right = (phase % 2 + 1 - kx) / 2;
+            uint tap = ky * 3 + kx, delta = down * outputWidth + right;
+            uvec4 rr = row + down, cc = col + right;
+            bvec4 valid = bvec4(rr.x < outputHeight && cc.x < outputWidth, rr.y < outputHeight && cc.y < outputWidth, rr.z < outputHeight && cc.z < outputWidth, rr.w < outputHeight && cc.w < outputWidth);
+            vec4 a = sum0, b = sum1;
+            // The packed path guarantees whole pairs of panels. Unroll four when possible.
+            uint slot2 = lane % sites, site = first + slot2;
+            uint shifted = min(site + delta, area - 1);
+            uint wa = (block / 32 * 9 + tap) * outputChannels * 16 + lane;
+            uint ga = p.bOffset + (batch * outputChannels + lane / sites) * area + shifted;
+            float gs[8];
+            [[unroll]] for (uint q = 0; q < 8; q++)
+            {
+                gs[q] = dy[ga + 4 * q * area];
+            }
+            [[dont_unroll]] for (uint start = 0; start < outputChannels; start += panel * panels)
+            {
+                [[unroll]] for (uint it = 0; it < panels; it++)
+                {
+                    uint k = start + it * panel;
+                    [[unroll]] for (uint q = 0; q < 8; q++)
+                    {
+                        if (q < 4)
+                        {
+                            coefficients[(it % 2) * panel * 16 + lane + 128 * q] = weights[wa + k * 16 + 128 * q];
+                        }
+                        gradients[(it % 2) * panel * 8 + (lane / sites + q * 4) * 8 + slot2 % 8][slot2 / 8] = gs[q];
+                    }
+                    // Skip the redundant last prefetch in a two-panel run.
+                    uint nextK = k + panel;
+                    if (panels == 4 || nextK < outputChannels)
+                    {
+                        nextK = min(nextK, outputChannels - panel);
+                        [[unroll]] for (uint q = 0; q < 8; q++)
+                        {
+                            gs[q] = dy[ga + (nextK + 4 * q) * area];
+                        }
+                    }
+                    barrier();
+                    [[unroll]] for (uint j = 0; j < panel; ++j)
+                    {
+                        vec4 g = gradients[(it % 2) * panel * 8 + j * (sites / 4) + slot];
+                        vec2 v = coefficients[(it % 2) * panel * 16 + j * 16 + channel];
+                        a = addProduct(a, v.x, g);
+                        b = addProduct(b, v.y, g);
+                    }
+                }
+            }
+            sum0 = mix(sum0, a, valid);
+            sum1 = mix(sum1, b, valid);
+        }
+    }
+    uint stride = inputHeight * inputWidth;
+    uvec4 dst = p.cOffset + ((batch * inputChannels + block + 2 * channel) * inputHeight + 2 * row + phase / 2) * inputWidth + 2 * col + phase % 2;
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        store(dst[i], sum0[i]);
+        store(dst[i] + stride, sum1[i]);
+    }
+}

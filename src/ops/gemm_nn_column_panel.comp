@@ -1,0 +1,101 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint betaZero = 0;
+
+shared vec4 tileA[32][32];
+shared vec4 tileB[32][24];
+shared float last[32][8];
+void main()
+{
+    // Each lane owns eight rows and three groups of four columns plus one scalar column.
+    // Rotate row panels per column group while visiting every tile exactly once.
+    uint lane = gl_LocalInvocationIndex, rowGroup = ((gl_WorkGroupID.x + gl_WorkGroupID.y * 3) % gl_NumWorkGroups.x) * 32, colGroup = gl_WorkGroupID.y * 26;
+    uint row = lane % 4 + lane / 32 * 4, col = lane / 4 % 8;
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
+    precise vec4 sums[13], upper[13];
+    [[unroll]] for (uint i = 0; i < 13; i++)
+    {
+        sums[i] = vec4(0.0);
+        upper[i] = vec4(0.0);
+    }
+    // Alternate K panels. The next barrier also completes all reads before a panel is reused.
+    uint loadK = lane % 4, coordinate = lane / 4;
+    // Clamp unused loads in the last panel. Only valid columns are written back.
+    uint bStart = p.bOffset / 4 + 4 * min(colGroup + coordinate, p.n / 4 - 1) * ldb + loadK;
+    for (uint base = 0; base < p.k; base += 16)
+    {
+        uint ping = base % 32;
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint q = lane % 16 + i / 2 * 16, k = lane / 16 + i % 2 * 8;
+            tileA[ping + k][q] = a[p.aOffset / 4 + rowGroup + q + (base + k) * lda];
+        }
+        uint bOffset = bStart + base / 4;
+        vec4 b0 = b[bOffset], b1 = b[bOffset + ldb], b2 = b[bOffset + 2 * ldb], b3 = b[bOffset + 3 * ldb];
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            uint k = ping + 4 * loadK + i;
+            if (coordinate < 24)
+            {
+                tileB[k][coordinate] = vec4(b0[i], b1[i], b2[i], b3[i]);
+            }
+            else if (coordinate < 26)
+            {
+                uint idx = 4 * (coordinate - 24);
+                last[k][idx] = b0[i];
+                last[k][idx + 1] = b1[i];
+                last[k][idx + 2] = b2[i];
+                last[k][idx + 3] = b3[i];
+            }
+        }
+        barrier();
+        [[unroll]] for (uint block = 0; block < 16; block += 8)
+        {
+            [[unroll]] for (uint l = 0; l < 8; l++)
+            {
+                uint k = block + l;
+                vec4 aa = tileA[ping + k][row], au = tileA[ping + k][row + 16];
+                [[unroll]] for (uint j = 0; j < 3; j++)
+                {
+                    vec4 bb = tileB[ping + k][col + j * 8];
+                    [[unroll]] for (uint i = 0; i < 4; i++)
+                    {
+                        sums[j * 4 + i] = fma(aa, vec4(bb[i]), sums[j * 4 + i]);
+                        upper[j * 4 + i] = fma(au, vec4(bb[i]), upper[j * 4 + i]);
+                    }
+                }
+                sums[12] = fma(aa, vec4(last[ping + k][col]), sums[12]);
+                upper[12] = fma(au, vec4(last[ping + k][col]), upper[12]);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 13; i++)
+    {
+        uint y = 4 * colGroup + (i < 12 ? 4 * col + i % 4 + i / 4 * 32 : 96 + col);
+        if (y >= p.n)
+        {
+            continue;
+        }
+        uint index = p.cOffset / 4 + rowGroup + row + y * ldc;
+        precise vec4 val = p.alpha * sums[i], top = p.alpha * upper[i];
+        if (betaZero == 0)
+        {
+            val += p.beta * c[index];
+            top += p.beta * c[index + 16];
+        }
+        c[index] = val;
+        c[index + 16] = top;
+    }
+}

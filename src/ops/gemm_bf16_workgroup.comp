@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_NV_cooperative_matrix2 : require
 #extension GL_EXT_bfloat16 : require
@@ -16,8 +17,19 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
+#ifdef VKDNN_BF16_COLUMN_PANEL
+#define ROWS 128
+#define COLS 144
+#elif defined(VKDNN_BF16_LARGE_TILE)
+#define ROWS 128
+#define COLS 128
+#elif defined(VKDNN_BF16_STATIC_NT)
+#define ROWS 128
+#define COLS 64
+#else
 #define ROWS 64
 #define COLS 64
+#endif
 #define DEPTH VKDNN_K_TILE
 #define TYPE_A coopmat<bfloat16_t, gl_ScopeWorkgroup, ROWS, DEPTH, gl_MatrixUseA>
 #define TYPE_B coopmat<bfloat16_t, gl_ScopeWorkgroup, DEPTH, COLS, gl_MatrixUseB>
@@ -28,33 +40,62 @@ p;
 #define CLAMP gl_CooperativeMatrixClampModeConstantNV
 #endif
 
+#ifdef VKDNN_BF16_SINGLE_NN
+layout(constant_id = 0) const uint rows = 64;
+layout(constant_id = 1) const uint columns = 64;
+layout(constant_id = 2) const uint reduction = 64;
+layout(constant_id = 3) const uint leadingA = 64;
+layout(constant_id = 4) const uint leadingB = 64;
+layout(constant_id = 5) const uint leadingC = 64;
+#else
+#define rows p.m
+#define columns p.n
+#define reduction p.k
+#define leadingA p.lda
+#define leadingB p.ldb
+#define leadingC p.ldc
+#endif
+
 void main()
 {
-    uint columnTiles = (p.n + COLS - 1) / COLS;
+#ifdef VKDNN_BF16_SINGLE_NN
+    const uint batch = 0;
+    uint row = gl_WorkGroupID.x * ROWS, col = gl_WorkGroupID.y * COLS;
+#else
+    uint columnTiles = (columns + COLS - 1) / COLS;
     uint batch = gl_WorkGroupID.y / columnTiles;
     uint row = gl_WorkGroupID.x * ROWS, col = (gl_WorkGroupID.y % columnTiles) * COLS;
+#endif
     uint aBase = p.aOffset + batch * p.strideA, bBase = p.bOffset + batch * p.strideB;
     uint cBase = p.cOffset + batch * p.strideC;
     tensorLayoutNV<2, CLAMP> aLayout = createTensorLayoutNV(2, CLAMP);
     tensorLayoutNV<2, CLAMP> bLayout = createTensorLayoutNV(2, CLAMP);
     tensorLayoutNV<2, CLAMP> cLayout = createTensorLayoutNV(2, CLAMP);
-    aLayout = setTensorLayoutDimensionNV(aLayout, p.k, p.m);
-    bLayout = setTensorLayoutDimensionNV(bLayout, p.n, p.k);
-#ifndef VKDNN_BF16_STATIC_NN
-    if (p.transa != 0) { aLayout = setTensorLayoutDimensionNV(aLayout, p.m, p.k); }
-    if (p.transb != 0) { bLayout = setTensorLayoutDimensionNV(bLayout, p.k, p.n); }
+    aLayout = setTensorLayoutDimensionNV(aLayout, reduction, rows);
+    bLayout = setTensorLayoutDimensionNV(bLayout, columns, reduction);
+#ifdef VKDNN_BF16_STATIC_NT
+    bLayout = setTensorLayoutDimensionNV(bLayout, reduction, columns);
+#elif !defined(VKDNN_BF16_STATIC_NN)
+    if (p.transa != 0) { aLayout = setTensorLayoutDimensionNV(aLayout, rows, reduction); }
+    if (p.transb != 0) { bLayout = setTensorLayoutDimensionNV(bLayout, reduction, columns); }
 #endif
-    cLayout = setTensorLayoutDimensionNV(cLayout, p.n, p.m);
-    aLayout = setTensorLayoutStrideNV(aLayout, p.lda, 1);
-    bLayout = setTensorLayoutStrideNV(bLayout, p.ldb, 1);
-    cLayout = setTensorLayoutStrideNV(cLayout, p.ldc, 1);
+    cLayout = setTensorLayoutDimensionNV(cLayout, columns, rows);
+    aLayout = setTensorLayoutStrideNV(aLayout, leadingA, 1);
+    bLayout = setTensorLayoutStrideNV(bLayout, leadingB, 1);
+    cLayout = setTensorLayoutStrideNV(cLayout, leadingC, 1);
     tensorViewNV<2, false, 1, 0> transpose = createTensorViewNV(2, false, 1, 0);
     TYPE_C sum = TYPE_C(0.0);
-    for (uint start = 0; start < p.k; start += DEPTH)
+#if defined(VKDNN_BF16_SINGLE_NN) || defined(VKDNN_BF16_LARGE_TILE) || defined(VKDNN_BF16_STATIC_NT) || defined(VKDNN_BF16_COLUMN_PANEL)
+    [[unroll]]
+#endif
+    for (uint start = 0; start < reduction; start += DEPTH)
     {
         TYPE_A aTile;
         TYPE_B bTile;
-#ifdef VKDNN_BF16_STATIC_NN
+#ifdef VKDNN_BF16_STATIC_NT
+        coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
+        coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
+#elif defined(VKDNN_BF16_STATIC_NN)
         coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
         coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
 #else

@@ -1,0 +1,58 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Accumulate each input channel in kernel row order. Skip padding even for nonfinite coefficients.
+void main()
+{
+    uint area = p.oh * p.ow, plane = p.h * p.w, group = gl_WorkGroupID.x;
+    uint tiles = area / 32u, pos = group % tiles * 32u + gl_LocalInvocationIndex;
+    uint first = group / tiles * 8u % p.k, batch = group / tiles * 8u / p.k;
+    uint row = pos / p.ow * 2, col = pos % p.ow * 2;
+    precise float sums[8u];
+    [[unroll]] for (uint j = 0; j < 8u; j++)
+    {
+        sums[j] = 0;
+    }
+    [[unroll]] for (uint c = 0; c < 3; c++)
+    {
+        [[unroll]] for (uint tap = 0; tap < 9; tap++)
+        {
+            uint iy = row + tap / 3 - 1, ix = col + tap % 3 - 1;
+            bool valid = iy < p.h && ix < p.w;
+            float v = x[p.aOffset + (batch * 3 + c) * plane + (valid ? iy * p.w + ix : 0)];
+            [[unroll]] for (uint j = 0; j < 8u; j++)
+            {
+                precise float product = v * w[p.bOffset + (first + j) * 27 + c * 9 + tap];
+                if (valid)
+                {
+                    sums[j] += product;
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 8u; j++)
+    {
+        uint idx = p.cOffset + (batch * p.k + first + j) * area + pos;
+        precise float value = p.alpha * sums[j];
+        if (p.beta != 0)
+        {
+            precise float previous = p.beta * y[idx];
+            value += previous;
+        }
+        y[idx] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+    }
+}

@@ -1,0 +1,96 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint betaZero = 0;
+shared vec4 tileA[32][32];
+shared vec4 tileB[32][32];
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint rowGroup = gl_WorkGroupID.x * 32;
+    uint colGroup = gl_WorkGroupID.y * 128;
+    // Each group of eight lanes owns adjacent row vectors in both halves of the panel.
+    uint rowLane = lane % 8 + lane / 128 * 8, colLane = lane / 8 % 16;
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
+    uint aStart = p.aOffset / 4 + rowGroup + lane % 32;
+    uint bStart = p.bOffset / 4 + (colGroup + 4 * (lane / 8)) * ldb + lane % 8;
+    precise vec4 sums[8], upper[8];
+    [[unroll]] for (uint i = 0; i < 8; ++i)
+    {
+        sums[i] = vec4(0.0);
+        upper[i] = vec4(0.0);
+    }
+
+    for (uint base = 0; base < p.k; base += 32)
+    {
+        [[unroll]] for (uint part = 0; part < 4; ++part)
+        {
+            uint ak = lane / 32 + 8 * part;
+            tileA[ak][lane % 32] = a[aStart + (base + ak) * lda];
+        }
+        uint bk = lane % 8;
+        uint group = lane / 8;
+        uint slot = group ^ bk;
+        uint offset = bStart + base / 4;
+        vec4 v0 = b[offset];
+        vec4 v1 = b[offset + ldb];
+        vec4 v2 = b[offset + 2 * ldb];
+        vec4 v3 = b[offset + 3 * ldb];
+        tileB[4 * bk][slot] = vec4(v0.x, v1.x, v2.x, v3.x);
+        tileB[4 * bk + 1][slot] = vec4(v0.y, v1.y, v2.y, v3.y);
+        tileB[4 * bk + 2][slot] = vec4(v0.z, v1.z, v2.z, v3.z);
+        tileB[4 * bk + 3][slot] = vec4(v0.w, v1.w, v2.w, v3.w);
+        barrier();
+        [[dont_unroll]] for (uint block = 0; block < 8; ++block)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint k = block * 4 + j;
+                vec4 av = tileA[k][rowLane], ax = tileA[k][rowLane + 16];
+                vec4 lo = tileB[k][(2 * colLane) ^ block];
+                vec4 hi = tileB[k][(2 * colLane + 1) ^ block];
+                sums[0] = fma(av, vec4(lo.x), sums[0]);
+                sums[1] = fma(av, vec4(lo.y), sums[1]);
+                sums[2] = fma(av, vec4(lo.z), sums[2]);
+                sums[3] = fma(av, vec4(lo.w), sums[3]);
+                sums[4] = fma(av, vec4(hi.x), sums[4]);
+                sums[5] = fma(av, vec4(hi.y), sums[5]);
+                sums[6] = fma(av, vec4(hi.z), sums[6]);
+                sums[7] = fma(av, vec4(hi.w), sums[7]);
+                upper[0] = fma(ax, vec4(lo.x), upper[0]);
+                upper[1] = fma(ax, vec4(lo.y), upper[1]);
+                upper[2] = fma(ax, vec4(lo.z), upper[2]);
+                upper[3] = fma(ax, vec4(lo.w), upper[3]);
+                upper[4] = fma(ax, vec4(hi.x), upper[4]);
+                upper[5] = fma(ax, vec4(hi.y), upper[5]);
+                upper[6] = fma(ax, vec4(hi.z), upper[6]);
+                upper[7] = fma(ax, vec4(hi.w), upper[7]);
+            }
+        }
+        barrier();
+    }
+
+    uint cStart = p.cOffset / 4 + rowGroup + rowLane + (colGroup + 8 * colLane) * ldc;
+    [[unroll]] for (uint i = 0; i < 8; ++i)
+    {
+        uint index = cStart + i * ldc;
+        precise vec4 value = p.alpha * sums[i];
+        if (betaZero == 0) { value += p.beta * c[index]; }
+        c[index] = value;
+        precise vec4 top = p.alpha * upper[i];
+        if (betaZero == 0) { top += p.beta * c[index + 16]; }
+        c[index + 16] = top;
+    }
+}

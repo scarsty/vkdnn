@@ -1,0 +1,94 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint betaZero = 0;
+shared vec4 tileA[32][32];
+shared vec4 tileB[32][32];
+
+layout(constant_id = 1) const uint specK = 64;
+layout(constant_id = 2) const uint specLda = 64;
+layout(constant_id = 3) const uint specLdb = 64;
+layout(constant_id = 4) const uint specLdc = 64;
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint rowGroup = gl_WorkGroupID.x * 32;
+    uint colGroup = gl_WorkGroupID.y * 104;
+    // Each lane computes four rows and twelve consecutive columns plus one of the final eight.
+    uint rowLane = lane % 32 + lane / 256 * 32, colLane = lane / 32 % 8;
+    uint lda = specLda / 4, ldb = specLdb / 4, ldc = specLdc / 4;
+    precise vec4 sums[13];
+    [[unroll]] for (uint i = 0; i < 13; ++i)
+    {
+        sums[i] = vec4(0.0);
+    }
+
+    uint q = lane % 32, loadK = lane / 32;
+    uint aStart = p.aOffset / 4 + rowGroup + q + loadK * lda;
+    uint bStart = p.bOffset / 4 + min(colGroup / 4 + q, p.n / 4 - 1) + loadK * ldb;
+    vec4 nextA = a[aStart], nextB = b[bStart];
+    vec4 a1 = a[aStart + 8 * lda], b1 = b[bStart + 8 * ldb];
+    for (uint start = 0; start < specK; start += 32)
+    {
+        [[unroll]] for (uint u = 0; u < 2; u++)
+        {
+            uint ping = u * 16;
+            tileA[ping + loadK][q] = nextA;
+            tileB[ping + loadK][q] = nextB;
+            tileA[ping + loadK + 8][q] = a1;
+            tileB[ping + loadK + 8][q] = b1;
+            uint nextK = start + ping + 16;
+            // Wrap the unused final prefetch to a valid panel.
+            if (nextK >= specK)
+            {
+                nextK = 0;
+            }
+            nextA = a[aStart + nextK * lda];
+            nextB = b[bStart + nextK * ldb];
+            a1 = a[aStart + (nextK + 8) * lda];
+            b1 = b[bStart + (nextK + 8) * ldb];
+            // All reads of the previous panel finish before its next use.
+            barrier();
+            [[unroll]] for (uint j = 0; j < 16; ++j)
+            {
+                uint k = ping + j;
+                vec4 av = tileA[k][rowLane];
+                [[unroll]] for (uint i = 0; i < 3; i++)
+                {
+                    vec4 bb = tileB[k][3 * colLane + i];
+                    [[unroll]] for (uint v = 0; v < 4; v++)
+                    {
+                        sums[4 * i + v] = fma(av, vec4(bb[v]), sums[4 * i + v]);
+                    }
+                }
+                sums[12] = fma(av, vec4(tileB[k][24 + colLane / 4][colLane % 4]), sums[12]);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 13; i++)
+    {
+        uint y = colGroup + (i < 12 ? 12 * colLane + i : 96 + colLane);
+        if (y >= p.n)
+        {
+            continue;
+        }
+        uint idx = p.cOffset / 4 + rowGroup + rowLane + y * ldc;
+        precise vec4 val = p.alpha * sums[i];
+        if (betaZero == 0)
+        {
+            val += p.beta * c[idx];
+        }
+        c[idx] = val;
+    }
+}

@@ -226,3 +226,9 @@ AbsMax 的 GPU 批量核与标量 cuBLAS 语义单独核对，不把标量读回
 - [正式 RTX Debug 回归](../build/perf32/formal/rtx-debug.log) 7/7 通过，无同步验证错误；单卡环境内部跨设备用例跳过。[12 个相关模块](../build/perf32/formal/spirv-verified.txt) 的 SPIR-V 在 CMake 与原生 MSBuild 之间字节一致并通过校验。
 - 本表只给有同语义对照的签名。FP32→FP16 没有等价的 CCCC CUDA 转换入口；因果掩码反向没有等价的 CUDA 梯度入口。没有在本表列出配对的其他激活、图层或损失不计入分母。
 - 数据来源：[正式训练和索引双配对](../build/operator-iteration/production-all)、[上一版冻结报表数据](../build/structure-verified/performance)、[历史补充配对](../build/coverage-joint)、[开发与验收记录](../DEVELOPMENT.md)。
+
+### 普通算子全量双轮复验（gemm-all-r1/ordinary2）
+
+首次全量 ordinary1 为 71/72，Embedding 覆盖反向 β=0 第二轮 14.8985 对 CUDA 13.1075 µs 超线。现将原清零范围传给已有的逐 token 原子累加路径，保留偏移、无原子能力和宽度回退。新增 63、64、1024、1025 宽度和原 257 的永久回归，检查重复和非法索引、守卫元素、异步重复清零及累加。实际选路及 Debug 同步、Release 测试通过。
+
+正式 embedding-formal 相对 dxping-formal，β=0 两轮从 14.5005/14.4980 降至 12.4505/12.4480 µs，CUDA 流事件为 16.167499/13.5250 µs。用 perf32 原基准、原形状和九个 64 次调用窗口复测，训练与基础算子 58/58、索引与路由 14/14，合计 72/72。逐项原始值见调用工程 experiments/gemm-all-r1/ordinary2/summary.csv。

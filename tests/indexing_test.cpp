@@ -164,9 +164,9 @@ void embeddingForwardRow(vkdnnHandle_t handle)
     check(std::memcmp(actual.data(), expected.data(), expected.size() * sizeof(float)) == 0, "embedding row bits");
 }
 
-void embeddingBackwardTail(vkdnnHandle_t handle)
+void embeddingBackwardWidth(vkdnnHandle_t handle, int width)
 {
-    constexpr int width = 257, vocab = 5, tokens = 37;
+    constexpr int vocab = 5, tokens = 37;
     const float nan = std::numeric_limits<float>::quiet_NaN();
     Buffer ids(tokens), dy(width * tokens), dw(width * vocab, nan);
     std::vector<float> hostIds(tokens), hostDy(width * tokens), sums(width * vocab);
@@ -336,7 +336,7 @@ int main()
     attention(handle);
     embedding(handle);
     embeddingForwardRow(handle);
-    embeddingBackwardTail(handle);
+    for (int width : { 63, 64, 257, 1024, 1025 }) { embeddingBackwardWidth(handle, width); }
     tile(handle);
     route(handle);
     nearest(handle);

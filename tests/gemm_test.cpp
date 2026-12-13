@@ -114,6 +114,102 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
     RT(vkdnnFree(da));
 }
 
+// A 136-row panel ends with eight active rows here. Two outer products give an exact reference.
+static void rowPanelTail(vkblasHandle_t handle)
+{
+    constexpr int m = 4224, n = 3968, k = 512, lda = m + 4, ldb = k + 4, ldc = m + 4;
+    std::vector<float> a(4 + lda * k, 0.f), b(4 + ldb * n, 0.f), c(4 + ldc * n);
+    for (int i = 0; i < m; ++i)
+    {
+        a[4 + i] = float(i + 1);
+        a[4 + i + (k - 1) * lda] = 1.f;
+    }
+    for (int j = 0; j < n; ++j)
+    {
+        b[4 + j * ldb] = 1.f;
+        b[4 + j * ldb + k - 1] = float(-1024 * j);
+    }
+    void *da = nullptr, *db = nullptr, *dc = nullptr;
+    RT(vkdnnMalloc(&da, a.size() * sizeof(float)));
+    RT(vkdnnMalloc(&db, b.size() * sizeof(float)));
+    RT(vkdnnMalloc(&dc, c.size() * sizeof(float)));
+    RT(vkdnnMemcpy(da, a.data(), a.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(db, b.data(), b.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    constexpr float alpha = -0.5f;
+    for (float beta : { -0.f, 0.25f })
+    {
+        std::fill(c.begin(), c.end(), 8.f);
+        if (beta == 0)
+        {
+            for (int j = 0; j < n; ++j) { std::fill_n(c.begin() + 4 + j * ldc, m, std::numeric_limits<float>::quiet_NaN()); }
+        }
+        RT(vkdnnMemcpy(dc, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        OK(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, m, n, k, &alpha, static_cast<float*>(da) + 4, lda, static_cast<float*>(db) + 4, ldb, &beta, static_cast<float*>(dc) + 4, ldc));
+        RT(vkdnnMemcpy(c.data(), dc, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < 4; ++i) { REQUIRE(c[i] == 8.f); }
+        for (int j = 0; j < n; ++j)
+        {
+            for (int i = 0; i < m; ++i) { REQUIRE(c[4 + j * ldc + i] == alpha * float(i + 1 - 1024 * j) + beta * 8.f); }
+            for (int i = m; i < ldc; ++i) { REQUIRE(c[4 + j * ldc + i] == 8.f); }
+        }
+    }
+    RT(vkdnnFree(dc));
+    RT(vkdnnFree(db));
+    RT(vkdnnFree(da));
+}
+
+static void bf16LongReduction(vkblasHandle_t handle, bool transposeB, int size)
+{
+    const int m = size, k = size, lda = m + 8, ldc = m + 4;
+    const int n = transposeB ? 1024 : size, ldb = (transposeB ? n : k) + 8;
+    std::vector<uint16_t> a(8 + lda * k, 0), b(8 + ldb * (transposeB ? k : n), 0);
+    // Signed outer products at the first and last reduction positions expose missing panels.
+    for (int i = 0; i < m; ++i)
+    {
+        a[8 + i] = i % 2 ? 0xbf80 : 0x3f80;
+        a[8 + i + (k - 1) * lda] = 0x4000;
+    }
+    for (int j = 0; j < n; ++j)
+    {
+        const int first = 8 + (transposeB ? j : j * ldb);
+        b[first] = 0x3f80;
+        b[first + (k - 1) * (transposeB ? ldb : 1)] = j % 3 ? 0xbf80 : 0x3f80;
+    }
+    void *da = nullptr, *db = nullptr, *dc = nullptr;
+    std::vector<float> c(4 + ldc * n);
+    RT(vkdnnMalloc(&da, a.size() * 2));
+    RT(vkdnnMalloc(&db, b.size() * 2));
+    RT(vkdnnMalloc(&dc, c.size() * 4));
+    RT(vkdnnMemcpy(da, a.data(), a.size() * 2, vkdnnMemcpyHostToDevice));
+    RT(vkdnnMemcpy(db, b.data(), b.size() * 2, vkdnnMemcpyHostToDevice));
+    constexpr float alpha = -0.75f;
+    for (float beta : { -0.f, 0.25f })
+    {
+        std::fill(c.begin(), c.end(), 8.f);
+        if (beta == 0)
+        {
+            for (int j = 0; j < n; ++j) { std::fill_n(c.begin() + 4 + j * ldc, m, std::numeric_limits<float>::quiet_NaN()); }
+        }
+        RT(vkdnnMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
+        OK(vkblasGemmEx(handle, VKBLAS_OP_N, transposeB ? VKBLAS_OP_T : VKBLAS_OP_N, m, n, k, &alpha, static_cast<uint16_t*>(da) + 8, VKDNN_DATA_BFLOAT16, lda,
+            static_cast<uint16_t*>(db) + 8, VKDNN_DATA_BFLOAT16, ldb, &beta, static_cast<float*>(dc) + 4, VKDNN_DATA_FLOAT, ldc, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT));
+        RT(vkdnnMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < 4; ++i) { REQUIRE(c[i] == 8.f); }
+        for (int j = 0; j < n; ++j)
+        {
+            for (int i = 0; i < m; ++i)
+            {
+                float dot = (i % 2 ? -1.f : 1.f) + (j % 3 ? -2.f : 2.f);
+                REQUIRE(c[4 + j * ldc + i] == alpha * dot + beta * 8.f);
+            }
+            for (int i = m; i < ldc; ++i) { REQUIRE(c[4 + j * ldc + i] == 8.f); }
+        }
+    }
+    RT(vkdnnFree(dc));
+    RT(vkdnnFree(db));
+    RT(vkdnnFree(da));
+}
+
 static void bf16Validation(vkblasHandle_t handle)
 {
     void *in = nullptr, *out = nullptr;
@@ -517,6 +613,15 @@ int main()
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 512, 129, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 128, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 160, -0.75f, -0.5f, true);
+    // Complete TN panels with alternating K buffers and padded leading dimensions.
+    for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
+    rowPanelTail(handle);
+    // Column panels with padded leading dimensions and both beta specializations.
+    for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
+    // Complete wide NT panels with padded leading dimensions and both beta specializations.
+    for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 1024, 1024, -0.75f, beta, true); }
+    // Last vector-panel grid and the next row of complete tiles, both with padded views.
+    for (int m : { 1024, 1088 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, m, 1792, 128, 0.75f, -0.25f, true); }
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 129, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 128, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 160, -0.75f, -0.5f, true);
@@ -644,6 +749,10 @@ int main()
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 128, 128, 1, true, -0.0f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 128, 192, 2, true, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 127, 128, 192, 2, false, 0.25f);
+    bf16LongReduction(handle, true, 2048);
+    bf16LongReduction(handle, false, 2048);
+    bf16LongReduction(handle, false, 1024);
+    bf16LongReduction(handle, false, 4096);
     bf16Validation(handle);
     std::puts("PASS: BF16 inputs, FP32 output, batched/transposed views, guards and zero-access semantics");
     OK(vkblasDestroy(handle));

@@ -64,24 +64,45 @@ void main()
             for (uint k = 0; k < p.k; k += panel)
             {
                 uint depth = min(panel, p.k - k);
-                for (uint i = lane; i < depth * channels; i += 128)
+                [[unroll]] for (uint i = lane; i < panel * channels; i += 128)
                 {
-                    coefficients[i] = weights[p.aOffset + ((k + i / channels) * p.c + block + i % channels) * 9 + tap];
+                    if (i < depth * channels)
+                    {
+                        coefficients[i] = weights[p.aOffset + ((k + i / channels) * p.c + block + i % channels) * 9 + tap];
+                    }
                 }
-                for (uint j = channel; j < depth; j += 8)
+                [[unroll]] for (uint j = channel; j < panel; j += 8)
                 {
                     uvec4 src = p.bOffset + (batch * p.k + k + j) * area + loadPos;
-                    gradients[j * (sites / 4) + slot] = vec4(dy[src.x], dy[src.y], dy[src.z], dy[src.w]);
+                    if (j < depth)
+                    {
+                        gradients[j * (sites / 4) + slot] = vec4(dy[src.x], dy[src.y], dy[src.z], dy[src.w]);
+                    }
                 }
                 barrier();
-                for (uint j = 0; j < depth; ++j)
+                if (depth == panel)
                 {
-                    vec4 g = gradients[j * (sites / 4) + slot];
-                    uint i = j * channels + channel;
-                    a = addProduct(a, coefficients[i], g);
-                    b = addProduct(b, coefficients[i + 8], g);
-                    c = addProduct(c, coefficients[i + 16], g);
-                    d = addProduct(d, coefficients[i + 24], g);
+                    [[unroll]] for (uint j = 0; j < panel; ++j)
+                    {
+                        vec4 g = gradients[j * (sites / 4) + slot];
+                        uint i = j * channels + channel;
+                        a = addProduct(a, coefficients[i], g);
+                        b = addProduct(b, coefficients[i + 8], g);
+                        c = addProduct(c, coefficients[i + 16], g);
+                        d = addProduct(d, coefficients[i + 24], g);
+                    }
+                }
+                else
+                {
+                    for (uint j = 0; j < depth; ++j)
+                    {
+                        vec4 g = gradients[j * (sites / 4) + slot];
+                        uint i = j * channels + channel;
+                        a = addProduct(a, coefficients[i], g);
+                        b = addProduct(b, coefficients[i + 8], g);
+                        c = addProduct(c, coefficients[i + 16], g);
+                        d = addProduct(d, coefficients[i + 24], g);
+                    }
                 }
                 barrier();
             }

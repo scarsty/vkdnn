@@ -1,0 +1,50 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Partial { float partial[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+bool nanBits(float value) { return (floatBitsToUint(value) & 0x7fffffffu) > 0x7f800000u; }
+// Transpose tap-major sums in shared memory to make adjacent output stores contiguous.
+shared float staged[64 * 9];
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint lane = gl_LocalInvocationIndex;
+    uint plane = p.count / 9;
+    if (group >= plane / 64)
+    {
+        return;
+    }
+    uint base = group * 64;
+    float sums[9];
+    [[unroll]] for (uint tap = 0; tap < 9; ++tap) { sums[tap] = 0.0; }
+    [[unroll]] for (uint part = 0; part < 8; ++part)
+    {
+        [[unroll]] for (uint tap = 0; tap < 9; ++tap)
+        {
+            sums[tap] += partial[part * p.count + tap * plane + base + lane];
+        }
+    }
+    [[unroll]] for (uint tap = 0; tap < 9; ++tap) { staged[9 * lane + tap] = sums[tap]; }
+    barrier();
+    [[unroll]] for (uint i = 0; i < 9; ++i)
+    {
+        uint dst = p.cOffset + base * 9 + lane + i * 64;
+        float result = p.alpha * staged[lane + i * 64];
+        if (p.beta != 0)
+        {
+            result += p.beta * y[dst];
+        }
+        y[dst] = nanBits(result) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : result;
+    }
+}

@@ -1,0 +1,76 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Partial { float partial[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+// Preserve the original 64-position lanes and both ordered eight-term reductions.
+const uint outputs = 16u;
+shared float sums[outputs * 3 * 64], blocks[outputs * 3 * 8];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    uint part = group % 32, tile = group / 32, tap = tile % 9, oc = tile / 9 * outputs;
+    uint area = p.oh * p.ow, span = p.n * area / 32, plane = p.h * p.w;
+    precise vec3 acc[outputs];
+    [[unroll]] for (uint k = 0; k < outputs; k++)
+    {
+        acc[k] = vec3(0);
+    }
+    for (uint base = part * span; base < (part + 1) * span; base += 64 * 2u)
+    {
+        [[unroll]] for (uint u = 0; u < 2u; u++)
+        {
+            uint t = base + lane + 64 * u, batch = t / area, pos = t % area;
+            uint iy = pos / p.ow * 2 + tap / 3 - 1, ix = pos % p.ow * 2 + tap % 3 - 1;
+            bool valid = iy < p.h && ix < p.w;
+            uint start = p.aOffset + batch * 3 * plane + (valid ? iy * p.w + ix : 0);
+            vec3 inputValue = vec3(x[start], x[start + plane], x[start + plane * 2]);
+            [[unroll]] for (uint k = 0; k < outputs; k++)
+            {
+                precise vec3 product = inputValue * dy[p.bOffset + (batch * p.k + oc + k) * area + pos];
+                if (valid)
+                {
+                    acc[k] += product;
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint k = 0; k < outputs; k++)
+    {
+        [[unroll]] for (uint c = 0; c < 3; c++)
+        {
+            sums[(k * 3 + c) * 64 + lane] = acc[k][c];
+        }
+    }
+    barrier();
+    [[unroll]] for (uint j = lane; j < outputs * 3 * 8; j += 64)
+    {
+        precise float sum = 0;
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            sum += sums[j / 8 * 64 + j % 8 + i * 8];
+        }
+        blocks[j] = sum;
+    }
+    barrier();
+    if (lane < outputs * 3)
+    {
+        precise float sum = 0;
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            sum += blocks[lane * 8 + i];
+        }
+        partial[((3 * oc + lane) * 9 + tap) * 32 + part] = sum;
+    }
+}

@@ -1,0 +1,74 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Partial { float partial[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+// Each group accumulates one tap for 16 input and 32 output channels in sample order.
+shared float inputs[16 * 32u], gradients[32u * 32u];
+shared uint valid[32u];
+void main()
+{
+    uint group = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, part = group % 32, tile = group / 32;
+    uint tap = tile % 9, ic = tile / 9 % (p.c / 16) * 16, oc = tile / 9 / (p.c / 16) * 32u;
+    uint area = p.oh * p.ow, plane = p.h * p.w, span = p.n * area / 32;
+    precise vec4 sums[32u / 16];
+    [[unroll]] for (uint u = 0; u < 32u / 16; u++)
+    {
+        sums[u] = vec4(0);
+    }
+    for (uint base = part * span; base < (part + 1) * span; base += 32u)
+    {
+        uint t = base + lane % 32u, pos = t % area, batch = t / area;
+        uint iy = pos / p.ow * 2 + tap / 3 - 1, ix = pos % p.ow * 2 + tap % 3 - 1;
+        bool ok = iy < p.h && ix < p.w;
+        if (lane < 32u)
+        {
+            valid[lane] = ok ? 1 : 0;
+        }
+        [[unroll]] for (uint j = lane; j < 16 * 32u; j += 64)
+        {
+            inputs[j] = ok ? x[p.aOffset + (batch * p.c + ic + j / 32u) * plane + iy * p.w + ix] : 0;
+        }
+        [[unroll]] for (uint j = lane; j < 32u * 32u; j += 64)
+        {
+            gradients[j] = dy[p.bOffset + (batch * p.k + oc + j / 32u) * area + pos];
+        }
+        barrier();
+        [[unroll]] for (uint j = 0; j < 32u; j++)
+        {
+            vec4 v;
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                v[i] = inputs[(lane % 4 + i * 4) * 32u + j];
+            }
+            [[unroll]] for (uint u = 0; u < 32u / 16; u++)
+            {
+                precise vec4 product = v * gradients[(lane / 4 + u * 16) * 32u + j];
+                if (valid[j] != 0)
+                {
+                    sums[u] += product;
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint u = 0; u < 32u / 16; u++)
+    {
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint idx = ((oc + lane / 4 + u * 16) * p.c + ic + lane % 4 + i * 4) * 9 + tap;
+            partial[idx * 32 + part] = sums[u][i];
+        }
+    }
+}

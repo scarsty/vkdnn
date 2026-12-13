@@ -14,8 +14,8 @@ layout(push_constant) uniform Params
 p;
 
 const uint spatialTile = 64, channelTile = 32, depth = 16;
-shared float panelX[depth][spatialTile];
-shared float panelW[depth][channelTile];
+shared vec4 panelX[depth][spatialTile / 4];
+shared float panelW[channelTile][depth];
 
 void main()
 {
@@ -26,7 +26,7 @@ void main()
     const uint firstPos = gl_WorkGroupID.x % batchesPerGrid * spatialTile;
     const uint firstK = gl_WorkGroupID.y * channelTile;
     const uint threadPos = lane % 16, threadK = lane / 16;
-    const uvec4 positions = firstPos + threadPos + uvec4(0, 16, 32, 48);
+    const uvec4 positions = firstPos + 4 * threadPos + uvec4(0, 1, 2, 3);
     const uvec4 rows = positions / p.ow * 2, cols = positions % p.ow * 2;
     precise vec4 accum[4] = vec4[4](vec4(0), vec4(0), vec4(0), vec4(0));
     for (uint tap = 0; tap < 9; ++tap)
@@ -39,30 +39,34 @@ void main()
         const bool loadValid = loadY < p.h && loadX < p.width;
         const uint src = p.aOffset + batch * p.c * plane + loadY * p.width + loadX;
         const uint weightBase = p.bOffset + ((firstK + lane / depth) * p.c + lane % depth) * 9 + tap;
+        // Padding validity is constant for every channel of this tap.
+        precise vec4 saved[4];
+        [[unroll]] for (uint j = 0; j < 4; ++j) { saved[j] = accum[j]; }
         for (uint base = 0; base < p.c; base += depth)
         {
             [[unroll]] for (uint d = 0; d < depth; d += 2)
             {
                 const uint ch = d + lane / spatialTile;
-                panelX[ch][lane % spatialTile] = loadValid ? x[src + (base + ch) * plane] : 0.0;
+                panelX[ch][(lane % spatialTile) / 4][lane % 4] = loadValid ? x[src + (base + ch) * plane] : 0.0;
             }
             [[unroll]] for (uint outK = 0; outK < channelTile; outK += 128 / depth)
             {
-                panelW[lane % depth][outK + lane / depth] = w[weightBase + (base + outK * p.c) * 9];
+                panelW[outK + lane / depth][lane % depth] = w[weightBase + (base + outK * p.c) * 9];
             }
             barrier();
             [[unroll]] for (uint ch = 0; ch < depth; ++ch)
             {
-                const vec4 a = vec4(panelX[ch][threadPos], panelX[ch][threadPos + 16], panelX[ch][threadPos + 32], panelX[ch][threadPos + 48]);
+                const vec4 a = panelX[ch][threadPos];
                 [[unroll]] for (uint j = 0; j < 4; ++j)
                 {
-                    const float b = panelW[ch][threadK + j * 8];
+                    const float b = panelW[threadK + j * 8][ch];
                     precise vec4 next = accum[j] + a * b;
-                    accum[j] = mix(accum[j], next, valid);
+                    accum[j] = next;
                 }
             }
             barrier();
         }
+        [[unroll]] for (uint j = 0; j < 4; ++j) { accum[j] = mix(saved[j], accum[j], valid); }
     }
     [[unroll]] for (uint j = 0; j < 4; ++j)
     {

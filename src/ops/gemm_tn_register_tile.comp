@@ -23,25 +23,31 @@ void main()
     uint quartet = lane % 16, kLane = lane / 16;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
     uint loadK = lane % 8, loadCoordinate = lane / 8;
-    uint aStart = p.aOffset / 4 + (4 * rowGroup + loadCoordinate) * lda + loadK;
-    uint bStart = p.bOffset / 4 + (4 * colGroup + loadCoordinate) * ldb + loadK;
+    uint aStart = p.aOffset / 4 + (4 * rowGroup + 4 * loadCoordinate) * lda + loadK;
+    uint bStart = p.bOffset / 4 + (4 * colGroup + 4 * loadCoordinate) * ldb + loadK;
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
     for (uint base = 0; base < p.k; base += 32)
     {
-        [[unroll]] for (uint part = 0; part < 4; ++part)
+        // Transpose four K-contiguous vectors locally before publishing each shared quartet.
+        uint aOffset = aStart + base / 4;
+        vec4 a0 = a[aOffset];
+        vec4 a1 = a[aOffset + lda];
+        vec4 a2 = a[aOffset + 2 * lda];
+        vec4 a3 = a[aOffset + 3 * lda];
+        [[unroll]] for (uint j = 0; j < 4; ++j)
         {
-            uint coordinate = loadCoordinate + 16 * part;
-            vec4 av = a[aStart + base / 4 + (16 * part) * lda];
-            vec4 bv = b[bStart + base / 4 + (16 * part) * ldb];
-            // Both inputs are K-contiguous. XOR staggers the transposed stores across banks.
-            uint slot = (coordinate / 4) ^ loadK, component = coordinate % 4;
-            [[unroll]] for (uint j = 0; j < 4; ++j)
-            {
-                tileA[4 * loadK + j][slot][component] = av[j];
-                tileB[4 * loadK + j][slot][component] = bv[j];
-            }
+            tileA[4 * loadK + j][loadCoordinate ^ loadK] = vec4(a0[j], a1[j], a2[j], a3[j]);
+        }
+        uint bOffset = bStart + base / 4;
+        vec4 b0 = b[bOffset];
+        vec4 b1 = b[bOffset + ldb];
+        vec4 b2 = b[bOffset + 2 * ldb];
+        vec4 b3 = b[bOffset + 3 * ldb];
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            tileB[4 * loadK + j][loadCoordinate ^ loadK] = vec4(b0[j], b1[j], b2[j], b3[j]);
         }
         barrier();
         [[unroll]] for (uint block = 0; block < 8; ++block)

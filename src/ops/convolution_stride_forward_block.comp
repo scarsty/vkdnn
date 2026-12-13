@@ -1,0 +1,84 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x_id = 0) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// The pipeline specializes the workgroup for a deeper reduction or a wider output panel.
+const uint lanes = gl_WorkGroupSize.x;
+const uint spatialTile = 64, channelTile = lanes / 4, depth = 4096 / lanes;
+shared vec4 panelX[depth][spatialTile / 4];
+shared float panelW[channelTile][depth];
+
+void main()
+{
+    const uint lane = gl_LocalInvocationID.x;
+    const uint area = p.oh * p.ow, plane = p.h * p.width;
+    const uint batchesPerGrid = area / spatialTile;
+    const uint batch = gl_WorkGroupID.x / batchesPerGrid;
+    const uint firstPos = gl_WorkGroupID.x % batchesPerGrid * spatialTile;
+    const uint firstK = gl_WorkGroupID.y * channelTile;
+    const uint threadPos = lane % 16, threadK = lane / 16;
+    const uvec4 positions = firstPos + 4 * threadPos + uvec4(0, 1, 2, 3);
+    const uvec4 rows = positions / p.ow * 2, cols = positions % p.ow * 2;
+    precise vec4 accum[4] = vec4[4](vec4(0), vec4(0), vec4(0), vec4(0));
+    for (uint tap = 0; tap < 9; ++tap)
+    {
+        const uint ty = tap / 3, tx = tap % 3;
+        const uvec4 iy = rows + ty - 1, ix = cols + tx - 1;
+        const bvec4 valid = mix(bvec4(false), lessThan(ix, uvec4(p.width)), lessThan(iy, uvec4(p.h)));
+        const uint loadPos = firstPos + lane % spatialTile;
+        const uint loadY = loadPos / p.ow * 2 + ty - 1, loadX = loadPos % p.ow * 2 + tx - 1;
+        const bool loadValid = loadY < p.h && loadX < p.width;
+        const uint src = p.aOffset + batch * p.c * plane + loadY * p.width + loadX;
+        const uint weightBase = p.bOffset + ((firstK + lane / depth) * p.c + lane % depth) * 9 + tap;
+        // Padding validity is constant for every channel of this tap.
+        precise vec4 saved[4];
+        [[unroll]] for (uint j = 0; j < 4; ++j) { saved[j] = accum[j]; }
+        for (uint base = 0; base < p.c; base += depth)
+        {
+            [[unroll]] for (uint d = 0; d < depth; d += lanes / spatialTile)
+            {
+                const uint ch = d + lane / spatialTile;
+                panelX[ch][(lane % spatialTile) / 4][lane % 4] = x[(loadValid ? src : p.aOffset) + (base + ch) * plane];
+            }
+            [[unroll]] for (uint outK = 0; outK < channelTile; outK += lanes / depth)
+            {
+                panelW[outK + lane / depth][lane % depth] = w[weightBase + (base + outK * p.c) * 9];
+            }
+            barrier();
+            [[unroll]] for (uint ch = 0; ch < depth; ++ch)
+            {
+                const vec4 a = panelX[ch][threadPos];
+                [[unroll]] for (uint j = 0; j < 4; ++j)
+                {
+                    const float b = panelW[threadK + j * (lanes / 16)][ch];
+                    precise vec4 next = accum[j] + a * b;
+                    accum[j] = next;
+                }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint j = 0; j < 4; ++j) { accum[j] = mix(saved[j], accum[j], valid); }
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        const uint dst = p.cOffset + (batch * p.k + firstK + threadK + j * (lanes / 16)) * area;
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            const uint address = dst + positions[i];
+            precise float result = p.alpha * accum[j][i];
+            if (p.beta != 0.0) { result += p.beta * y[address]; }
+            y[address] = result;
+        }
+    }
+}

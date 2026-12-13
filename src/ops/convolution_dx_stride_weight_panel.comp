@@ -1,0 +1,30 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { float weights[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Panel { float packedWeights[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Transpose consecutive kernel coefficients into channel panels for reuse across batches and spatial tiles.
+shared float coefficients[128 * 9];
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    uint l = gl_LocalInvocationIndex;
+    [[unroll]] for (uint a = 0; a < 9; ++a) { coefficients[a * 128 + l] = weights[p.aOffset + gl_WorkGroupID.x * 1152 + a * 128 + l]; }
+    barrier();
+    uint ic = index % p.c, oc = index / p.c;
+    [[unroll]] for (uint z = 0; z < 9; ++z)
+    {
+        packedWeights[((ic / 32 * 9 + z) * p.k + oc) * 32 + ic % 32] = coefficients[l * 9 + z];
+    }
+}

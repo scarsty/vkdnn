@@ -1,0 +1,59 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+void main()
+{
+    uint area = p.oh * p.ow, plane = p.h * p.w;
+    uint group = gl_WorkGroupID.x, tiles = area / 32u;
+    uint phase = 3 - group / (tiles * p.n), batch = group / tiles % p.n;
+    uint pos = group % tiles * 32u + gl_LocalInvocationIndex;
+    uint row = pos / p.ow, col = pos % p.ow;
+    precise vec3 sum = vec3(0);
+    for (uint fy = 1 - phase / 2; fy < 3; fy += 2)
+    {
+        for (uint fx = 1 - phase % 2; fx < 3; fx += 2)
+        {
+            uint oy = row + (phase / 2 + 1 - fy) / 2, ox = col + (phase % 2 + 1 - fx) / 2;
+            if (oy >= p.oh || ox >= p.ow)
+            {
+                continue;
+            }
+            uint tap = fy * 3 + fx;
+            for (uint base = 0; base < p.k; base += 8u)
+            {
+                [[unroll]] for (uint i = 0; i < 8u; i++)
+                {
+                    uint id = p.aOffset + (base + i) * 27 + tap;
+                    precise vec3 v = vec3(x[id], x[id + 9], x[id + 18]) * dy[p.bOffset + (batch * p.k + base + i) * area + oy * p.ow + ox];
+                    sum += v;
+                }
+            }
+        }
+    }
+    uint dst = p.cOffset + batch * 3 * plane + (2 * row + phase / 2) * p.w + 2 * col + phase % 2;
+    [[unroll]] for (uint c = 0; c < 3; c++)
+    {
+        uint idx = dst + c * plane;
+        precise float value = p.alpha * sum[c];
+        if (p.beta != 0)
+        {
+            precise float previous = p.beta * dx[idx];
+            value += previous;
+        }
+        dx[idx] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+    }
+}
