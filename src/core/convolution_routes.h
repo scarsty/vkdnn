@@ -28,12 +28,13 @@ struct ConvolutionRoutes
     }
     bool strideMatrix() const
     {
-        if (!dense() || p.sh != 2 || p.sw != 2 || p.kh != p.kw || p.ph != p.pw || p.c < 64 || p.k < 64 || p.c > 4096 || p.k > 4096) { return false; }
+        if (!dense() || p.sh != 2 || p.sw != 2 || p.kh != p.kw || p.ph != p.pw || p.c < 16 || p.k < 16 || p.c > 4096 || p.k > 4096) { return false; }
         const uint64_t area = uint64_t(p.oh) * p.ow;
         if (!p.n || !area || !p.h || !p.w || p.oh != (uint64_t(p.h) + 1) / 2 || p.ow != (uint64_t(p.w) + 1) / 2) { return false; }
         if (p.kh == 1 && !p.ph)
         {
             // Packing two nearly empty channel tiles costs more than the reduction.
+            if (p.op == 2 && std::min(p.c, p.k) < 64 && area < 128) { return false; }
             if (p.op != 0 && p.c < 96 && p.k < 96 && area * p.n <= 256) { return false; }
             return true;
         }
@@ -63,6 +64,64 @@ struct ConvolutionRoutes
             && (uint64_t(UINT32_MAX) + 1 - p.bOffset) / p.n / p.k >= area
             && (uint64_t(UINT32_MAX) + 1 - p.cOffset) / p.n / p.c / p.h >= p.w;
     }
+    // Use independent GEMM panels for each group. Depthwise and the small
+    // symmetric groups have their own kernels.
+    bool groupPanel() const
+    {
+        return panel() && p.groups > 1 && p.groups <= 16 && p.c <= 4096 && p.k <= 4096
+            && p.fc >= 2 && p.fc == p.c / p.groups && p.c % p.groups == 0 && p.k % p.groups == 0
+            && p.kh == 3 && p.kw == 3 && p.sh == p.sw && (p.sh == 1 || p.sh == 2)
+            && p.ph == 1 && p.pw == 1 && p.dh == 1 && p.dw == 1 && p.n && p.h && p.w
+            && p.h <= 2048 && p.w <= 2048 && p.n <= 256 && p.oh == (p.h - 1) / p.sh + 1 && p.ow == (p.w - 1) / p.sw + 1;
+    }
+    // A virtual patch matrix avoids the scratch traffic of materializing
+    // every receptive field. Limit both the flattened index and external strides.
+    bool implicitPanel() const
+    {
+        if (p.op == 1 || p.n > 16 || p.c > 1024 || p.k > 1024 || !workgroup(16896)) { return false; }
+        const bool compactFilter = dense() && unitStride() && p.op == 2 && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.c >= 32 && p.k >= 96 && p.h == p.oh && p.w == p.ow && uint64_t(p.h) * p.w <= 2048;
+        if (!compactFilter && !groupPanel() && !strideMatrix()) { return false; }
+        const uint64_t area = uint64_t(p.oh) * p.ow;
+        if (area > 8192 || area < 64) { return false; }
+        if (p.kh == 1)
+        {
+            if (area < 128 || (p.c >= 224 && p.k >= 224 && area <= 1024)) { return false; }
+            if (p.op == 2 && ((p.k < 32 && p.c < 128) || (p.c % 64 == 0 && p.k % 64 == 0 && p.c >= 64))) { return false; }
+        }
+        else
+        {
+            if (p.fc > 256 || p.c > 512 || p.k > 512) { return false; }
+            // Fully aligned wide kernels reuse the packed matrix across output tiles.
+            if (p.groups == 1 && !compactFilter && p.c % 32 == 0 && p.k % 64 == 0 && p.c >= 64 && p.op == 2 && area <= 256) { return false; }
+        }
+        const uint64_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        const uint64_t features = uint64_t(p.fc) * p.kh * p.kw;
+        return std::max({ features * p.k, features * p.groups * p.n * area, uint64_t(p.c) * p.n * p.h * p.w, area * p.n * p.k }) <= room;
+    }
+    bool groupFilterPair() const
+    {
+        if (!groupPanel() || p.op != 2 || !unitStride() || p.fc % 2 || p.k / p.groups % 2 || p.k / p.groups > 16 || p.fc > 64 || !workgroup(16384)) { return false; }
+        const auto room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        return room / std::max(p.c, p.k) / p.n / p.h >= p.w && room / p.fc / 9 >= p.k && uint64_t(p.n) * p.h * p.w <= 32768;
+    }
+    bool groupTile() const
+    {
+        if (!groupPanel() || !workgroup(16384)) { return false; }
+        const auto filters = p.k / p.groups;
+        if (p.op == 0) { return unitStride() && filters <= 32; }
+        return p.op == 1 && p.fc <= 64 && filters < 64 && (unitStride() || (p.fc <= 16 && filters <= 16));
+    }
+    bool groupInputPanel() const
+    {
+        return groupPanel() && p.op == 1 && unitStride() && p.fc >= 32 && p.k / p.groups >= 32 && p.n <= 16 && p.c <= 512 && p.k <= 512 && workgroup(16896);
+    }
+    bool depthwiseStride() const
+    {
+        if (!panel() || p.kh != 3 || p.kw != 3 || p.sh != 2 || p.sw != 2 || p.ph != 1 || p.pw != 1 || p.dh != 1 || p.dw != 1) { return false; }
+        if (!p.n || !p.c || !p.h || !p.w || p.c != p.k || p.c != p.groups || p.fc != 1 || p.c > limits.maxComputeWorkGroupCount[1] || !workgroup(8192)) { return false; }
+        const auto room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        return p.oh == (p.h - 1) / 2 + 1 && p.ow == (p.w - 1) / 2 + 1 && room / p.n / p.c / p.h >= p.w && room / 9 >= p.c && uint64_t(p.n) * p.c <= limits.maxComputeWorkGroupCount[1] && uint64_t(p.n) * p.oh * p.ow <= 32768;
+    }
     bool groupPlane() const
     {
         return panel()
@@ -75,7 +134,7 @@ struct ConvolutionRoutes
             && uint64_t(p.n) * p.h * p.w <= 65536
             && uint64_t(p.c) * p.n <= limits.maxComputeWorkGroupCount[1]
             && uint64_t(p.c) * std::max(144u, p.n * p.h * p.w) <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
-            && workgroup((1296 + 144 + 128 * 4) * sizeof(float))
+            && workgroup((1296 + 144 + 128 * 4 + 2) * sizeof(float))
             && p.groups > 1
             && p.k == p.c
             && (p.fc == 4 || p.fc == 8 || p.fc == 16)
@@ -115,28 +174,25 @@ struct ConvolutionRoutes
     bool pointScalar() const
     {
         return dense()
-            && (p.op != 0 || p.c >= 256)
             && p.n <= 16
             && p.c <= 2048
             && p.k <= 2048
-            && p.c % 4 == 0
-            && p.k % 4 == 0
             && p.h == p.oh
             && p.w == p.ow
-            && uint64_t(p.h) * p.w >= 128
-            && uint64_t(p.h) * p.w <= 8192
+            && uint64_t(p.h) * p.w >= 64
+            && uint64_t(p.h) * p.w <= 16384
             && uint64_t(std::max(p.c, p.k)) * std::max(p.n * p.h * p.w, std::min(p.c, p.k)) <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
             && workgroup(32 * 33 * 16)
-            && limits.maxComputeWorkGroupCount[0] >= 128
+            && limits.maxComputeWorkGroupCount[0] >= 256
             && limits.maxComputeWorkGroupCount[1] >= 2048
             && p.kh == 1
             && p.kw == 1
             && unitStride()
             && p.ph == 0
             && p.pw == 0
-            && p.c >= 96
-            && p.k >= 96
-            && (p.h * p.w) % 4 != 0;
+            && p.c >= 16
+            && p.k >= 16
+            && ((p.h * p.w | p.c | p.k) % 4 != 0 || (p.op == 2 && uint64_t(p.h) * p.w > 8192));
     }
     bool depthwisePlane() const
     {
@@ -173,14 +229,15 @@ struct ConvolutionRoutes
             && unitStride()
             && p.pw == 0
             && p.ph == 0
-            && p.c >= 96
+            && p.c >= 16
             && p.c <= 1024
-            && p.k >= 96
+            && p.k >= 16
             && p.k <= 1024
             && (p.c | p.k) % 4 == 0
             && p.n <= 16
+            && uint64_t(std::max(p.c, p.k)) * std::max(p.n * p.h * p.w, std::min(p.c, p.k)) <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
             && uint64_t(p.h) * p.w >= 128
-            && uint64_t(p.h) * p.w <= 1024
+            && uint64_t(p.h) * p.w <= 8192
             && (p.h * p.w | p.aOffset | p.bOffset | p.cOffset) % 4 == 0;
     }
     bool linePanel() const

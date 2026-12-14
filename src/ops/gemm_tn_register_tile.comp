@@ -13,60 +13,78 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint betaZero = 0;
+const bool maskedImage = betaZero == 5 || betaZero == 11;
+const bool imageReduction = betaZero == 3 || maskedImage;
 shared vec4 tileA[32][16];
 shared vec4 tileB[32][16];
 
 void main()
 {
+    // Mode 10 batches independent convolution groups in the Y grid.
+    uint columnTile = gl_WorkGroupID.y, panel = 0;
+    if (betaZero == 10)
+    {
+        uint span = gl_NumWorkGroups.y / p.batches;
+        panel = (columnTile / span) * (p.strideA / 4);
+        columnTile %= span;
+    }
     uint lane = gl_LocalInvocationIndex;
-    uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 16;
+    uint rowGroup = gl_WorkGroupID.x * 16, colGroup = columnTile * 16;
     // Specialization 2 writes independent K slices into consecutive output matrices.
     // Specialization 5 rounds up only the dispatch grid, keeping the dense output stride.
     uint split = 0;
     if (betaZero >= 2 && betaZero != 4)
     {
-        uint span = betaZero == 5 ? ((p.n + 63) / 64) * 16 : p.n / 4;
+        uint span = maskedImage ? ((p.n + 63) / 64) * 16 : p.n / 4;
         split = colGroup / span;
         colGroup %= span;
+    }
+    // Mode 11 partitions each image separately. Keep the original
+    // split index for the partial destination and clip the last vector load.
+    uint spatialBase = 0, imageBase = split;
+    if (betaZero == 11)
+    {
+        spatialBase = (split % p.strideA) * p.k / 4;
+        imageBase = split / p.strideA;
     }
     uint quartet = lane % 16, kLane = lane / 16;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
     uint loadK = lane % 8, loadCoordinate = lane / 8;
-    uint aStart = ((betaZero == 3 || betaZero == 5) ? 0 : split * (p.k / 4)) + p.aOffset / 4 + (4 * rowGroup + 4 * loadCoordinate) * lda + loadK;
-    uint bStart = ((betaZero == 3 || betaZero == 5) ? 0 : split * (p.k / 4)) + p.bOffset / 4 + (4 * colGroup + 4 * loadCoordinate) * ldb + loadK;
+    uint aStart = ((imageReduction) ? 0 : split * (p.k / 4)) + panel + p.aOffset / 4 + (4 * rowGroup + 4 * loadCoordinate) * lda + loadK;
+    uint bStart = ((imageReduction) ? 0 : split * (p.k / 4)) + panel + p.bOffset / 4 + (4 * colGroup + 4 * loadCoordinate) * ldb + loadK;
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
-    uint batches = (betaZero == 3 || betaZero == 5) ? p.batches : 1;
+    uint batches = (imageReduction) ? p.batches : 1;
     for (uint image = 0; image < batches; image++)
     {
         for (uint base = 0; base < p.k; base += 32)
         {
             // Transpose four K-contiguous vectors locally before publishing each shared quartet.
-            uint aOffset = aStart + base / 4;
-            if ((betaZero == 3 || betaZero == 5))
+            uint aOffset = aStart + spatialBase + base / 4;
+            if ((imageReduction))
             {
-                aOffset += (image + split * batches) * p.m * lda;
+                aOffset += (image + imageBase * batches) * p.m * lda;
             }
 
-            vec4 a0 = (betaZero == 5 && 4 * (rowGroup + loadCoordinate) >= p.m) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : a[aOffset];
-            vec4 a1 = (betaZero == 5 && 4 * (rowGroup + loadCoordinate) >= p.m) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + lda];
-            vec4 a2 = (betaZero == 5 && 4 * (rowGroup + loadCoordinate) >= p.m) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + 2 * lda];
-            vec4 a3 = (betaZero == 5 && 4 * (rowGroup + loadCoordinate) >= p.m) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + 3 * lda];
+            vec4 a0 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset];
+            vec4 a1 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + lda];
+            vec4 a2 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + 2 * lda];
+            vec4 a3 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + 3 * lda];
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 tileA[4 * loadK + j][loadCoordinate ^ loadK] = vec4(a0[j], a1[j], a2[j], a3[j]);
             }
-            uint bOffset = bStart + base / 4;
-            if ((betaZero == 3 || betaZero == 5))
+            uint bOffset = bStart + spatialBase + base / 4;
+            if ((imageReduction))
             {
-                bOffset += (image + split * batches) * p.n * ldb;
+                bOffset += (image + imageBase * batches) * p.n * ldb;
             }
 
-            vec4 b0 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || (betaZero == 5 && 4 * (colGroup + loadCoordinate) >= p.n) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : b[bOffset];
-            vec4 b1 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || (betaZero == 5 && 4 * (colGroup + loadCoordinate) >= p.n) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + ldb];
-            vec4 b2 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || (betaZero == 5 && 4 * (colGroup + loadCoordinate) >= p.n) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + 2 * ldb];
-            vec4 b3 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || (betaZero == 5 && 4 * (colGroup + loadCoordinate) >= p.n) || ((betaZero == 3 || betaZero == 5) && base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + 3 * ldb];
+            vec4 b0 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset];
+            vec4 b1 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + ldb];
+            vec4 b2 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + 2 * ldb];
+            vec4 b3 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + 3 * ldb];
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 tileB[4 * loadK + j][loadCoordinate ^ loadK] = vec4(b0[j], b1[j], b2[j], b3[j]);
@@ -94,10 +112,10 @@ void main()
         }
     }
 
-    uint cStart = split * (p.m / 4) * p.n + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
+    uint cStart = split * (p.m / 4) * p.n + panel + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
-        if ((betaZero == 5 || betaZero == 4) && (rowGroup + quartet >= p.m / 4 || 4 * colGroup + 8 * kLane + i >= p.n))
+        if ((maskedImage || betaZero == 4) && (rowGroup + quartet >= p.m / 4 || 4 * colGroup + 8 * kLane + i >= p.n))
         {
             continue;
         }

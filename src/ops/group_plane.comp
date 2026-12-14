@@ -14,11 +14,13 @@ layout(push_constant) uniform Params
 p;
 
 layout(constant_id = 0) const uint spec = 16;
+// 128 and 129 are unit-stride tiles. 133 expands dY and 138 reduces paired filters.
+// 141 expands dY for groups of up to eight input channels. 144 computes 24 filters.
 const uint width = spec / 4;
 const uint direction = spec % 4;
-shared float tile[4 * 324];
-shared float filterTile[144];
-shared vec3 tmp[128];
+shared float tile[spec >= 128 ? 1 : 4 * 324];
+shared float filterTile[spec >= 128 ? 1 : 144];
+shared vec3 tmp[spec == 138 ? 512 : 128];
 void store(uint i, float v)
 {
     precise float val = p.alpha * v;
@@ -28,8 +30,140 @@ void store(uint i, float v)
     }
     y[p.cOffset + i] = val;
 }
+const uint tileWidth = 16, tileHeight = 4;
+const uint forwardSpan = spec == 144 ? 24 : 32;
+const uint outputChannels = spec == 141 ? 8 : forwardSpan;
+// A 16x4 spatial block shares a one-pixel halo and up to 32 output filters.
+const uint rowPitch = tileWidth + 2;
+const uint plane = rowPitch * (tileHeight + 2);
+shared float pixels[spec >= 128 && spec != 138 ? 4 * plane : 1];
+shared float coeff[spec >= 128 && spec != 138 ? 36 * (outputChannels + 1) : 1];
+void tiled()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint nx = (p.w + tileWidth - 1) / tileWidth;
+    uint left = gl_WorkGroupID.x % nx * tileWidth, top = gl_WorkGroupID.x / nx * tileHeight;
+    uint depth = direction == 0 ? p.fc : p.k / p.groups;
+    uint outputs = direction == 0 ? p.k / p.groups : p.fc;
+    uint blocks = (outputs + outputChannels - 1) / outputChannels;
+    uint imageGroup = gl_WorkGroupID.y / blocks;
+    uint channel = gl_WorkGroupID.y % blocks * outputChannels;
+    uint group = imageGroup % p.groups;
+    const uint vectors = outputChannels / 8;
+    vec4 sums[vectors];
+    [[unroll]] for (uint j = 0; j < vectors; ++j) { sums[j] = vec4(0); }
+    uint pos = lane % 16, oc = lane / 16;
+    for (uint base = 0; base < depth; base += 4)
+    {
+        [[unroll]] for (uint idx = lane; idx < 4 * plane; idx += 128)
+        {
+            uint y0 = top + (idx % plane) / rowPitch - 1, x0 = left + idx % rowPitch - 1;
+            uint ic = base + idx / plane;
+            float val = 0;
+            if (ic < depth && y0 < p.h && x0 < p.w)
+            {
+                if (spec == 133 || spec == 141)
+                {
+                    if (((y0 | x0) & 1) == 0) { val = w[p.bOffset + ((imageGroup * depth + ic) * p.oh + y0 / 2) * p.ow + x0 / 2]; }
+                }
+                else
+                {
+                    uint index = ((imageGroup * depth + ic) * p.h + y0) * p.w + x0;
+                    val = direction == 0 ? x[p.aOffset + index] : w[p.bOffset + index];
+                }
+            }
+            pixels[idx] = val;
+        }
+        [[unroll]] for (uint idx = lane; idx < 36 * outputChannels; idx += 128)
+        {
+            uint local = idx / 36, ic = base + (idx % 36) / 9, tap = idx % 9;
+            float val = 0;
+            if (channel + local < outputs && ic < depth)
+            {
+                uint dst = channel + local;
+                if (direction == 0) { val = w[p.bOffset + ((group * outputs + dst) * depth + ic) * 9 + tap]; }
+                else
+                {
+                    val = x[p.aOffset + ((group * depth + ic) * outputs + dst) * 9 + 8 - tap];
+                }
+            }
+            coeff[(idx % 36) * (outputChannels + 1) + local] = val;
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 36; ++k)
+        {
+            uint origin = k / 9 * plane + k % 9 / 3 * rowPitch + k % 3;
+            vec4 value;
+            [[unroll]] for (uint l = 0; l < 4; ++l)
+            {
+                uint r = pos + 16 * l;
+                value[l] = pixels[origin + (r / tileWidth * rowPitch + r % tileWidth)];
+            }
+            [[unroll]] for (uint j = 0; j < vectors; ++j) { sums[j] = fma(value, vec4(coeff[k * (outputChannels + 1) + oc + j * 8]), sums[j]); }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < vectors; ++j)
+    {
+        uint dst = channel + oc + j * 8;
+        if (dst < outputs)
+        {
+            [[unroll]] for (uint l = 0; l < 4; ++l)
+            {
+                uint r = pos + 16 * l, y0 = top + r / tileWidth, x0 = left + r % tileWidth;
+                if (y0 < p.h && x0 < p.w) { store(((imageGroup * outputs + dst) * p.h + y0) * p.w + x0, sums[j][l]); }
+            }
+        }
+    }
+}
+void filterPair()
+{
+    uint lane = gl_LocalInvocationIndex, area = p.h * p.w;
+    uint ch = gl_WorkGroupID.y * 2, ci = gl_WorkGroupID.x / 3 * 2, ky = gl_WorkGroupID.x % 3;
+    uint channel = ch / (p.k / p.groups) * p.fc + ci;
+    vec3 sums[4];
+    [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = vec3(0); }
+    for (uint i = lane; i < p.n * area; i += 128)
+    {
+        uint batch = i / area, offset = i % area, row = offset / p.w + ky - 1, col = offset % p.w;
+        if (row >= p.h) { continue; }
+        uint index = p.bOffset + (batch * p.k + ch) * area + offset;
+        vec2 grad = vec2(w[index], w[index + area]);
+        [[unroll]] for (uint j = 0; j < 2; ++j)
+        {
+            uint a = p.aOffset + ((batch * p.c + channel + j) * p.h + row) * p.w + col;
+            vec3 patchValue = vec3(col > 0 ? x[a - 1] : 0, x[a], col + 1 < p.w ? x[a + 1] : 0);
+            [[unroll]] for (uint k = 0; k < 2; ++k) { sums[k * 2 + j] = fma(patchValue, vec3(grad[k]), sums[k * 2 + j]); }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j) { tmp[j * 128 + lane] = sums[j]; }
+    barrier();
+    for (uint step = 64; step > 0; step /= 2)
+    {
+        if (lane < step)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j) { tmp[j * 128 + lane] += tmp[j * 128 + lane + step]; }
+        }
+        barrier();
+    }
+    if (lane < 12)
+    {
+        uint j = lane / 3;
+        store(((ch + j / 2) * p.fc + ci + j % 2) * 9 + ky * 3 + lane % 3, tmp[j * 128][lane % 3]);
+    }
+}
 void main()
 {
+    if (spec == 138)
+    {
+        filterPair();
+        return;
+    }
+    if (spec >= 128)
+    {
+        tiled();
+        return;
+    }
     uint lane = gl_LocalInvocationIndex, area = p.w * p.h;
     if (direction == 2)
     {

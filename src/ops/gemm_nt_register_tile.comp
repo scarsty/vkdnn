@@ -16,28 +16,44 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint betaZero = 0;
+layout(constant_id = 1) const uint fixed_depth = 1;
+uint depthValue() { return (betaZero == 1 || betaZero == 10) ? fixed_depth : p.k; }
+layout(constant_id = 2) const uint fixed_lda = 1;
+uint ldaValue() { return (betaZero == 1 || betaZero == 10) ? fixed_lda : p.lda; }
+layout(constant_id = 3) const uint fixed_ldb = 1;
+uint ldbValue() { return (betaZero == 1 || betaZero == 10) ? fixed_ldb : p.ldb; }
+layout(constant_id = 4) const uint fixed_ldc = 1;
+uint ldcValue() { return (betaZero == 1 || betaZero == 10) ? fixed_ldc : p.ldc; }
 shared vec4 tileA[32][16];
 shared vec4 tileB[32][16];
 
 void main()
 {
+    // Mode 10 batches independent convolution groups in the Y grid.
+    uint columnTile = gl_WorkGroupID.y, panel = 0;
+    if (betaZero == 10)
+    {
+        uint span = gl_NumWorkGroups.y / p.batches;
+        panel = (columnTile / span) * (p.strideA / 4);
+        columnTile %= span;
+    }
     uint lane = gl_LocalInvocationIndex;
-    uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 16;
+    uint rowGroup = gl_WorkGroupID.x * 16, colGroup = columnTile * 16;
     // Specializations 3 and 4 use a separate spatial matrix per image. 6 and 7 also mask partial channel tiles.
     // Mode 8 advances both operands for each transform component.
     uint image = 0;
-    if (betaZero >= 3)
+    if ((betaZero >= 3 && betaZero != 10))
     {
-        image = gl_WorkGroupID.y / ((p.n + 63) / 64);
-        colGroup = gl_WorkGroupID.y % ((p.n + 63) / 64) * 16;
+        image = columnTile / ((p.n + 63) / 64);
+        colGroup = columnTile % ((p.n + 63) / 64) * 16;
     }
     uint quartet = lane % 16, kLane = lane / 16;
-    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
-    uint aStart = p.aOffset / 4 + image * p.k * lda + (betaZero >= 3 ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
-    uint bStart = p.bOffset / 4 + colGroup + quartet;
+    uint lda = ldaValue() / 4, ldb = ldbValue() / 4, ldc = ldcValue() / 4;
+    uint aStart = panel + p.aOffset / 4 + image * depthValue() * lda + ((betaZero >= 3 && betaZero != 10) ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
+    uint bStart = panel + p.bOffset / 4 + colGroup + quartet;
     if (betaZero == 8)
     {
-        bStart += image * p.k * ldb;
+        bStart += image * depthValue() * ldb;
     }
     // Each lane handles the same column in four groups of 16 positions.
     uint first = rowGroup * 4 + quartet;
@@ -51,7 +67,7 @@ void main()
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
-    for (uint base = 0; base < p.k; base += 32)
+    for (uint base = 0; base < depthValue(); base += 32)
     {
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
@@ -59,15 +75,15 @@ void main()
             // B is physically N-by-K, so each half warp reads consecutive columns at fixed K.
             if (betaZero == 9)
             {
-                uint origin = p.aOffset + (image * p.k + base + k) * p.m;
+                uint origin = p.aOffset + (image * depthValue() + base + k) * p.m;
                 uvec4 indices = origin + min(pos, uvec4(p.m - 1));
                 tileA[k][quartet] = vec4(samples[indices.x], samples[indices.y], samples[indices.z], samples[indices.w]);
             }
             else
             {
-                tileA[k][quartet] = (betaZero == 2 && base + k >= p.k) || (betaZero == 6 || betaZero == 7) && base + k >= p.k ? vec4(0) : a[aStart + (base + k) * lda];
+                tileA[k][quartet] = (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && base + k >= depthValue() ? vec4(0) : a[aStart + (base + k) * lda];
             }
-            tileB[k][quartet] = (betaZero == 2 && base + k >= p.k) || (betaZero == 6 || betaZero == 7) && (base + k >= p.k || colGroup + quartet >= p.n / 4) ? vec4(0) : b[bStart + (base + k) * ldb];
+            tileB[k][quartet] = (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && (base + k >= depthValue() || colGroup + quartet >= p.n / 4) ? vec4(0) : b[bStart + (base + k) * ldb];
         }
         barrier();
         [[unroll]] for (uint block = 0; block < 4; ++block)
@@ -115,11 +131,11 @@ void main()
         }
         return;
     }
-    if (betaZero >= 3 && rowGroup + quartet >= ldc)
+    if ((betaZero >= 3 && betaZero != 10) && rowGroup + quartet >= ldc)
     {
         return;
     }
-    uint cStart = image * p.n * ldc + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
+    uint cStart = image * p.n * ldc + panel + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
         if ((betaZero == 6 || betaZero == 7) && 4 * colGroup + 8 * kLane + i >= p.n)

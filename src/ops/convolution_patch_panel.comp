@@ -15,42 +15,70 @@ layout(push_constant) uniform Params
     uint op, n, nan;
 }
 p;
+layout(constant_id = 1) const uint fixed_channels = 1;
+uint channelsValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_channels : p.c; }
+layout(constant_id = 2) const uint fixed_depth = 1;
+uint depthValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_depth : p.k; }
+layout(constant_id = 3) const uint fixed_width = 1;
+uint widthValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_width : p.w; }
+layout(constant_id = 4) const uint fixed_height = 1;
+uint heightValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_height : p.h; }
+layout(constant_id = 5) const uint fixed_outputWidth = 1;
+uint outputWidthValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_outputWidth : p.ow; }
+layout(constant_id = 6) const uint fixed_outputHeight = 1;
+uint outputHeightValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_outputHeight : p.oh; }
+layout(constant_id = 9) const uint fixed_pitch = 1;
+uint pitchValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_pitch : p.pitch; }
+layout(constant_id = 10) const uint fixed_batchSize = 1;
+uint batchSizeValue() { return (mode == 17 || mode == 18 || mode == 28) ? fixed_batchSize : p.n; }
 
 uint pixel(uint token, uint feature)
 {
-    uint area = p.ow * p.oh, local = token % area;
+    uint area = outputWidthValue() * outputHeightValue(), local = token % area;
     uint channel = feature / (p.kw * p.kh), tap = feature % (p.kw * p.kh);
-    return ((token / area * p.c + channel) * p.h + (local / p.ow) * p.sh + tap / p.kw) * p.w + (local % p.ow) * p.sw + tap % p.kw;
+    return ((token / area * channelsValue() + channel) * heightValue() + (local / outputWidthValue()) * p.sh + tap / p.kw) * widthValue() + (local % outputWidthValue()) * p.sw + tap % p.kw;
 }
 uint outputIndex(uint token, uint ch)
 {
-    uint area = p.ow * p.oh;
-    return (token / area * p.k + ch) * area + token % area;
+    uint area = outputWidthValue() * outputHeightValue();
+    return (token / area * depthValue() + ch) * area + token % area;
 }
 
 // Modes 1 and 4 transpose patch features. Modes 2 and 3 move dense output planes.
 shared float tile[16][17];
 void main()
 {
+    // For grouped dX the matrix offset and pitch fields still hold fc and groups.
+    if (mode == 29)
+    {
+        uint i = gl_GlobalInvocationID.x;
+        uint inputs = p.matrixOffset, filters = p.k / p.pitch;
+        if (i >= p.k * inputs * 9) { return; }
+        uint tap = i % 9, oc = i / 9 % filters, ic = i / 9 / filters;
+        uint g = ic / inputs;
+        yout[i] = a[p.aOffset + ((g * filters + oc) * inputs + ic % inputs) * 9 + 8 - tap];
+        return;
+    }
+
     if (mode == 1 || mode == 4)
     {
         uint lane = gl_LocalInvocationIndex;
         uint x0 = gl_WorkGroupID.x * 16, y0 = gl_WorkGroupID.y * 16;
-        uint tokens = p.n * p.oh * p.ow;
+        uint tokens = batchSizeValue() * outputHeightValue() * outputWidthValue();
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint x = lane % 16, y = lane / 16 + i * 4;
             if (mode == 1) { tile[y][x] = x0 + y < tokens ? a[p.aOffset + pixel(x0 + y, y0 + x)] : 0; }
             else
             {
-                tile[x][y] = a[(y0 + y) * p.pitch + x0 + x];
+                tile[x][y] = a[(y0 + y) * pitchValue() + x0 + x];
             }
         }
         barrier();
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint x = lane % 16, y = lane / 16 + i * 4;
-            if (mode == 1) { yout[(y0 + y) * p.pitch + x0 + x] = tile[x][y]; }
+            if (mode == 1) { yout[(y0 + y) * pitchValue() + x0 + x] = tile[x][y]; }
             else if (x0 + y < tokens)
             {
                 uint idx = p.cOffset + pixel(x0 + y, y0 + x);
@@ -62,24 +90,107 @@ void main()
         return;
     }
     uint token = gl_GlobalInvocationID.x, feature = gl_WorkGroupID.y;
-    uint stride = p.pitch;
+    uint stride = pitchValue();
     if (mode < 11 && mode != 7 && token >= stride) { return; }
-    uint tokens = p.n * p.oh * p.ow;
+    uint tokens = batchSizeValue() * outputHeightValue() * outputWidthValue();
+    // Group-major scratch keeps channel padding inside each GEMM.
+    // External tensors remain NCHW, with unpadded channels across groups.
+    if (mode >= 23 && mode <= 28)
+    {
+        uint channels = channelsValue() / p.dh, filters = depthValue() / p.dh, width = channels * 9;
+        uint rows = (width + 63) / 64 * 64, cols = (filters + 63) / 64 * 64;
+        uint height = filters;
+        if (mode == 23) { height = rows; }
+        if (mode == 24 || mode == 25) { height = p.op == 1 ? (filters + 31) / 32 * 32 : cols; }
+        if (mode == 28) { height = channels; }
+        uint group = feature / height, local = feature % height, base = group * p.dw;
+        if (mode == 23)
+        {
+            float value = 0;
+            if (token < tokens && local < width)
+            {
+                uint area = outputHeightValue() * outputWidthValue(), pos = token % area, tap = local % 9;
+                uint row = pos / outputWidthValue() * p.sh + tap / 3 - 1, col = pos % outputWidthValue() * p.sw + tap % 3 - 1;
+                if (row < heightValue() && col < widthValue())
+                {
+                    uint plane = token / area * channelsValue() + group * channels + local / 9;
+                    value = a[p.aOffset + (plane * heightValue() + row) * widthValue() + col];
+                }
+            }
+            yout[base + local * stride + token] = value;
+            return;
+        }
+        if (mode == 24)
+        {
+            float value = 0;
+            if (token < tokens && local < filters) { value = b[p.bOffset + outputIndex(token, group * filters + local)]; }
+            yout[base + p.matrixOffset + local * stride + token] = value;
+            return;
+        }
+        if (mode == 25)
+        {
+            float value = 0;
+            if (token < width && local < filters)
+            {
+                uint idx = (group * filters + local) * width + token;
+                value = p.op == 0 ? b[p.bOffset + idx] : a[p.aOffset + idx];
+            }
+            yout[base + p.nan + local * rows + token] = value;
+            return;
+        }
+        float sum = 0;
+        uint dst = p.cOffset;
+        if (mode == 26)
+        {
+            if (token >= width) { return; }
+            for (uint part = 0; part < p.kind; ++part) { sum += a[base + p.nan + (part * cols + local) * rows + token]; }
+            dst += feature * width + token;
+        }
+        else if (mode == 27)
+        {
+            if (token >= tokens) { return; }
+            sum = a[base + p.matrixOffset + local * stride + token];
+            dst += outputIndex(token, feature);
+        }
+        else
+        {
+            uint area = heightValue() * widthValue();
+            if (token >= batchSizeValue() * area) { return; }
+            uint pos = token % area, row = pos / widthValue(), col = pos % widthValue();
+            [[unroll]] for (uint j = 0; j < 3; ++j)
+            {
+                [[unroll]] for (uint i = 0; i < 3; ++i)
+                {
+                    uint y = row + 1 - j, x = col + 1 - i;
+                    if (y < heightValue() && x < widthValue() && y % p.sh == 0 && x % p.sw == 0)
+                    {
+                        uint sampleIndex = (token / area * outputHeightValue() + y / p.sh) * outputWidthValue() + x / p.sw;
+                        sum += a[base + (local * 9 + j * 3 + i) * stride + sampleIndex];
+                    }
+                }
+            }
+            dst += (token / area * channelsValue() + feature) * area + pos;
+        }
+        precise float result = p.alpha * sum;
+        if (p.beta != 0) { result += p.beta * yout[dst]; }
+        yout[dst] = result;
+        return;
+    }
     // A single invocation owns a clipped 2x2 input tile. The four
     // parity classes receive 1, 2, 2 and 4 taps for a 3x3 filter.
     if (mode == 17 || mode == 18)
     {
         if (token >= tokens) { return; }
-        uint area = p.oh * p.ow, pos = token % area;
-        uint row = pos / p.ow * 2, col = pos % p.ow * 2;
-        uint start = p.cOffset + ((token / area * p.c + feature) * p.h + row) * p.w + col;
+        uint area = outputHeightValue() * outputWidthValue(), pos = token % area;
+        uint row = pos / outputWidthValue() * 2, col = pos % outputWidthValue() * 2;
+        uint start = p.cOffset + ((token / area * channelsValue() + feature) * heightValue() + row) * widthValue() + col;
         vec4 sums = vec4(0);
         if (mode == 17) { sums.x = a[feature * stride + token]; }
         else
         {
             uint base = feature * 9 * stride + token;
             sums = vec4(a[base + 4 * stride], a[base + 5 * stride], a[base + 7 * stride], a[base + 8 * stride]);
-            bool right = col / 2 + 1 < p.ow, below = row / 2 + 1 < p.oh;
+            bool right = col / 2 + 1 < outputWidthValue(), below = row / 2 + 1 < outputHeightValue();
             if (right)
             {
                 sums.y += a[base + 3 * stride + 1];
@@ -87,16 +198,16 @@ void main()
             }
             if (below)
             {
-                sums.z += a[base + stride + p.ow];
-                sums.w += a[base + 2 * stride + p.ow];
+                sums.z += a[base + stride + outputWidthValue()];
+                sums.w += a[base + 2 * stride + outputWidthValue()];
             }
-            if (right && below) { sums.w += a[base + p.ow + 1]; }
+            if (right && below) { sums.w += a[base + outputWidthValue() + 1]; }
         }
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
-            if (row + i / 2 < p.h && col + i % 2 < p.w)
+            if (row + i / 2 < heightValue() && col + i % 2 < widthValue())
             {
-                uint dst = start + i / 2 * p.w + i % 2;
+                uint dst = start + i / 2 * widthValue() + i % 2;
                 precise float value = p.alpha * sums[i];
                 if (p.beta != 0) { value += p.beta * yout[dst]; }
                 yout[dst] = value;
@@ -107,27 +218,27 @@ void main()
     // Pack spatial samples, output gradients and filters into full channel tiles.
     if (mode >= 19 && mode <= 22)
     {
-        uint width = p.c * p.kh * p.kw;
+        uint width = channelsValue() * p.kh * p.kw;
         uint rows = (width + 63) / 64 * 64;
         if (mode == 19)
         {
             float value = 0;
             if (token < tokens && feature < width)
             {
-                uint area = p.ow * p.oh, pos = token % area, tap = feature % (p.kh * p.kw);
-                uint row = pos / p.ow * 2 + tap / p.kw - p.ph, col = pos % p.ow * 2 + tap % p.kw - p.pw;
-                if (row < p.h && col < p.w) { value = a[p.aOffset + ((token / area * p.c + feature / (p.kh * p.kw)) * p.h + row) * p.w + col]; }
+                uint area = outputWidthValue() * outputHeightValue(), pos = token % area, tap = feature % (p.kh * p.kw);
+                uint row = pos / outputWidthValue() * 2 + tap / p.kw - p.ph, col = pos % outputWidthValue() * 2 + tap % p.kw - p.pw;
+                if (row < heightValue() && col < widthValue()) { value = a[p.aOffset + ((token / area * channelsValue() + feature / (p.kh * p.kw)) * heightValue() + row) * widthValue() + col]; }
             }
             yout[feature * stride + token] = value;
         }
         else if (mode == 20)
         {
-            yout[p.matrixOffset + feature * stride + token] = feature < p.k && token < tokens ? b[p.bOffset + outputIndex(token, feature)] : 0;
+            yout[p.matrixOffset + feature * stride + token] = feature < depthValue() && token < tokens ? b[p.bOffset + outputIndex(token, feature)] : 0;
         }
         else if (mode == 21)
         {
             float value = 0;
-            if (feature < p.k && token < width)
+            if (feature < depthValue() && token < width)
             {
                 uint idx = feature * width + token;
                 value = p.op == 0 ? b[p.bOffset + idx] : a[p.aOffset + idx];
@@ -136,7 +247,7 @@ void main()
         }
         else if (token < width)
         {
-            uint cols = (p.k + 63) / 64 * 64;
+            uint cols = (depthValue() + 63) / 64 * 64;
             float sum = 0;
             for (uint z = 0; z < p.kind; z++) { sum += a[p.nan + (z * cols + feature) * rows + token]; }
             uint dst = p.cOffset + feature * width + token;
@@ -149,14 +260,14 @@ void main()
     // Horizontal convolution uses modes 11-13 to pack operands and 14-16 for the epilogue.
     if (mode >= 11)
     {
-        uint features = (p.c + 63) / 64 * 64 * 3;
+        uint features = (channelsValue() + 63) / 64 * 64 * 3;
         if (mode == 11 && p.op != 1)
         {
-            uint i = p.aOffset + (token / (p.h * p.w) * p.c + feature) * p.h * p.w + token % (p.h * p.w);
+            uint i = p.aOffset + (token / (heightValue() * widthValue()) * channelsValue() + feature) * heightValue() * widthValue() + token % (heightValue() * widthValue());
             for (uint tap = 0; tap < 3; ++tap)
             {
                 float v = 0;
-                if (feature < p.c && token < tokens && token % p.w + tap - 1 < p.w)
+                if (feature < channelsValue() && token < tokens && token % widthValue() + tap - 1 < widthValue())
                 {
                     v = a[i + tap - 1];
                 }
@@ -167,7 +278,7 @@ void main()
         if (mode == 11 || mode == 12)
         {
             float v = 0;
-            if (feature < p.k && token < tokens)
+            if (feature < depthValue() && token < tokens)
             {
                 v = b[p.bOffset + outputIndex(token, feature)];
             }
@@ -177,9 +288,9 @@ void main()
         if (mode == 13)
         {
             float v = 0;
-            if (feature < p.k && token < p.c * 3)
+            if (feature < depthValue() && token < channelsValue() * 3)
             {
-                uint i = feature * p.c * 3 + token;
+                uint i = feature * channelsValue() * 3 + token;
                 v = p.op == 0 ? b[p.bOffset + i] : a[p.aOffset + i];
             }
             yout[p.nan + feature * features + token] = v;
@@ -189,8 +300,8 @@ void main()
         uint outIdx;
         if (mode == 16)
         {
-            if (token >= p.c * 3) { return; }
-            outIdx = feature * p.c * 3 + token;
+            if (token >= channelsValue() * 3) { return; }
+            outIdx = feature * channelsValue() * 3 + token;
             for (uint z = 0; z < p.kind; ++z)
             {
                 sum += a[p.matrixOffset + z * features * 64 + feature * features + token];
@@ -204,10 +315,10 @@ void main()
             }
             if (mode == 15)
             {
-                outIdx = (token / (p.h * p.w) * p.c + feature) * p.h * p.w + token % (p.h * p.w);
+                outIdx = (token / (heightValue() * widthValue()) * channelsValue() + feature) * heightValue() * widthValue() + token % (heightValue() * widthValue());
                 for (uint tap = 0; tap < 3; ++tap)
                 {
-                    if (token % p.w + 1 - tap < p.w)
+                    if (token % widthValue() + 1 - tap < widthValue())
                     {
                         sum += a[(feature * 3 + tap) * stride + token + 1 - tap];
                     }
@@ -233,14 +344,14 @@ void main()
     // Load a horizontal strip once per token and pack consecutive filter taps.
     if (mode == 5 || mode == 8)
     {
-        uint area = p.h * p.w;
-        uint outputs = p.oh * p.ow;
-        uint yy = token % outputs / p.ow * p.sh + feature % side - radius, xx = token % p.ow * p.sw;
-        uint base = p.aOffset + (token / outputs * p.c + feature / side) * area + yy * p.w + xx;
+        uint area = heightValue() * widthValue();
+        uint outputs = outputHeightValue() * outputWidthValue();
+        uint yy = token % outputs / outputWidthValue() * p.sh + feature % side - radius, xx = token % outputWidthValue() * p.sw;
+        uint base = p.aOffset + (token / outputs * channelsValue() + feature / side) * area + yy * widthValue() + xx;
         [[unroll]] for (uint tap = 0; tap < side; ++tap)
         {
             float val = 0;
-            if (token < tokens && yy < p.h && xx + tap - radius < p.w)
+            if (token < tokens && yy < heightValue() && xx + tap - radius < widthValue())
             {
                 val = a[base + tap - radius];
             }
@@ -276,20 +387,20 @@ void main()
         {
             return;
         }
-        uint area = p.h * p.w;
-        uint yy = token % area / p.w, xx = token % p.w;
+        uint area = heightValue() * widthValue();
+        uint yy = token % area / widthValue(), xx = token % widthValue();
         float sum = 0;
         [[unroll]] for (uint j = 0; j < side; ++j)
         {
             [[unroll]] for (uint i = 0; i < side; ++i)
             {
-                if (yy + radius - j < p.h && xx + radius - i < p.w)
+                if (yy + radius - j < heightValue() && xx + radius - i < widthValue())
                 {
-                    sum += a[(feature * side * side + j * side + i) * stride + token + (radius - j) * p.w + radius - i];
+                    sum += a[(feature * side * side + j * side + i) * stride + token + (radius - j) * widthValue() + radius - i];
                 }
             }
         }
-        uint index = p.cOffset + (token / area * p.c + feature) * area + token % area;
+        uint index = p.cOffset + (token / area * channelsValue() + feature) * area + token % area;
         precise float result = p.alpha * sum;
         if (p.beta != 0)
         {
@@ -308,7 +419,7 @@ void main()
         {
             for (uint part = 1; part < p.kind; part++)
             {
-                sum += a[p.matrixOffset + packed + part * stride * p.k];
+                sum += a[p.matrixOffset + packed + part * stride * depthValue()];
             }
         }
         precise float z = sum * p.alpha;

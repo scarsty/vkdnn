@@ -14,7 +14,8 @@ layout(push_constant) uniform Params
 p;
 
 layout(constant_id = 0) const uint spec = 51;
-const uint taps = spec / 16;
+const uint taps = (spec % 128) / 16;
+const uint stepSize = spec >= 128 ? 2 : 1;
 const uint dilation = spec % 16 / 3;
 const uint direction = spec % 16 % 3;
 const uint pad = (taps / 2) * dilation;
@@ -36,9 +37,63 @@ void main()
     uint area = p.w * p.h;
     uint plane = gl_WorkGroupID.y;
     uint ch = plane % p.c;
+    if (stepSize == 2 && direction != 2)
+    {
+        uint token = gl_GlobalInvocationID.x;
+        uint outputs = p.oh * p.ow;
+        if (token >= outputs) { return; }
+        uint row = token / p.ow * 2, col = token % p.ow * 2;
+        if (direction == 1)
+        {
+            // A sampled output owns a clipped 2x2 input cell. Its odd row
+            // and column also receive gradients from adjacent output sites.
+            uint src = p.bOffset + plane * outputs + token;
+            uint filterBase = p.aOffset + ch * 9;
+            float grad = w[src];
+            vec4 cell = grad * vec4(x[filterBase + 4], x[filterBase + 5], x[filterBase + 7], x[filterBase + 8]);
+            bool right = col + 2 < p.w, below = row + 2 < p.h;
+            if (right)
+            {
+                float next = w[src + 1];
+                cell.y = fma(next, x[filterBase + 3], cell.y);
+                cell.w = fma(next, x[filterBase + 6], cell.w);
+            }
+            if (below)
+            {
+                float next = w[src + p.ow];
+                cell.z = fma(next, x[filterBase + 1], cell.z);
+                cell.w = fma(next, x[filterBase + 2], cell.w);
+                if (right) { cell.w = fma(w[src + p.ow + 1], x[filterBase], cell.w); }
+            }
+            uint dst = plane * area + row * p.w + col;
+            store(dst, cell.x);
+            if (col + 1 < p.w) { store(dst + 1, cell.y); }
+            if (row + 1 < p.h)
+            {
+                store(dst + p.w, cell.z);
+                if (col + 1 < p.w) { store(dst + p.w + 1, cell.w); }
+            }
+            return;
+        }
+        float sum = 0;
+        [[unroll]] for (uint ky = 0; ky < 3; ++ky)
+        {
+            [[unroll]] for (uint kx = 0; kx < 3; ++kx)
+            {
+                uint yy = row + ky - 1, xx = col + kx - 1;
+                if (yy < p.h && xx < p.w)
+                {
+                    sum = fma(x[p.aOffset + plane * area + yy * p.w + xx], w[p.bOffset + ch * 9 + ky * 3 + kx], sum);
+                }
+            }
+        }
+        store(plane * outputs + token, sum);
+        return;
+    }
     // One group accumulates a filter row over all images of a channel.
     if (direction == 2)
     {
+        uint outputs = p.oh * p.ow;
         uint parts = gl_NumWorkGroups.x / taps;
         uint part = gl_WorkGroupID.x % parts;
         uint ky = gl_WorkGroupID.x / parts;
@@ -47,14 +102,14 @@ void main()
         {
             acc[j] = 0;
         }
-        for (uint i = lane + 128 * part; i < p.n * area; i += 128 * parts)
+        for (uint i = lane + 128 * part; i < p.n * outputs; i += 128 * parts)
         {
-            uint batch = i / area;
-            uint offset = i % area;
-            uint row = offset / p.w + ky * dilation - pad;
-            uint col = offset % p.w;
+            uint batch = i / outputs;
+            uint offset = i % outputs;
+            uint row = offset / p.ow * stepSize + ky * dilation - pad;
+            uint col = offset % p.ow * stepSize;
             uint base = (batch * p.c + ch) * area;
-            float v = w[p.bOffset + base + offset];
+            float v = w[p.bOffset + (batch * p.c + ch) * outputs + offset];
             [[unroll]] for (uint j = 0; j < taps; ++j)
             {
                 uint xx = col + j * dilation - pad;
