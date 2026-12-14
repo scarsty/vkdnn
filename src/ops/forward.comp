@@ -168,6 +168,7 @@ float extendedActivation(float v)
         float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
         return v * s;
     }
+    if (p.mode == 18) { return clamp(v + 3, 0, 6) / 6; }
     if (p.mode == 17)
     {
         if (v <= -3) { return 0; }

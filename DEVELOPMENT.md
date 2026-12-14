@@ -1,6 +1,6 @@
 # 开发标准
 
-历史实验的相对路径以实验数据归档为根目录。网络算子调研和性能验收见[汇总文档](docs/NETWORK_SHAPES.md)。
+历史实验的相对路径以实验数据归档为根目录。网络算子调研和性能验收见[非卷积与训练报告](docs/NOT_CONVOLUTION.md)和[卷积报告](docs/CONVOLUTION.md)。
 
 ## API 风格
 

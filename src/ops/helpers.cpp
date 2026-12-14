@@ -140,6 +140,7 @@ vkdnnStatus_t setActivation(Activation& descriptor, vkdnnActivationKind kind, do
     case VKDNN_HELPER_ZIGZAG: mode = VKDNN_ACTIVATION_ZIGZAG; break;
     case VKDNN_HELPER_ABS: mode = VKDNN_ACTIVATION_ABS; break;
     case VKDNN_HELPER_SILU: mode = VKDNN_ACTIVATION_SILU; break;
+    case VKDNN_HELPER_HARDSIGMOID: mode = VKDNN_ACTIVATION_HARDSIGMOID; break;
     case VKDNN_HELPER_HARDSWISH: mode = VKDNN_ACTIVATION_HARDSWISH; break;
     case VKDNN_HELPER_SOFTPLUS: mode = VKDNN_ACTIVATION_SOFTPLUS; break;
     default: return VKDNN_STATUS_NOT_SUPPORTED;

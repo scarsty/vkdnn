@@ -1,6 +1,6 @@
 # vkdnn 开发计划
 
-[网络算子调研、性能验收与研究计划](docs/NETWORK_SHAPES.md)
+[非卷积与训练报告](docs/NOT_CONVOLUTION.md)和[卷积报告](docs/CONVOLUTION.md)
 
 ## 1. 总体目标
 

@@ -681,7 +681,7 @@ vkdnnStatus_t vkdnnSetActivationDescriptor(vkdnnActivationDescriptor_t t, vkdnnA
             {
                 return VKDNN_STATUS_BAD_PARAM;
             }
-            if (mode < VKDNN_ACTIVATION_SIGMOID || mode > VKDNN_ACTIVATION_HARDSWISH || mode == VKDNN_ACTIVATION_IDENTITY)
+            if (mode < VKDNN_ACTIVATION_SIGMOID || mode > VKDNN_ACTIVATION_HARDSIGMOID || mode == VKDNN_ACTIVATION_IDENTITY)
             {
                 return VKDNN_STATUS_NOT_SUPPORTED;
             }
@@ -1016,15 +1016,16 @@ static vkdnnStatus_t concatChannels(vkdnnHandle_t handle, int count, const vkdnn
     return guarded([&]()
         {
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
-            if (!inputs || count < 2 || count > 3 || !viewCount(output)) { return VKDNN_STATUS_BAD_PARAM; }
+            if (!inputs || count < 2 || count > vkdnn::maxConcatInputs || !viewCount(output)) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
             p.op = back ? 24 : 23;
             p.beta = beta;
+            p.interleaved = uint32_t(count);
             p.count = viewCount(output);
             p.n = output.n;
             p.position = p.count / p.n;
-            const void* addr[4] = { back ? output.gradient : output.data };
-            size_t sizes[4] = { p.count };
+            const void* addr[vkdnn::maxConcatInputs + 1] = { back ? output.gradient : output.data };
+            size_t sizes[vkdnn::maxConcatInputs + 1] = { p.count };
             int64_t channels = 0;
             for (int i = 0; i < count; ++i)
             {

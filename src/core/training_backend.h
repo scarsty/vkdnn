@@ -84,7 +84,14 @@ static vkdnnError_t ensureBatchScratch(ContextHandle context, size_t bytes)
 
 static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t* memory, Params p, uint32_t partial, uint32_t apply)
 {
-    constexpr uint32_t planeStats = 1, mergeApply = 2;
+    // Each reduction specialization is followed by its matching affine pass.
+    const bool aligned = ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0;
+    uint32_t planeStats = 1;
+    if (p.spatial > 12288 && aligned) { planeStats = 12; }
+    else if (p.spatial > 4096) { planeStats = 10; }
+    else if (p.spatial > 256 && !aligned) { planeStats = p.spatial <= 512 ? 14 : 8; }
+    else if (p.spatial > 256) { planeStats = 3; }
+    const uint32_t mergeApply = planeStats + 1;
     const size_t bytes = (p.count / p.spatial + uint64_t(p.channels)) * 4 * sizeof(float);
     auto status = ensureBatchScratch(context, bytes);
     if (status != vkdnnSuccess) { return status; }
@@ -96,8 +103,7 @@ static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t
         std::copy_n(memory, 8, buffers);
         buffers[binding] = scratch;
         p.counterHigh = count;
-        return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p),
-            std::min(count, maxX), (count - 1) / maxX + 1, phase);
+        return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p), std::min(count, maxX), (count - 1) / maxX + 1, phase);
     };
     status = stage(planeStats, partial, 7);
     if (status != vkdnnSuccess) { return status; }
@@ -242,6 +248,47 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         {
             return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, sizeof(lrnBackwardTileSpirv), &p, sizeof(p), x, y);
         }
+    }
+    // One workgroup owns the full channel, including saved and running statistics.
+    if (p.activation == 0 && p.spatial >= 128 && p.spatial <= 1024 && p.inner <= 8192 && p.inner > 1024 && p.alpha == 1 && p.beta == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)
+    {
+        if (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0)
+        {
+            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p), p.channels, 1, (p.spatial > 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0) ? 7 : 6);
+        }
+        if (p.op == BatchTrain && p.spatial % 4 && p.spatial <= 256)
+        {
+            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p), p.channels, 1, 5);
+        }
+    }
+    // Reduce each spatial plane independently, then merge the batch while applying the affine transform.
+    if (p.op == BatchTrain && p.activation == 0 && p.spatial > 256 && p.spatial <= 20480 && p.inner / p.spatial <= 32 && limits.maxComputeSharedMemorySize >= 64 && (p.spatial <= 4096 || (p.alpha == 1 && p.beta == 0 && (p.offset[0] & 3u) == (p.offset[1] & 3u))) && context->batchTrainPlaneSupported)
+    {
+        const uint32_t planes = p.count / p.spatial;
+        auto tiled = p;
+        tiled.counterLow = p.inner / p.spatial;
+        const uint32_t partial = (planes - 1) / 4 + 1;
+        const uint64_t bytes = (planes + uint64_t(p.channels)) * 4 * sizeof(float);
+        if (bytes <= limits.maxStorageBufferRange && (planes - 1) / limits.maxComputeWorkGroupCount[0] < limits.maxComputeWorkGroupCount[1])
+        {
+            if (p.spatial > 4096)
+            {
+                const uint32_t chunks = (p.spatial - 1) / 1024 + 1;
+                if ((planes * chunks - 1) / limits.maxComputeWorkGroupCount[0] < limits.maxComputeWorkGroupCount[1])
+                {
+                    tiled.counterLow = chunks;
+                    return dispatchBatchTrainPlane(context, memory, tiled, planes, planes * chunks);
+                }
+            }
+            else
+            {
+                return dispatchBatchTrainPlane(context, memory, tiled, partial, planes);
+            }
+        }
+    }
+    if (p.op == BatchInference && p.activation == 0 && p.spatial >= 128 && p.spatial % 4 && p.alpha == 1 && p.beta == 0 && p.count / p.spatial <= limits.maxComputeWorkGroupCount[1] && (p.spatial - 1) / 256 < limits.maxComputeWorkGroupCount[0])
+    {
+        return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, sizeof(batchInferenceVec4Spirv), &p, sizeof(p), (p.spatial - 1) / 256 + 1, p.count / p.spatial, 1);
     }
     if (p.op == BatchTrain && p.activation == 0 && p.inner > batchShard
         && p.spatial >= 32 * 4 && p.spatial <= 2 * 32 * 4 && p.inner / p.spatial <= 2 * 32

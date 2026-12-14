@@ -1,0 +1,110 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint backward = 0;
+layout(binding = 0, std430) buffer Joined { vec4 joined[]; };
+layout(push_constant) uniform Params { uint first, width, stride, firstTiles, tiles, rows; }
+p;
+layout(binding = 1, std430) buffer Part1 { vec4 a1[]; };
+layout(binding = 2, std430) buffer Part2 { vec4 a2[]; };
+layout(binding = 3, std430) buffer Part3 { vec4 a3[]; };
+layout(binding = 4, std430) buffer Part4 { vec4 a4[]; };
+layout(binding = 5, std430) buffer Part5 { vec4 a5[]; };
+layout(binding = 6, std430) buffer Part6 { vec4 a6[]; };
+layout(binding = 7, std430) buffer Part7 { vec4 a7[]; };
+layout(binding = 8, std430) buffer Part8 { vec4 a8[]; };
+layout(binding = 9, std430) buffer Part9 { vec4 a9[]; };
+layout(binding = 10, std430) buffer Part10 { vec4 a10[]; };
+layout(binding = 11, std430) buffer Part11 { vec4 a11[]; };
+layout(binding = 12, std430) buffer Part12 { vec4 a12[]; };
+layout(binding = 13, std430) buffer Part13 { vec4 a13[]; };
+layout(binding = 14, std430) buffer Part14 { vec4 a14[]; };
+layout(binding = 15, std430) buffer Part15 { vec4 a15[]; };
+layout(binding = 16, std430) buffer Part16 { vec4 a16[]; };
+layout(binding = 17, std430) buffer Part17 { vec4 a17[]; };
+layout(binding = 18, std430) buffer Part18 { vec4 a18[]; };
+layout(binding = 19, std430) buffer Part19 { vec4 a19[]; };
+layout(binding = 20, std430) buffer Part20 { vec4 a20[]; };
+layout(binding = 21, std430) buffer Part21 { vec4 a21[]; };
+layout(binding = 22, std430) buffer Part22 { vec4 a22[]; };
+layout(binding = 23, std430) buffer Part23 { vec4 a23[]; };
+layout(binding = 24, std430) buffer Part24 { vec4 a24[]; };
+layout(binding = 25, std430) buffer Part25 { vec4 a25[]; };
+layout(binding = 26, std430) buffer Part26 { vec4 a26[]; };
+layout(binding = 27, std430) buffer Part27 { vec4 a27[]; };
+layout(binding = 28, std430) buffer Part28 { vec4 a28[]; };
+layout(binding = 29, std430) buffer Part29 { vec4 a29[]; };
+layout(binding = 30, std430) buffer Part30 { vec4 a30[]; };
+layout(binding = 31, std430) buffer Part31 { vec4 a31[]; };
+
+void main()
+{
+    uint part, x, y;
+    if (p.first == p.width && p.width < 128)
+    {
+        part = gl_WorkGroupID.y;
+        x = gl_GlobalInvocationID.x;
+        if (x >= p.width * p.rows) { return; }
+        y = (x / p.width) * p.stride + part * p.width + x % p.width;
+    }
+    else
+    {
+        uint tile = gl_WorkGroupID.x, batch = gl_WorkGroupID.y;
+        part = 0;
+        uint start = 0, width = p.first;
+        if (tile >= p.firstTiles)
+        {
+            tile -= p.firstTiles;
+            part = 1 + tile / p.tiles;
+            tile %= p.tiles;
+            start = p.first + (part - 1) * p.width;
+            width = p.width;
+        }
+        uint local = tile * 128 + gl_LocalInvocationIndex;
+        if (local >= width) { return; }
+        x = batch * width + local;
+        y = batch * p.stride + start + local;
+    }
+    // Static bindings avoid requiring dynamic storage buffer indexing.
+    switch (part)
+    {
+#define COPY_PART(N) \
+    case N - 1: \
+        if (backward != 0) { a##N[x] = joined[y]; } \
+        else \
+        { \
+            joined[y] = a##N[x]; \
+        } \
+        break
+        COPY_PART(1);
+        COPY_PART(2);
+        COPY_PART(3);
+        COPY_PART(4);
+        COPY_PART(5);
+        COPY_PART(6);
+        COPY_PART(7);
+        COPY_PART(8);
+        COPY_PART(9);
+        COPY_PART(10);
+        COPY_PART(11);
+        COPY_PART(12);
+        COPY_PART(13);
+        COPY_PART(14);
+        COPY_PART(15);
+        COPY_PART(16);
+        COPY_PART(17);
+        COPY_PART(18);
+        COPY_PART(19);
+        COPY_PART(20);
+        COPY_PART(21);
+        COPY_PART(22);
+        COPY_PART(23);
+        COPY_PART(24);
+        COPY_PART(25);
+        COPY_PART(26);
+        COPY_PART(27);
+        COPY_PART(28);
+        COPY_PART(29);
+        COPY_PART(30);
+        COPY_PART(31);
+    }
+}

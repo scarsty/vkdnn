@@ -60,7 +60,7 @@
     <VkDnnShader Include="convolution_point_dw_subgroup" Preserve="true" />
     <VkDnnShader Include="convolution_first_dw" Preserve="true" />
     <VkDnnShader Include="stride_pair_image;stride_pair_filter;stride_pair_tail;narrow_image;narrow_filter;winograd_image;winograd_filter_transform;winograd_filter_product;winograd_filter_fold;linear_row_tail;linear_prefetch;gemm_nt_prefetch;linear_vector;linear_forward;linear_weight;point_scalar;loss_mean;stride3_rows;stride3_small_input;group_plane;depthwise_plane;layer_rows;convolution_rgb_seven;convolution_crop_rgb;convolution_dx_crop_rgb;convolution_spatial_panel;convolution_patch_panel;convolution_patch_small;convolution_dw_patch_small;convolution_bias_rows" Preserve="true" />
-    <VkDnnShader Include="gemm_batch_tail;gemm_batch_nt_tail;pool_max_overlap;layout_transpose;concat_channels;softmax_long_row" Preserve="true" />
+    <VkDnnShader Include="gemm_batch_tail;gemm_batch_nt_tail;pool_max_overlap;layout_transpose;concat_channels;concat_many;softmax_long_row" Preserve="true" />
     <VkDnnShader Include="softmax_scalar_forward" Source="ops\softmax_subgroup.comp" Preserve="true" />
     <VkDnnShader Include="softmax_scalar_backward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxBackward" />
     <VkDnnShader Include="softmax_subgroup_forward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector" />

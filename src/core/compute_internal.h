@@ -36,6 +36,10 @@ struct RmsBackwardDxParams
 {
     uint32_t width, offset[5];
 };
+namespace vkdnn
+{
+constexpr int maxConcatInputs = 32;
+}
 struct SpatialParams
 {
     uint32_t op, count, w, h, c, n, position, interleaved, offset[4];

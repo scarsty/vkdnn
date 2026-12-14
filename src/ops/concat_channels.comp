@@ -9,7 +9,7 @@ layout(binding = 2, std430) buffer B { float b[]; };
 layout(binding = 3, std430) buffer C { float c[]; };
 layout(push_constant) uniform Params
 {
-    uint op, count, widthA, widthB, widthC, batches, width, unused, offsets[4];
+    uint op, count, widthA, widthB, widthC, batches, width, joinedWidth, offsets[4];
     float beta, betaCls, epsilon;
 }
 p;
@@ -23,7 +23,7 @@ void main()
         uint at = index + i * 128;
         if (at < p.count)
         {
-            uint y = p.offsets[0] + at;
+            uint y = p.offsets[0] + at + batch * (p.joinedWidth - p.width);
             if (local < p.widthA)
             {
                 uint x = p.offsets[1] + batch * p.widthA + local;

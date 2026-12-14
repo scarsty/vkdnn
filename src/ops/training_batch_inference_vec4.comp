@@ -18,8 +18,26 @@ layout(push_constant) uniform Params
 }
 p;
 
+layout(constant_id = 0) const uint unaligned = 0;
+layout(binding = 0, std430) readonly buffer Scalars { float src[]; };
+layout(binding = 1, std430) buffer Result { float dst[]; };
 void main()
 {
+    if (unaligned != 0)
+    {
+        uint plane = gl_WorkGroupID.y, ch = plane % p.channels;
+        float inv = inversesqrt(variance[p.offset[5] + ch] + p.epsilon);
+        for (uint k = 0; k < 4; k++)
+        {
+            uint j = gl_WorkGroupID.x * 256 + gl_LocalInvocationIndex + k * 64;
+            if (j < p.spatial)
+            {
+                uint index = plane * p.spatial + j;
+                dst[p.offset[1] + index] = scale[p.offset[2] + ch] * ((src[p.offset[0] + index] - mean[p.offset[4] + ch]) * inv) + bias[p.offset[3] + ch];
+            }
+        }
+        return;
+    }
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
 #if defined(TRAINING_BATCH_INFERENCE_GRID)
     // The host encodes log2(tiles per channel) in counterLow for full grid rows.

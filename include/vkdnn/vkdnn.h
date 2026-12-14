@@ -264,7 +264,8 @@ typedef enum vkdnnActivationMode_t
     VKDNN_ACTIVATION_ABS = 14,
     VKDNN_ACTIVATION_SOFTPLUS = 15,
     VKDNN_ACTIVATION_SILU = 16,
-    VKDNN_ACTIVATION_HARDSWISH = 17
+    VKDNN_ACTIVATION_HARDSWISH = 17,
+    VKDNN_ACTIVATION_HARDSIGMOID = 18
 } vkdnnActivationMode_t;
 typedef enum vkdnnPoolingMode_t
 {
@@ -574,7 +575,8 @@ typedef enum vkdnnActivationKind
     VKDNN_HELPER_ABS,
     VKDNN_HELPER_SOFTPLUS,
     VKDNN_HELPER_SILU,
-    VKDNN_HELPER_HARDSWISH
+    VKDNN_HELPER_HARDSWISH,
+    VKDNN_HELPER_HARDSIGMOID
 } vkdnnActivationKind;
 
 /* Dense disjoint FP32 views. Pool output has ceil(H/2),ceil(W/2).
@@ -645,7 +647,7 @@ VKDNN_API vkdnnStatus_t vkdnnIndexedCrossEntropyBackwardEx(vkdnnHandle_t handle,
  * Backward gathers output.gradient and adds beta times the old input.gradient. */
 VKDNN_API vkdnnStatus_t vkdnnReflectPadForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnReflectPadBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta);
-/* Concatenate two or three disjoint dense FP32 NCHW views on the channel axis.
+/* Concatenate 2 to 32 disjoint dense FP32 NCHW views on the channel axis.
  * Forward uses data pointers. Backward splits output.gradient and adds beta
  * times the previous input gradients. All active ranges must be disjoint. */
 VKDNN_API vkdnnStatus_t vkdnnConcatChannelsForwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output);

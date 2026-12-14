@@ -1,10 +1,14 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_spirv_intrinsics : require
 // SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 
 layout(local_size_x = 128) in;
+// Statistics / affine pairs: 1-2 small aligned planes, 3-4 medium aligned,
+// 8-9 scalar, 10-11 large, 12-13 large aligned, 14-15 short scalar.
+// Stages 5-7 own a full channel and do not use scratch.
 layout(constant_id = 0) const uint stage = 1;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) buffer Output { vec4 y[]; };
@@ -33,17 +37,37 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
 {
     uint channel = plane % p.channels, batch = plane / p.channels;
     uint base = p.offset[0] / 4 + plane * width;
-    vec4 a = x[base + lane], b = vec4(0.0);
-    bool second = lane + Lanes < width;
-    if (second) { b = x[base + lane + Lanes]; }
-    float total = subgroupAdd(sum4(a + b));
-    float localMean = total / float(p.spatial);
-    a -= localMean;
-    b -= localMean;
-    if (!second) { b = vec4(0.0); }
-    // Center per plane without rereading X or forming the unstable E[X^2] - E[X]^2.
-    float m2 = subgroupAdd(sum4(a * a + b * b));
-    float residual = subgroupAdd(sum4(a + b));
+    float total = 0, m2 = 0, residual = 0;
+    if (stage == 3)
+    {
+        vec4 sums = vec4(0);
+        for (uint i = lane; i < width; i += Lanes) { sums += x[base + i]; }
+        total = subgroupAdd(sum4(sums));
+        float center = total / float(p.spatial);
+        vec4 dev = vec4(0), sq = vec4(0);
+        for (uint i = lane; i < width; i += Lanes)
+        {
+            vec4 v = x[base + i] - center;
+            dev += v;
+            sq += v * v;
+        }
+        m2 = subgroupAdd(sum4(sq));
+        residual = subgroupAdd(sum4(dev));
+    }
+    else
+    {
+        vec4 a = x[base + lane], b = vec4(0.0);
+        bool second = lane + Lanes < width;
+        if (second) { b = x[base + lane + Lanes]; }
+        total = subgroupAdd(sum4(a + b));
+        float localMean = total / float(p.spatial);
+        a -= localMean;
+        b -= localMean;
+        if (!second) { b = vec4(0.0); }
+        // Center per plane without rereading X or forming the unstable E[X^2] - E[X]^2.
+        m2 = subgroupAdd(sum4(a * a + b * b));
+        residual = subgroupAdd(sum4(a + b));
+    }
     if (subgroupElect())
     {
         partials[channel * batches + batch] = vec4(total, m2, residual, 0.0);
@@ -114,22 +138,335 @@ void apply(uint index, vec2 affine)
     y[dst] = value;
 }
 
+layout(binding = 0, std430) readonly buffer InputScalar { float inputData[]; };
+layout(binding = 1, std430) buffer SecondScalar { float second[]; };
+layout(binding = 2, std430) buffer DataGrad { float dx[]; };
+layout(binding = 4, std430) buffer ScaleGrad { float ds[]; };
+layout(binding = 5, std430) buffer BiasGrad { float db[]; };
+layout(binding = 6, std430) readonly buffer Mean { float mu[]; };
+layout(binding = 7, std430) readonly buffer Inverse { float inverseStd[]; };
+shared vec2 sumsByWarp[4];
+vec2 combine(vec2 v)
+{
+    vec2 sum = subgroupAdd(v);
+    if (subgroupElect()) { sumsByWarp[gl_SubgroupID] = sum; }
+    barrier();
+    vec2 result = sumsByWarp[0] + sumsByWarp[1] + sumsByWarp[2] + sumsByWarp[3];
+    barrier();
+    return result;
+}
+void channelPass(uint k)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint batches = p.inner / p.spatial;
+    float mean = 0, inv = 0;
+    if (stage == 5)
+    {
+        float total = 0;
+        for (uint n = 0; n < batches; ++n)
+        {
+            uint start = p.offset[0] + (n * p.channels + k) * p.spatial;
+            for (uint j = lane; j < p.spatial; j += 128) { total += inputData[start + j]; }
+        }
+        mean = combine(vec2(total, 0)).x / float(p.inner);
+    }
+    else
+    {
+        mean = mu[p.offset[6] + k];
+        inv = inverseStd[p.offset[7] + k];
+    }
+    // Combine batches at a fixed spatial position first. Opposite
+    // centered gradients cancel before the spatial reduction.
+    precise vec2 sum = vec2(0);
+    for (uint j = lane; j < p.spatial; j += 128)
+    {
+        precise vec2 local = vec2(0);
+        for (uint n = 0; n < batches; ++n)
+        {
+            uint idx = (n * p.channels + k) * p.spatial + j;
+            float u = inputData[p.offset[0] + idx] - mean;
+            if (stage == 5) { local.x += u * u; }
+            else
+            {
+                float delta = second[p.offset[1] + idx];
+                local += vec2(delta * (u * inv), delta);
+            }
+        }
+        sum += local;
+    }
+    sum = combine(sum);
+    if (stage == 5)
+    {
+        inv = inversesqrt(sum.x / float(p.inner) + p.epsilon);
+        if (lane == 0) { publish(k, mean, inv, sum.x); }
+    }
+    else
+    {
+        if (lane == 0)
+        {
+            ds[p.offset[4] + k] = sum.x;
+            db[p.offset[5] + k] = sum.y;
+        }
+        sum /= float(p.inner);
+    }
+    for (uint n = 0; n < batches; ++n)
+    {
+        uint start = (n * p.channels + k) * p.spatial;
+        for (uint j = lane; j < p.spatial; j += 128)
+        {
+            uint i = start + j;
+            float u = (inputData[p.offset[0] + i] - mean) * inv;
+            if (stage == 5) { second[p.offset[1] + i] = scale[p.offset[2] + k] * u + bias[p.offset[3] + k]; }
+            else
+            {
+                dx[p.offset[2] + i] = (bias[p.offset[3] + k] * inv) * (second[p.offset[1] + i] - sum.y - u * sum.x);
+            }
+        }
+    }
+}
+layout(binding = 2, std430) buffer InputGradVec { vec4 dx4[]; };
+void gradientPlane(uint k)
+{
+    uint lane = gl_LocalInvocationIndex;
+    float center = mu[p.offset[6] + k], inv = inverseStd[p.offset[7] + k];
+    uint width = p.spatial / 4, batches = p.inner / p.spatial;
+    vec4 sum = vec4(0), sumHat = vec4(0);
+    for (uint n = 0; n < batches; ++n)
+    {
+        uint start = (n * p.channels + k) * width;
+        for (uint j = lane; j < width; j += 128)
+        {
+            vec4 v = y[p.offset[1] / 4 + start + j];
+            sum += v;
+            sumHat += v * ((x[p.offset[0] / 4 + start + j] - center) * inv);
+        }
+    }
+    vec2 total = combine(vec2(sum4(sumHat), sum4(sum)));
+    if (lane == 0)
+    {
+        ds[p.offset[4] + k] = total.x;
+        db[p.offset[5] + k] = total.y;
+    }
+    vec2 avg = total / float(p.inner);
+    float gain = bias[p.offset[3] + k] * inv;
+    for (uint n = 0; n < batches; ++n)
+    {
+        uint start = (n * p.channels + k) * width;
+        for (uint j = lane; j < width; j += 128)
+        {
+            uint i = start + j;
+            vec4 u = (x[p.offset[0] / 4 + i] - center) * inv;
+            dx4[p.offset[2] / 4 + i] = gain * (y[p.offset[1] / 4 + i] - avg.y - u * avg.x);
+        }
+    }
+}
+void scalarPlane(uint plane, uint lane, uint batches)
+{
+    uint k = plane % p.channels, n = plane / p.channels;
+    uint base = p.offset[0] + plane * p.spatial;
+    float sum = 0;
+    for (uint j = lane; j < p.spatial; j += 32) { sum += inputData[base + j]; }
+    sum = subgroupAdd(sum);
+    float center = sum / float(p.spatial);
+    vec2 v = vec2(0);
+    for (uint j = lane; j < p.spatial; j += 32)
+    {
+        float u = inputData[base + j] - center;
+        v += vec2(u * u, u);
+    }
+    v = subgroupAdd(v);
+    if (subgroupElect())
+    {
+        partials[k * batches + n] = vec4(sum, v, 0);
+        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+    }
+}
+// Align the vector body per plane; at most three scalars remain at either edge.
+void longPlane(uint plane, uint batches)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint k = plane % p.channels, n = plane / p.channels;
+    uint start = p.offset[0] + plane * p.spatial;
+    uint head = (4 - start % 4) % 4;
+    uint vectors = (p.spatial - head) / 4;
+    uint edge = lane < head ? lane : lane + 4 * vectors;
+    bool valid = edge < p.spatial;
+    float extra = valid ? inputData[start + edge] : 0;
+    vec4 sum = vec4(0);
+    for (uint j = lane; j < vectors; j += 128) { sum += x[(start + head) / 4 + j]; }
+    float total = combine(vec2(sum4(sum) + extra, 0)).x;
+    float center = total / float(p.spatial);
+    vec4 dev = vec4(0), sq = vec4(0);
+    for (uint j = lane; j < vectors; j += 128)
+    {
+        vec4 v = x[(start + head) / 4 + j] - center;
+        dev += v;
+        sq += v * v;
+    }
+    extra = valid ? extra - center : 0;
+    vec2 v = combine(vec2(sum4(sq) + extra * extra, sum4(dev) + extra));
+    if (lane == 0)
+    {
+        partials[k * batches + n] = vec4(total, v, 0);
+        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+    }
+}
+void longApply(uint group, uint lane, uint batches)
+{
+    uint plane = group / p.counterLow, chunk = group % p.counterLow;
+    uint k = plane % p.channels;
+    if (gl_SubgroupID == 0) { merge(k, plane / p.channels == 0 && chunk == 0 ? 0 : 1, lane, batches); }
+    barrier();
+    if (stage == 13)
+    {
+        vec2 affine = moments[p.channels * batches + k].xy;
+        uint start = plane * (p.spatial / 4);
+        uint col = chunk * 256 + gl_LocalInvocationIndex;
+        if (col < p.spatial / 4) { apply(start + col, affine); }
+        if (col + 128 < p.spatial / 4) { apply(start + col + 128, affine); }
+        return;
+    }
+    uint j = chunk * 1024 + gl_LocalInvocationIndex;
+    uint start = plane * p.spatial;
+    vec2 affine = moments[p.channels * batches + k].xy;
+    for (uint i = 0; i < 8; i++)
+    {
+        uint local = j + i * 128;
+        if (local < p.spatial)
+        {
+            uint index = start + local;
+            second[p.offset[1] + index] = affine.x * ((inputData[p.offset[0] + index] - stats.x) * stats.y) + affine.y;
+        }
+    }
+}
+// A fixed register tile keeps both centered moments in a single input pass.
+void registerPlane(uint plane, uint batches)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint k = plane % p.channels, n = plane / p.channels;
+    uint base = p.offset[0] / 4 + plane * (p.spatial / 4);
+    vec4 vals[40];
+    vec4 sum = vec4(0);
+    [[unroll]] for (uint j = 0; j < 40; j++)
+    {
+        uint u = lane + 128 * j;
+        vals[j] = u < p.spatial / 4 ? x[base + u] : vec4(0);
+        sum += vals[j];
+    }
+    float total = combine(vec2(sum4(sum), 0)).x, center = total / float(p.spatial);
+    vec4 dev = vec4(0), sq = vec4(0);
+    [[unroll]] for (uint j = 0; j < 40; j++)
+    {
+        vec4 d = lane + 128 * j < p.spatial / 4 ? vals[j] - center : vec4(0);
+        dev += d;
+        sq += d * d;
+    }
+    vec2 v = combine(vec2(sum4(sq), sum4(dev)));
+    if (lane == 0)
+    {
+        partials[k * batches + n] = vec4(total, v, 0);
+        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+    }
+}
+void shortPlane(uint plane, uint lane, uint batches)
+{
+    uint k = plane % p.channels, n = plane / p.channels;
+    uint base = p.offset[0] + plane * p.spatial;
+    float vals[16];
+    float sum = 0;
+    [[unroll]] for (uint j = 0; j < 16; j++)
+    {
+        uint u = lane + 32 * j;
+        vals[j] = u < p.spatial ? inputData[base + u] : 0;
+        sum += vals[j];
+    }
+    sum = subgroupAdd(sum);
+    vec2 v = vec2(0);
+    float center = sum / float(p.spatial);
+    [[unroll]] for (uint j = 0; j < 16; j++)
+    {
+        float u = lane + 32 * j < p.spatial ? vals[j] - center : 0;
+        v += vec2(u * u, u);
+    }
+    v = subgroupAdd(v);
+    if (subgroupElect())
+    {
+        partials[k * batches + n] = vec4(sum, v, 0);
+        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+    }
+}
 void main()
 {
+    if (stage == 7)
+    {
+        gradientPlane(gl_WorkGroupID.x);
+        return;
+    }
+    if (stage == 5 || stage == 6)
+    {
+        channelPass(gl_WorkGroupID.x);
+        return;
+    }
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint lane = gl_SubgroupInvocationID;
     uint batches = p.inner / p.spatial, width = p.spatial / 4;
     if (group >= p.counterHigh) { return; }
-    if (stage == 1)
+    if (stage == 12)
+    {
+        registerPlane(group, batches);
+        return;
+    }
+    if (stage == 14)
+    {
+        uint plane = group * 4 + gl_SubgroupID;
+        if (plane < p.count / p.spatial) { shortPlane(plane, lane, batches); }
+        return;
+    }
+    if (stage == 10)
+    {
+        longPlane(group, batches);
+        return;
+    }
+    if (stage == 11 || stage == 13)
+    {    // Start with the planes most recently read by the statistics pass.
+        longApply(p.counterHigh - 1 - group, lane, batches);
+        return;
+    }
+    if (stage == 8)
+    {
+        uint plane = group * 4 + gl_SubgroupID;
+        if (plane < p.count / p.spatial) { scalarPlane(plane, lane, batches); }
+        return;
+    }
+    if (stage == 1 || stage == 3)
     {
         uint plane = group * Planes + gl_SubgroupID;
         if (plane < p.count / p.spatial) { reducePlane(plane, lane, batches, width); }
         return;
     }
     uint channel = group / p.counterLow;
-    uint firstBatch = (group % p.counterLow) * Planes;
+    uint firstBatch = (group % p.counterLow) * (stage == 2 ? Planes : 1);
     if (gl_SubgroupID == 0) { merge(channel, firstBatch, lane, batches); }
     barrier();
+    if (stage == 9 || stage == 15)
+    {
+        vec2 affine = moments[p.channels * batches + channel].xy;
+        for (uint j = gl_LocalInvocationIndex; j < p.spatial; j += 128)
+        {
+            uint idx = (firstBatch * p.channels + channel) * p.spatial + j;
+            float val = 0;
+            if (p.alpha != 0) { val = p.alpha * (affine.x * ((inputData[p.offset[0] + idx] - stats.x) * stats.y) + affine.y); }
+            if (p.beta != 0) { val += p.beta * second[p.offset[1] + idx]; }
+            second[p.offset[1] + idx] = val;
+        }
+        return;
+    }
+    if (stage == 4)
+    {
+        vec2 affine = moments[p.channels * batches + channel].xy;
+        for (uint j = gl_LocalInvocationIndex; j < width; j += 128) { apply((firstBatch * p.channels + channel) * width + j, affine); }
+        return;
+    }
     uint batch = firstBatch + gl_SubgroupID;
     if (batch >= batches) { return; }
     uint index = (batch * p.channels + channel) * width + lane;

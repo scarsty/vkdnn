@@ -10,6 +10,7 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
+layout(constant_id = 0) const uint splitNT = 0;
 shared float largeA[32][33];
 shared float largeB[32][32];
 void main()
@@ -17,8 +18,10 @@ void main()
     uint tilesN = (p.n + 31) / 32;
     uint split = gl_WorkGroupID.y / tilesN;
     uint tileN = gl_WorkGroupID.y % tilesN;
-    uint begin = (p.k * split) / 4;
-    uint end = (p.k * (split + 1)) / 4;
+    // The NT path reads both operands contiguously at each depth.
+    uint parts = splitNT == 32 ? 32 : 4;
+    uint begin = (p.k * split) / parts;
+    uint end = (p.k * (split + 1)) / parts;
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
     uint r = gl_WorkGroupID.x * 32 + x;
     uint c0 = tileN * 32 + y;
@@ -33,16 +36,24 @@ void main()
             float av = 0.0;
             if (rr < p.m && base + major < end) { av = a[p.aOffset + rr + (base + major) * p.lda]; }
             largeA[major][contiguous] = av;
-            uint cc = tileN * 32 + major;
-            float bv = 0.0;
-            if (cc < p.n && base + contiguous < end) { bv = b[p.bOffset + base + contiguous + cc * p.ldb]; }
-            largeB[major][contiguous] = bv;
+            if (splitNT == 32)
+            {
+                uint cc = tileN * 32 + contiguous;
+                largeB[major][contiguous] = base + major < end ? b[p.bOffset + cc + (base + major) * p.ldb] : 0;
+            }
+            else
+            {
+                uint cc = tileN * 32 + major;
+                float bv = 0.0;
+                if (cc < p.n && base + contiguous < end) { bv = b[p.bOffset + base + contiguous + cc * p.ldb]; }
+                largeB[major][contiguous] = bv;
+            }
         }
         barrier();
         for (uint j = 0; j < 32; ++j)
         {
             vec2 av = vec2(largeA[j][x], largeA[j][x + 16]);
-            vec2 bv = vec2(largeB[y][j], largeB[y + 16][j]);
+            vec2 bv = splitNT == 32 ? vec2(largeB[j][y], largeB[j][y + 16]) : vec2(largeB[y][j], largeB[y + 16][j]);
             sums += av.xyxy * bv.xxyy;
         }
         barrier();

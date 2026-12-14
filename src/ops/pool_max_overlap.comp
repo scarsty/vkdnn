@@ -12,15 +12,41 @@ shared float grads[784];
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
-    if (p.backward == 2)
+    if (p.backward >= 4)
+    {
+        // For forward values the two gradient parameters carry the output dimensions.
+        uint ow = p.dOffset, oh = p.accumulate, offset = p.backward - 4;
+        uint i = gl_GlobalInvocationID.x;
+        if (i >= ow * oh) { return; }
+        uint plane = gl_WorkGroupID.y, xx = i % ow, yy = i / ow;
+        float best = uintBitsToFloat(0xff800000u);
+        for (uint r = 0; r < 3; r++)
+        {
+            uint row = 2 * yy + r - offset;
+            for (uint c = 0; c < 3; c++)
+            {
+                uint col = 2 * xx + c - offset;
+                if (row < p.height && col < p.width)
+                {
+                    float v = x[p.xOffset + (plane * p.height + row) * p.width + col];
+                    if ((floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u && v > best) { best = v; }
+                }
+            }
+        }
+        dx[p.yOffset + plane * ow * oh + i] = best;
+        return;
+    }
+    if (p.backward == 2 || p.backward == 3)
     {
         uint width = p.width / 2, height = p.height / 2, plane = gl_WorkGroupID.y;
-        uint tiles = (width + 15) / 16;
+        // Without padding, the first cell starts one pixel before the image.
+        uint shift = p.backward - 2;
+        uint tiles = (width + shift + 15) / 16;
         uint x0 = gl_WorkGroupID.x % tiles * 16, y0 = gl_WorkGroupID.x / tiles * 16;
         // The right and bottom neighbors can also select an odd input coordinate.
         for (uint j = lane; j < 289; j += 256)
         {
-            uint xx = x0 + j % 17, yy = y0 + j / 17;
+            uint xx = x0 + j % 17 - shift, yy = y0 + j / 17 - shift;
             uint winner = 0xffffffffu;
             float best = uintBitsToFloat(0xff800000u);
             bool valid = xx < width && yy < height;
@@ -30,7 +56,7 @@ void main()
                 {
                     for (uint b = 0; b < 3; b++)
                     {
-                        uint ix = 2 * xx + b - 1, iy = 2 * yy + a - 1;
+                        uint ix = 2 * xx + b - 1 + shift, iy = 2 * yy + a - 1 + shift;
                         if (ix < p.width && iy < p.height)
                         {
                             uint index = (plane * p.height + iy) * p.width + ix;
@@ -47,14 +73,15 @@ void main()
         }
         barrier();
         uint col = x0 + lane % 16, row = y0 + lane / 16;
-        if (col >= width || row >= height)
+        if (col >= width + shift || row >= height + shift)
         {
             return;
         }
-        uint base = (plane * p.height + row * 2) * p.width + col * 2;
+        uint base = (plane * p.height + row * 2 - shift) * p.width + col * 2 - shift;
         uint start = lane + lane / 16;
         for (uint j = 0; j < 4; j++)
         {
+            if (shift != 0 && ((row == 0 && j < 2) || (col == 0 && j % 2 == 0))) { continue; }
             uint i = base + j / 2 * p.width + j % 2;
             float v = winners[start] == i ? grads[start] : 0;
             if (winners[start + 1] == i)

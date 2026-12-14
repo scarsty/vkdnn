@@ -319,6 +319,78 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
     return guarded([&](Runtime& state)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
+            // Validate all ranges before dispatching any part of a multi-input join.
+            if ((p.op == 23 || p.op == 24) && p.interleaved > 3)
+            {
+                const uint32_t count = p.interleaved;
+                if (count > maxConcatInputs) { return vkdnnErrorInvalidValue; }
+                Pointer views[maxConcatInputs + 1]{};
+                for (uint32_t i = 0; i <= count; ++i)
+                {
+                    auto& v = views[i];
+                    v = locate(state, addresses[i]);
+                    size_t bytes = elements[i] * 4;
+                    if (!fits(v, bytes) || v.offset % 4) { return vkdnnErrorInvalidValue; }
+                    if (v.allocation->device != device) { return vkdnnErrorInvalidDevice; }
+                    if ((v.offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                    for (uint32_t k = 0; k < i; ++k)
+                    {
+                        const auto& prev = views[k];
+                        if (prev.allocation == v.allocation && v.offset < prev.offset + elements[k] * 4 && prev.offset < v.offset + bytes) { return vkdnnErrorNotSupported; }
+                    }
+                }
+                auto ctx = views[0].allocation->context;
+                // A wider initial tensor followed by equal-width features can be
+                // addressed directly with one workgroup per contiguous tile.
+                bool dense = count <= 31 && (!p.beta || p.op == 23);
+                for (uint32_t i = 0; i <= count; ++i)
+                {
+                    if (views[i].offset || elements[i] / p.n % 4 || (i > 2 && elements[i] != elements[2])) { dense = false; }
+                }
+                if (dense)
+                {
+                    vkdnnMemory_t all[32];
+                    for (uint32_t i = 0; i < 32; ++i) { all[i] = views[i <= count ? i : 0].allocation->memory; }
+                    auto fast = p;
+                    fast.op = 32;
+                    fast.c = p.op == 24 ? 1 : 0;
+                    auto result = spatialBuffers(ctx, all, fast);
+                    if (result != vkdnnErrorNotSupported) { return result; }
+                }
+                uint32_t start = uint32_t(views[0].offset / 4);
+                for (uint32_t i = 1; i <= count; i += 3)
+                {
+                    auto chunk = p;
+                    chunk.interleaved = p.position;
+                    chunk.offset[0] = start;
+                    uint32_t widths[3] = {};
+                    vkdnnMemory_t buffers[4] = { views[0].allocation->memory };
+                    for (uint32_t k = 0; k < 3; ++k)
+                    {
+                        if (i + k <= count)
+                        {
+                            auto& v = views[i + k];
+                            widths[k] = uint32_t(elements[i + k] / p.n);
+                            chunk.offset[k + 1] = uint32_t(v.offset / 4);
+                            buffers[k + 1] = v.allocation->memory;
+                        }
+                        else
+                        {
+                            buffers[k + 1] = buffers[0];
+                        }
+                    }
+                    chunk.w = widths[0];
+                    chunk.h = widths[1];
+                    chunk.c = widths[2];
+                    chunk.position = chunk.w + chunk.h + chunk.c;
+                    chunk.count = chunk.position * p.n;
+                    auto status = spatialBuffers(ctx, buffers, chunk);
+                    if (status != vkdnnSuccess) { return status; }
+                    start += chunk.position;
+                }
+                return vkdnnSuccess;
+            }
+            if (p.op == 23 || p.op == 24) { p.interleaved = p.position; }
             Pointer ptr[4]{};
             vkdnnMemory_t buffers[4];
             for (int i = 0; i < 4; ++i)

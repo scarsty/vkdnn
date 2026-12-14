@@ -19,11 +19,52 @@ const uint M = 64, K = 24;
 layout(binding = 1, std430) readonly buffer Features { vec4 feature[]; };
 shared vec4 aa[K][M / 4];
 shared vec4 bb[K][16];
+shared float partial[128];
 void main()
 {
     uint lane = gl_LocalInvocationIndex, r = lane % (M / 4), c = lane / (M / 4);
     uint first = gl_WorkGroupID.x * M, second = gl_WorkGroupID.y * 64;
     uint depth = p.c, m = p.w, cols = p.k;
+
+    if (kind == 4 || kind == 5 || kind == 7)
+    {
+        uint outIndex = gl_GlobalInvocationID.x;
+        if (outIndex >= m) { return; }
+        uint slice = gl_WorkGroupID.y;
+        float acc[8];
+        [[unroll]] for (uint i = 0; i < 8; i++) { acc[i] = 0; }
+        for (uint d = slice * p.kh; d < min(depth, slice * p.kh + p.kh); ++d)
+        {
+            float weight = x[p.aOffset + d * m + outIndex];
+            [[unroll]] for (uint i = 0; i < 8; i++)
+            {
+                if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { acc[i] += weight * w[p.bOffset + i * depth + d]; }
+            }
+        }
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { y[(slice * cols + i) * m + outIndex] = acc[i]; }
+        }
+        return;
+    }
+    if (kind == 6)
+    {
+        uint idx = gl_WorkGroupID.x * 16 + lane % 16;
+        uint stride = m * cols;
+        float total = 0;
+        if (idx < stride)
+        {
+            for (uint d = lane / 16; d < p.groups; d += 8) { total += x[d * stride + idx]; }
+        }
+        partial[lane] = total;
+        barrier();
+        if (lane < 16 && idx < stride)
+        {
+            [[unroll]] for (uint j = 1; j < 8; j++) { total += partial[lane + 16 * j]; }
+            y[p.cOffset + idx] = total + bias[p.fc + idx % m];
+        }
+        return;
+    }
     vec4 sums[8];
     [[unroll]] for (uint j = 0; j < 8; j++)
     {

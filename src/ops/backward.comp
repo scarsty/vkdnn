@@ -41,6 +41,7 @@ float extendedDerivative(float v)
         float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
         return s * (1 + v * (1 - s));
     }
+    if (p.mode == 18) { return abs(v) < 3 ? 1.0 / 6 : 0; }
     if (p.mode == 17)
     {
         if (v <= -3) { return 0; }
