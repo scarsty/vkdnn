@@ -187,13 +187,17 @@ if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
 foreach(module loss_mean stride_pair_image stride_pair_filter stride_pair_tail narrow_image narrow_filter winograd_image winograd_filter_transform winograd_filter_product winograd_filter_fold linear_row_tail linear_prefetch gemm_nt_prefetch linear_vector linear_forward linear_weight point_scalar stride3_rows stride3_small_input group_plane depthwise_plane layer_rows convolution_rgb_seven convolution_stride_forward_panel convolution_stride_forward_block convolution_stride_forward_packed convolution_stride_forward_rgb convolution_crop_rgb convolution_dx_crop_rgb convolution_dx_stride_ordered_phase convolution_dx_stride_compact_phase convolution_dx_stride_weight_panel convolution_dx_stride_packed_phase convolution_dx_rgb_window convolution_spatial_panel convolution_patch_panel convolution_dw_patch_small convolution_patch_small convolution_bias_rows convolution_dx_stride_rgb convolution_bias_chunk convolution_bias_merge pool_backward_wide pool_max_overlap layout_transpose concat_channels softmax_long_row reverse_pool_backward_pair convolution_dw_stride_direct_wide convolution_dw_stride_slim convolution_dw_stride_rgb_panel convolution_dw_stride_packed_merge convolution_dw_row_aligned convolution_dw_stride_channel_vector convolution_dw_stride_vector_partial convolution_dw_stride_tap_merge convolution_dw_stride_transpose_merge gemm_batch_tail gemm_batch_nt_tail gemm_tn_register_tile gemm_tn_square_panel gemm_nn_register_tile gemm_nn_vector_panel gemm_nn_square_panel gemm_nn_row_panel gemm_nn_short_row_panel gemm_nn_column_panel gemm_nn_tall_column_panel gemm_nt_register_tile gemm_nt_wide_panel gemm_nt_square_panel gemm_nt_column_panel)
+    set(merge_input "")
+    if(module STREQUAL "convolution_dw_stride_packed_merge" OR module STREQUAL "convolution_dw_stride_tap_merge")
+        set(merge_input src/ops/convolution_dw_merge.glsl)
+    endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
             -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp -DOUTPUT=${output}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
-        DEPENDS "src/ops/${module}.comp" cmake/vkdnn.cmake VERBATIM)
+        DEPENDS "src/ops/${module}.comp" ${merge_input} cmake/vkdnn.cmake VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_dw_pad_paired convolution_dw_winograd_fused_paired dx_f43 dx_f43_weights pad_local pad_local_register pad_local_register_vec2 convolution_direct_tiled convolution_dw_row_reduce convolution_dx_split_channels)

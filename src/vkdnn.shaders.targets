@@ -84,6 +84,7 @@
     <VkDnnShader Include="cross_entropy_binary_aligned" Source="ops\cross_entropy.comp" Preserve="true" Flags="-CrossEntropyAligned -CrossEntropyBinary" />
     <VkDnnShader Include="roi_align" Flags="-O" />
     <VkDnnShader Include="roi_align_backward_atomic" Source="ops\roi_align.comp" Flags="-O -DROI_ALIGN_NATIVE_BACKWARD" />
+    <VkDnnShader Update="convolution_dw_stride_packed_merge;convolution_dw_stride_tap_merge" ExtraInputs="ops\convolution_dw_merge.glsl" />
     <VkDnnShader Update="@(VkDnnShader)">
       <Source Condition="'%(VkDnnShader.Source)'==''">ops\%(Identity).comp</Source>
       <TargetEnv Condition="'%(VkDnnShader.TargetEnv)'==''">vulkan1.2</TargetEnv>

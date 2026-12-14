@@ -37,6 +37,108 @@ int main()
     int on = -1, oc = -1, oh = -1, ow = -1;
     REQUIRE(vkdnnGetConvolution2dForwardOutputDim(cd, xd, fd, &on, &oc, &oh, &ow) == VKDNN_STATUS_BAD_PARAM);
     REQUIRE(on == -1 && oc == -1 && oh == -1 && ow == -1);
+    // Compare clipped tiles and channel padding against integer-valued CPU sums.
+    // Each direction reads the same original tensors. Nonzero beta also checks
+    // input sites skipped by the pointwise downsampling lattice.
+    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW)
+    {
+        const int n = 2;
+        const int oh = (h + 2 * padH - r) / stride + 1, ow = (w + 2 * padW - s) / stride + 1;
+        OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, h, w));
+        OK(vkdnnSetTensor4dDescriptor(yd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, k, oh, ow));
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, r, s));
+        OK(vkdnnSetConvolution2dDescriptor(cd, padH, padW, stride, stride, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        std::vector<float> input(n * c * h * w), filter(k * c * r * s), grad(n * k * oh * ow);
+        auto upload = [](std::vector<float>& values)
+        {
+            for (size_t i = 0; i < values.size(); ++i) { values[i] = float(int((i * 7 + i / 13) % 11) - 5); }
+            void* device = nullptr;
+            RT(vkdnnMalloc(&device, values.size() * sizeof(float)));
+            RT(vkdnnMemcpy(device, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+            return device;
+        };
+        void* x = upload(input);
+        void* weights = upload(filter);
+        void* dy = upload(grad);
+        const float alpha = 0.5f, beta = -0.25f;
+        std::vector<float> dx(input.size()), dw(filter.size()), out(grad.size());
+        for (int b = 0; b < n; ++b)
+        {
+            for (int ch = 0; ch < k; ++ch)
+            {
+                for (int y = 0; y < oh; ++y)
+                {
+                    for (int z = 0; z < ow; ++z)
+                    {
+                        int dest = ((b * k + ch) * oh + y) * ow + z;
+                        for (int i = 0; i < r; ++i)
+                        {
+                            for (int j = 0; j < s; ++j)
+                            {
+                                int row = y * stride + i - padH, col = z * stride + j - padW;
+                                if (row < 0 || row >= h || col < 0 || col >= w) { continue; }
+                                for (int d = 0; d < c; ++d)
+                                {
+                                    int a = ((b * c + d) * h + row) * w + col;
+                                    int f = ((ch * c + d) * r + i) * s + j;
+                                    out[dest] += input[a] * filter[f];
+                                    dx[a] += filter[f] * grad[dest];
+                                    dw[f] += input[a] * grad[dest];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        auto compare = [&](void* result, const std::vector<float>& expected)
+        {
+            std::vector<float> host(expected.size());
+            RT(vkdnnMemcpy(host.data(), result, host.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+            for (size_t i = 0; i < host.size(); ++i) { REQUIRE(host[i] == alpha * expected[i] + beta * 2); }
+            RT(vkdnnFree(result));
+        };
+        auto destination = [](size_t size)
+        {
+            std::vector<float> ones(size, 2);
+            void* ptr = nullptr;
+            RT(vkdnnMalloc(&ptr, size * sizeof(float)));
+            RT(vkdnnMemcpy(ptr, ones.data(), size * sizeof(float), vkdnnMemcpyHostToDevice));
+            return ptr;
+        };
+        void* result = destination(out.size());
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, result));
+        compare(result, out);
+        result = destination(dx.size());
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, result));
+        compare(result, dx);
+        result = destination(dw.size());
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, result));
+        compare(result, dw);
+        // The deterministic filter algorithm uses a separate tap-major reduction.
+        if (stride == 2 && (r == 1 || r == 3) && c % 32 == 0 && k % 64 == 0)
+        {
+            result = destination(dw.size());
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1, nullptr, 0, &beta, fd, result));
+            compare(result, dw);
+        }
+        RT(vkdnnFree(x));
+        RT(vkdnnFree(weights));
+        RT(vkdnnFree(dy));
+    };
+    // Even spatial dimensions allow direct sampled GEMM. The larger case
+    // also exercises multiple input-gradient and filter-gradient tiles.
+    checkTiles(64, 64, 18, 20, 1, 1, 2, 0, 0);
+    checkTiles(64, 64, 90, 92, 1, 1, 2, 0, 0);
+    checkTiles(96, 64, 32, 34, 3, 3, 2, 1, 1);
+    checkTiles(71, 97, 17, 20, 1, 1, 2, 0, 0);
+    checkTiles(128, 128, 9, 11, 1, 1, 2, 0, 0);
+    checkTiles(64, 128, 9, 10, 3, 3, 2, 1, 1);
+    checkTiles(96, 128, 9, 11, 3, 3, 2, 1, 1);
+    checkTiles(128, 128, 3, 5, 3, 3, 2, 1, 1);
+    checkTiles(67, 101, 10, 11, 3, 3, 2, 1, 1);
+    checkTiles(257, 35, 1, 13, 1, 3, 1, 0, 1);
+    checkTiles(192, 256, 12, 12, 2, 2, 2, 0, 0);
     // Partial spatial and channel tiles for all three matrix products.
     {
         constexpr int rows = 10, cols = 14, c = 116, k = 132;

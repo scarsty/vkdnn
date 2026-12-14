@@ -4,6 +4,9 @@ layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
 layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
 layout(binding = 2) buffer MatrixC { vec4 c[]; };
+// Mode 9 uses scalar addresses for the sampled tensor. strideA is the output width.
+layout(binding = 0) readonly buffer Samples { float samples[]; };
+layout(binding = 2) buffer Expanded { vec2 expanded[]; };
 layout(push_constant) uniform Parameters
 {
     uint m, n, k, lda, ldb, ldc, transa, transb;
@@ -36,6 +39,15 @@ void main()
     {
         bStart += image * p.k * ldb;
     }
+    // Each lane handles the same column in four groups of 16 positions.
+    uint first = rowGroup * 4 + quartet;
+    uvec4 pos = first + uvec4(0, 16, 32, 48);
+    uvec4 address = uvec4(0);
+    if (betaZero == 9)
+    {
+        uvec4 valid = min(pos, uvec4(p.m - 1));
+        address = valid + (valid / p.strideA) * p.strideA;
+    }
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
@@ -45,7 +57,16 @@ void main()
         {
             uint k = kLane + 8 * part;
             // B is physically N-by-K, so each half warp reads consecutive columns at fixed K.
-            tileA[k][quartet] = (betaZero == 2 && base + k >= p.k) || (betaZero == 6 || betaZero == 7) && base + k >= p.k ? vec4(0) : a[aStart + (base + k) * lda];
+            if (betaZero == 9)
+            {
+                uint origin = p.aOffset + (image * p.k + base + k) * p.m;
+                uvec4 indices = origin + min(pos, uvec4(p.m - 1));
+                tileA[k][quartet] = vec4(samples[indices.x], samples[indices.y], samples[indices.z], samples[indices.w]);
+            }
+            else
+            {
+                tileA[k][quartet] = (betaZero == 2 && base + k >= p.k) || (betaZero == 6 || betaZero == 7) && base + k >= p.k ? vec4(0) : a[aStart + (base + k) * lda];
+            }
             tileB[k][quartet] = (betaZero == 2 && base + k >= p.k) || (betaZero == 6 || betaZero == 7) && (base + k >= p.k || colGroup + quartet >= p.n / 4) ? vec4(0) : b[bStart + (base + k) * ldb];
         }
         barrier();
@@ -70,6 +91,30 @@ void main()
         barrier();
     }
 
+    if (betaZero == 9)
+    {
+        uint ch = 4 * colGroup + 8 * kLane;
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            uint start = p.cOffset / 2 + (image * p.n + ch + i) * p.m * 2;
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                if (pos[j] < p.m)
+                {
+                    uint dst = start + address[j];
+                    precise vec2 v = vec2(p.alpha * sums[i][j], 0), z = vec2(0);
+                    if (p.beta != 0)
+                    {
+                        v += p.beta * expanded[dst];
+                        z += p.beta * expanded[dst + p.strideA];
+                    }
+                    expanded[dst] = v;
+                    expanded[dst + p.strideA] = z;
+                }
+            }
+        }
+        return;
+    }
     if (betaZero >= 3 && rowGroup + quartet >= ldc)
     {
         return;

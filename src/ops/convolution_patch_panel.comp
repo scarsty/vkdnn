@@ -20,7 +20,7 @@ uint pixel(uint token, uint feature)
 {
     uint area = p.ow * p.oh, local = token % area;
     uint channel = feature / (p.kw * p.kh), tap = feature % (p.kw * p.kh);
-    return ((token / area * p.c + channel) * p.h + (local / p.ow) * p.kh + tap / p.kw) * p.w + (local % p.ow) * p.kw + tap % p.kw;
+    return ((token / area * p.c + channel) * p.h + (local / p.ow) * p.sh + tap / p.kw) * p.w + (local % p.ow) * p.sw + tap % p.kw;
 }
 uint outputIndex(uint token, uint ch)
 {
@@ -65,17 +65,98 @@ void main()
     uint stride = p.pitch;
     if (mode < 11 && mode != 7 && token >= stride) { return; }
     uint tokens = p.n * p.oh * p.ow;
+    // A single invocation owns a clipped 2x2 input tile. The four
+    // parity classes receive 1, 2, 2 and 4 taps for a 3x3 filter.
+    if (mode == 17 || mode == 18)
+    {
+        if (token >= tokens) { return; }
+        uint area = p.oh * p.ow, pos = token % area;
+        uint row = pos / p.ow * 2, col = pos % p.ow * 2;
+        uint start = p.cOffset + ((token / area * p.c + feature) * p.h + row) * p.w + col;
+        vec4 sums = vec4(0);
+        if (mode == 17) { sums.x = a[feature * stride + token]; }
+        else
+        {
+            uint base = feature * 9 * stride + token;
+            sums = vec4(a[base + 4 * stride], a[base + 5 * stride], a[base + 7 * stride], a[base + 8 * stride]);
+            bool right = col / 2 + 1 < p.ow, below = row / 2 + 1 < p.oh;
+            if (right)
+            {
+                sums.y += a[base + 3 * stride + 1];
+                sums.w += a[base + 6 * stride + 1];
+            }
+            if (below)
+            {
+                sums.z += a[base + stride + p.ow];
+                sums.w += a[base + 2 * stride + p.ow];
+            }
+            if (right && below) { sums.w += a[base + p.ow + 1]; }
+        }
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            if (row + i / 2 < p.h && col + i % 2 < p.w)
+            {
+                uint dst = start + i / 2 * p.w + i % 2;
+                precise float value = p.alpha * sums[i];
+                if (p.beta != 0) { value += p.beta * yout[dst]; }
+                yout[dst] = value;
+            }
+        }
+        return;
+    }
+    // Pack spatial samples, output gradients and filters into full channel tiles.
+    if (mode >= 19 && mode <= 22)
+    {
+        uint width = p.c * p.kh * p.kw;
+        uint rows = (width + 63) / 64 * 64;
+        if (mode == 19)
+        {
+            float value = 0;
+            if (token < tokens && feature < width)
+            {
+                uint area = p.ow * p.oh, pos = token % area, tap = feature % (p.kh * p.kw);
+                uint row = pos / p.ow * 2 + tap / p.kw - p.ph, col = pos % p.ow * 2 + tap % p.kw - p.pw;
+                if (row < p.h && col < p.w) { value = a[p.aOffset + ((token / area * p.c + feature / (p.kh * p.kw)) * p.h + row) * p.w + col]; }
+            }
+            yout[feature * stride + token] = value;
+        }
+        else if (mode == 20)
+        {
+            yout[p.matrixOffset + feature * stride + token] = feature < p.k && token < tokens ? b[p.bOffset + outputIndex(token, feature)] : 0;
+        }
+        else if (mode == 21)
+        {
+            float value = 0;
+            if (feature < p.k && token < width)
+            {
+                uint idx = feature * width + token;
+                value = p.op == 0 ? b[p.bOffset + idx] : a[p.aOffset + idx];
+            }
+            yout[p.nan + feature * rows + token] = value;
+        }
+        else if (token < width)
+        {
+            uint cols = (p.k + 63) / 64 * 64;
+            float sum = 0;
+            for (uint z = 0; z < p.kind; z++) { sum += a[p.nan + (z * cols + feature) * rows + token]; }
+            uint dst = p.cOffset + feature * width + token;
+            precise float val = p.alpha * sum;
+            if (p.beta != 0) { val += p.beta * yout[dst]; }
+            yout[dst] = val;
+        }
+        return;
+    }
     // Horizontal convolution uses modes 11-13 to pack operands and 14-16 for the epilogue.
     if (mode >= 11)
     {
-        uint features = p.c * 3;
+        uint features = (p.c + 63) / 64 * 64 * 3;
         if (mode == 11 && p.op != 1)
         {
             uint i = p.aOffset + (token / (p.h * p.w) * p.c + feature) * p.h * p.w + token % (p.h * p.w);
             for (uint tap = 0; tap < 3; ++tap)
             {
                 float v = 0;
-                if (token < tokens && token % p.w + tap - 1 < p.w)
+                if (feature < p.c && token < tokens && token % p.w + tap - 1 < p.w)
                 {
                     v = a[i + tap - 1];
                 }
@@ -95,23 +176,24 @@ void main()
         }
         if (mode == 13)
         {
-            uint i = feature * features + token;
             float v = 0;
-            if (feature < p.k)
+            if (feature < p.k && token < p.c * 3)
             {
+                uint i = feature * p.c * 3 + token;
                 v = p.op == 0 ? b[p.bOffset + i] : a[p.aOffset + i];
             }
-            yout[p.nan + i] = v;
+            yout[p.nan + feature * features + token] = v;
             return;
         }
         float sum = 0;
         uint outIdx;
         if (mode == 16)
         {
-            outIdx = feature * features + token;
+            if (token >= p.c * 3) { return; }
+            outIdx = feature * p.c * 3 + token;
             for (uint z = 0; z < p.kind; ++z)
             {
-                sum += a[p.matrixOffset + z * features * 64 + outIdx];
+                sum += a[p.matrixOffset + z * features * 64 + feature * features + token];
             }
         }
         else
@@ -152,8 +234,9 @@ void main()
     if (mode == 5 || mode == 8)
     {
         uint area = p.h * p.w;
-        uint yy = token % area / p.w + feature % side - radius, xx = token % p.w;
-        uint base = p.aOffset + (token / area * p.c + feature / side) * area + yy * p.w + xx;
+        uint outputs = p.oh * p.ow;
+        uint yy = token % outputs / p.ow * p.sh + feature % side - radius, xx = token % p.ow * p.sw;
+        uint base = p.aOffset + (token / outputs * p.c + feature / side) * area + yy * p.w + xx;
         [[unroll]] for (uint tap = 0; tap < side; ++tap)
         {
             float val = 0;

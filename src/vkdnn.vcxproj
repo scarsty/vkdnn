@@ -62,6 +62,7 @@
     <ClInclude Include="core\training_internal.h" />
     <ClInclude Include="core\basic_training_internal.h" />
     <ClInclude Include="core\compute_internal.h" />
+    <ClInclude Include="core\convolution_routes.h" />
     <ClInclude Include="core\local_attention_internal.h" />
     <ClInclude Include="core\moe_internal.h" />
     <ClInclude Include="core\profile_internal.h" />

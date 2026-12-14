@@ -4,6 +4,9 @@ layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
 layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
 layout(binding = 2) buffer MatrixC { vec4 c[]; };
+// Mode 9 uses scalar addresses for the sampled tensor. strideA is the output width.
+layout(binding = 0) readonly buffer Samples { float samples[]; };
+layout(binding = 2) buffer Expanded { float expanded[]; };
 layout(push_constant) uniform Parameters
 {
     uint m, n, k, lda, ldb, ldc, transa, transb;
@@ -39,6 +42,15 @@ void main()
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
     uint aStart = part * p.k * lda + p.aOffset / 4 + image * p.k * lda + (betaZero >= 3 ? min(rowGroup + rowLane, lda - 1) : rowGroup + rowLane);
     uint bStart = part * (p.k / 4) + p.bOffset / 4 + (colGroup + 4 * (lane / 8)) * ldb + lane % 8;
+    // Each lane handles the same column in four groups of 16 positions.
+    uint first = rowGroup * 4 + rowLane;
+    uvec4 pos = first + uvec4(0, 16, 32, 48);
+    uvec4 address = uvec4(0);
+    if (betaZero == 9)
+    {
+        uvec4 valid = min(pos, uvec4(p.m - 1));
+        address = valid + (valid / p.strideA) * p.strideA;
+    }
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
@@ -47,7 +59,16 @@ void main()
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            tileA[ak][rowLane] = betaZero >= 6 && base + ak >= p.k ? vec4(0) : a[aStart + (base + ak) * lda];
+            if (betaZero == 9)
+            {
+                uint origin = p.aOffset + (image * p.k + base + ak) * p.m * 4;
+                uvec4 indices = origin + address * 2;
+                tileA[ak][rowLane] = vec4(samples[indices.x], samples[indices.y], samples[indices.z], samples[indices.w]);
+            }
+            else
+            {
+                tileA[ak][rowLane] = betaZero >= 6 && base + ak >= p.k ? vec4(0) : a[aStart + (base + ak) * lda];
+            }
         }
         uint bk = lane % 8;
         uint group = lane / 8;
@@ -83,6 +104,25 @@ void main()
         barrier();
     }
 
+    if (betaZero == 9)
+    {
+        uint ch = colGroup + 8 * colLane;
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            uint start = p.cOffset + (image * p.n + ch + i) * p.m;
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                if (pos[j] < p.m)
+                {
+                    uint dst = start + pos[j];
+                    precise float v = p.alpha * sums[i][j];
+                    if (p.beta != 0) { v += p.beta * expanded[dst]; }
+                    expanded[dst] = v;
+                }
+            }
+        }
+        return;
+    }
     if (betaZero >= 3 && rowGroup + rowLane >= ldc)
     {
         return;

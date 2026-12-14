@@ -14,47 +14,58 @@ layout(push_constant) uniform Params
     float gamma, delta;
 }
 p;
-shared float gradPanel[32][65];
+shared vec4 gradPanel[32][17];
 shared vec4 inputPanel[32][17];
 
 void main()
 {
     uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint part = group % p.cOffset, tile = group / p.cOffset;
-    uint tap = tile % 9, cTiles = (p.c + 63) / 64, ic = tile / 9 % cTiles * 64, oc = tile / 9 / cTiles * 64;
+    uint tileCount = ((p.c + 63) / 64) * (p.k / 64) * p.kh * p.kw;
+    // The host supplies a multiple of 4 partitions. Interleave neighboring partitions for locality.
+    uint part, tile;
+    {
+        uint block = group / (tileCount * 4);
+        part = block * 4 + group % 4;
+        tile = group / 4 % tileCount;
+    }
+    if (part >= p.cOffset) { return; }
+    uint taps = p.kh * p.kw;
+    uint tap = tile % taps, cTiles = (p.c + 63) / 64, ic = tile / taps % cTiles * 64, oc = tile / taps / cTiles * 64;
     if (oc >= p.k) { return; }
-    uint physicalTap = p.mode == 0 ? 8 - tap : tap;
-    int jy = int(physicalTap / 3) - int(p.ph), jx = int(physicalTap % 3) - int(p.pw);
+    uint physicalTap = p.mode == 0 ? taps - 1 - tap : tap;
+    int jy = int(physicalTap / p.kw) - int(p.ph), jx = int(physicalTap % p.kw) - int(p.pw);
     int y0 = clamp((1 - jy) / 2, 0, int(p.oh)), x0 = clamp((1 - jx) / 2, 0, int(p.ow));
     int y1 = clamp((int(p.h) - jy + 1) / 2, y0, int(p.oh));
     int x1 = clamp((int(p.w) - jx + 1) / 2, x0, int(p.ow));
     uint width = uint(x1 - x0), rows = uint(y1 - y0), area = width * rows, reduction = p.n * area;
-    uint stride = (reduction + p.cOffset - 1) / p.cOffset, end = min(reduction, (part + 1) * stride);
+    // Share complete 32-position blocks evenly. Only the last block can be partial.
+    uint strips = (reduction + 31) / 32;
+    uint start = (strips * part / p.cOffset) * 32, end = min(reduction, (strips * (part + 1) / p.cOffset) * 32);
     uint inputArea = p.h * p.w, gradArea = p.oh * p.ow;
-    uint row = lane / 8, col = lane % 8;
+    uint row = lane % 16, col = lane / 16;
     vec4 sums[8];
     [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = vec4(0); }
-    for (uint base = part * stride; base < end; base += 32)
+    for (uint base = start; base < end; base += 32)
     {
         uint spatial = lane % 32, t = base + spatial;
         if (t < end)
         {
-            uint bn = t / area, yr = t / width % rows + uint(y0), xr = t % width + uint(x0);
+            uint bn = t / area, yr = (t % area) / width + uint(y0), xr = (t % area) % width + uint(x0);
             uint srcX = p.aOffset + (bn * p.c + ic) * inputArea + uint(int(2 * yr) + jy) * p.w + uint(int(2 * xr) + jx);
             uint srcY = p.bOffset + (bn * p.k + oc) * gradArea + yr * p.ow + xr;
-            // The host guarantees full input and output channel tiles.
+            // The final input tile may contain only its first half.
             uint channel = lane / 32;
             [[unroll]] for (uint j = channel; j < channel + 16; j += 4)
             {
                 uint first = j * 4;
-                vec4 value;
+                vec4 value, grads;
                 [[unroll]] for (uint i = 0; i < 4; ++i)
                 {
-                    value[i] = x[srcX + (first + i) * inputArea];
-                    float grad = dy[srcY + (first + i) * gradArea];
-                    gradPanel[spatial][first + i] = grad;
+                    value[i] = ic + first < p.c ? x[srcX + (first + i) * inputArea] : 0;
+                    grads[i] = dy[srcY + (j + i * 16) * gradArea];
                 }
                 inputPanel[spatial][j] = value;
+                gradPanel[spatial][j] = grads;
             }
         }
         barrier();
@@ -65,8 +76,7 @@ void main()
                 vec4 first = inputPanel[j][col], second = inputPanel[j][col + 8];
                 [[unroll]] for (uint r = 0; r < 4; ++r)
                 {
-                    uint channel = row + r * 16;
-                    vec4 grad = vec4(gradPanel[j][channel]);
+                    vec4 grad = vec4(gradPanel[j][row][r]);
                     sums[r * 2] = fma(grad, first, sums[r * 2]);
                     sums[r * 2 + 1] = fma(grad, second, sums[r * 2 + 1]);
                 }
@@ -79,8 +89,7 @@ void main()
                 vec4 first = inputPanel[j][col], second = inputPanel[j][col + 8];
                 [[unroll]] for (uint r = 0; r < 4; ++r)
                 {
-                    uint channel = row + r * 16;
-                    vec4 grad = vec4(gradPanel[j][channel]);
+                    vec4 grad = vec4(gradPanel[j][row][r]);
                     sums[r * 2] = fma(grad, first, sums[r * 2]);
                     sums[r * 2 + 1] = fma(grad, second, sums[r * 2 + 1]);
                 }
@@ -92,8 +101,11 @@ void main()
     {
         uint k = oc + row + 16 * r;
         uint channel = ic + col * 4;
-        uint address = (part * p.count + tap * (p.count / 9) + k * p.c + channel) / 4;
+        uint address = (part * p.count + tap * (p.count / taps) + k * p.c + channel) / 4;
         partial[address] = sums[2 * r];
-        partial[address + 8] = sums[2 * r + 1];
+        if (ic + 32 < p.c)
+        {
+            partial[address + 8] = sums[2 * r + 1];
+        }
     }
 }

@@ -1,0 +1,312 @@
+#pragma once
+#include "compute_internal.h"
+#include <algorithm>
+#include <vulkan/vulkan.h>
+
+namespace vkdnn
+{
+// These conditions only admit candidates. Allocation, tuning, and dispatch
+// remain in the caller so an unsupported candidate can fall through.
+struct ConvolutionRoutes
+{
+    const ConvolutionParams& p;
+    const VkPhysicalDeviceLimits& limits;
+    bool preserveFloat32;
+
+    // nan carries the internal algorithm selector for convolution.
+    bool panel() const
+    {
+        if (!preserveFloat32 || p.alpha == 0 || p.mode != 1) { return false; }
+        if (p.op == 0) { return p.nan <= 1 || p.nan == 15; }
+        return (p.op == 1 || p.op == 2) && (p.nan == 1 || p.nan == 100);
+    }
+    bool dense() const { return panel() && p.groups == 1 && p.fc == p.c && p.dh == 1 && p.dw == 1; }
+    bool unitStride() const { return p.sh == 1 && p.sw == 1; }
+    bool workgroup(uint32_t sharedBytes) const
+    {
+        return limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeSharedMemorySize >= sharedBytes;
+    }
+    bool strideMatrix() const
+    {
+        if (!dense() || p.sh != 2 || p.sw != 2 || p.kh != p.kw || p.ph != p.pw || p.c < 64 || p.k < 64 || p.c > 4096 || p.k > 4096) { return false; }
+        const uint64_t area = uint64_t(p.oh) * p.ow;
+        if (!p.n || !area || !p.h || !p.w || p.oh != (uint64_t(p.h) + 1) / 2 || p.ow != (uint64_t(p.w) + 1) / 2) { return false; }
+        if (p.kh == 1 && !p.ph)
+        {
+            // Packing two nearly empty channel tiles costs more than the reduction.
+            if (p.op != 0 && p.c < 96 && p.k < 96 && area * p.n <= 256) { return false; }
+            return true;
+        }
+        return p.kh == 3 && p.ph == 1 && (area % 64 != 0 || p.h % 2 || p.w % 2);
+    }
+    // The fused GEMM accesses complete channel tiles and expands each
+    // gradient into a complete 2x2 cell. Odd edges use the packed route.
+    bool sampledPoint() const
+    {
+        if (!strideMatrix() || p.kh != 1 || p.op > 1 || p.h % 2 || p.w % 2 || p.c % 64 || p.k % 64 || (p.aOffset | p.bOffset | p.cOffset) % 4 || !workgroup(16896)) { return false; }
+        // Many short images can share a spatial tile in the packed forward path.
+        if (p.op == 0 && p.n > 1 && p.oh * p.ow <= 256 && p.c >= 512) { return false; }
+        const uint32_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        return room / p.n / std::max(p.c, p.k) / p.h >= p.w && room / p.c >= p.k;
+    }
+    // Split stride-two dX into four parity classes. The ordered kernel masks
+    // spatial and channel tails. Keep the existing aligned tuning path.
+    bool strideTail() const
+    {
+        if (!dense() || p.op != 1 || p.sh != 2 || p.sw != 2 || !p.n || p.c < 64 || p.k < 64 || p.kh != p.kw || p.ph != p.pw || !workgroup(12288)) { return false; }
+        const uint64_t area = uint64_t(p.oh) * p.ow;
+        const bool point = p.kh == 1 && p.ph == 0;
+        const bool aligned = p.h == 2ull * p.oh && p.w == 2ull * p.ow && p.c % 32 == 0 && p.k % 16 == 0 && area % 64 == 0 && p.ow % 2 == 0;
+        const bool spatial = p.kh == 3 && p.ph == 1 && !aligned && (p.k >= 96 || area >= 128);
+        return (point || spatial) && p.oh == (uint64_t(p.h) + 1) / 2 && p.ow == (uint64_t(p.w) + 1) / 2 && area >= 4 && p.h && p.w
+            && (uint64_t(UINT32_MAX) + 1 - p.aOffset) / p.c / p.kh / p.kw >= p.k
+            && (uint64_t(UINT32_MAX) + 1 - p.bOffset) / p.n / p.k >= area
+            && (uint64_t(UINT32_MAX) + 1 - p.cOffset) / p.n / p.c / p.h >= p.w;
+    }
+    bool groupPlane() const
+    {
+        return panel()
+            && p.h >= 8
+            && p.w >= 8
+            && p.h <= 256
+            && p.w <= 256
+            && p.ph == 1
+            && p.pw == 1
+            && uint64_t(p.n) * p.h * p.w <= 65536
+            && uint64_t(p.c) * p.n <= limits.maxComputeWorkGroupCount[1]
+            && uint64_t(p.c) * std::max(144u, p.n * p.h * p.w) <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
+            && workgroup((1296 + 144 + 128 * 4) * sizeof(float))
+            && p.groups > 1
+            && p.k == p.c
+            && (p.fc == 4 || p.fc == 8 || p.fc == 16)
+            && p.kh == 3
+            && p.kw == 3
+            && unitStride()
+            && p.dh == 1
+            && p.dw == 1
+            && p.h == p.oh
+            && p.w == p.ow;
+    }
+    bool strideRows() const
+    {
+        return dense()
+            && p.c <= 64
+            && p.k <= 128
+            && p.n <= 16
+            && p.ow <= 512
+            && p.oh <= 512
+            && p.oh >= 32
+            && p.oh % 2 == 0
+            && (p.c == 3 || (p.c >= 16 && p.c % 16 == 0 && p.k % 64 == 0))
+            && uint64_t(p.n) * p.oh * p.ow * std::max(4 * p.c, p.k) <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
+            && workgroup((2880 + 64 * 37) * sizeof(float))
+            && (p.c == 3 || p.c % 4 == 0)
+            && p.k % 16 == 0
+            && p.kh == 3
+            && p.kw == 3
+            && p.sw == 2
+            && p.sh == 2
+            && p.ph == 1
+            && p.pw == 1
+            && p.h == 2 * p.oh
+            && p.w == 2 * p.ow
+            && p.ow % 16 == 0;
+    }
+    bool pointScalar() const
+    {
+        return dense()
+            && (p.op != 0 || p.c >= 256)
+            && p.n <= 16
+            && p.c <= 2048
+            && p.k <= 2048
+            && p.c % 4 == 0
+            && p.k % 4 == 0
+            && p.h == p.oh
+            && p.w == p.ow
+            && uint64_t(p.h) * p.w >= 128
+            && uint64_t(p.h) * p.w <= 8192
+            && uint64_t(std::max(p.c, p.k)) * std::max(p.n * p.h * p.w, std::min(p.c, p.k)) <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
+            && workgroup(32 * 33 * 16)
+            && limits.maxComputeWorkGroupCount[0] >= 128
+            && limits.maxComputeWorkGroupCount[1] >= 2048
+            && p.kh == 1
+            && p.kw == 1
+            && unitStride()
+            && p.ph == 0
+            && p.pw == 0
+            && p.c >= 96
+            && p.k >= 96
+            && (p.h * p.w) % 4 != 0;
+    }
+    bool depthwisePlane() const
+    {
+        return panel()
+            && p.c >= 8
+            && p.n <= 64
+            && p.h >= 8
+            && p.w >= 8
+            && p.h <= 2048
+            && p.w <= 2048
+            && p.ph == (p.kh / 2) * p.dh
+            && p.pw == (p.kw / 2) * p.dw
+            && (p.op != 2 || uint64_t(p.n) * p.h * p.w <= 131072)
+            && uint64_t(p.c) * p.n <= limits.maxComputeWorkGroupCount[1]
+            && ((p.h + 15) / 16) * ((p.w + 15) / 16) <= limits.maxComputeWorkGroupCount[0]
+            && uint64_t(p.n) * p.c * p.h * p.w <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
+            && workgroup((28 * 28 + 7 * 128) * sizeof(float))
+            && p.groups == p.c
+            && p.k == p.c
+            && p.fc == 1
+            && p.kh == p.kw
+            && (p.kw == 3 || p.kw == 5 || p.kw == 7)
+            && unitStride()
+            && p.dh == p.dw
+            && p.dw <= 2
+            && p.h == p.oh
+            && p.w == p.ow;
+    }
+    bool pointMatrix() const
+    {
+        return dense()
+            && p.kw == 1
+            && p.kh == 1
+            && unitStride()
+            && p.pw == 0
+            && p.ph == 0
+            && p.c >= 96
+            && p.c <= 1024
+            && p.k >= 96
+            && p.k <= 1024
+            && (p.c | p.k) % 4 == 0
+            && p.n <= 16
+            && uint64_t(p.h) * p.w >= 128
+            && uint64_t(p.h) * p.w <= 1024
+            && (p.h * p.w | p.aOffset | p.bOffset | p.cOffset) % 4 == 0;
+    }
+    bool linePanel() const
+    {
+        return dense()
+            && p.kw == 3
+            && p.kh == 1
+            && unitStride()
+            && p.pw == 1
+            && p.ph == 0
+            && p.c >= 256
+            && p.c <= 2048
+            && p.k >= 32
+            && p.k <= 64
+            && uint64_t(p.n) * p.oh * p.ow <= 1024;
+    }
+    bool rgbStride() const
+    {
+        return panel()
+            && p.fc == 3
+            && p.k <= 256
+            && p.n <= 32
+            && p.oh >= 16
+            && p.ow >= 16
+            && p.oh <= 1024
+            && p.ow <= 1024
+            && p.h == 2 * p.oh
+            && p.w == 2 * p.ow
+            && p.groups == 1
+            && p.c == 3
+            && p.k % 64 == 0
+            && p.kh == 7
+            && p.kw == 7
+            && p.dh == 1
+            && p.dw == 1
+            && p.ph == 3
+            && p.pw == 3
+            && p.sh == 2
+            && p.sw == 2;
+    }
+    bool rgbCrop() const
+    {
+        return panel()
+            && p.op == 0
+            && p.h >= 4
+            && p.w >= 4
+            && p.bOffset % 4 == 0
+            && p.groups == 1
+            && p.kh == 4
+            && p.kw == 4
+            && p.sh == 2
+            && p.sw == 2
+            && p.dh == 1
+            && p.dw == 1
+            && p.ph == 3
+            && p.pw == 3
+            && p.c == 3
+            && p.fc == 3
+            && p.k % 16 == 0;
+    }
+    bool patchThree() const
+    {
+        return dense()
+            && p.c >= 128
+            && p.c <= 256
+            && p.k >= 128
+            && p.k <= 512
+            && uint64_t(p.h) * p.w <= 512
+            && uint64_t(p.h) * p.w * p.n <= 4096
+            && p.kw == 3
+            && p.kh == 3
+            && unitStride()
+            && p.ph == 1
+            && p.pw == 1;
+    }
+    bool patchFive() const
+    {
+        return dense()
+            && p.c >= 64
+            && p.c <= 256
+            && p.k >= 64
+            && p.k <= 512
+            && uint64_t(p.h) * p.w <= 4096
+            && uint64_t(p.h) * p.w * p.n <= 16384
+            && p.kw == 5
+            && p.kh == 5
+            && unitStride()
+            && p.ph == 2
+            && p.pw == 2;
+    }
+    bool patchDisjoint() const
+    {
+        return dense()
+            && p.kw == p.kh
+            && ((p.kw == 2
+                    && p.c >= 64
+                    && p.c <= 512
+                    && p.k >= 128
+                    && p.k <= 1024
+                    && ((p.c <= 128 && p.k <= 256) || (p.c % 64 == 0 && p.k % 64 == 0 && p.k >= p.c))
+                    && uint64_t(p.n) * p.oh * p.ow <= 8192
+                    && uint64_t(p.oh) * p.ow <= 1024)
+                || (p.kw >= 8
+                    && p.kw <= 16))
+            && p.sh == p.kh
+            && p.sw == p.kw
+            && p.ph == 0
+            && p.pw == 0
+            && p.h == uint64_t(p.oh) * p.kh
+            && p.w == uint64_t(p.ow) * p.kw;
+    }
+    bool patchVector() const
+    {
+        return dense()
+            && p.op != 2
+            && p.c <= 8
+            && p.kw == 4
+            && p.kh == 4
+            && p.sh == 4
+            && p.sw == 4
+            && p.ph == 0
+            && p.pw == 0
+            && p.h == uint64_t(p.oh) * 4
+            && p.w == uint64_t(p.ow) * 4
+            && (p.aOffset | p.bOffset | p.cOffset) % 4 == 0
+            && p.k % 32 == 0;
+    }
+};
+}    //namespace vkdnn
