@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -35,15 +37,15 @@ void main()
         [[unroll]] for (uint i = 0; i < 8; i++) { acc[i] = 0; }
         for (uint d = slice * p.kh; d < min(depth, slice * p.kh + p.kh); ++d)
         {
-            float weight = x[p.aOffset + d * m + outIndex];
+            float weight = x[VKDNN_INDEX(p.aOffset + d * m + outIndex)];
             [[unroll]] for (uint i = 0; i < 8; i++)
             {
-                if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { acc[i] += weight * w[p.bOffset + i * depth + d]; }
+                if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { acc[i] += weight * w[VKDNN_INDEX(p.bOffset + i * depth + d)]; }
             }
         }
         [[unroll]] for (uint i = 0; i < 8; i++)
         {
-            if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { y[(slice * cols + i) * m + outIndex] = acc[i]; }
+            if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { y[VKDNN_INDEX((slice * cols + i) * m + outIndex)] = acc[i]; }
         }
         return;
     }
@@ -54,14 +56,14 @@ void main()
         float total = 0;
         if (idx < stride)
         {
-            for (uint d = lane / 16; d < p.groups; d += 8) { total += x[d * stride + idx]; }
+            for (uint d = lane / 16; d < p.groups; d += 8) { total += x[VKDNN_INDEX(d * stride + idx)]; }
         }
         partial[lane] = total;
         barrier();
         if (lane < 16 && idx < stride)
         {
             [[unroll]] for (uint j = 1; j < 8; j++) { total += partial[lane + 16 * j]; }
-            y[p.cOffset + idx] = total + bias[p.fc + idx % m];
+            y[VKDNN_INDEX(p.cOffset + idx)] = total + bias[VKDNN_INDEX(p.fc + idx % m)];
         }
         return;
     }
@@ -82,7 +84,7 @@ void main()
                 {
                     if (kind != 1 || base + k < depth)
                     {
-                        u[z] = first + r + z * (M / 4) < m ? x[start + z * (M / 4)] : 0;
+                        u[z] = first + r + z * (M / 4) < m ? x[VKDNN_INDEX(start + z * (M / 4))] : 0;
                     }
                 }
             }
@@ -104,13 +106,13 @@ void main()
                             uint d = base + 4 * k + j;
                             if (d < depth)
                             {
-                                v[j] = w[p.bOffset + (second + col) * depth + d];
+                                v[j] = w[VKDNN_INDEX(p.bOffset + (second + col) * depth + d)];
                             }
                         }
                     }
                     else
                     {
-                        v = feature[(p.bOffset + (second + col) * depth + base) / 4 + k];
+                        v = feature[VKDNN_INDEX((p.bOffset + (second + col) * depth + base) / 4 + k)];
                     }
                 }
                 [[unroll]] for (uint z = 0; z < 4; z++)
@@ -138,13 +140,13 @@ void main()
         {
             continue;
         }
-        float b = bias[p.fc + row];
+        float b = bias[VKDNN_INDEX(p.fc + row)];
         [[unroll]] for (uint i = 0; i < 8; i++)
         {
             uint col = second + c * 8 + i;
             if (kind == 3 || col < cols)
             {
-                y[p.cOffset + col * m + row] = sums[i][z] + b;
+                y[VKDNN_INDEX(p.cOffset + col * m + row)] = sums[i][z] + b;
             }
         }
     }

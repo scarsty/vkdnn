@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 256) in;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) buffer B { vec4 b[]; };
@@ -35,11 +37,11 @@ void main()
         {
             uint base = (n * p.channels + id) * plane;
             uint k = n * groups + id * plane / inner;
-            float mean = g[p.offset[6] + k], inv = h[p.offset[7] + k];
+            float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
             for (uint j = lane; j < plane; j += 256u)
             {
-                vec4 dy = b[p.offset[1] / 4 + base + j];
-                prod += dy * ((a[p.offset[0] / 4 + base + j] - mean) * inv);
+                vec4 dy = b[VKDNN_INDEX(p.offset[1] / 4 + base + j)];
+                prod += dy * ((a[VKDNN_INDEX(p.offset[0] / 4 + base + j)] - mean) * inv);
                 total += dy;
             }
         }
@@ -47,12 +49,12 @@ void main()
     else
     {
         uint k = id - p.channels;
-        float mean = g[p.offset[6] + k], inv = h[p.offset[7] + k];
+        float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
         for (uint j = lane; j < inner; j += 256u)
         {
             uint i = k * inner + j;
-            vec4 grad = b[p.offset[1] / 4 + i] * d[p.offset[3] + i / plane % p.channels];
-            prod += grad * ((a[p.offset[0] / 4 + i] - mean) * inv);
+            vec4 grad = b[VKDNN_INDEX(p.offset[1] / 4 + i)] * d[VKDNN_INDEX(p.offset[3] + i / plane % p.channels)];
+            prod += grad * ((a[VKDNN_INDEX(p.offset[0] / 4 + i)] - mean) * inv);
             total += grad;
         }
     }
@@ -70,19 +72,19 @@ void main()
     {
         if (lane == 0)
         {
-            e[p.offset[4] + id] = partial[0].x;
-            f[p.offset[5] + id] = partial[0].y;
+            e[VKDNN_INDEX(p.offset[4] + id)] = partial[0].x;
+            f[VKDNN_INDEX(p.offset[5] + id)] = partial[0].y;
         }
         return;
     }
     uint k = id - p.channels;
     vec2 avg = partial[0] / float(p.inner);
-    float mean = g[p.offset[6] + k], inv = h[p.offset[7] + k];
+    float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
     for (uint j = lane; j < inner; j += 256u)
     {
         uint i = k * inner + j;
-        vec4 grad = b[p.offset[1] / 4 + i] * d[p.offset[3] + i / plane % p.channels];
-        vec4 norm = (a[p.offset[0] / 4 + i] - mean) * inv;
-        c[p.offset[2] / 4 + i] = inv * (grad - avg.y - norm * avg.x);
+        vec4 grad = b[VKDNN_INDEX(p.offset[1] / 4 + i)] * d[VKDNN_INDEX(p.offset[3] + i / plane % p.channels)];
+        vec4 norm = (a[VKDNN_INDEX(p.offset[0] / 4 + i)] - mean) * inv;
+        c[VKDNN_INDEX(p.offset[2] / 4 + i)] = inv * (grad - avg.y - norm * avg.x);
     }
 }

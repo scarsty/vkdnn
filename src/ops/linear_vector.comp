@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -26,9 +28,9 @@ void main()
         uint id = gl_WorkGroupID.x * 128 + lane;
         if (id >= p.w / 4 * p.k) { return; }
         vec4 total = vec4(0);
-        for (uint part = 0; part < p.groups; part++) { total += a[part * (p.w / 4 * p.k) + id]; }
-        if (kind == 4) { total += bias[p.fc / 4 + id % (p.w / 4)]; }
-        c[p.cOffset / 4 + id] = total;
+        for (uint part = 0; part < p.groups; part++) { total += a[VKDNN_INDEX(part * (p.w / 4 * p.k) + id)]; }
+        if (kind == 4) { total += bias[VKDNN_INDEX(p.fc / 4 + id % (p.w / 4))]; }
+        c[VKDNN_INDEX(p.cOffset / 4 + id)] = total;
         return;
     }
     uint partIndex = 0;
@@ -58,16 +60,16 @@ void main()
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            tileA[ak][rowLane] = a[aStart + (base + ak) * lda];
+            tileA[ak][rowLane] = a[VKDNN_INDEX(aStart + (base + ak) * lda)];
         }
         uint bk = lane % 8;
         uint group = lane / 8;
         uint slot = group ^ bk;
         uint offset = bStart + base / 4;
-        vec4 v0 = (colGroup + 4 * group + 0 >= p.k) ? vec4(0) : b[offset];
-        vec4 v1 = (colGroup + 4 * group + 1 >= p.k) ? vec4(0) : b[offset + ldb];
-        vec4 v2 = (colGroup + 4 * group + 2 >= p.k) ? vec4(0) : b[offset + 2 * ldb];
-        vec4 v3 = (colGroup + 4 * group + 3 >= p.k) ? vec4(0) : b[offset + 3 * ldb];
+        vec4 v0 = (colGroup + 4 * group + 0 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset)];
+        vec4 v1 = (colGroup + 4 * group + 1 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
+        vec4 v2 = (colGroup + 4 * group + 2 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
+        vec4 v3 = (colGroup + 4 * group + 3 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
         tileB[4 * bk][slot] = vec4(v0.x, v1.x, v2.x, v3.x);
         tileB[4 * bk + 1][slot] = vec4(v0.y, v1.y, v2.y, v3.y);
         tileB[4 * bk + 2][slot] = vec4(v0.z, v1.z, v2.z, v3.z);
@@ -98,13 +100,13 @@ void main()
         barrier();
     }
 
-    vec4 bval = kind == 3 ? vec4(0) : bias[p.fc / 4 + rowGroup + rowLane];
+    vec4 bval = kind == 3 ? vec4(0) : bias[VKDNN_INDEX(p.fc / 4 + rowGroup + rowLane)];
     [[unroll]] for (uint i = 0; i < 8; i++)
     {
         uint col = colGroup + (8 * colLane + i);
         if (col < p.k)
         {
-            c[(kind == 3 ? partIndex * p.k * ldc : p.cOffset / 4) + rowGroup + rowLane + col * ldc] = sums[i] + bval;
+            c[VKDNN_INDEX((kind == 3 ? partIndex * p.k * ldc : p.cOffset / 4) + rowGroup + rowLane + col * ldc)] = sums[i] + bval;
         }
     }
 }

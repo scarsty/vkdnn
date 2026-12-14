@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Source { uint src[]; };
@@ -27,8 +29,8 @@ uint widenFp16(uint bits)
 
 uint readFloatBits(uint index)
 {
-    if (p.srcType == 0u) { return src[index]; }
-    uint bits = (src[index / 2u] >> ((index % 2u) * 16u)) & 0xffffu;
+    if (p.srcType == 0u) { return src[VKDNN_INDEX(index)]; }
+    uint bits = (src[VKDNN_INDEX(index / 2u)] >> ((index % 2u) * 16u)) & 0xffffu;
     if (p.srcType == 9u) { return bits << 16u; }
     return widenFp16(bits);
 }
@@ -70,21 +72,21 @@ void main()
     bool hasHigh = relative <= last;
     if (widening)
     {
-        uint packed = src[word];
+        uint packed = src[VKDNN_INDEX(word)];
         uvec2 bits;
         if (p.srcType == 9u) { bits = uvec2(packed << 16u, packed & 0xffff0000u); }
         else
         {
             bits = uvec2(widenFp16(packed & 0xffffu), widenFp16(packed >> 16u));
         }
-        if (hasLow) { dst[p.dstOffset + (relative - 1u)] = bits.x; }
-        if (hasHigh) { dst[p.dstOffset + relative] = bits.y; }
+        if (hasLow) { dst[VKDNN_INDEX(p.dstOffset + (relative - 1u))] = bits.x; }
+        if (hasHigh) { dst[VKDNN_INDEX(p.dstOffset + relative)] = bits.y; }
         return;
     }
 
     uint packed = 0u;
-    if (!hasLow || !hasHigh) { packed = dst[word]; }
+    if (!hasLow || !hasHigh) { packed = dst[VKDNN_INDEX(word)]; }
     if (hasLow) { packed = (packed & 0xffff0000u) | toNarrow(readFloatBits(p.srcOffset + base - p.dstOffset)); }
     if (hasHigh) { packed = (packed & 0xffffu) | (toNarrow(readFloatBits(p.srcOffset + relative)) << 16u); }
-    dst[word] = packed;
+    dst[VKDNN_INDEX(word)] = packed;
 }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
@@ -16,14 +18,14 @@ void main()
 {
     uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
     uint i = row * p.width + lane;
-    float inv = inverse[p.inverseOffset + row];
+    float inv = inverse[VKDNN_INDEX(p.inverseOffset + row)];
     precise float v = 0;
     float norm = 0;
     float dot = 0;
     if (lane < p.width)
     {
-        norm = x[p.xOffset + i] * inv;
-        v = dy[p.dyOffset + i] * scale[p.scaleOffset + lane];
+        norm = x[VKDNN_INDEX(p.xOffset + i)] * inv;
+        v = dy[VKDNN_INDEX(p.dyOffset + i)] * scale[VKDNN_INDEX(p.scaleOffset + lane)];
         dot += v * norm;
     }
     dotTree[lane] = dot;
@@ -33,5 +35,5 @@ void main()
         if (lane < step) { dotTree[lane] += dotTree[lane + step]; }
         barrier();
     }
-    if (lane < p.width) { dx[p.dxOffset + i] = inv * (v - norm * (dotTree[0] / p.width)); }
+    if (lane < p.width) { dx[VKDNN_INDEX(p.dxOffset + i)] = inv * (v - norm * (dotTree[0] / p.width)); }
 }

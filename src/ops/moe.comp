@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Arena { float a[]; };
 layout(push_constant) uniform Params
@@ -13,8 +14,8 @@ uint s, f, c, n, g, e, o;
 shared float part[64];
 shared uvec2 votes[64];
 uint xi(uint t, uint ch) { return (t / s * c + ch) * s + t % s; }
-uint groupOf(uint t) { return uint(clamp(a[GROUP + t / s], 0., float(g - 1))); }
-uint route(uint t) { return uint(clamp(a[ROUTE + t], 0., float(g * e - 1))); }
+uint groupOf(uint t) { return uint(clamp(a[VKDNN_INDEX(GROUP + t / s)], 0., float(g - 1))); }
+uint route(uint t) { return uint(clamp(a[VKDNN_INDEX(ROUTE + t)], 0., float(g * e - 1))); }
 float act(float x, bool deriv)
 {
     float v = tanh(.7978845608 * x * (1. + .044715 * x * x));
@@ -28,10 +29,10 @@ float act(float x, bool deriv)
 float proj(uint t, uint ex, uint j)
 {
     uint row = ex * o + j;
-    float v = a[EXPERT_B + row];
+    float v = a[VKDNN_INDEX(EXPERT_B + row)];
     for (uint k = 0; k < c; k++)
     {
-        v += a[EXPERT_W + row * c + k] * a[X + xi(t, k)];
+        v += a[VKDNN_INDEX(EXPERT_W + row * c + k)] * a[VKDNN_INDEX(X + xi(t, k))];
     }
     return v;
 }
@@ -40,7 +41,7 @@ float similarity(uint t, uint j)
     float v = 0;
     for (uint k = 0; k < f; k++)
     {
-        v += a[FEATURE + t * f + k] * a[CENTER + j * f + k];
+        v += a[VKDNN_INDEX(FEATURE + t * f + k)] * a[VKDNN_INDEX(CENTER + j * f + k)];
     }
     return v;
 }
@@ -48,9 +49,9 @@ void storeGrad(uint dest, float beta, float val)
 {
     if (beta != 0.)
     {
-        val += beta * a[dest];
+        val += beta * a[VKDNN_INDEX(dest)];
     }
-    a[dest] = val;
+    a[VKDNN_INDEX(dest)] = val;
 }
 void main()
 {
@@ -91,7 +92,7 @@ void main()
         if (lane < c)
         {
             uint base = X + (crop * c + lane) * s;
-            for (uint z = 0; z < s; ++z) { v += a[base + z]; }
+            for (uint z = 0; z < s; ++z) { v += a[VKDNN_INDEX(base + z)]; }
             v /= float(s);
         }
         part[lane] = v * v;
@@ -103,7 +104,7 @@ void main()
             part[0] = inversesqrt(max(norm, 1e-12));
         }
         barrier();
-        if (lane < c) { a[FEATURE + crop * c + lane] = v * part[0]; }
+        if (lane < c) { a[VKDNN_INDEX(FEATURE + crop * c + lane)] = v * part[0]; }
         break;
     }
     case 21:
@@ -115,7 +116,7 @@ void main()
         {
             if (groupOf(z) == ex / e)
             {
-                sum += a[PROB + z * e + ex % e];
+                sum += a[VKDNN_INDEX(PROB + z * e + ex % e)];
                 counts.x += uint(route(z) == ex);
                 counts.y++;
             }
@@ -134,15 +135,15 @@ void main()
         }
         if (lane == 0)
         {
-            a[PROB_SUM + ex] = part[0];
-            a[HARD_COUNT + ex] = float(votes[0].x);
-            if (ex % e == 0) { a[COUNT + ex / e] = float(votes[0].y); }
+            a[VKDNN_INDEX(PROB_SUM + ex)] = part[0];
+            a[VKDNN_INDEX(HARD_COUNT + ex)] = float(votes[0].x);
+            if (ex % e == 0) { a[VKDNN_INDEX(COUNT + ex / e)] = float(votes[0].y); }
         }
         break;
     }
     case 0:
     {
-        a[Y + i] = a[X + i];
+        a[VKDNN_INDEX(Y + i)] = a[VKDNN_INDEX(X + i)];
         break;
     }
     case 1:
@@ -167,21 +168,21 @@ void main()
             {
                 for (uint x = x0; x < x1; x++)
                 {
-                    sum += a[X + (i * c + k % c) * s + y * p.w + x];
+                    sum += a[VKDNN_INDEX(X + (i * c + k % c) * s + y * p.w + x)];
                 }
             }
             float v = sum / float((x1 - x0) * (y1 - y0));
-            a[FEATURE + i * f + k] = v;
+            a[VKDNN_INDEX(FEATURE + i * f + k)] = v;
             norm += v * v;
         }
         float inv = inversesqrt(max(norm, 1e-12));
         for (uint k = 0; k < f; k++)
         {
-            a[FEATURE + i * f + k] *= inv;
+            a[VKDNN_INDEX(FEATURE + i * f + k)] *= inv;
         }
         break;
     }
-    case 2: a[CENTER + i] = a[FEATURE + (i / f % n) * f + i % f]; break;
+    case 2: a[VKDNN_INDEX(CENTER + i)] = a[VKDNN_INDEX(FEATURE + (i / f % n) * f + i % f)]; break;
     case 3:
     {
         uint best = 0;
@@ -195,49 +196,49 @@ void main()
                 v = z;
             }
         }
-        a[GROUP + i] = float(best);
+        a[VKDNN_INDEX(GROUP + i)] = float(best);
         break;
     }
     case 4:
     {
         for (uint k = 0; k < f; k++)
         {
-            a[SUM + i * f + k] = 0;
+            a[VKDNN_INDEX(SUM + i * f + k)] = 0;
         }
         uint count = 0;
         for (uint j = 0; j < n; j++)
         {
-            if (uint(a[GROUP + j]) == i)
+            if (uint(a[VKDNN_INDEX(GROUP + j)]) == i)
             {
                 count++;
                 for (uint k = 0; k < f; k++)
                 {
-                    a[SUM + i * f + k] += a[FEATURE + j * f + k];
+                    a[VKDNN_INDEX(SUM + i * f + k)] += a[VKDNN_INDEX(FEATURE + j * f + k)];
                 }
             }
         }
-        a[COUNT + i] = float(count);
+        a[VKDNN_INDEX(COUNT + i)] = float(count);
         break;
     }
     case 5:
     {    // Group order matters when replacing an empty centroid.
         for (uint j = 0; j < g; j++)
         {
-            float count = a[COUNT + j];
+            float count = a[VKDNN_INDEX(COUNT + j)];
             if (count > 0)
             {
                 float norm = 0;
                 for (uint k = 0; k < f; k++)
                 {
                     uint q = j * f + k;
-                    float v = (1. - p.ema) * a[CENTER + q] + p.ema * a[SUM + q] / count;
-                    a[CENTER + q] = v;
+                    float v = (1. - p.ema) * a[VKDNN_INDEX(CENTER + q)] + p.ema * a[VKDNN_INDEX(SUM + q)] / count;
+                    a[VKDNN_INDEX(CENTER + q)] = v;
                     norm += v * v;
                 }
                 float inv = inversesqrt(max(norm, 1e-12));
                 for (uint k = 0; k < f; k++)
                 {
-                    a[CENTER + j * f + k] *= inv;
+                    a[VKDNN_INDEX(CENTER + j * f + k)] *= inv;
                 }
             }
             else
@@ -262,25 +263,25 @@ void main()
                 }
                 for (uint k = 0; k < f; k++)
                 {
-                    a[CENTER + j * f + k] = a[FEATURE + far * f + k];
+                    a[VKDNN_INDEX(CENTER + j * f + k)] = a[VKDNN_INDEX(FEATURE + far * f + k)];
                 }
             }
         }
         break;
     }
-    case 6: storeGrad(DX + i, p.bx, a[DY + i]); break;
+    case 6: storeGrad(DX + i, p.bx, a[VKDNN_INDEX(DY + i)]); break;
     case 7:
     {
         uint base = groupOf(i) * e, best = 0;
         float high = -3.402823e38;
         for (uint j = 0; j < e; j++)
         {
-            float v = a[ROUTER_B + base + j];
+            float v = a[VKDNN_INDEX(ROUTER_B + base + j)];
             for (uint k = 0; k < c; k++)
             {
-                v += a[ROUTER_W + base * c + k * e + j] * a[CONTEXT + xi(i, k)];
+                v += a[VKDNN_INDEX(ROUTER_W + base * c + k * e + j)] * a[VKDNN_INDEX(CONTEXT + xi(i, k))];
             }
-            a[PROB + i * e + j] = v;
+            a[VKDNN_INDEX(PROB + i * e + j)] = v;
             if (v > high)
             {
                 high = v;
@@ -290,15 +291,15 @@ void main()
         float sum = 0;
         for (uint j = 0; j < e; j++)
         {
-            float v = exp(a[PROB + i * e + j] - high);
-            a[PROB + i * e + j] = v;
+            float v = exp(a[VKDNN_INDEX(PROB + i * e + j)] - high);
+            a[VKDNN_INDEX(PROB + i * e + j)] = v;
             sum += v;
         }
         for (uint j = 0; j < e; j++)
         {
-            a[PROB + i * e + j] /= sum;
+            a[VKDNN_INDEX(PROB + i * e + j)] /= sum;
         }
-        a[ROUTE + i] = float(base + best);
+        a[VKDNN_INDEX(ROUTE + i)] = float(base + best);
         break;
     }
     case 8:
@@ -309,7 +310,7 @@ void main()
         {
             if (groupOf(z) == i / e)
             {
-                sum += a[PROB + z * e + i % e];
+                sum += a[VKDNN_INDEX(PROB + z * e + i % e)];
                 if (route(z) == i)
                 {
                     hard++;
@@ -317,11 +318,11 @@ void main()
                 count++;
             }
         }
-        a[PROB_SUM + i] = sum;
-        a[HARD_COUNT + i] = float(hard);
+        a[VKDNN_INDEX(PROB_SUM + i)] = sum;
+        a[VKDNN_INDEX(HARD_COUNT + i)] = float(hard);
         if (i % e == 0)
         {
-            a[COUNT + i / e] = float(count);
+            a[VKDNN_INDEX(COUNT + i / e)] = float(count);
         }
         break;
     }
@@ -344,16 +345,16 @@ void main()
                 best = ex;
             }
         }
-        a[CROP + i] = float(best);
+        a[VKDNN_INDEX(CROP + i)] = float(best);
         break;
     }
-    case 10: a[Y + i] = p.identity * a[X + i] + p.residual * act(proj(t, route(t), ch), false); break;
-    case 11: a[DELTA + i] = p.residual * a[DY + i] * act(proj(t, route(t), ch), true); break;
+    case 10: a[VKDNN_INDEX(Y + i)] = p.identity * a[VKDNN_INDEX(X + i)] + p.residual * act(proj(t, route(t), ch), false); break;
+    case 11: a[VKDNN_INDEX(DELTA + i)] = p.residual * a[VKDNN_INDEX(DY + i)] * act(proj(t, route(t), ch), true); break;
     case 22:
     {
         uint q = i / 64, lane = i % 64, z = q / e, ex = groupOf(z) * e + q % e;
         float v = 0;
-        if (lane < c) { v = a[DY + xi(z, lane)] * act(proj(z, ex, lane), false); }
+        if (lane < c) { v = a[VKDNN_INDEX(DY + xi(z, lane))] * act(proj(z, ex, lane), false); }
         part[lane] = v;
         barrier();
         for (uint step = 32; step > 0; step >>= 1)
@@ -361,69 +362,69 @@ void main()
             if (lane < step) { part[lane] += part[lane + step]; }
             barrier();
         }
-        if (lane == 0) { a[LOGIT_GRAD + q] = part[0]; }
+        if (lane == 0) { a[VKDNN_INDEX(LOGIT_GRAD + q)] = part[0]; }
         break;
     }
     case 12:
     case 23:
     {
         uint group = groupOf(i);
-        float edges = float(n) * (float(p.w - 1) * p.h + float(p.h - 1) * p.w), count = max(1., a[COUNT + group]), dotval = 0;
+        float edges = float(n) * (float(p.w - 1) * p.h + float(p.h - 1) * p.w), count = max(1., a[VKDNN_INDEX(COUNT + group)]), dotval = 0;
         for (uint j = 0; j < e; j++)
         {
             uint ex = group * e + j;
             float task = 0;
-            if (p.stage == 23) { task = a[LOGIT_GRAD + i * e + j]; }
+            if (p.stage == 23) { task = a[VKDNN_INDEX(LOGIT_GRAD + i * e + j)]; }
             else
             {
                 for (uint k = 0; k < c; k++)
                 {
-                    task += a[DY + xi(i, k)] * act(proj(i, ex, k), false);
+                    task += a[VKDNN_INDEX(DY + xi(i, k))] * act(proj(i, ex, k), false);
                 }
             }
             uint q = i * e + j;
-            float v = a[PROB + q], smoothGrad = 0;
+            float v = a[VKDNN_INDEX(PROB + q)], smoothGrad = 0;
             if (i % p.w > 0)
             {
-                smoothGrad += v - a[PROB + q - e];
+                smoothGrad += v - a[VKDNN_INDEX(PROB + q - e)];
             }
             if (i % p.w + 1 < p.w)
             {
-                smoothGrad += v - a[PROB + q + e];
+                smoothGrad += v - a[VKDNN_INDEX(PROB + q + e)];
             }
             if (i % s >= p.w)
             {
-                smoothGrad += v - a[PROB + q - p.w * e];
+                smoothGrad += v - a[VKDNN_INDEX(PROB + q - p.w * e)];
             }
             if (i % s + p.w < s)
             {
-                smoothGrad += v - a[PROB + q + p.w * e];
+                smoothGrad += v - a[VKDNN_INDEX(PROB + q + p.w * e)];
             }
-            float grad = p.residual * task + p.balance * e * a[HARD_COUNT + ex] / (count * count);
+            float grad = p.residual * task + p.balance * e * a[VKDNN_INDEX(HARD_COUNT + ex)] / (count * count);
             if (edges > 0)
             {
                 grad += 2. * p.smoothness * smoothGrad / edges;
             }
-            a[LOGIT_GRAD + q] = grad;
+            a[VKDNN_INDEX(LOGIT_GRAD + q)] = grad;
             dotval += v * grad;
         }
         for (uint j = 0; j < e; j++)
         {
             uint q = i * e + j;
-            a[LOGIT_GRAD + q] = a[PROB + q] * (a[LOGIT_GRAD + q] - dotval);
+            a[VKDNN_INDEX(LOGIT_GRAD + q)] = a[VKDNN_INDEX(PROB + q)] * (a[VKDNN_INDEX(LOGIT_GRAD + q)] - dotval);
         }
         break;
     }
     case 13:
     {
-        float dx = p.identity * a[DY + i], dc = 0;
+        float dx = p.identity * a[VKDNN_INDEX(DY + i)], dc = 0;
         for (uint j = 0; j < c; j++)
         {
-            dx += a[DELTA + xi(t, j)] * a[EXPERT_W + (route(t) * c + j) * c + ch];
+            dx += a[VKDNN_INDEX(DELTA + xi(t, j))] * a[VKDNN_INDEX(EXPERT_W + (route(t) * c + j) * c + ch)];
         }
         for (uint j = 0; j < e; j++)
         {
-            dc += a[LOGIT_GRAD + t * e + j] * a[ROUTER_W + (groupOf(t) * c + ch) * e + j];
+            dc += a[VKDNN_INDEX(LOGIT_GRAD + t * e + j)] * a[VKDNN_INDEX(ROUTER_W + (groupOf(t) * c + ch) * e + j)];
         }
         storeGrad(DX + i, p.bx, dx);
         storeGrad(DCONTEXT + i, p.bc, p.ctxScale * dc);
@@ -440,8 +441,8 @@ void main()
         {
             if (groupOf(z) == ex / e)
             {
-                float grad = a[LOGIT_GRAD + z * e + ex % e];
-                if (weight) { grad *= a[CONTEXT + xi(z, idx / e % c)]; }
+                float grad = a[VKDNN_INDEX(LOGIT_GRAD + z * e + ex % e)];
+                if (weight) { grad *= a[VKDNN_INDEX(CONTEXT + xi(z, idx / e % c))]; }
                 v += grad;
             }
         }
@@ -469,7 +470,7 @@ void main()
         {
             if (groupOf(z) == i / (e * c))
             {
-                sum += a[LOGIT_GRAD + z * e + i % e] * a[CONTEXT + xi(z, i / e % c)];
+                sum += a[VKDNN_INDEX(LOGIT_GRAD + z * e + i % e)] * a[VKDNN_INDEX(CONTEXT + xi(z, i / e % c))];
             }
         }
         storeGrad(DRW + i, p.brw, sum);
@@ -482,7 +483,7 @@ void main()
         {
             if (groupOf(z) == i / e)
             {
-                sum += a[LOGIT_GRAD + z * e + i % e];
+                sum += a[VKDNN_INDEX(LOGIT_GRAD + z * e + i % e)];
             }
         }
         storeGrad(DRB + i, p.brb, sum);
@@ -516,15 +517,15 @@ void main()
             float grad;
             if (kind == 1)
             {
-                grad = a[DELTA + xi(z, row % o)];
+                grad = a[VKDNN_INDEX(DELTA + xi(z, row % o))];
             }
             else
             {
-                grad = a[DY + z * o + row % o];
+                grad = a[VKDNN_INDEX(DY + z * o + row % o)];
             }
             if (weight)
             {
-                grad *= a[X + xi(z, i % c)];
+                grad *= a[VKDNN_INDEX(X + xi(z, i % c))];
             }
             sum += grad;
         }
@@ -550,13 +551,13 @@ void main()
         }
         break;
     }
-    case 18: a[Y + i] = proj(i / o, groupOf(i / o), i % o); break;
+    case 18: a[VKDNN_INDEX(Y + i)] = proj(i / o, groupOf(i / o), i % o); break;
     case 19:
     {
         float sum = 0;
         for (uint j = 0; j < o; j++)
         {
-            sum += a[DY + i / c * o + j] * a[EXPERT_W + (groupOf(i / c) * o + j) * c + i % c];
+            sum += a[VKDNN_INDEX(DY + i / c * o + j)] * a[VKDNN_INDEX(EXPERT_W + (groupOf(i / c) * o + j) * c + i % c)];
         }
         storeGrad(DX + i, p.bx, sum);
         break;

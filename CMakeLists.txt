@@ -8,58 +8,71 @@ endif()
 find_package(Vulkan REQUIRED)
 get_filename_component(VKDNN_VULKAN_BIN "${Vulkan_GLSLC_EXECUTABLE}" DIRECTORY)
 find_program(VKDNN_GLSLC NAMES glslc HINTS "$ENV{VULKAN_SDK}/Bin" "${VKDNN_VULKAN_BIN}" REQUIRED)
+# Compile both address widths with identical specialization and float controls.
+function(vkdnn_shader output)
+    set(rule ${ARGN})
+    list(FIND rule DEPENDS split)
+    list(SUBLIST rule 0 ${split} commands)
+    math(EXPR first_dependency "${split} + 1")
+    list(SUBLIST rule ${first_dependency} -1 dependencies)
+    string(REPLACE "_spv.inc" "_index64_spv.inc" wide "${output}")
+    string(REPLACE "${output}" "${wide}" wide_commands "${commands}")
+    if("-P" IN_LIST commands)
+        list(FIND wide_commands "-P" script)
+        list(INSERT wide_commands ${script} -DVKDNN_INDEX64=ON)
+    else()
+        list(FIND wide_commands "-mfmt=c" format)
+        list(INSERT wide_commands ${format} -DVKDNN_INDEX64)
+    endif()
+    add_custom_command(OUTPUT "${output}" "${wide}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        ${commands} ${wide_commands}
+        DEPENDS src/ops/indexing.glsl ${dependencies})
+endfunction()
+
 set(FORWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/forward_spv.inc")
-add_custom_command(OUTPUT "${FORWARD_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${FORWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/forward.comp" -o "${FORWARD_SPV}"
     DEPENDS src/ops/forward.comp VERBATIM)
 
 set(GEMM_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_spv.inc")
 set(GEMM_TN_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_tn_spv.inc")
 set(GEMM_BATCH_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_batch_spv.inc")
-add_custom_command(OUTPUT "${GEMM_BATCH_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${GEMM_BATCH_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_BATCH_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_tn.comp" -o "${GEMM_BATCH_SPV}"
     DEPENDS src/ops/gemm_tn.comp VERBATIM)
-add_custom_command(OUTPUT "${GEMM_TN_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${GEMM_TN_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_tn.comp" -o "${GEMM_TN_SPV}"
     DEPENDS src/ops/gemm_tn.comp VERBATIM)
 set(BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/backward_spv.inc")
 set(RMS_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/rms_spv.inc")
-add_custom_command(OUTPUT "${RMS_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${RMS_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/rms.comp" -o "${RMS_SPV}"
     DEPENDS src/ops/rms.comp VERBATIM)
-add_custom_command(OUTPUT "${BACKWARD_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/backward.comp" -o "${BACKWARD_SPV}"
     DEPENDS src/ops/backward.comp VERBATIM)
-add_custom_command(OUTPUT "${GEMM_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${GEMM_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm.comp" -o "${GEMM_SPV}"
     DEPENDS src/ops/gemm.comp VERBATIM)
 set(CONVOLUTION_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${CONVOLUTION_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_SPV}"
     DEPENDS src/ops/convolution.comp VERBATIM)
 set(CONVOLUTION_TILE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_tile_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_TILE_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${CONVOLUTION_TILE_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_TILE_SPV}"
     DEPENDS src/ops/convolution.comp VERBATIM)
 set(CONVOLUTION_DW_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_spv.inc")
 set(CONVOLUTION_WINOGRAD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_winograd_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_WINOGRAD_SPV}"
+vkdnn_shader("${CONVOLUTION_WINOGRAD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_WINOGRAD_SPV}"
     DEPENDS src/ops/convolution.comp VERBATIM)
 set(CONVOLUTION_PRECOMP_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_precomp_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_PRECOMP_SPV}"
+vkdnn_shader("${CONVOLUTION_PRECOMP_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -DVKDNN_PRECOMP=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_PRECOMP_SPV}"
     DEPENDS src/ops/convolution.comp VERBATIM)
-add_custom_command(OUTPUT "${CONVOLUTION_DW_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${CONVOLUTION_DW_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw.comp" -o "${CONVOLUTION_DW_SPV}"
     DEPENDS src/ops/convolution_dw.comp VERBATIM)
 option(VKDNN_BUILD_STATIC "Build vkdnn as a static library instead of a shared library" OFF)
@@ -70,90 +83,84 @@ else()
 endif()
 add_library(vkdnn ${VKDNN_LIBRARY_TYPE} src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
 set(RMS_BACKWARD_DX_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/rms_backward_dx_spv.inc")
-add_custom_command(OUTPUT "${RMS_BACKWARD_DX_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${RMS_BACKWARD_DX_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/rms_backward_dx.comp" -o "${RMS_BACKWARD_DX_SPV}"
     DEPENDS src/ops/rms_backward_dx.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${RMS_SPV}" "${RMS_BACKWARD_DX_SPV}")
 set(ACTIVATION_EXTENDED_BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_spv.inc")
-add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_BACKWARD_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${ACTIVATION_EXTENDED_BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_SPV}"
     DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_SPV}")
 set(ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_pair_spv.inc")
-add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DACTIVATION_BACKWARD_PAIR -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}"
     DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}")
 set(ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_wide_spv.inc")
-add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DACTIVATION_BACKWARD_PAIR -DACTIVATION_BACKWARD_WIDE -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}"
     DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}")
 set(ACTIVATION_EXTENDED_FORWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_forward_spv.inc")
-add_custom_command(OUTPUT "${ACTIVATION_EXTENDED_FORWARD_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${ACTIVATION_EXTENDED_FORWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_forward.comp" -o "${ACTIVATION_EXTENDED_FORWARD_SPV}"
     DEPENDS src/ops/activation_extended_forward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_FORWARD_SPV}")
 set(POOL_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/pool_pair_spv.inc")
-add_custom_command(OUTPUT "${POOL_PAIR_SPV}"
+vkdnn_shader("${POOL_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/pool_pair.comp" -o "${POOL_PAIR_SPV}"
     DEPENDS src/ops/pool_pair.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${POOL_PAIR_SPV}")
 foreach(module gemm_bf16 gemm_bf16_cooperative gemm_narrow_output_tn gemm_short_reduction_nt gemm_narrow_output_nn gemm_skinny gemm_batched_nt_row_pair gemm_batched_nn_row_pair gemm_batched_tn_row_pair gemm_batched_tn_vec2_load gemm_batched_tn_vec2_epilogue)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
-    add_custom_command(OUTPUT "${output}" COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp" -o "${output}" DEPENDS "src/ops/${module}.comp" VERBATIM)
+    vkdnn_shader("${output}" COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp" -o "${output}" DEPENDS "src/ops/${module}.comp" VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 foreach(depth 32 64 128)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_k${depth}_spv.inc")
-    add_custom_command(OUTPUT "${output}"
+    vkdnn_shader("${output}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=${depth} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
         DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_static_nn_spv.inc")
-add_custom_command(OUTPUT "${output}"
+vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=128 -DVKDNN_BF16_STATIC_NN -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_full_tile_spv.inc")
-add_custom_command(OUTPUT "${output}"
+vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_column_panel_spv.inc")
-add_custom_command(OUTPUT "${output}"
+vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_COLUMN_PANEL -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_single_nn_spv.inc")
-add_custom_command(OUTPUT "${output}"
+vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_static_nt_spv.inc")
-add_custom_command(OUTPUT "${output}"
+vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NT -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_large_tile_spv.inc")
-add_custom_command(OUTPUT "${output}"
+vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_full_panel_spv.inc")
-add_custom_command(OUTPUT "${output}"
+vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(SPATIAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/spatial_spv.inc")
-add_custom_command(OUTPUT "${SPATIAL_SPV}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${SPATIAL_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/spatial.comp" -o "${SPATIAL_SPV}"
     DEPENDS src/ops/spatial.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${SPATIAL_SPV}")
@@ -162,7 +169,7 @@ target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
 target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}" "${GEMM_BATCH_SPV}")
 foreach(STAGE split merge split_nn)
     set(SPLIT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_${STAGE}_spv.inc")
-    add_custom_command(OUTPUT "${SPLIT_SPV}"
+    vkdnn_shader("${SPLIT_SPV}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_${STAGE}.comp" -o "${SPLIT_SPV}"
         DEPENDS "src/ops/gemm_${STAGE}.comp" VERBATIM)
     target_sources(vkdnn PRIVATE "${SPLIT_SPV}")
@@ -170,12 +177,12 @@ endforeach()
 target_sources(vkdnn PRIVATE "${CONVOLUTION_PRECOMP_SPV}")
 target_sources(vkdnn PRIVATE "${CONVOLUTION_WINOGRAD_SPV}")
 set(CONVOLUTION_FWD_LOCAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_fwd_local_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_FWD_LOCAL_SPV}"
+vkdnn_shader("${CONVOLUTION_FWD_LOCAL_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/dx-classified.comp" -o "${CONVOLUTION_FWD_LOCAL_SPV}"
     DEPENDS src/ops/dx-classified.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FWD_LOCAL_SPV}")
 set(CONVOLUTION_DX_LOCAL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_local_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_DX_LOCAL_SPV}"
+vkdnn_shader("${CONVOLUTION_DX_LOCAL_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_DX_LOCAL=1 -DVKDNN_FORWARD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/dx-classified.comp" -o "${CONVOLUTION_DX_LOCAL_SPV}"
     DEPENDS src/ops/dx-classified.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DX_LOCAL_SPV}")
@@ -192,7 +199,7 @@ foreach(module loss_mean stride_pair_image stride_pair_filter stride_pair_tail n
         set(merge_input src/ops/convolution_dw_merge.glsl)
     endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
-    add_custom_command(OUTPUT "${output}"
+    vkdnn_shader("${output}"
         COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
             -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${module}.comp -DOUTPUT=${output}
@@ -207,7 +214,7 @@ foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_d
         if(module STREQUAL "dx_f43_weights")
             set(weights ON)
         endif()
-        add_custom_command(OUTPUT "${output}"
+        vkdnn_shader("${output}"
             COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
                 -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/dx-f43.comp -DOUTPUT=${output} -DWEIGHTS=${weights}
@@ -221,39 +228,39 @@ foreach(module convolution_dw_winograd_fused convolution_dw_paired convolution_d
         else()
             list(APPEND flags -DVKDNN_FORWARD_TILE=1)
         endif()
-        add_custom_command(OUTPUT "${output}"
+        vkdnn_shader("${output}"
             COMMAND "${VKDNN_GLSLC}" ${flags} -mfmt=c "${source}" -o "${output}"
             DEPENDS "${source}" VERBATIM)
     endif()
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 set(CONVOLUTION_IMPLICIT_BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_implicit_backward_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
+vkdnn_shader("${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_implicit_backward.comp" -o "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}"
     DEPENDS src/ops/convolution_implicit_backward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_IMPLICIT_BACKWARD_SPV}")
 set(CONVOLUTION_DW_COMPONENT_BLOCK_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_component_block_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}"
+vkdnn_shader("${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_component_block.comp" -o "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}"
     DEPENDS src/ops/convolution_dw_component_block.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_COMPONENT_BLOCK_SPV}")
 set(CONVOLUTION_DW_FOLD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_fold_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_DW_FOLD_SPV}"
+vkdnn_shader("${CONVOLUTION_DW_FOLD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_fold.comp" -o "${CONVOLUTION_DW_FOLD_SPV}"
     DEPENDS src/ops/convolution_dw_fold.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_FOLD_SPV}")
 set(CONVOLUTION_DW_PRODUCT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_product_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_DW_PRODUCT_SPV}"
+vkdnn_shader("${CONVOLUTION_DW_PRODUCT_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_product.comp" -o "${CONVOLUTION_DW_PRODUCT_SPV}"
     DEPENDS src/ops/convolution_dw_product.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_PRODUCT_SPV}")
 set(CONVOLUTION_DW_RGB_WINDOW_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_rgb_window_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_DW_RGB_WINDOW_SPV}"
+vkdnn_shader("${CONVOLUTION_DW_RGB_WINDOW_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_rgb_window.comp" -o "${CONVOLUTION_DW_RGB_WINDOW_SPV}"
     DEPENDS src/ops/convolution_dw_rgb_window.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_RGB_WINDOW_SPV}")
 set(CONVOLUTION_POINT_DW_SUBGROUP_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_dw_subgroup_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}"
+vkdnn_shader("${CONVOLUTION_POINT_DW_SUBGROUP_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
         -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_dw_subgroup.comp -DOUTPUT=${CONVOLUTION_POINT_DW_SUBGROUP_SPV}
@@ -261,7 +268,7 @@ add_custom_command(OUTPUT "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}"
     DEPENDS src/ops/convolution_point_dw_subgroup.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_DW_SUBGROUP_SPV}")
 set(CONVOLUTION_POINT_PANEL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_panel_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_POINT_PANEL_SPV}"
+vkdnn_shader("${CONVOLUTION_POINT_PANEL_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
         -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_panel.comp -DOUTPUT=${CONVOLUTION_POINT_PANEL_SPV}
@@ -269,7 +276,7 @@ add_custom_command(OUTPUT "${CONVOLUTION_POINT_PANEL_SPV}"
     DEPENDS src/ops/convolution_point_panel.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_PANEL_SPV}")
 set(CONVOLUTION_POINT_WIDE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_wide_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_POINT_WIDE_SPV}"
+vkdnn_shader("${CONVOLUTION_POINT_WIDE_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
         -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_wide.comp -DOUTPUT=${CONVOLUTION_POINT_WIDE_SPV}
@@ -282,20 +289,20 @@ foreach(kind batch batch_filter)
     if(kind STREQUAL "batch_filter")
         set(point_filter ON)
     endif()
-    add_custom_command(OUTPUT "${output}"
+    vkdnn_shader("${output}"
         COMMAND "${CMAKE_COMMAND}" "-DGLSLC=${VKDNN_GLSLC}" "-DSPIRV_DIS=${VKDNN_SPIRV_DIS}" "-DSPIRV_AS=${VKDNN_SPIRV_AS}" "-DSPIRV_VAL=${VKDNN_SPIRV_VAL}"
             "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_batch.comp" "-DOUTPUT=${output}" "-DPOINT_FILTER=${point_filter}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
         DEPENDS src/ops/convolution_point_batch.comp cmake/vkdnn.cmake VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 set(CONVOLUTION_DW_FUSED_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_fused_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_DW_FUSED_SPV}"
+vkdnn_shader("${CONVOLUTION_DW_FUSED_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_fused.comp" -o "${CONVOLUTION_DW_FUSED_SPV}"
     DEPENDS src/ops/convolution_dw_fused.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_FUSED_SPV}")
 set(CONVOLUTION_DW_SHUFFLE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_shuffle_spv.inc")
 set(CONVOLUTION_FIRST_DW_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_first_dw_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_FIRST_DW_SPV}"
+vkdnn_shader("${CONVOLUTION_FIRST_DW_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
         -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_first_dw.comp -DOUTPUT=${CONVOLUTION_FIRST_DW_SPV}
@@ -303,16 +310,16 @@ add_custom_command(OUTPUT "${CONVOLUTION_FIRST_DW_SPV}"
     DEPENDS src/ops/convolution_first_dw.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FIRST_DW_SPV}")
 set(CONVOLUTION_FIRST_FWD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_first_fwd_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_FIRST_FWD_SPV}"
+vkdnn_shader("${CONVOLUTION_FIRST_FWD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_first_fwd.comp" -o "${CONVOLUTION_FIRST_FWD_SPV}"
     DEPENDS src/ops/convolution_first_fwd.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FIRST_FWD_SPV}")
-add_custom_command(OUTPUT "${CONVOLUTION_DW_SHUFFLE_SPV}"
+vkdnn_shader("${CONVOLUTION_DW_SHUFFLE_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_shuffle.comp" -o "${CONVOLUTION_DW_SHUFFLE_SPV}"
     DEPENDS src/ops/convolution_dw_shuffle.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_DW_SHUFFLE_SPV}")
 set(CONVOLUTION_FFT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_fft_spv.inc")
-add_custom_command(OUTPUT "${CONVOLUTION_FFT_SPV}"
+vkdnn_shader("${CONVOLUTION_FFT_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_fft.comp" -o "${CONVOLUTION_FFT_SPV}"
     DEPENDS src/ops/convolution_fft.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FFT_SPV}")
@@ -323,8 +330,7 @@ foreach(vector ON OFF)
     endif()
     foreach(direction forward backward)
         set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/softmax_${variant}_${direction}_spv.inc")
-        add_custom_command(OUTPUT "${output}"
-            COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        vkdnn_shader("${output}"
             COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
                 -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/softmax_subgroup.comp -DOUTPUT=${output}

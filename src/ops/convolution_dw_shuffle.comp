@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -45,13 +47,13 @@ void fiveTapRow(uint lane, uint split, uint tile)
         int inputRow = int(position / p.ow % p.oh * 2 + filterRow) - 2;
         if (inputRow < 0 || inputRow >= int(p.h)) { continue; }
         uint base = p.bOffset + (batch * p.k + firstChannel) * spatial + position % spatial;
-        vec4 deltas = vec4(gradient[base], 0.0, 0.0, 0.0);
-        if (firstChannel + 1 < p.k) { deltas.y = gradient[base + spatial]; }
-        if (firstChannel + 2 < p.k) { deltas.z = gradient[base + 2 * spatial]; }
-        if (firstChannel + 3 < p.k) { deltas.w = gradient[base + 3 * spatial]; }
+        vec4 deltas = vec4(gradient[VKDNN_INDEX(base)], 0.0, 0.0, 0.0);
+        if (firstChannel + 1 < p.k) { deltas.y = gradient[VKDNN_INDEX(base + spatial)]; }
+        if (firstChannel + 2 < p.k) { deltas.z = gradient[VKDNN_INDEX(base + 2 * spatial)]; }
+        if (firstChannel + 3 < p.k) { deltas.w = gradient[VKDNN_INDEX(base + 3 * spatial)]; }
         uint inputBase = p.aOffset + ((batch * p.c + channel) * p.h + uint(inputRow)) * p.w;
-        float even = x[inputBase + 2 * column];
-        float odd = x[inputBase + 2 * column + 1];
+        float even = x[VKDNN_INDEX(inputBase + 2 * column)];
+        float odd = x[VKDNN_INDEX(inputBase + 2 * column + 1)];
         float previousEven = subgroupShuffle(even, previous);
         float previousOdd = subgroupShuffle(odd, previous);
         float nextEven = subgroupShuffle(even, next);
@@ -67,7 +69,7 @@ void fiveTapRow(uint lane, uint split, uint tile)
             else if (tap == 4 && useNext) { value = nextEven; }
             else
             {
-                value = x[inputBase + uint(inputColumn)];
+                value = x[VKDNN_INDEX(inputBase + uint(inputColumn))];
             }
             sums[tap] += product(value, deltas.x);
             sums[5 + tap] += product(value, deltas.y);
@@ -89,7 +91,7 @@ void fiveTapRow(uint lane, uint split, uint tile)
     for (uint outputChannel = 0; outputChannel < 4 && firstChannel + outputChannel < p.k; ++outputChannel)
     {
         uint weightIndex = ((firstChannel + outputChannel) * p.fc + channel) * 25 + filterRow * 5;
-        for (uint tap = 0; tap < 5; ++tap) { y[(weightIndex + tap) * p.nan + split] = tilePartial[(outputChannel * 5 + tap) * 64]; }
+        for (uint tap = 0; tap < 5; ++tap) { y[VKDNN_INDEX((weightIndex + tap) * p.nan + split)] = tilePartial[(outputChannel * 5 + tap) * 64]; }
     }
 }
 void main()

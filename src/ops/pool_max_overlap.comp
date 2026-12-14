@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 256) in;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
 layout(binding = 1, std430) readonly buffer D { float dy[]; };
@@ -28,12 +30,12 @@ void main()
                 uint col = 2 * xx + c - offset;
                 if (row < p.height && col < p.width)
                 {
-                    float v = x[p.xOffset + (plane * p.height + row) * p.width + col];
+                    float v = x[VKDNN_INDEX(p.xOffset + (plane * p.height + row) * p.width + col)];
                     if ((floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u && v > best) { best = v; }
                 }
             }
         }
-        dx[p.yOffset + plane * ow * oh + i] = best;
+        dx[VKDNN_INDEX(p.yOffset + plane * ow * oh + i)] = best;
         return;
     }
     if (p.backward == 2 || p.backward == 3)
@@ -60,7 +62,7 @@ void main()
                         if (ix < p.width && iy < p.height)
                         {
                             uint index = (plane * p.height + iy) * p.width + ix;
-                            float value = x[p.xOffset + index];
+                            float value = x[VKDNN_INDEX(p.xOffset + index)];
                             bool take = (floatBitsToUint(value) & 0x7fffffffu) <= 0x7f800000u && (winner == 0xffffffffu || value > best);
                             best = take ? value : best;
                             winner = take ? index : winner;
@@ -69,7 +71,7 @@ void main()
                 }
             }
             winners[j] = winner;
-            grads[j] = valid ? dy[p.dOffset + (plane * height + yy) * width + xx] : 0;
+            grads[j] = valid ? dy[VKDNN_INDEX(p.dOffset + (plane * height + yy) * width + xx)] : 0;
         }
         barrier();
         uint col = x0 + lane % 16, row = y0 + lane / 16;
@@ -96,7 +98,7 @@ void main()
             {
                 v += grads[start + 18];
             }
-            dx[p.yOffset + i] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
+            dx[VKDNN_INDEX(p.yOffset + i)] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
         }
         return;
     }
@@ -107,8 +109,8 @@ void main()
         uint col = j % stride - 2, row = j / stride - 2;
         bool valid = col < p.width && row < p.height;
         uint i = base + row * p.width + col;
-        values[j] = valid ? x[p.xOffset + i] : uintBitsToFloat(0x7fc00000u);
-        grads[j] = valid && p.backward != 0 ? dy[p.dOffset + i] : 0.0;
+        values[j] = valid ? x[VKDNN_INDEX(p.xOffset + i)] : uintBitsToFloat(0x7fc00000u);
+        grads[j] = valid && p.backward != 0 ? dy[VKDNN_INDEX(p.dOffset + i)] : 0.0;
         winners[j] = 0xffffffffu;
     }
     barrier();
@@ -127,8 +129,8 @@ void main()
                 }
             }
             uint outIndex = p.yOffset + base + i;
-            if (p.accumulate != 0) { best += dx[outIndex]; }
-            dx[outIndex] = best;
+            if (p.accumulate != 0) { best += dx[VKDNN_INDEX(outIndex)]; }
+            dx[VKDNN_INDEX(outIndex)] = best;
         }
         return;
     }
@@ -164,7 +166,7 @@ void main()
             }
         }
         uint outIndex = p.yOffset + base + i;
-        if (p.accumulate != 0) { sum += dx[outIndex]; }
-        dx[outIndex] = sum;
+        if (p.accumulate != 0) { sum += dx[VKDNN_INDEX(outIndex)]; }
+        dx[VKDNN_INDEX(outIndex)] = sum;
     }
 }

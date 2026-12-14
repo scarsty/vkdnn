@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
@@ -56,8 +58,8 @@ void main()
             {
                 uint at = lane + q * 128, part = at / componentStride, index = at % componentStride + firstSample * 2;
                 uint base = ((partitionIndex * passes + pass) * 16 + part) * 32;
-                aTile[at] = lookupData[base * (p.c / 4) + (groupIndex % inputBlocks) * 64 + index];
-                bTile[at] = lookupData[p.groups * passes * 128 * p.c + base * (p.k / 4) + (groupIndex / inputBlocks % outputBlocks) * 64 + index];
+                aTile[at] = lookupData[VKDNN_INDEX(base * (p.c / 4) + (groupIndex % inputBlocks) * 64 + index)];
+                bTile[at] = lookupData[VKDNN_INDEX(p.groups * passes * 128 * p.c + base * (p.k / 4) + (groupIndex / inputBlocks % outputBlocks) * 64 + index)];
             }
             barrier();
             uint addrA = componentId * componentStride + first / 4, addrB = componentId * componentStride;
@@ -137,6 +139,6 @@ void main()
     for (uint tap = 0; tap < 9; tap++)
     {
         uint address = p.cOffset + partitionIndex * p.count + pair * 9 + tap;
-        outputData[address] = exceptional ? 0x7fc00000u : floatBitsToUint(sums[tap]);
+        outputData[VKDNN_INDEX(address)] = exceptional ? 0x7fc00000u : floatBitsToUint(sums[tap]);
     }
 }

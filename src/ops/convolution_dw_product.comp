@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
@@ -46,8 +48,8 @@ void main()
         {
             // Reorder eight-channel strips into rows of sample data.
             uint idx = (pos % 64) / 2 * vectors + (pos / 64) * 2 + pos % 2;
-            aTile[idx] = lookupData[base * p.c + ic * 8 + pos];
-            bTile[idx] = lookupData[p.groups * passes * 128 * p.c + base * p.k + oc * 8 + pos];
+            aTile[idx] = lookupData[VKDNN_INDEX(base * p.c + ic * 8 + pos)];
+            bTile[idx] = lookupData[VKDNN_INDEX(p.groups * passes * 128 * p.c + base * p.k + oc * 8 + pos)];
         }
         barrier();
         // Each lane accumulates four input by eight output channels, compensating every eight samples.
@@ -81,6 +83,6 @@ void main()
     {
         uint channel = oc + v * 4 + (j / 4) * 32 + j % 4;
         uint addr = p.cOffset + (((part * 16 + comp) * p.k + channel) * p.c + ic + u * 4);
-        outputData[addr / 4] = total[j];
+        outputData[VKDNN_INDEX(addr / 4)] = total[j];
     }
 }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -21,9 +23,9 @@ void store(uint idx, float sum)
     precise float v = p.alpha * sum;
     if (p.beta != 0)
     {
-        v += p.beta * y[p.cOffset + idx];
+        v += p.beta * y[VKDNN_INDEX(p.cOffset + idx)];
     }
-    y[p.cOffset + idx] = v;
+    y[VKDNN_INDEX(p.cOffset + idx)] = v;
 }
 void main()
 {
@@ -51,14 +53,14 @@ void main()
             for (uint i = lane; i < 2880; i += 128)
             {
                 uint xx = start * 2 + i % 36 - 1, yy = row * 2 + i % 180 / 36 - 1, ch = firstC + i / 180;
-                samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+                samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[VKDNN_INDEX(p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx)] : 0;
             }
             [[unroll]] for (uint u = 0; u < 2; u++)
             {
                 [[unroll]] for (uint i = 0; i < 4; i++)
                 {
                     uint oc = lane / 16 + i * 8;
-                    values[u * 16 + lane % 16][oc] = firstK + oc < p.k ? w[p.bOffset + ((n * p.k + firstK + oc) * p.oh + row + u) * p.ow + start + lane % 16] : 0;
+                    values[u * 16 + lane % 16][oc] = firstK + oc < p.k ? w[VKDNN_INDEX(p.bOffset + ((n * p.k + firstK + oc) * p.oh + row + u) * p.ow + start + lane % 16)] : 0;
                 }
             }
             barrier();
@@ -84,7 +86,7 @@ void main()
             {
                 [[unroll]] for (uint i = 0; i < 9; i++)
                 {
-                    y[block * p.count + ((firstK + k) * p.c + firstC + c + cc * 4) * 9 + i] = sums[cc][i];
+                    y[VKDNN_INDEX(block * p.count + ((firstK + k) * p.c + firstC + c + cc * 4) * 9 + i)] = sums[cc][i];
                 }
             }
         }
@@ -104,12 +106,12 @@ void main()
             for (uint i = lane; i < 8 * 153; i += 128)
             {
                 uint xx = left + i % 17, yy = top + i % 153 / 17;
-                samples[i] = xx < p.ow && yy < p.oh ? w[p.bOffset + ((n * p.k + base + i / 153) * p.oh + yy) * p.ow + xx] : 0;
+                samples[i] = xx < p.ow && yy < p.oh ? w[VKDNN_INDEX(p.bOffset + ((n * p.k + base + i / 153) * p.oh + yy) * p.ow + xx)] : 0;
             }
             for (uint i = lane; i < 8 * 36; i += 128)
             {
                 uint ci = first + i % 36 / 9;
-                values[i / 36][i % 36] = ci < p.c ? x[p.aOffset + ((base + i / 36) * p.c + ci) * 9 + i % 9] : 0;
+                values[i / 36][i % 36] = ci < p.c ? x[VKDNN_INDEX(p.aOffset + ((base + i / 36) * p.c + ci) * 9 + i % 9)] : 0;
             }
             barrier();
             [[unroll]] for (uint k = 0; k < 8; k++)
@@ -152,7 +154,7 @@ void main()
             {
                 if (top + j < p.oh)
                 {
-                    old[i][j] = y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col];
+                    old[i][j] = y[VKDNN_INDEX(p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col)];
                 }
             }
         }
@@ -167,12 +169,12 @@ void main()
         for (uint i = lane; i < 1188; i += 128)
         {
             uint xx = left * 2 + i % 33 - 1, yy = top * 2 + i % 297 / 33 - 1, ch = base + i / 297;
-            samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+            samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[VKDNN_INDEX(p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx)] : 0;
         }
         for (uint i = lane; i < 2304; i += 128)
         {
             uint oc = first + i / 36, ch = base + i % 36 / 9;
-            values[i / 36][i % 36] = oc < p.k && ch < p.c ? w[p.bOffset + (oc * p.c + ch) * 9 + i % 9] : 0;
+            values[i / 36][i % 36] = oc < p.k && ch < p.c ? w[VKDNN_INDEX(p.bOffset + (oc * p.c + ch) * 9 + i % 9)] : 0;
         }
         barrier();
         [[unroll]] for (uint i = 0; i < 36; i++)
@@ -201,7 +203,7 @@ void main()
                 {
                     v += p.beta * old[i][j];
                 }
-                y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col] = v;
+                y[VKDNN_INDEX(p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col)] = v;
             }
         }
     }

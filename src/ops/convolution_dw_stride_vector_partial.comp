@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -61,8 +63,8 @@ void main()
                 vec4 value, grads;
                 [[unroll]] for (uint i = 0; i < 4; ++i)
                 {
-                    value[i] = ic + first < p.c ? x[srcX + (first + i) * inputArea] : 0;
-                    grads[i] = dy[srcY + (j + i * 16) * gradArea];
+                    value[i] = ic + first < p.c ? x[VKDNN_INDEX(srcX + (first + i) * inputArea)] : 0;
+                    grads[i] = dy[VKDNN_INDEX(srcY + (j + i * 16) * gradArea)];
                 }
                 inputPanel[spatial][j] = value;
                 gradPanel[spatial][j] = grads;
@@ -102,10 +104,10 @@ void main()
         uint k = oc + row + 16 * r;
         uint channel = ic + col * 4;
         uint address = (part * p.count + tap * (p.count / taps) + k * p.c + channel) / 4;
-        partial[address] = sums[2 * r];
+        partial[VKDNN_INDEX(address)] = sums[2 * r];
         if (ic + 32 < p.c)
         {
-            partial[address + 8] = sums[2 * r + 1];
+            partial[VKDNN_INDEX(address + 8)] = sums[2 * r + 1];
         }
     }
 }

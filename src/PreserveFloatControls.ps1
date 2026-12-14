@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Tools,
     [Parameter(Mandatory = $true)][string]$Source,
     [Parameter(Mandatory = $true)][string]$Output,
+    [switch]$Index64,
     [switch]$Weights,
     [switch]$SoftmaxVector,
     [switch]$SoftmaxBackward,
@@ -25,6 +26,7 @@ $assemblyFile = "$Output.asm"
 $binary = "$Output.spv"
 try {
     $flags = @('--target-env=vulkan1.2', '-O')
+    if ($Index64) { $flags += '-DVKDNN_INDEX64' }
     if ($Weights) { $flags += '-DDX_F43_WEIGHTS=1' }
     if ($SoftmaxVector) { $flags += '-DSOFTMAX_VECTOR' }
     if ($SoftmaxBackward) { $flags += '-DSOFTMAX_BACKWARD' }

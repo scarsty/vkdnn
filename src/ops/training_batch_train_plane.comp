@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_spirv_intrinsics : require
@@ -46,7 +48,7 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
             uint idx = lane + j * Lanes;
-            values[j] = idx < width ? x[base + idx] : vec4(0);
+            values[j] = idx < width ? x[VKDNN_INDEX(base + idx)] : vec4(0);
             sum += values[j];
         }
         total = subgroupAdd(sum4(sum));
@@ -64,13 +66,13 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
     else if (stage == 3)
     {
         vec4 sums = vec4(0);
-        for (uint i = lane; i < width; i += Lanes) { sums += x[base + i]; }
+        for (uint i = lane; i < width; i += Lanes) { sums += x[VKDNN_INDEX(base + i)]; }
         total = subgroupAdd(sum4(sums));
         float center = total / float(p.spatial);
         vec4 dev = vec4(0), sq = vec4(0);
         for (uint i = lane; i < width; i += Lanes)
         {
-            vec4 v = x[base + i] - center;
+            vec4 v = x[VKDNN_INDEX(base + i)] - center;
             dev += v;
             sq += v * v;
         }
@@ -79,9 +81,9 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
     }
     else
     {
-        vec4 a = x[base + lane], b = vec4(0.0);
+        vec4 a = x[VKDNN_INDEX(base + lane)], b = vec4(0.0);
         bool second = lane + Lanes < width;
-        if (second) { b = x[base + lane + Lanes]; }
+        if (second) { b = x[VKDNN_INDEX(base + lane + Lanes)]; }
         total = subgroupAdd(sum4(a + b));
         float localMean = total / float(p.spatial);
         a -= localMean;
@@ -93,9 +95,9 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
     }
     if (subgroupElect())
     {
-        partials[channel * batches + batch] = vec4(total, m2, residual, 0.0);
+        partials[VKDNN_INDEX(channel * batches + batch)] = vec4(total, m2, residual, 0.0);
         // Carry affine parameters with the moments so apply can reuse binding 2 for scratch.
-        if (batch == 0) { partials[p.channels * batches + channel] = vec4(scale[p.offset[2] + channel], bias[p.offset[3] + channel], 0.0, 0.0); }
+        if (batch == 0) { partials[VKDNN_INDEX(p.channels * batches + channel)] = vec4(scale[VKDNN_INDEX(p.offset[2] + channel)], bias[VKDNN_INDEX(p.offset[3] + channel)], 0.0, 0.0); }
     }
 }
 
@@ -113,19 +115,19 @@ void publish(uint channel, float mean, float inv, float squares)
         float var = squares / float(p.inner - 1);
         if (p.factor == 1.0)
         {
-            runningMean[mi] = mean;
-            runningVariance[vi] = var;
+            runningMean[VKDNN_INDEX(mi)] = mean;
+            runningVariance[VKDNN_INDEX(vi)] = var;
         }
         else
         {
-            runningMean[mi] = runningMean[mi] * (1.0 - p.factor) + mean * p.factor;
-            runningVariance[vi] = runningVariance[vi] * (1.0 - p.factor) + var * p.factor;
+            runningMean[VKDNN_INDEX(mi)] = runningMean[VKDNN_INDEX(mi)] * (1.0 - p.factor) + mean * p.factor;
+            runningVariance[VKDNN_INDEX(vi)] = runningVariance[VKDNN_INDEX(vi)] * (1.0 - p.factor) + var * p.factor;
         }
     }
     if ((p.flags & 2) != 0)
     {
-        savedMean[p.offset[6] + channel] = mean;
-        savedInv[p.offset[7] + channel] = inv;
+        savedMean[VKDNN_INDEX(p.offset[6] + channel)] = mean;
+        savedInv[VKDNN_INDEX(p.offset[7] + channel)] = inv;
     }
 }
 
@@ -133,8 +135,8 @@ void merge(uint channel, uint planeBatch, uint lane, uint batches)
 {
     uint index = channel * batches + lane;
     vec3 m0 = vec3(0.0), m1 = vec3(0.0);
-    if (lane < batches) { m0 = moments[index].xyz; }
-    if (lane + Lanes < batches) { m1 = moments[index + Lanes].xyz; }
+    if (lane < batches) { m0 = moments[VKDNN_INDEX(index)].xyz; }
+    if (lane + Lanes < batches) { m1 = moments[VKDNN_INDEX(index + Lanes)].xyz; }
     float mean = subgroupAdd(m0.x + m1.x) / float(p.inner);
     float m2 = 0.0;
     if (lane < batches) { m2 += translate(m0, mean); }
@@ -153,12 +155,12 @@ void apply(uint index, vec2 affine)
     vec4 value = vec4(0.0);
     if (p.alpha != 0.0)
     {
-        vec4 normalized = (x[p.offset[0] / 4 + index] - stats.x) * stats.y;
+        vec4 normalized = (x[VKDNN_INDEX(p.offset[0] / 4 + index)] - stats.x) * stats.y;
         value = p.alpha * (affine.x * normalized + affine.y);
     }
     uint dst = p.offset[1] / 4 + index;
-    if (p.beta != 0.0) { value += p.beta * y[dst]; }
-    y[dst] = value;
+    if (p.beta != 0.0) { value += p.beta * y[VKDNN_INDEX(dst)]; }
+    y[VKDNN_INDEX(dst)] = value;
 }
 
 layout(binding = 0, std430) readonly buffer InputScalar { float inputData[]; };
@@ -187,7 +189,7 @@ void registerChannel(uint k)
     float total = 0;
     [[unroll]] for (uint n = 0; n < 8; n++)
     {
-        values[n] = lane < p.spatial && n < p.counterLow ? inputData[p.offset[0] + start + n * stride] : 0;
+        values[n] = lane < p.spatial && n < p.counterLow ? inputData[VKDNN_INDEX(p.offset[0] + start + n * stride)] : 0;
         total += values[n];
     }
     float mean = combine(vec2(total, 0)).x / float(p.inner);
@@ -205,7 +207,7 @@ void registerChannel(uint k)
     {
         [[unroll]] for (uint n = 0; n < 8; n++)
         {
-            if (n < p.counterLow) { second[p.offset[1] + start + n * stride] = scale[p.offset[2] + k] * (values[n] * inv) + bias[p.offset[3] + k]; }
+            if (n < p.counterLow) { second[VKDNN_INDEX(p.offset[1] + start + n * stride)] = scale[VKDNN_INDEX(p.offset[2] + k)] * (values[n] * inv) + bias[VKDNN_INDEX(p.offset[3] + k)]; }
         }
     }
 }
@@ -220,14 +222,14 @@ void channelPass(uint k)
         for (uint n = 0; n < batches; ++n)
         {
             uint start = p.offset[0] + (n * p.channels + k) * p.spatial;
-            for (uint j = lane; j < p.spatial; j += 128) { total += inputData[start + j]; }
+            for (uint j = lane; j < p.spatial; j += 128) { total += inputData[VKDNN_INDEX(start + j)]; }
         }
         mean = combine(vec2(total, 0)).x / float(p.inner);
     }
     else
     {
-        mean = mu[p.offset[6] + k];
-        inv = inverseStd[p.offset[7] + k];
+        mean = mu[VKDNN_INDEX(p.offset[6] + k)];
+        inv = inverseStd[VKDNN_INDEX(p.offset[7] + k)];
     }
     // Combine batches at a fixed spatial position first. Opposite
     // centered gradients cancel before the spatial reduction.
@@ -238,11 +240,11 @@ void channelPass(uint k)
         for (uint n = 0; n < batches; ++n)
         {
             uint idx = (n * p.channels + k) * p.spatial + j;
-            float u = inputData[p.offset[0] + idx] - mean;
+            float u = inputData[VKDNN_INDEX(p.offset[0] + idx)] - mean;
             if (stage == 5) { local.x += u * u; }
             else
             {
-                float delta = second[p.offset[1] + idx];
+                float delta = second[VKDNN_INDEX(p.offset[1] + idx)];
                 local += vec2(delta * (u * inv), delta);
             }
         }
@@ -258,8 +260,8 @@ void channelPass(uint k)
     {
         if (lane == 0)
         {
-            ds[p.offset[4] + k] = sum.x;
-            db[p.offset[5] + k] = sum.y;
+            ds[VKDNN_INDEX(p.offset[4] + k)] = sum.x;
+            db[VKDNN_INDEX(p.offset[5] + k)] = sum.y;
         }
         sum /= float(p.inner);
     }
@@ -269,11 +271,11 @@ void channelPass(uint k)
         for (uint j = lane; j < p.spatial; j += 128)
         {
             uint i = start + j;
-            float u = (inputData[p.offset[0] + i] - mean) * inv;
-            if (stage == 5) { second[p.offset[1] + i] = scale[p.offset[2] + k] * u + bias[p.offset[3] + k]; }
+            float u = (inputData[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
+            if (stage == 5) { second[VKDNN_INDEX(p.offset[1] + i)] = scale[VKDNN_INDEX(p.offset[2] + k)] * u + bias[VKDNN_INDEX(p.offset[3] + k)]; }
             else
             {
-                dx[p.offset[2] + i] = (bias[p.offset[3] + k] * inv) * (second[p.offset[1] + i] - sum.y - u * sum.x);
+                dx[VKDNN_INDEX(p.offset[2] + i)] = (bias[VKDNN_INDEX(p.offset[3] + k)] * inv) * (second[VKDNN_INDEX(p.offset[1] + i)] - sum.y - u * sum.x);
             }
         }
     }
@@ -282,7 +284,7 @@ layout(binding = 2, std430) buffer InputGradVec { vec4 dx4[]; };
 void gradientPlane(uint k)
 {
     uint lane = gl_LocalInvocationIndex;
-    float center = mu[p.offset[6] + k], inv = inverseStd[p.offset[7] + k];
+    float center = mu[VKDNN_INDEX(p.offset[6] + k)], inv = inverseStd[VKDNN_INDEX(p.offset[7] + k)];
     uint width = p.spatial / 4, batches = p.inner / p.spatial;
     vec4 sum = vec4(0), sumHat = vec4(0);
     for (uint n = 0; n < batches; ++n)
@@ -290,27 +292,27 @@ void gradientPlane(uint k)
         uint start = (n * p.channels + k) * width;
         for (uint j = lane; j < width; j += 128)
         {
-            vec4 v = y[p.offset[1] / 4 + start + j];
+            vec4 v = y[VKDNN_INDEX(p.offset[1] / 4 + start + j)];
             sum += v;
-            sumHat += v * ((x[p.offset[0] / 4 + start + j] - center) * inv);
+            sumHat += v * ((x[VKDNN_INDEX(p.offset[0] / 4 + start + j)] - center) * inv);
         }
     }
     vec2 total = combine(vec2(sum4(sumHat), sum4(sum)));
     if (lane == 0)
     {
-        ds[p.offset[4] + k] = total.x;
-        db[p.offset[5] + k] = total.y;
+        ds[VKDNN_INDEX(p.offset[4] + k)] = total.x;
+        db[VKDNN_INDEX(p.offset[5] + k)] = total.y;
     }
     vec2 avg = total / float(p.inner);
-    float gain = bias[p.offset[3] + k] * inv;
+    float gain = bias[VKDNN_INDEX(p.offset[3] + k)] * inv;
     for (uint n = 0; n < batches; ++n)
     {
         uint start = (n * p.channels + k) * width;
         for (uint j = lane; j < width; j += 128)
         {
             uint i = start + j;
-            vec4 u = (x[p.offset[0] / 4 + i] - center) * inv;
-            dx4[p.offset[2] / 4 + i] = gain * (y[p.offset[1] / 4 + i] - avg.y - u * avg.x);
+            vec4 u = (x[VKDNN_INDEX(p.offset[0] / 4 + i)] - center) * inv;
+            dx4[VKDNN_INDEX(p.offset[2] / 4 + i)] = gain * (y[VKDNN_INDEX(p.offset[1] / 4 + i)] - avg.y - u * avg.x);
         }
     }
 }
@@ -319,20 +321,20 @@ void scalarPlane(uint plane, uint lane, uint batches)
     uint k = plane % p.channels, n = plane / p.channels;
     uint base = p.offset[0] + plane * p.spatial;
     float sum = 0;
-    for (uint j = lane; j < p.spatial; j += 32) { sum += inputData[base + j]; }
+    for (uint j = lane; j < p.spatial; j += 32) { sum += inputData[VKDNN_INDEX(base + j)]; }
     sum = subgroupAdd(sum);
     float center = sum / float(p.spatial);
     vec2 v = vec2(0);
     for (uint j = lane; j < p.spatial; j += 32)
     {
-        float u = inputData[base + j] - center;
+        float u = inputData[VKDNN_INDEX(base + j)] - center;
         v += vec2(u * u, u);
     }
     v = subgroupAdd(v);
     if (subgroupElect())
     {
-        partials[k * batches + n] = vec4(sum, v, 0);
-        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+        partials[VKDNN_INDEX(k * batches + n)] = vec4(sum, v, 0);
+        if (n == 0) { partials[VKDNN_INDEX(p.channels * batches + k)] = vec4(scale[VKDNN_INDEX(p.offset[2] + k)], bias[VKDNN_INDEX(p.offset[3] + k)], 0, 0); }
     }
 }
 // Align the vector body per plane; at most three scalars remain at either edge.
@@ -345,15 +347,15 @@ void longPlane(uint plane, uint batches)
     uint vectors = (p.spatial - head) / 4;
     uint edge = lane < head ? lane : lane + 4 * vectors;
     bool valid = edge < p.spatial;
-    float extra = valid ? inputData[start + edge] : 0;
+    float extra = valid ? inputData[VKDNN_INDEX(start + edge)] : 0;
     vec4 sum = vec4(0);
-    for (uint j = lane; j < vectors; j += 128) { sum += x[(start + head) / 4 + j]; }
+    for (uint j = lane; j < vectors; j += 128) { sum += x[VKDNN_INDEX((start + head) / 4 + j)]; }
     float total = combine(vec2(sum4(sum) + extra, 0)).x;
     float center = total / float(p.spatial);
     vec4 dev = vec4(0), sq = vec4(0);
     for (uint j = lane; j < vectors; j += 128)
     {
-        vec4 v = x[(start + head) / 4 + j] - center;
+        vec4 v = x[VKDNN_INDEX((start + head) / 4 + j)] - center;
         dev += v;
         sq += v * v;
     }
@@ -361,8 +363,8 @@ void longPlane(uint plane, uint batches)
     vec2 v = combine(vec2(sum4(sq) + extra * extra, sum4(dev) + extra));
     if (lane == 0)
     {
-        partials[k * batches + n] = vec4(total, v, 0);
-        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+        partials[VKDNN_INDEX(k * batches + n)] = vec4(total, v, 0);
+        if (n == 0) { partials[VKDNN_INDEX(p.channels * batches + k)] = vec4(scale[VKDNN_INDEX(p.offset[2] + k)], bias[VKDNN_INDEX(p.offset[3] + k)], 0, 0); }
     }
 }
 void longApply(uint group, uint lane, uint batches)
@@ -373,7 +375,7 @@ void longApply(uint group, uint lane, uint batches)
     barrier();
     if (stage == 13)
     {
-        vec2 affine = moments[p.channels * batches + k].xy;
+        vec2 affine = moments[VKDNN_INDEX(p.channels * batches + k)].xy;
         uint start = plane * (p.spatial / 4);
         uint col = chunk * 256 + gl_LocalInvocationIndex;
         if (col < p.spatial / 4) { apply(start + col, affine); }
@@ -382,14 +384,14 @@ void longApply(uint group, uint lane, uint batches)
     }
     uint j = chunk * 1024 + gl_LocalInvocationIndex;
     uint start = plane * p.spatial;
-    vec2 affine = moments[p.channels * batches + k].xy;
+    vec2 affine = moments[VKDNN_INDEX(p.channels * batches + k)].xy;
     for (uint i = 0; i < 8; i++)
     {
         uint local = j + i * 128;
         if (local < p.spatial)
         {
             uint index = start + local;
-            second[p.offset[1] + index] = affine.x * ((inputData[p.offset[0] + index] - stats.x) * stats.y) + affine.y;
+            second[VKDNN_INDEX(p.offset[1] + index)] = affine.x * ((inputData[VKDNN_INDEX(p.offset[0] + index)] - stats.x) * stats.y) + affine.y;
         }
     }
 }
@@ -405,7 +407,7 @@ void registerPlane(uint plane, uint batches)
     [[unroll]] for (uint j = 0; j < steps; j++)
     {
         uint u = lane + 128 * j;
-        vals[j] = u < p.spatial / 4 ? x[base + u] : vec4(0);
+        vals[j] = u < p.spatial / 4 ? x[VKDNN_INDEX(base + u)] : vec4(0);
         sum += vals[j];
     }
     float total = combine(vec2(sum4(sum), 0)).x, center = total / float(p.spatial);
@@ -419,8 +421,8 @@ void registerPlane(uint plane, uint batches)
     vec2 v = combine(vec2(sum4(sq), sum4(dev)));
     if (lane == 0)
     {
-        partials[k * batches + n] = vec4(total, v, 0);
-        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+        partials[VKDNN_INDEX(k * batches + n)] = vec4(total, v, 0);
+        if (n == 0) { partials[VKDNN_INDEX(p.channels * batches + k)] = vec4(scale[VKDNN_INDEX(p.offset[2] + k)], bias[VKDNN_INDEX(p.offset[3] + k)], 0, 0); }
     }
 }
 void shortPlane(uint plane, uint lane, uint batches)
@@ -432,7 +434,7 @@ void shortPlane(uint plane, uint lane, uint batches)
     [[unroll]] for (uint j = 0; j < 16; j++)
     {
         uint u = lane + 32 * j;
-        vals[j] = u < p.spatial ? inputData[base + u] : 0;
+        vals[j] = u < p.spatial ? inputData[VKDNN_INDEX(base + u)] : 0;
         sum += vals[j];
     }
     sum = subgroupAdd(sum);
@@ -446,8 +448,8 @@ void shortPlane(uint plane, uint lane, uint batches)
     v = subgroupAdd(v);
     if (subgroupElect())
     {
-        partials[k * batches + n] = vec4(sum, v, 0);
-        if (n == 0) { partials[p.channels * batches + k] = vec4(scale[p.offset[2] + k], bias[p.offset[3] + k], 0, 0); }
+        partials[VKDNN_INDEX(k * batches + n)] = vec4(sum, v, 0);
+        if (n == 0) { partials[VKDNN_INDEX(p.channels * batches + k)] = vec4(scale[VKDNN_INDEX(p.offset[2] + k)], bias[VKDNN_INDEX(p.offset[3] + k)], 0, 0); }
     }
 }
 void main()
@@ -510,27 +512,27 @@ void main()
     barrier();
     if (stage == 9 || stage == 15)
     {
-        vec2 affine = moments[p.channels * batches + channel].xy;
+        vec2 affine = moments[VKDNN_INDEX(p.channels * batches + channel)].xy;
         for (uint j = gl_LocalInvocationIndex; j < p.spatial; j += 128)
         {
             uint idx = (firstBatch * p.channels + channel) * p.spatial + j;
             float val = 0;
-            if (p.alpha != 0) { val = p.alpha * (affine.x * ((inputData[p.offset[0] + idx] - stats.x) * stats.y) + affine.y); }
-            if (p.beta != 0) { val += p.beta * second[p.offset[1] + idx]; }
-            second[p.offset[1] + idx] = val;
+            if (p.alpha != 0) { val = p.alpha * (affine.x * ((inputData[VKDNN_INDEX(p.offset[0] + idx)] - stats.x) * stats.y) + affine.y); }
+            if (p.beta != 0) { val += p.beta * second[VKDNN_INDEX(p.offset[1] + idx)]; }
+            second[VKDNN_INDEX(p.offset[1] + idx)] = val;
         }
         return;
     }
     if (stage == 4)
     {
-        vec2 affine = moments[p.channels * batches + channel].xy;
+        vec2 affine = moments[VKDNN_INDEX(p.channels * batches + channel)].xy;
         for (uint j = gl_LocalInvocationIndex; j < width; j += 128) { apply((firstBatch * p.channels + channel) * width + j, affine); }
         return;
     }
     uint batch = firstBatch + gl_SubgroupID;
     if (batch >= batches) { return; }
     uint index = (batch * p.channels + channel) * width + lane;
-    vec2 affine = moments[p.channels * batches + channel].xy;
+    vec2 affine = moments[VKDNN_INDEX(p.channels * batches + channel)].xy;
     apply(index, affine);
     if (lane + Lanes < width) { apply(index + Lanes, affine); }
 }

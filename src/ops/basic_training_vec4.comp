@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_spirv_intrinsics : require
 
 spirv_execution_mode(capabilities = [4466], 4461, 32);
@@ -29,24 +31,24 @@ void main()
 {
     const uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 128u + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
-    const vec4 first = a[p.offset[0] + i];
+    const vec4 first = a[VKDNN_INDEX(p.offset[0] + i)];
     const uint secondIndex = p.offset[1] + i;
 #if defined(BASIC_TRAINING_L1)
-    const vec4 diff = first - b[secondIndex];
+    const vec4 diff = first - b[VKDNN_INDEX(secondIndex)];
     const vec4 negative = mix(vec4(0.0), vec4(-1.0), lessThan(diff, vec4(0.0)));
     const vec4 signValue = mix(negative, vec4(1.0), greaterThan(diff, vec4(0.0)));
     const uint dst = p.offset[2] + i;
-    const vec4 oldGradient = c[dst];
-    c[dst] = mix(p.beta * oldGradient + p.alpha * signValue, oldGradient, isnan(oldGradient));
+    const vec4 oldGradient = c[VKDNN_INDEX(dst)];
+    c[VKDNN_INDEX(dst)] = mix(p.beta * oldGradient + p.alpha * signValue, oldGradient, isnan(oldGradient));
 #elif defined(BASIC_TRAINING_KL)
-    const vec4 oldGradient = b[secondIndex];
-    b[secondIndex] = mix(p.beta * oldGradient + (p.alpha * 0.5) * (exp(first) - 1.0), oldGradient, isnan(oldGradient));
+    const vec4 oldGradient = b[VKDNN_INDEX(secondIndex)];
+    b[VKDNN_INDEX(secondIndex)] = mix(p.beta * oldGradient + (p.alpha * 0.5) * (exp(first) - 1.0), oldGradient, isnan(oldGradient));
 #elif defined(BASIC_TRAINING_REPARAM)
-    d[p.offset[3] + i] = first + exp(b[secondIndex] * 0.5) * c[p.offset[2] + i];
+    d[VKDNN_INDEX(p.offset[3] + i)] = first + exp(b[VKDNN_INDEX(secondIndex)] * 0.5) * c[VKDNN_INDEX(p.offset[2] + i)];
 #elif defined(BASIC_TRAINING_RMSPROP)
-    const vec4 gradientSquare = b[secondIndex] * p.alpha + first * first * (1.0 - p.alpha);
-    b[secondIndex] = gradientSquare;
-    c[p.offset[2] + i] = first / sqrt(gradientSquare + p.beta);
+    const vec4 gradientSquare = b[VKDNN_INDEX(secondIndex)] * p.alpha + first * first * (1.0 - p.alpha);
+    b[VKDNN_INDEX(secondIndex)] = gradientSquare;
+    c[VKDNN_INDEX(p.offset[2] + i)] = first / sqrt(gradientSquare + p.beta);
 #else
 #error A basic training operation must be selected
 #endif

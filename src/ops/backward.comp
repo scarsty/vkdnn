@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) buffer Activated { float y[]; };
@@ -67,18 +69,18 @@ void scalar(uint i)
     bool bad = isNanBits(p.alpha) || isNanBits(p.beta);
     if (p.alpha != 0.0)
     {
-        float gradient = dy[p.dyOffset + i];
+        float gradient = dy[VKDNN_INDEX(p.dyOffset + i)];
         float derivative = 0.0;
         bad = bad || isNanBits(gradient);
         if (p.mode == 1)
         {
-            float v = x[p.xOffset + i];
+            float v = x[VKDNN_INDEX(p.xOffset + i)];
             bad = bad || (isNanBits(v) && p.nan == 1);
             if (!isNanBits(v) && v > 0.0) { derivative = 1.0; }
         }
         else if (p.mode == 6)
         {
-            float v = x[p.xOffset + i];
+            float v = x[VKDNN_INDEX(p.xOffset + i)];
             float z = 0.7978845608 * (v + 0.044715 * v * v * v);
             float t = tanh(z);
             bad = bad || isNanBits(v);
@@ -86,12 +88,12 @@ void scalar(uint i)
         }
         else if (p.mode == 3 || p.mode == 4 || p.mode >= 7)
         {
-            derivative = extendedDerivative(x[p.xOffset + i]);
+            derivative = extendedDerivative(x[VKDNN_INDEX(p.xOffset + i)]);
             bad = bad || isNanBits(derivative);
         }
         else
         {
-            float v = y[p.yOffset + i];
+            float v = y[VKDNN_INDEX(p.yOffset + i)];
             bad = bad || isNanBits(v);
             if (p.mode == 0) { derivative = v * (1.0 - v); }
             else
@@ -103,12 +105,12 @@ void scalar(uint i)
     }
     if (p.beta != 0.0)
     {
-        float prior = dx[p.dxOffset + i];
+        float prior = dx[VKDNN_INDEX(p.dxOffset + i)];
         bad = bad || isNanBits(prior);
         result += p.beta * prior;
     }
     if (bad) { result = uintBitsToFloat(0x7fc00000u); }
-    dx[p.dxOffset + i] = result;
+    dx[VKDNN_INDEX(p.dxOffset + i)] = result;
 }
 void main()
 {
@@ -121,12 +123,12 @@ void main()
         {
             uint j = group * 256 + gl_LocalInvocationID.x + 64 * part;
             if (j >= p.count) { break; }
-            float g = x[p.xOffset + j];
-            float m = y[p.yOffset + j] * p.alpha + g * (1 - p.alpha);
-            float v = dy[p.dyOffset + j] * p.beta + g * g * (1 - p.beta);
-            y[p.yOffset + j] = m;
-            dy[p.dyOffset + j] = v;
-            dx[p.dxOffset + j] = (m / p.correction1) / (sqrt(v / p.correction2) + p.epsilon);
+            float g = x[VKDNN_INDEX(p.xOffset + j)];
+            float m = y[VKDNN_INDEX(p.yOffset + j)] * p.alpha + g * (1 - p.alpha);
+            float v = dy[VKDNN_INDEX(p.dyOffset + j)] * p.beta + g * g * (1 - p.beta);
+            y[VKDNN_INDEX(p.yOffset + j)] = m;
+            dy[VKDNN_INDEX(p.dyOffset + j)] = v;
+            dx[VKDNN_INDEX(p.dxOffset + j)] = (m / p.correction1) / (sqrt(v / p.correction2) + p.epsilon);
         }
         return;
     }
@@ -140,12 +142,12 @@ void main()
     bvec4 bad = bvec4(isNanBits(p.alpha) || isNanBits(p.beta));
     if (p.alpha != 0.0)
     {
-        vec4 d = vec4(dy[p.dyOffset + i], dy[p.dyOffset + i + 1], dy[p.dyOffset + i + 2], dy[p.dyOffset + i + 3]);
+        vec4 d = vec4(dy[VKDNN_INDEX(p.dyOffset + i)], dy[VKDNN_INDEX(p.dyOffset + i + 1)], dy[VKDNN_INDEX(p.dyOffset + i + 2)], dy[VKDNN_INDEX(p.dyOffset + i + 3)]);
         vec4 v;
-        if (p.mode == 1 || p.mode == 6) { v = vec4(x[p.xOffset + i], x[p.xOffset + i + 1], x[p.xOffset + i + 2], x[p.xOffset + i + 3]); }
+        if (p.mode == 1 || p.mode == 6) { v = vec4(x[VKDNN_INDEX(p.xOffset + i)], x[VKDNN_INDEX(p.xOffset + i + 1)], x[VKDNN_INDEX(p.xOffset + i + 2)], x[VKDNN_INDEX(p.xOffset + i + 3)]); }
         else
         {
-            v = vec4(y[p.yOffset + i], y[p.yOffset + i + 1], y[p.yOffset + i + 2], y[p.yOffset + i + 3]);
+            v = vec4(y[VKDNN_INDEX(p.yOffset + i)], y[VKDNN_INDEX(p.yOffset + i + 1)], y[VKDNN_INDEX(p.yOffset + i + 2)], y[VKDNN_INDEX(p.yOffset + i + 3)]);
         }
         vec4 derivative;
         if (p.mode == 1) { derivative = mix(vec4(0.0), vec4(1.0), greaterThan(v, vec4(0.0))); }
@@ -168,10 +170,10 @@ void main()
     }
     if (p.beta != 0.0)
     {
-        vec4 old = vec4(dx[p.dxOffset + i], dx[p.dxOffset + i + 1], dx[p.dxOffset + i + 2], dx[p.dxOffset + i + 3]);
+        vec4 old = vec4(dx[VKDNN_INDEX(p.dxOffset + i)], dx[VKDNN_INDEX(p.dxOffset + i + 1)], dx[VKDNN_INDEX(p.dxOffset + i + 2)], dx[VKDNN_INDEX(p.dxOffset + i + 3)]);
         for (int j = 0; j < 4; ++j) { bad[j] = bad[j] || isNanBits(old[j]); }
         result += p.beta * old;
     }
     result = mix(result, vec4(uintBitsToFloat(0x7fc00000u)), bad);
-    for (uint j = 0; j < 4; ++j) { dx[p.dxOffset + i + j] = result[j]; }
+    for (uint j = 0; j < 4; ++j) { dx[VKDNN_INDEX(p.dxOffset + i + j)] = result[j]; }
 }

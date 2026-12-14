@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 384) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
@@ -27,14 +29,14 @@ void main()
         uint sx = c * 512 + lane, dc = id / 64;
         uint inputPlane = p.h * p.w, gradientPlane = p.oh * p.ow;
         uint gx = p.aOffset + c * inputPlane + uint(ir) * p.w + lane;
-        strip[sx] = lane < p.w ? x[gx] : 0.0;
-        strip[128 + sx] = lane < p.w && p.n > 1 ? x[gx + 3 * inputPlane] : 0.0;
+        strip[sx] = lane < p.w ? x[VKDNN_INDEX(gx)] : 0.0;
+        strip[128 + sx] = lane < p.w && p.n > 1 ? x[VKDNN_INDEX(gx + 3 * inputPlane)] : 0.0;
         bool producer = dc < 4 && oc0 + dc < p.k && col < p.ow;
         uint gy = p.bOffset + (oc0 + dc) * gradientPlane + split * p.ow + col;
         if (producer)
         {
-            dy[id] = gradient[gy];
-            dy[256 + id] = p.n > 1 ? gradient[gy + p.k * gradientPlane] : 0.0;
+            dy[id] = gradient[VKDNN_INDEX(gy)];
+            dy[256 + id] = p.n > 1 ? gradient[VKDNN_INDEX(gy + p.k * gradientPlane)] : 0.0;
         }
         barrier();
         for (uint n = 0; n < p.n; n += 2)
@@ -45,13 +47,13 @@ void main()
             {
                 if (lane < p.w)
                 {
-                    next0 = x[gx + (n + 2) * 3 * inputPlane];
-                    if (n + 3 < p.n) { next1 = x[gx + (n + 3) * 3 * inputPlane]; }
+                    next0 = x[VKDNN_INDEX(gx + (n + 2) * 3 * inputPlane)];
+                    if (n + 3 < p.n) { next1 = x[VKDNN_INDEX(gx + (n + 3) * 3 * inputPlane)]; }
                 }
                 if (producer)
                 {
-                    ga = gradient[gy + (n + 2) * p.k * gradientPlane];
-                    if (n + 3 < p.n) { gb = gradient[gy + (n + 3) * p.k * gradientPlane]; }
+                    ga = gradient[VKDNN_INDEX(gy + (n + 2) * p.k * gradientPlane)];
+                    if (n + 3 < p.n) { gb = gradient[VKDNN_INDEX(gy + (n + 3) * p.k * gradientPlane)]; }
                 }
             }
             if (oc < p.k && col < p.ow)
@@ -117,7 +119,7 @@ void main()
         {
             if (oc + j / 5 >= p.k) { break; }
             uint w = ((oc + j / 5) * 3 + c) * 25 + fr * 5 + j % 5;
-            y[w * 64 + split] = part[j * 192 + slot];
+            y[VKDNN_INDEX(w * 64 + split)] = part[j * 192 + slot];
         }
     }
 }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint W = 1;
@@ -52,7 +54,7 @@ void main()
                 if (K % 4 == 0 || oc + j < K)
                 {
                     uint dst = p.bOffset + ((batch * K + oc + j) * OH + row) * OW + col;
-                    vec4 grad = dy[dst / 4 + q];
+                    vec4 grad = dy[VKDNN_INDEX(dst / 4 + q)];
                     grad0[q][j] = grad.x;
                     grad1[q][j] = grad.y;
                     grad2[q][j] = grad.z;
@@ -71,15 +73,15 @@ void main()
             if (stride == 1)
             {
                 // Skip padded products entirely so nonfinite gradients cannot contaminate invalid taps.
-                vec4 lo = x[src / 4], hi = x[src / 4 + 1];
+                vec4 lo = x[VKDNN_INDEX(src / 4)], hi = x[VKDNN_INDEX(src / 4 + 1)];
                 vec4 previous = vec4(0), next = vec4(0);
                 if (col != 0)
                 {
-                    previous = x[src / 4 - 1];
+                    previous = x[VKDNN_INDEX(src / 4 - 1)];
                 }
                 if (col + 8 < OW)
                 {
-                    next = x[src / 4 + 2];
+                    next = x[VKDNN_INDEX(src / 4 + 2)];
                 }
                 [[unroll]] for (uint q = 0; q < 2; q++)
                 {
@@ -104,8 +106,8 @@ void main()
                 continue;
             }
             vec4 inputs[5];
-            [[unroll]] for (uint j = 0; j < 4; ++j) { inputs[j] = x[src / 4 + j]; }
-            if (col != 0) { inputs[4] = x[src / 4 - 1]; }
+            [[unroll]] for (uint j = 0; j < 4; ++j) { inputs[j] = x[VKDNN_INDEX(src / 4 + j)]; }
+            if (col != 0) { inputs[4] = x[VKDNN_INDEX(src / 4 - 1)]; }
 
             [[unroll]] for (uint q = 0; q < 2; q++)
             {
@@ -123,7 +125,7 @@ void main()
                 sums[r * 5 + 3] = fma(d, vec4(right.w), fma(c, vec4(right.y), fma(b, vec4(left.w), fma(a, vec4(left.y), sums[r * 5 + 3]))));
                 sums[r * 5 + 4] = fma(c, vec4(right.z), fma(b, vec4(right.x), fma(a, vec4(left.z), sums[r * 5 + 4])));
                 if (q == 0) { sums[r * 5 + 4] = fma(d, vec4(inputs[2].x), sums[r * 5 + 4]); }
-                else if (col + 8 < OW) { sums[r * 5 + 4] = fma(d, vec4(x[src / 4 + 4].x), sums[r * 5 + 4]); }
+                else if (col + 8 < OW) { sums[r * 5 + 4] = fma(d, vec4(x[VKDNN_INDEX(src / 4 + 4)].x), sums[r * 5 + 4]); }
             }
         }
     }
@@ -150,7 +152,7 @@ void main()
             uint at = lane % 5 * 8, k = lane / 5;
             float a = (reduced[at][k] + reduced[at + 4][k]) + (reduced[at + 2][k] + reduced[at + 6][k]);
             float b = (reduced[at + 1][k] + reduced[at + 5][k]) + (reduced[at + 3][k] + reduced[at + 7][k]);
-            y[split * p.count + ((oc + k) * C + ic) * 25 + tapRow * 5 + lane % 5] = a + b;
+            y[VKDNN_INDEX(split * p.count + ((oc + k) * C + ic) * 25 + tapRow * 5 + lane % 5)] = a + b;
         }
         barrier();
     }

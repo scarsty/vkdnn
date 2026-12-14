@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
@@ -36,13 +38,13 @@ void main()
 
         [[unroll]] for (uint z = 0; z < 4; z++)
         {
-            va[u][z] = w[p.bOffset + k * m + min(first + r + z * (M / 4), m - 1)];
+            va[u][z] = w[VKDNN_INDEX(p.bOffset + k * m + min(first + r + z * (M / 4), m - 1))];
         }
     }
     [[unroll]] for (uint u = 0; u < countB; u++)
     {
         uint tid = lane + u * M * 4, k = tid / 32, col = tid % 32;
-        vb[u] = vx[(p.aOffset + k * n + min(second + col * 4, n - 4)) / 4];
+        vb[u] = vx[VKDNN_INDEX((p.aOffset + k * n + min(second + col * 4, n - 4)) / 4)];
     }
     for (uint base = 0; base < depth; base += K)
     {
@@ -54,14 +56,14 @@ void main()
             left[k][r] = va[u];
             [[unroll]] for (uint z = 0; z < 4; z++)
             {
-                va[u][z] = w[p.bOffset + (nextK + k) * m + min(first + r + z * (M / 4), m - 1)];
+                va[u][z] = w[VKDNN_INDEX(p.bOffset + (nextK + k) * m + min(first + r + z * (M / 4), m - 1))];
             }
         }
         [[unroll]] for (uint u = 0; u < countB; u++)
         {
             uint tid = lane + u * M * 4, k = tid / 32, col = tid % 32;
             right[k][col] = vb[u];
-            vb[u] = vx[(p.aOffset + (nextK + k) * n + min(second + col * 4, n - 4)) / 4];
+            vb[u] = vx[VKDNN_INDEX((p.aOffset + (nextK + k) * n + min(second + col * 4, n - 4)) / 4)];
         }
         barrier();
         [[dont_unroll]] for (uint block = 0; block < K; block += stepK)
@@ -91,7 +93,7 @@ void main()
             uint row = first + r + i * (M / 4);
             if (row < m)
             {
-                y[p.cOffset + col * m + row] = sums[j][i];
+                y[VKDNN_INDEX(p.cOffset + col * m + row)] = sums[j][i];
             }
         }
     }

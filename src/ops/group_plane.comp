@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -26,9 +28,9 @@ void store(uint i, float v)
     precise float val = p.alpha * v;
     if (p.beta != 0)
     {
-        val += p.beta * y[p.cOffset + i];
+        val += p.beta * y[VKDNN_INDEX(p.cOffset + i)];
     }
-    y[p.cOffset + i] = val;
+    y[VKDNN_INDEX(p.cOffset + i)] = val;
 }
 const uint tileWidth = 16, tileHeight = 4;
 const uint forwardSpan = spec == 144 ? 24 : 32;
@@ -64,12 +66,12 @@ void tiled()
             {
                 if (spec == 133 || spec == 141)
                 {
-                    if (((y0 | x0) & 1) == 0) { val = w[p.bOffset + ((imageGroup * depth + ic) * p.oh + y0 / 2) * p.ow + x0 / 2]; }
+                    if (((y0 | x0) & 1) == 0) { val = w[VKDNN_INDEX(p.bOffset + ((imageGroup * depth + ic) * p.oh + y0 / 2) * p.ow + x0 / 2)]; }
                 }
                 else
                 {
                     uint index = ((imageGroup * depth + ic) * p.h + y0) * p.w + x0;
-                    val = direction == 0 ? x[p.aOffset + index] : w[p.bOffset + index];
+                    val = direction == 0 ? x[VKDNN_INDEX(p.aOffset + index)] : w[VKDNN_INDEX(p.bOffset + index)];
                 }
             }
             pixels[idx] = val;
@@ -81,10 +83,10 @@ void tiled()
             if (channel + local < outputs && ic < depth)
             {
                 uint dst = channel + local;
-                if (direction == 0) { val = w[p.bOffset + ((group * outputs + dst) * depth + ic) * 9 + tap]; }
+                if (direction == 0) { val = w[VKDNN_INDEX(p.bOffset + ((group * outputs + dst) * depth + ic) * 9 + tap)]; }
                 else
                 {
-                    val = x[p.aOffset + ((group * depth + ic) * outputs + dst) * 9 + 8 - tap];
+                    val = x[VKDNN_INDEX(p.aOffset + ((group * depth + ic) * outputs + dst) * 9 + 8 - tap)];
                 }
             }
             coeff[(idx % 36) * (outputChannels + 1) + local] = val;
@@ -128,11 +130,11 @@ void filterPair()
         uint batch = i / area, offset = i % area, row = offset / p.w + ky - 1, col = offset % p.w;
         if (row >= p.h) { continue; }
         uint index = p.bOffset + (batch * p.k + ch) * area + offset;
-        vec2 grad = vec2(w[index], w[index + area]);
+        vec2 grad = vec2(w[VKDNN_INDEX(index)], w[VKDNN_INDEX(index + area)]);
         [[unroll]] for (uint j = 0; j < 2; ++j)
         {
             uint a = p.aOffset + ((batch * p.c + channel + j) * p.h + row) * p.w + col;
-            vec3 patchValue = vec3(col > 0 ? x[a - 1] : 0, x[a], col + 1 < p.w ? x[a + 1] : 0);
+            vec3 patchValue = vec3(col > 0 ? x[VKDNN_INDEX(a - 1)] : 0, x[VKDNN_INDEX(a)], col + 1 < p.w ? x[VKDNN_INDEX(a + 1)] : 0);
             [[unroll]] for (uint k = 0; k < 2; ++k) { sums[k * 2 + j] = fma(patchValue, vec3(grad[k]), sums[k * 2 + j]); }
         }
     }
@@ -178,8 +180,8 @@ void main()
                 continue;
             }
             uint pos = p.aOffset + ((batch * p.c + ch / width * width + ci) * p.h + row) * p.w + col;
-            float v = w[p.bOffset + (batch * p.c + ch) * area + offset];
-            vec3 sampleX = vec3(col > 0 ? x[pos - 1] : 0, x[pos], col + 1 < p.w ? x[pos + 1] : 0);
+            float v = w[VKDNN_INDEX(p.bOffset + (batch * p.c + ch) * area + offset)];
+            vec3 sampleX = vec3(col > 0 ? x[VKDNN_INDEX(pos - 1)] : 0, x[VKDNN_INDEX(pos)], col + 1 < p.w ? x[VKDNN_INDEX(pos + 1)] : 0);
             if (col > 0)
             {
                 acc.x = fma(v, sampleX.x, acc.x);
@@ -221,7 +223,7 @@ void main()
             if (col < p.w && row < p.h)
             {
                 uint idx = (origin / width * width + base + i / 324) * area + row * p.w + col;
-                val = direction == 0 ? x[p.aOffset + idx] : w[p.bOffset + idx];
+                val = direction == 0 ? x[VKDNN_INDEX(p.aOffset + idx)] : w[VKDNN_INDEX(p.bOffset + idx)];
             }
             tile[i] = val;
         }
@@ -230,7 +232,7 @@ void main()
             uint ch = i / 36, k = i / 9 % 4, tap = i % 9;
             uint fi = ((firstK + k) * width + base + ch) * 9 + tap;
             uint bi = ((firstK / width * width + base + ch) * width + firstK % width + k) * 9 + 8 - tap;
-            filterTile[i] = direction == 0 ? w[p.bOffset + fi] : x[p.aOffset + bi];
+            filterTile[i] = direction == 0 ? w[VKDNN_INDEX(p.bOffset + fi)] : x[VKDNN_INDEX(p.aOffset + bi)];
         }
         barrier();
         [[unroll]] for (uint i = 0; i < 36; ++i)

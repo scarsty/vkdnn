@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -40,8 +42,8 @@ void main()
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
                 uint k = colLane + 8 * j;
-                tileA[k][rowLane] = a[p.aOffset / 4 + (batch * p.k + base + k) * ldc + coord];
-                tileB[k][rowLane] = b[p.bOffset / 4 + (base + k) * ldb + colGroup / 4 + rowLane];
+                tileA[k][rowLane] = a[VKDNN_INDEX(p.aOffset / 4 + (batch * p.k + base + k) * ldc + coord)];
+                tileB[k][rowLane] = b[VKDNN_INDEX(p.bOffset / 4 + (base + k) * ldb + colGroup / 4 + rowLane)];
             }
         }
         else
@@ -56,15 +58,15 @@ void main()
                 float left = 0, right = 0;
                 if (yy < p.h)
                 {
-                    x0 = a[idx];
-                    x1 = a[idx + 1];
+                    x0 = a[VKDNN_INDEX(idx)];
+                    x1 = a[VKDNN_INDEX(idx + 1)];
                     if (col > 0)
                     {
-                        left = a[idx - 1].w;
+                        left = a[VKDNN_INDEX(idx - 1)].w;
                     }
                     if (col + 8 < p.w)
                     {
-                        right = a[idx + 2].x;
+                        right = a[VKDNN_INDEX(idx + 2)].x;
                     }
                 }
                 v0 = vec4(left, x0.yw, x1.y);
@@ -75,7 +77,7 @@ void main()
             else
             {
                 uint idx = (p.aOffset + ((batch * p.c + ic) * p.h + row) * p.w + col) / 4;
-                vec4 x0 = a[idx], x1 = a[idx + 1], x2 = a[idx + p.w / 4], x3 = a[idx + p.w / 4 + 1];
+                vec4 x0 = a[VKDNN_INDEX(idx)], x1 = a[VKDNN_INDEX(idx + 1)], x2 = a[VKDNN_INDEX(idx + p.w / 4)], x3 = a[VKDNN_INDEX(idx + p.w / 4 + 1)];
                 v0 = vec4(x0.xz, x1.xz);
                 v1 = vec4(x0.yw, x1.yw);
                 v2 = vec4(x2.xz, x3.xz);
@@ -89,10 +91,10 @@ void main()
             uint group = lane / 8;
             uint slot = group ^ bk;
             uint offset = bStart + base / 4;
-            vec4 wv0 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset];
-            vec4 wv1 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset + ldb];
-            vec4 wv2 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset + 2 * ldb];
-            vec4 wv3 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset + 3 * ldb];
+            vec4 wv0 = colGroup + 4 * group >= p.k ? vec4(0) : b[VKDNN_INDEX(offset)];
+            vec4 wv1 = colGroup + 4 * group >= p.k ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
+            vec4 wv2 = colGroup + 4 * group >= p.k ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
+            vec4 wv3 = colGroup + 4 * group >= p.k ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
             tileB[4 * bk][slot] = vec4(wv0.x, wv1.x, wv2.x, wv3.x);
             tileB[4 * bk + 1][slot] = vec4(wv0.y, wv1.y, wv2.y, wv3.y);
             tileB[4 * bk + 2][slot] = vec4(wv0.z, wv1.z, wv2.z, wv3.z);
@@ -133,11 +135,11 @@ void main()
                 precise vec4 l = p.alpha * vec4(u.x, v.x, u.y, v.y), r = p.alpha * vec4(u.z, v.z, u.w, v.w);
                 if (p.beta != 0)
                 {
-                    l += p.beta * c[at];
-                    r += p.beta * c[at + 1];
+                    l += p.beta * c[VKDNN_INDEX(at)];
+                    r += p.beta * c[VKDNN_INDEX(at + 1)];
                 }
-                c[at] = l;
-                c[at + 1] = r;
+                c[VKDNN_INDEX(at)] = l;
+                c[VKDNN_INDEX(at + 1)] = r;
             }
         }
     }
@@ -167,7 +169,7 @@ void main()
                             {
                                 uint ai = p.aOffset + ((batch * p.c + f / 16) * p.h + yy) * p.w + xx;
                                 uint bi = p.bOffset + ch * features + f;
-                                value += a[ai / 4][ai % 4] * b[bi / 4][bi % 4];
+                                value += a[VKDNN_INDEX(ai / 4)][ai % 4] * b[VKDNN_INDEX(bi / 4)][bi % 4];
                             }
                         }
                         sum[component] = value;
@@ -176,9 +178,9 @@ void main()
                 precise vec4 v = p.alpha * sum;
                 if (p.beta != 0)
                 {
-                    v += p.beta * c[idx];
+                    v += p.beta * c[VKDNN_INDEX(idx)];
                 }
-                c[idx] = v;
+                c[VKDNN_INDEX(idx)] = v;
             }
         }
     }

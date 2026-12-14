@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer X { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer W { float w[]; };
@@ -33,7 +35,7 @@ void main()
             {
                 int iy = int(oy * 2 + i % 209 / 19) - 2;
                 int ix = int(ox * 2 + i % 19) - 2;
-                inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * p.h + uint(iy)) * p.w + uint(ix)];
+                inputStripe[i] = x[VKDNN_INDEX(p.aOffset + ((batch * 3 + i / 209) * p.h + uint(iy)) * p.w + uint(ix))];
             }
             barrier();
 // Interior only: K8 publication and channel/row/column MAC order match the edge loop.
@@ -43,7 +45,7 @@ void main()
         { \
             uint ch = oc + i / 8, tap = first + i % 8; \
             weightTile[i] = 0.0; \
-            if (ch < p.k && tap < 75) { weightTile[i] = w[p.bOffset + ch * 75 + tap]; } \
+            if (ch < p.k && tap < 75) { weightTile[i] = w[VKDNN_INDEX(p.bOffset + ch * 75 + tap)]; } \
         } \
         barrier();
 #define FIRST_TAP(t, offset) \
@@ -164,7 +166,7 @@ void main()
                 int ix = int(ox * 2 + i % 19) - 2;
                 if (iy >= 0 && uint(iy) < p.h && ix >= 0 && uint(ix) < p.w)
                 {
-                    inputStripe[i] = x[p.aOffset + ((batch * 3 + i / 209) * p.h + uint(iy)) * p.w + uint(ix)];
+                    inputStripe[i] = x[VKDNN_INDEX(p.aOffset + ((batch * 3 + i / 209) * p.h + uint(iy)) * p.w + uint(ix))];
                 }
             }
             barrier();
@@ -313,9 +315,9 @@ void main()
             if (ch >= p.k) { continue; }
             uint idx = p.cOffset + ((batch * p.k + ch) * p.oh + oy + j) * p.ow + ox + lane % 8;
             float v = product(p.alpha, sums[j][k]);
-            if (p.beta != 0.0) { v += product(p.beta, y[idx]); }
+            if (p.beta != 0.0) { v += product(p.beta, y[VKDNN_INDEX(idx)]); }
             if (nanBits(v) || nanBits(p.alpha) || nanBits(p.beta)) { v = uintBitsToFloat(0x7fc00000u); }
-            y[idx] = v;
+            y[VKDNN_INDEX(idx)] = v;
         }
     }
 }

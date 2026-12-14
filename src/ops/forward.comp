@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
@@ -13,31 +15,31 @@ layout(push_constant) uniform Params
 p;
 shared float reduction[64];
 shared uint invalid[64];
-float loadX(uint i) { return x[p.xOffset + i]; }
+float loadX(uint i) { return x[VKDNN_INDEX(p.xOffset + i)]; }
 bool isNanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 void storeY(uint i, float v)
 {
     if (isNanBits(v))
     {
-        y[p.yOffset + i] = uintBitsToFloat(0x7fc00000u);
+        y[VKDNN_INDEX(p.yOffset + i)] = uintBitsToFloat(0x7fc00000u);
         return;
     }
     if (isNanBits(p.alpha) || isNanBits(p.beta))
     {
-        y[p.yOffset + i] = uintBitsToFloat(0x7fc00000u);
+        y[VKDNN_INDEX(p.yOffset + i)] = uintBitsToFloat(0x7fc00000u);
         return;
     }
-    if (p.beta != 0.0 && isNanBits(y[p.yOffset + i]))
+    if (p.beta != 0.0 && isNanBits(y[VKDNN_INDEX(p.yOffset + i)]))
     {
-        y[p.yOffset + i] = uintBitsToFloat(0x7fc00000u);
+        y[VKDNN_INDEX(p.yOffset + i)] = uintBitsToFloat(0x7fc00000u);
         return;
     }
     float r = p.alpha * v;
     if (p.beta != 0.0)
     {
-        r += p.beta * y[p.yOffset + i];
+        r += p.beta * y[VKDNN_INDEX(p.yOffset + i)];
     }
-    y[p.yOffset + i] = r;
+    y[VKDNN_INDEX(p.yOffset + i)] = r;
 }
 // Small channel reductions have independent, contiguous spatial lanes.
 void channelSoftmax()
@@ -64,7 +66,7 @@ void channelSoftmax()
         uint idx = base + j * stride;
         float z = loadX(idx) - m;
         float result = p.op == 17 ? z - logSum : exp(z) / sum;
-        y[p.yOffset + idx] = bad || isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
+        y[VKDNN_INDEX(p.yOffset + idx)] = bad || isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
     }
 }
 void softmax()
@@ -357,7 +359,7 @@ void main()
     if (p.op == 13)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
-        if (i < p.count) { y[p.yOffset + i] = realPower(loadX(i) + p.beta, p.alpha); }
+        if (i < p.count) { y[VKDNN_INDEX(p.yOffset + i)] = realPower(loadX(i) + p.beta, p.alpha); }
         return;
     }
     if (p.op == 15)
@@ -414,8 +416,8 @@ void main()
         {
             uint idx = p.yOffset + start + (j / 2) * p.ow + j % 2;
             precise float r = value;
-            if (p.beta != 0) { r += p.beta * y[idx]; }
-            y[idx] = 4 * r;
+            if (p.beta != 0) { r += p.beta * y[VKDNN_INDEX(idx)]; }
+            y[VKDNN_INDEX(idx)] = 4 * r;
         }
         return;
     }
@@ -443,8 +445,8 @@ void main()
             }
         }
         v *= p.alpha;
-        if (p.beta != 0) { v += p.beta * y[p.yOffset + i]; }
-        y[p.yOffset + i] = v * (p.op == 8 ? 4.0 : 0.25);
+        if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(p.yOffset + i)]; }
+        y[VKDNN_INDEX(p.yOffset + i)] = v * (p.op == 8 ? 4.0 : 0.25);
         return;
     }
     if (p.op == 8 || p.op == 9)
@@ -488,13 +490,13 @@ void main()
             }
         }
         precise float result = p.alpha * sum;
-        if (p.beta != 0) { result += p.beta * y[p.yOffset + i]; }
+        if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(p.yOffset + i)]; }
         if (p.op == 8) { result *= area; }
         else
         {
             result /= area;
         }
-        y[p.yOffset + i] = result;
+        y[VKDNN_INDEX(p.yOffset + i)] = result;
         return;
     }
     if (p.op == 23)
@@ -514,7 +516,7 @@ void main()
         {
             uint index = base + 64 * j;
             float value = loadX(index);
-            y[p.yOffset + index] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+            y[VKDNN_INDEX(p.yOffset + index)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
         }
         return;
     }
@@ -527,7 +529,7 @@ void main()
             float value = loadX(index);
             precise float scaled = p.alpha * value;
             precise float result = p.beta + scaled;
-            y[p.yOffset + index] = isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
+            y[VKDNN_INDEX(p.yOffset + index)] = isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
         }
         return;
     }
@@ -586,7 +588,7 @@ void main()
     if (i >= p.count) { return; }
     if (p.op == 5)
     {
-        y[p.yOffset + i] = p.alpha;
+        y[VKDNN_INDEX(p.yOffset + i)] = p.alpha;
     }
     else if (p.op == 4)
     {

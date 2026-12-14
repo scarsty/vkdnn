@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -42,12 +44,12 @@ void main()
             for (uint j = 0; j < 2; ++j)
             {
                 uint k = base + lane / 8 + j * 16, z = part * p.k + k;
-                tileA[k - base][lane % 8] = k < p.k && z < p.strideA ? a[p.aOffset / 4 + z * (p.m / 4) + row + lane % 8] : vec4(0);
+                tileA[k - base][lane % 8] = k < p.k && z < p.strideA ? a[VKDNN_INDEX(p.aOffset / 4 + z * (p.m / 4) + row + lane % 8)] : vec4(0);
             }
             for (uint j = 0; j < 4; ++j)
             {
                 uint k = base + lane / 16 + j * 8, z = part * p.k + k;
-                tileB[k - base][lane % 16] = k < p.k && z < p.strideA && col + lane % 16 < p.n / 4 ? b[p.bOffset / 4 + z * (p.n / 4) + col + lane % 16] : vec4(0);
+                tileB[k - base][lane % 16] = k < p.k && z < p.strideA && col + lane % 16 < p.n / 4 ? b[VKDNN_INDEX(p.bOffset / 4 + z * (p.n / 4) + col + lane % 16)] : vec4(0);
             }
             barrier();
             [[unroll]] for (uint k = 0; k < 32; ++k)
@@ -60,7 +62,7 @@ void main()
         if (col + lane / 8 < p.n / 4)
         {
             uint start = (part * p.n + 4 * (col + lane / 8)) * (p.m / 4) + row + lane % 8;
-            for (uint i = 0; i < 4; ++i) { c[start + i * (p.m / 4)] = acc[i]; }
+            for (uint i = 0; i < 4; ++i) { c[VKDNN_INDEX(start + i * (p.m / 4))] = acc[i]; }
         }
         return;
     }
@@ -112,13 +114,13 @@ void main()
             {
                 uint origin = p.aOffset + (image * depthValue() + base + k) * p.m;
                 uvec4 indices = origin + min(pos, uvec4(p.m - 1));
-                tileA[k][quartet] = vec4(samples[indices.x], samples[indices.y], samples[indices.z], samples[indices.w]);
+                tileA[k][quartet] = vec4(samples[VKDNN_INDEX(indices.x)], samples[VKDNN_INDEX(indices.y)], samples[VKDNN_INDEX(indices.z)], samples[VKDNN_INDEX(indices.w)]);
             }
             else
             {
-                tileA[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && base + k >= depthValue() ? vec4(0) : a[aStart + (base + k) * lda];
+                tileA[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && base + k >= depthValue() ? vec4(0) : a[VKDNN_INDEX(aStart + (base + k) * lda)];
             }
-            tileB[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA || colGroup + quartet >= p.n / 4)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && (base + k >= depthValue() || colGroup + quartet >= p.n / 4) ? vec4(0) : b[bStart + (base + k) * ldb];
+            tileB[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA || colGroup + quartet >= p.n / 4)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && (base + k >= depthValue() || colGroup + quartet >= p.n / 4) ? vec4(0) : b[VKDNN_INDEX(bStart + (base + k) * ldb)];
         }
         barrier();
         [[unroll]] for (uint block = 0; block < 4; ++block)
@@ -156,11 +158,11 @@ void main()
                     precise vec2 v = vec2(p.alpha * sums[i][j], 0), z = vec2(0);
                     if (p.beta != 0)
                     {
-                        v += p.beta * expanded[dst];
-                        z += p.beta * expanded[dst + p.strideA];
+                        v += p.beta * expanded[VKDNN_INDEX(dst)];
+                        z += p.beta * expanded[VKDNN_INDEX(dst + p.strideA)];
                     }
-                    expanded[dst] = v;
-                    expanded[dst + p.strideA] = z;
+                    expanded[VKDNN_INDEX(dst)] = v;
+                    expanded[VKDNN_INDEX(dst + p.strideA)] = z;
                 }
             }
         }
@@ -179,7 +181,7 @@ void main()
         }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
     }
 }

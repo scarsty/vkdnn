@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer A { float a[]; };
 layout(binding = 1, std430) buffer B { float b[]; };
@@ -52,7 +54,7 @@ vec2 statistics(uint owner, uint lane)
     {
         uint i = owner * p.inner + j;
         if (p.op != GroupForward) { i = batchIndex(owner, j); }
-        sum.x += a[p.offset[0] + i];
+        sum.x += a[VKDNN_INDEX(p.offset[0] + i)];
     }
     float mean = reducePair(sum, lane).x / float(p.inner);
     sum.x = 0.0;
@@ -60,7 +62,7 @@ vec2 statistics(uint owner, uint lane)
     {
         uint i = owner * p.inner + j;
         if (p.op != GroupForward) { i = batchIndex(owner, j); }
-        float delta = a[p.offset[0] + i] - mean;
+        float delta = a[VKDNN_INDEX(p.offset[0] + i)] - mean;
         sum.x += delta * delta;
     }
     return vec2(mean, reducePair(sum, lane).x);
@@ -76,12 +78,12 @@ void batchInference(uint i)
     float value = 0.0;
     if (p.alpha != 0.0)
     {
-        float inv = inversesqrt(f[p.offset[5] + k] + p.epsilon);
-        value = p.alpha * (c[p.offset[2] + k] * ((a[p.offset[0] + i] - e[p.offset[4] + k]) * inv) + d[p.offset[3] + k]);
+        float inv = inversesqrt(f[VKDNN_INDEX(p.offset[5] + k)] + p.epsilon);
+        value = p.alpha * (c[VKDNN_INDEX(p.offset[2] + k)] * ((a[VKDNN_INDEX(p.offset[0] + i)] - e[VKDNN_INDEX(p.offset[4] + k)]) * inv) + d[VKDNN_INDEX(p.offset[3] + k)]);
     }
     uint dst = p.offset[1] + i;
-    if (p.beta != 0.0) { value += p.beta * b[dst]; }
-    b[dst] = value;
+    if (p.beta != 0.0) { value += p.beta * b[VKDNN_INDEX(dst)]; }
+    b[VKDNN_INDEX(dst)] = value;
 }
 
 void batchRunning(uint k, vec2 stats)
@@ -92,13 +94,13 @@ void batchRunning(uint k, vec2 stats)
         uint meanIndex = p.offset[4] + k, varIndex = p.offset[5] + k;
         if (p.factor == 1.0)
         {
-            e[meanIndex] = stats.x;
-            f[varIndex] = sampleVar;
+            e[VKDNN_INDEX(meanIndex)] = stats.x;
+            f[VKDNN_INDEX(varIndex)] = sampleVar;
         }
         else
         {
-            e[meanIndex] = e[meanIndex] * (1.0 - p.factor) + stats.x * p.factor;
-            f[varIndex] = f[varIndex] * (1.0 - p.factor) + sampleVar * p.factor;
+            e[VKDNN_INDEX(meanIndex)] = e[VKDNN_INDEX(meanIndex)] * (1.0 - p.factor) + stats.x * p.factor;
+            f[VKDNN_INDEX(varIndex)] = f[VKDNN_INDEX(varIndex)] * (1.0 - p.factor) + sampleVar * p.factor;
         }
     }
 }
@@ -106,10 +108,10 @@ void batchRunning(uint k, vec2 stats)
 void batchTrainWrite(uint i, float mean, float inv, float scale, float bias)
 {
     uint dst = p.offset[1] + i;
-    float xhat = (a[p.offset[0] + i] - mean) * inv;
+    float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
     float value = scaleValue(scale * xhat + bias, p.alpha);
-    if (p.beta != 0.0) { value += p.beta * b[dst]; }
-    b[dst] = value;
+    if (p.beta != 0.0) { value += p.beta * b[VKDNN_INDEX(dst)]; }
+    b[VKDNN_INDEX(dst)] = value;
 }
 
 void batchTrain(uint k, uint lane)
@@ -121,13 +123,13 @@ void batchTrain(uint k, uint lane)
         batchRunning(k, stats);
         if ((p.flags & 2) != 0)
         {
-            g[p.offset[6] + k] = stats.x;
-            h[p.offset[7] + k] = inv;
+            g[VKDNN_INDEX(p.offset[6] + k)] = stats.x;
+            h[VKDNN_INDEX(p.offset[7] + k)] = inv;
         }
     }
     for (uint j = lane; j < p.inner; j += 64)
     {
-        batchTrainWrite(batchIndex(k, j), stats.x, inv, c[p.offset[2] + k], d[p.offset[3] + k]);
+        batchTrainWrite(batchIndex(k, j), stats.x, inv, c[VKDNN_INDEX(p.offset[2] + k)], d[VKDNN_INDEX(p.offset[3] + k)]);
     }
 }
 
@@ -135,18 +137,18 @@ void batchParamWrite(uint k, vec2 sum)
 {
     uint ds = p.offset[4] + k, db = p.offset[5] + k;
     vec2 grad = vec2(scaleValue(sum.x, p.alphaParam), scaleValue(sum.y, p.alphaParam));
-    if (p.betaParam != 0.0) { grad += p.betaParam * vec2(e[ds], f[db]); }
-    e[ds] = grad.x;
-    f[db] = grad.y;
+    if (p.betaParam != 0.0) { grad += p.betaParam * vec2(e[VKDNN_INDEX(ds)], f[VKDNN_INDEX(db)]); }
+    e[VKDNN_INDEX(ds)] = grad.x;
+    f[VKDNN_INDEX(db)] = grad.y;
 }
 
 void batchGradWrite(uint i, float mean, float inv, float scale, vec2 average)
 {
     uint dst = p.offset[2] + i;
-    float xhat = (a[p.offset[0] + i] - mean) * inv;
-    float value = scaleValue(scale * (b[p.offset[1] + i] - average.y - xhat * average.x), p.alpha);
-    if (p.beta != 0.0) { value += p.beta * c[dst]; }
-    c[dst] = value;
+    float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
+    float value = scaleValue(scale * (b[VKDNN_INDEX(p.offset[1] + i)] - average.y - xhat * average.x), p.alpha);
+    if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(dst)]; }
+    c[VKDNN_INDEX(dst)] = value;
 }
 
 void batchBackward(uint k, uint lane)
@@ -154,8 +156,8 @@ void batchBackward(uint k, uint lane)
     float mean, inv;
     if ((p.flags & 2) != 0)
     {
-        mean = g[p.offset[6] + k];
-        inv = h[p.offset[7] + k];
+        mean = g[VKDNN_INDEX(p.offset[6] + k)];
+        inv = h[VKDNN_INDEX(p.offset[7] + k)];
     }
     else
     {
@@ -167,14 +169,14 @@ void batchBackward(uint k, uint lane)
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = batchIndex(k, j);
-        float dy = b[p.offset[1] + i];
-        float xhat = (a[p.offset[0] + i] - mean) * inv;
+        float dy = b[VKDNN_INDEX(p.offset[1] + i)];
+        float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
         sum += vec2(dy * xhat, dy);
     }
     sum = reducePair(sum, lane);
     if (lane == 0) { batchParamWrite(k, sum); }
     sum /= float(p.inner);
-    float scale = d[p.offset[3] + k] * inv;
+    float scale = d[VKDNN_INDEX(p.offset[3] + k)] * inv;
     for (uint j = lane; j < p.inner; j += 64)
     {
         batchGradWrite(batchIndex(k, j), mean, inv, scale, sum);
@@ -192,22 +194,22 @@ void batchStatsPartial(uint shard, uint lane, uint k, uint first, uint size, uin
     float sum = 0.0;
     for (uint j = lane; j < size; j += 64)
     {
-        sum += a[p.offset[0] + shardElement(k, first, base, contiguous, j)];
+        sum += a[VKDNN_INDEX(p.offset[0] + shardElement(k, first, base, contiguous, j))];
     }
     sum = reducePair(vec2(sum, 0.0), lane).x;
     float mean = sum / float(size);
     vec2 moments = vec2(0.0);
     for (uint j = lane; j < size; j += 64)
     {
-        float delta = a[p.offset[0] + shardElement(k, first, base, contiguous, j)] - mean;
+        float delta = a[VKDNN_INDEX(p.offset[0] + shardElement(k, first, base, contiguous, j))] - mean;
         moments += vec2(delta * delta, delta);
     }
     moments = reducePair(moments, lane);
     if (lane == 0)
     {
-        h[4 * shard] = sum;
-        h[4 * shard + 1] = moments.x;
-        h[4 * shard + 2] = moments.y;
+        h[VKDNN_INDEX(4 * shard)] = sum;
+        h[VKDNN_INDEX(4 * shard + 1)] = moments.x;
+        h[VKDNN_INDEX(4 * shard + 2)] = moments.y;
     }
 }
 
@@ -215,31 +217,31 @@ void batchStatsMerge(uint k, uint lane)
 {
     uint start = k * p.counterLow;
     float sum = 0.0;
-    for (uint part = lane; part < p.counterLow; part += 64) { sum += b[4 * (start + part)]; }
+    for (uint part = lane; part < p.counterLow; part += 64) { sum += b[VKDNN_INDEX(4 * (start + part))]; }
     float mean = reducePair(vec2(sum, 0.0), lane).x / float(p.inner);
     float squares = 0.0;
     for (uint part = lane; part < p.counterLow; part += 64)
     {
         uint index = 4 * (start + part);
         uint size = min(BatchShard, p.inner - part * BatchShard);
-        float delta = b[index] / float(size) - mean;
+        float delta = b[VKDNN_INDEX(index)] / float(size) - mean;
         // Translate the shard's centered second moment to the full-channel mean.
-        squares += b[index + 1] + delta * (2.0 * b[index + 2] + float(size) * delta);
+        squares += b[VKDNN_INDEX(index + 1)] + delta * (2.0 * b[VKDNN_INDEX(index + 2)] + float(size) * delta);
     }
     squares = reducePair(vec2(squares, 0.0), lane).x;
     if (lane == 0)
     {
         float inv = inversesqrt(squares / float(p.inner) + p.epsilon);
         uint stats = batchChannelStats() + 2 * k;
-        b[stats] = mean;
-        b[stats + 1] = inv;
+        b[VKDNN_INDEX(stats)] = mean;
+        b[VKDNN_INDEX(stats + 1)] = inv;
         if (p.op == BatchTrain)
         {
             batchRunning(k, vec2(mean, squares));
             if ((p.flags & 2) != 0)
             {
-                g[p.offset[6] + k] = mean;
-                h[p.offset[7] + k] = inv;
+                g[VKDNN_INDEX(p.offset[6] + k)] = mean;
+                h[VKDNN_INDEX(p.offset[7] + k)] = inv;
             }
         }
     }
@@ -251,15 +253,15 @@ void batchGradPartial(uint shard, uint lane, uint k, uint first, uint size, uint
     for (uint j = lane; j < size; j += 64)
     {
         uint i = shardElement(k, first, base, contiguous, j);
-        float dy = b[p.offset[1] + i];
-        float xhat = (a[p.offset[0] + i] - stats.x) * stats.y;
+        float dy = b[VKDNN_INDEX(p.offset[1] + i)];
+        float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - stats.x) * stats.y;
         sum += vec2(dy * xhat, dy);
     }
     sum = reducePair(sum, lane);
     if (lane == 0)
     {
-        e[4 * shard] = sum.x;
-        e[4 * shard + 1] = sum.y;
+        e[VKDNN_INDEX(4 * shard)] = sum.x;
+        e[VKDNN_INDEX(4 * shard + 1)] = sum.y;
     }
 }
 
@@ -270,7 +272,7 @@ void batchGradMerge(uint k, uint lane)
     for (uint part = lane; part < p.counterLow; part += 64)
     {
         uint index = 4 * (start + part);
-        sum += vec2(b[index], b[index + 1]);
+        sum += vec2(b[VKDNN_INDEX(index)], b[VKDNN_INDEX(index + 1)]);
     }
     sum = reducePair(sum, lane);
     if (lane == 0)
@@ -278,8 +280,8 @@ void batchGradMerge(uint k, uint lane)
         batchParamWrite(k, sum);
         uint index = batchChannelStats() + 2 * (p.owners + k);
         sum /= float(p.inner);
-        b[index] = sum.x;
-        b[index + 1] = sum.y;
+        b[VKDNN_INDEX(index)] = sum.x;
+        b[VKDNN_INDEX(index + 1)] = sum.y;
     }
 }
 
@@ -309,8 +311,8 @@ void batchSpatial(uint shard, uint lane)
     uint index = batchChannelStats() + 2 * k;
     if (batchStage == BatchTrainApply)
     {
-        float mean = h[index], inv = h[index + 1];
-        float scale = c[p.offset[2] + k], bias = d[p.offset[3] + k];
+        float mean = h[VKDNN_INDEX(index)], inv = h[VKDNN_INDEX(index + 1)];
+        float scale = c[VKDNN_INDEX(p.offset[2] + k)], bias = d[VKDNN_INDEX(p.offset[3] + k)];
         for (uint j = lane; j < size; j += 64)
         {
             batchTrainWrite(shardElement(k, first, base, contiguous, j), mean, inv, scale, bias);
@@ -318,10 +320,10 @@ void batchSpatial(uint shard, uint lane)
         return;
     }
     vec2 stats;
-    if ((p.flags & 2) != 0) { stats = vec2(g[p.offset[6] + k], h[p.offset[7] + k]); }
+    if ((p.flags & 2) != 0) { stats = vec2(g[VKDNN_INDEX(p.offset[6] + k)], h[VKDNN_INDEX(p.offset[7] + k)]); }
     else
     {
-        stats = vec2(e[index], e[index + 1]);
+        stats = vec2(e[VKDNN_INDEX(index)], e[VKDNN_INDEX(index + 1)]);
     }
     if (batchStage == BatchGradPartial)
     {
@@ -329,8 +331,8 @@ void batchSpatial(uint shard, uint lane)
         return;
     }
     index += 2 * p.owners;
-    vec2 average = vec2(e[index], e[index + 1]);
-    float scale = d[p.offset[3] + k] * stats.y;
+    vec2 average = vec2(e[VKDNN_INDEX(index)], e[VKDNN_INDEX(index + 1)]);
+    float scale = d[VKDNN_INDEX(p.offset[3] + k)] * stats.y;
     for (uint j = lane; j < size; j += 64)
     {
         batchGradWrite(shardElement(k, first, base, contiguous, j), stats.x, stats.y, scale, average);
@@ -343,14 +345,14 @@ void groupForward(uint k, uint lane)
     float inv = inversesqrt(stats.y / float(p.inner) + p.epsilon);
     if (lane == 0)
     {
-        e[p.offset[4] + k] = stats.x;
-        f[p.offset[5] + k] = inv;
+        e[VKDNN_INDEX(p.offset[4] + k)] = stats.x;
+        f[VKDNN_INDEX(p.offset[5] + k)] = inv;
     }
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = k * p.inner + j, ch = channel(i);
-        float xhat = (a[p.offset[0] + i] - stats.x) * inv;
-        b[p.offset[1] + i] = c[p.offset[2] + ch] * xhat + d[p.offset[3] + ch];
+        float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - stats.x) * inv;
+        b[VKDNN_INDEX(p.offset[1] + i)] = c[VKDNN_INDEX(p.offset[2] + ch)] * xhat + d[VKDNN_INDEX(p.offset[3] + ch)];
     }
 }
 
@@ -362,36 +364,36 @@ void groupBackwardParam(uint ch, uint lane)
     {
         uint i = ((j / p.spatial) * p.channels + ch) * p.spatial + j % p.spatial;
         uint k = i / p.inner;
-        float xhat = (a[p.offset[0] + i] - g[p.offset[6] + k]) * h[p.offset[7] + k];
-        float dy = b[p.offset[1] + i];
+        float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - g[VKDNN_INDEX(p.offset[6] + k)]) * h[VKDNN_INDEX(p.offset[7] + k)];
+        float dy = b[VKDNN_INDEX(p.offset[1] + i)];
         sum += vec2(dy * xhat, dy);
     }
     sum = reducePair(sum, lane);
     if (lane == 0)
     {
-        e[p.offset[4] + ch] = sum.x;
-        f[p.offset[5] + ch] = sum.y;
+        e[VKDNN_INDEX(p.offset[4] + ch)] = sum.x;
+        f[VKDNN_INDEX(p.offset[5] + ch)] = sum.y;
     }
 }
 
 void groupBackwardData(uint k, uint lane)
 {
-    float mean = g[p.offset[6] + k], inv = h[p.offset[7] + k];
+    float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
     vec2 sum = vec2(0.0);
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = k * p.inner + j;
-        float xhat = (a[p.offset[0] + i] - mean) * inv;
-        float grad = b[p.offset[1] + i] * d[p.offset[3] + channel(i)];
+        float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
+        float grad = b[VKDNN_INDEX(p.offset[1] + i)] * d[VKDNN_INDEX(p.offset[3] + channel(i))];
         sum += vec2(grad * xhat, grad);
     }
     sum = reducePair(sum, lane) / float(p.inner);
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = k * p.inner + j;
-        float xhat = (a[p.offset[0] + i] - mean) * inv;
-        float grad = b[p.offset[1] + i] * d[p.offset[3] + channel(i)];
-        c[p.offset[2] + i] = inv * (grad - sum.y - xhat * sum.x);
+        float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
+        float grad = b[VKDNN_INDEX(p.offset[1] + i)] * d[VKDNN_INDEX(p.offset[3] + channel(i))];
+        c[VKDNN_INDEX(p.offset[2] + i)] = inv * (grad - sum.y - xhat * sum.x);
     }
 }
 

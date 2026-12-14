@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0) readonly buffer MatrixA { float a[]; };
 layout(binding = 1) readonly buffer MatrixB { float b[]; };
@@ -28,21 +30,21 @@ void main()
         vec4 sum = vec4(0);
         for (uint j = 0; j < p.k; ++j)
         {
-            float v = a[p.aOffset + row + j * p.lda];
-            for (uint t = 0; t < 4 && col + t < p.n; ++t) { sum[t] += b[p.bOffset + col + t + j * p.ldb] * v; }
+            float v = a[VKDNN_INDEX(p.aOffset + row + j * p.lda)];
+            for (uint t = 0; t < 4 && col + t < p.n; ++t) { sum[t] += b[VKDNN_INDEX(p.bOffset + col + t + j * p.ldb)] * v; }
         }
         for (uint t = 0; t < 4 && col + t < p.n; ++t)
         {
             uint outIndex = p.cOffset + row + (col + t) * p.ldc;
             float v = p.alpha * sum[t];
-            if (p.beta != 0) { v += p.beta * c[outIndex]; }
-            c[outIndex] = v;
+            if (p.beta != 0) { v += p.beta * c[VKDNN_INDEX(outIndex)]; }
+            c[VKDNN_INDEX(outIndex)] = v;
         }
         return;
     }
     if (p.transa == 5)
     {
-        if (row < p.m && col < p.n) { c[p.cOffset + row + col * p.ldc] = a[p.aOffset + row + col * p.lda]; }
+        if (row < p.m && col < p.n) { c[VKDNN_INDEX(p.cOffset + row + col * p.ldc)] = a[VKDNN_INDEX(p.aOffset + row + col * p.lda)]; }
         return;
     }
     if (p.transa == 3 || p.transa == 4)
@@ -51,11 +53,11 @@ void main()
         float value = 0.0;
         for (uint element = lane; element < p.k; element += 256)
         {
-            float first = a[p.aOffset + element * p.lda];
+            float first = a[VKDNN_INDEX(p.aOffset + element * p.lda)];
             if (p.transa == 3) { value += abs(first); }
             else
             {
-                value += first * b[p.bOffset + element * p.ldb];
+                value += first * b[VKDNN_INDEX(p.bOffset + element * p.ldb)];
             }
         }
         reduction[lane] = value;
@@ -65,7 +67,7 @@ void main()
             if (lane < offset) { reduction[lane] += reduction[lane + offset]; }
             barrier();
         }
-        if (lane == 0) { c[p.cOffset] = reduction[0]; }
+        if (lane == 0) { c[VKDNN_INDEX(p.cOffset)] = reduction[0]; }
         return;
     }
     if (p.transa == 2)
@@ -74,7 +76,7 @@ void main()
         if (row < p.m && col < p.n && element < p.transb)
         {
             uint index = p.cOffset + element * p.lda;
-            c[index] = p.alpha * c[index];
+            c[VKDNN_INDEX(index)] = p.alpha * c[VKDNN_INDEX(index)];
         }
         return;
     }
@@ -92,7 +94,7 @@ void main()
                 uint secondIndex = inner + outputCol * p.ldb;
                 if (p.transa != 0) { firstIndex = inner + outputRow * p.lda; }
                 if (p.transb != 0) { secondIndex = outputCol + inner * p.ldb; }
-                value += a[p.aOffset + firstIndex] * b[p.bOffset + secondIndex];
+                value += a[VKDNN_INDEX(p.aOffset + firstIndex)] * b[VKDNN_INDEX(p.bOffset + secondIndex)];
             }
         }
         uint slot = rowLane * 64 + lane;
@@ -107,8 +109,8 @@ void main()
         {
             uint index = p.cOffset + outputRow + outputCol * p.ldc;
             float result = p.alpha * reduction[slot];
-            if (p.beta != 0.0) { result += p.beta * c[index]; }
-            c[index] = result;
+            if (p.beta != 0.0) { result += p.beta * c[VKDNN_INDEX(index)]; }
+            c[VKDNN_INDEX(index)] = result;
         }
         return;
     }
@@ -128,13 +130,13 @@ void main()
                 {
                     uint ai = ar + ak * p.lda;
                     if (p.transa != 0) { ai = ak + ar * p.lda; }
-                    av = a[p.aOffset + ai];
+                    av = a[VKDNN_INDEX(p.aOffset + ai)];
                 }
                 if (bc < p.n && bk < p.k)
                 {
                     uint bi = bk + bc * p.ldb;
                     if (p.transb != 0) { bi = bc + bk * p.ldb; }
-                    bv = b[p.bOffset + bi];
+                    bv = b[VKDNN_INDEX(p.bOffset + bi)];
                 }
                 largeA[y][x + halfTile * 16] = av;
                 largeB[y + halfTile * 16][x] = bv;
@@ -155,8 +157,8 @@ void main()
             {
                 uint index = p.cOffset + rr + cc * p.ldc;
                 float value = p.alpha * sums[i];
-                if (p.beta != 0.0) { value += p.beta * c[index]; }
-                c[index] = value;
+                if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+                c[VKDNN_INDEX(index)] = value;
             }
         }
         return;
@@ -177,13 +179,13 @@ void main()
         {
             uint index = row + ak * p.lda;
             if (p.transa != 0) { index = ak + row * p.lda; }
-            av = a[p.aOffset + batch * p.strideA + index];
+            av = a[VKDNN_INDEX(p.aOffset + batch * p.strideA + index)];
         }
         if (bk < p.k && col < p.n)
         {
             uint index = bk + col * p.ldb;
             if (p.transb != 0) { index = col + bk * p.ldb; }
-            bv = b[p.bOffset + batch * p.strideB + index];
+            bv = b[VKDNN_INDEX(p.bOffset + batch * p.strideB + index)];
         }
         tileA[x][y] = av;
         tileB[x][y] = bv;
@@ -196,7 +198,7 @@ void main()
         uint index = p.cOffset + batch * p.strideC + row + col * p.ldc;
         float value = 0.0;
         if (p.k != 0) { value = p.alpha * sum; }
-        if (p.beta != 0.0) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
     }
 }

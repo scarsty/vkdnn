@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint mode = 1;
@@ -56,7 +58,7 @@ void main()
         if (i >= p.k * inputs * 9) { return; }
         uint tap = i % 9, oc = i / 9 % filters, ic = i / 9 / filters;
         uint g = ic / inputs;
-        yout[i] = a[p.aOffset + ((g * filters + oc) * inputs + ic % inputs) * 9 + 8 - tap];
+        yout[VKDNN_INDEX(i)] = a[VKDNN_INDEX(p.aOffset + ((g * filters + oc) * inputs + ic % inputs) * 9 + 8 - tap)];
         return;
     }
 
@@ -68,23 +70,23 @@ void main()
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint x = lane % 16, y = lane / 16 + i * 4;
-            if (mode == 1) { tile[y][x] = x0 + y < tokens ? a[p.aOffset + pixel(x0 + y, y0 + x)] : 0; }
+            if (mode == 1) { tile[y][x] = x0 + y < tokens ? a[VKDNN_INDEX(p.aOffset + pixel(x0 + y, y0 + x))] : 0; }
             else
             {
-                tile[x][y] = a[(y0 + y) * pitchValue() + x0 + x];
+                tile[x][y] = a[VKDNN_INDEX((y0 + y) * pitchValue() + x0 + x)];
             }
         }
         barrier();
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint x = lane % 16, y = lane / 16 + i * 4;
-            if (mode == 1) { yout[(y0 + y) * pitchValue() + x0 + x] = tile[x][y]; }
+            if (mode == 1) { yout[VKDNN_INDEX((y0 + y) * pitchValue() + x0 + x)] = tile[x][y]; }
             else if (x0 + y < tokens)
             {
                 uint idx = p.cOffset + pixel(x0 + y, y0 + x);
                 precise float v = p.alpha * tile[y][x];
-                if (p.beta != 0) { v += p.beta * yout[idx]; }
-                yout[idx] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
+                if (p.beta != 0) { v += p.beta * yout[VKDNN_INDEX(idx)]; }
+                yout[VKDNN_INDEX(idx)] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
             }
         }
         return;
@@ -114,17 +116,17 @@ void main()
                 if (row < heightValue() && col < widthValue())
                 {
                     uint plane = token / area * channelsValue() + group * channels + local / 9;
-                    value = a[p.aOffset + (plane * heightValue() + row) * widthValue() + col];
+                    value = a[VKDNN_INDEX(p.aOffset + (plane * heightValue() + row) * widthValue() + col)];
                 }
             }
-            yout[base + local * stride + token] = value;
+            yout[VKDNN_INDEX(base + local * stride + token)] = value;
             return;
         }
         if (mode == 24)
         {
             float value = 0;
-            if (token < tokens && local < filters) { value = b[p.bOffset + outputIndex(token, group * filters + local)]; }
-            yout[base + p.matrixOffset + local * stride + token] = value;
+            if (token < tokens && local < filters) { value = b[VKDNN_INDEX(p.bOffset + outputIndex(token, group * filters + local))]; }
+            yout[VKDNN_INDEX(base + p.matrixOffset + local * stride + token)] = value;
             return;
         }
         if (mode == 25)
@@ -133,9 +135,9 @@ void main()
             if (token < width && local < filters)
             {
                 uint idx = (group * filters + local) * width + token;
-                value = p.op == 0 ? b[p.bOffset + idx] : a[p.aOffset + idx];
+                value = p.op == 0 ? b[VKDNN_INDEX(p.bOffset + idx)] : a[VKDNN_INDEX(p.aOffset + idx)];
             }
-            yout[base + p.nan + local * rows + token] = value;
+            yout[VKDNN_INDEX(base + p.nan + local * rows + token)] = value;
             return;
         }
         float sum = 0;
@@ -143,13 +145,13 @@ void main()
         if (mode == 26)
         {
             if (token >= width) { return; }
-            for (uint part = 0; part < p.kind; ++part) { sum += a[base + p.nan + (part * cols + local) * rows + token]; }
+            for (uint part = 0; part < p.kind; ++part) { sum += a[VKDNN_INDEX(base + p.nan + (part * cols + local) * rows + token)]; }
             dst += feature * width + token;
         }
         else if (mode == 27)
         {
             if (token >= tokens) { return; }
-            sum = a[base + p.matrixOffset + local * stride + token];
+            sum = a[VKDNN_INDEX(base + p.matrixOffset + local * stride + token)];
             dst += outputIndex(token, feature);
         }
         else
@@ -165,15 +167,15 @@ void main()
                     if (y < heightValue() && x < widthValue() && y % p.sh == 0 && x % p.sw == 0)
                     {
                         uint sampleIndex = (token / area * outputHeightValue() + y / p.sh) * outputWidthValue() + x / p.sw;
-                        sum += a[base + (local * 9 + j * 3 + i) * stride + sampleIndex];
+                        sum += a[VKDNN_INDEX(base + (local * 9 + j * 3 + i) * stride + sampleIndex)];
                     }
                 }
             }
             dst += (token / area * channelsValue() + feature) * area + pos;
         }
         precise float result = p.alpha * sum;
-        if (p.beta != 0) { result += p.beta * yout[dst]; }
-        yout[dst] = result;
+        if (p.beta != 0) { result += p.beta * yout[VKDNN_INDEX(dst)]; }
+        yout[VKDNN_INDEX(dst)] = result;
         return;
     }
     // A single invocation owns a clipped 2x2 input tile. The four
@@ -185,23 +187,23 @@ void main()
         uint row = pos / outputWidthValue() * 2, col = pos % outputWidthValue() * 2;
         uint start = p.cOffset + ((token / area * channelsValue() + feature) * heightValue() + row) * widthValue() + col;
         vec4 sums = vec4(0);
-        if (mode == 17) { sums.x = a[feature * stride + token]; }
+        if (mode == 17) { sums.x = a[VKDNN_INDEX(feature * stride + token)]; }
         else
         {
             uint base = feature * 9 * stride + token;
-            sums = vec4(a[base + 4 * stride], a[base + 5 * stride], a[base + 7 * stride], a[base + 8 * stride]);
+            sums = vec4(a[VKDNN_INDEX(base + 4 * stride)], a[VKDNN_INDEX(base + 5 * stride)], a[VKDNN_INDEX(base + 7 * stride)], a[VKDNN_INDEX(base + 8 * stride)]);
             bool right = col / 2 + 1 < outputWidthValue(), below = row / 2 + 1 < outputHeightValue();
             if (right)
             {
-                sums.y += a[base + 3 * stride + 1];
-                sums.w += a[base + 6 * stride + 1];
+                sums.y += a[VKDNN_INDEX(base + 3 * stride + 1)];
+                sums.w += a[VKDNN_INDEX(base + 6 * stride + 1)];
             }
             if (below)
             {
-                sums.z += a[base + stride + outputWidthValue()];
-                sums.w += a[base + 2 * stride + outputWidthValue()];
+                sums.z += a[VKDNN_INDEX(base + stride + outputWidthValue())];
+                sums.w += a[VKDNN_INDEX(base + 2 * stride + outputWidthValue())];
             }
-            if (right && below) { sums.w += a[base + outputWidthValue() + 1]; }
+            if (right && below) { sums.w += a[VKDNN_INDEX(base + outputWidthValue() + 1)]; }
         }
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
@@ -209,8 +211,8 @@ void main()
             {
                 uint dst = start + i / 2 * widthValue() + i % 2;
                 precise float value = p.alpha * sums[i];
-                if (p.beta != 0) { value += p.beta * yout[dst]; }
-                yout[dst] = value;
+                if (p.beta != 0) { value += p.beta * yout[VKDNN_INDEX(dst)]; }
+                yout[VKDNN_INDEX(dst)] = value;
             }
         }
         return;
@@ -227,13 +229,13 @@ void main()
             {
                 uint area = outputWidthValue() * outputHeightValue(), pos = token % area, tap = feature % (p.kh * p.kw);
                 uint row = pos / outputWidthValue() * 2 + tap / p.kw - p.ph, col = pos % outputWidthValue() * 2 + tap % p.kw - p.pw;
-                if (row < heightValue() && col < widthValue()) { value = a[p.aOffset + ((token / area * channelsValue() + feature / (p.kh * p.kw)) * heightValue() + row) * widthValue() + col]; }
+                if (row < heightValue() && col < widthValue()) { value = a[VKDNN_INDEX(p.aOffset + ((token / area * channelsValue() + feature / (p.kh * p.kw)) * heightValue() + row) * widthValue() + col)]; }
             }
-            yout[feature * stride + token] = value;
+            yout[VKDNN_INDEX(feature * stride + token)] = value;
         }
         else if (mode == 20)
         {
-            yout[p.matrixOffset + feature * stride + token] = feature < depthValue() && token < tokens ? b[p.bOffset + outputIndex(token, feature)] : 0;
+            yout[VKDNN_INDEX(p.matrixOffset + feature * stride + token)] = feature < depthValue() && token < tokens ? b[VKDNN_INDEX(p.bOffset + outputIndex(token, feature))] : 0;
         }
         else if (mode == 21)
         {
@@ -241,19 +243,19 @@ void main()
             if (feature < depthValue() && token < width)
             {
                 uint idx = feature * width + token;
-                value = p.op == 0 ? b[p.bOffset + idx] : a[p.aOffset + idx];
+                value = p.op == 0 ? b[VKDNN_INDEX(p.bOffset + idx)] : a[VKDNN_INDEX(p.aOffset + idx)];
             }
-            yout[p.nan + feature * rows + token] = value;
+            yout[VKDNN_INDEX(p.nan + feature * rows + token)] = value;
         }
         else if (token < width)
         {
             uint cols = (depthValue() + 63) / 64 * 64;
             float sum = 0;
-            for (uint z = 0; z < p.kind; z++) { sum += a[p.nan + (z * cols + feature) * rows + token]; }
+            for (uint z = 0; z < p.kind; z++) { sum += a[VKDNN_INDEX(p.nan + (z * cols + feature) * rows + token)]; }
             uint dst = p.cOffset + feature * width + token;
             precise float val = p.alpha * sum;
-            if (p.beta != 0) { val += p.beta * yout[dst]; }
-            yout[dst] = val;
+            if (p.beta != 0) { val += p.beta * yout[VKDNN_INDEX(dst)]; }
+            yout[VKDNN_INDEX(dst)] = val;
         }
         return;
     }
@@ -269,9 +271,9 @@ void main()
                 float v = 0;
                 if (feature < channelsValue() && token < tokens && token % widthValue() + tap - 1 < widthValue())
                 {
-                    v = a[i + tap - 1];
+                    v = a[VKDNN_INDEX(i + tap - 1)];
                 }
-                yout[(feature * 3 + tap) * stride + token] = v;
+                yout[VKDNN_INDEX((feature * 3 + tap) * stride + token)] = v;
             }
             return;
         }
@@ -280,9 +282,9 @@ void main()
             float v = 0;
             if (feature < depthValue() && token < tokens)
             {
-                v = b[p.bOffset + outputIndex(token, feature)];
+                v = b[VKDNN_INDEX(p.bOffset + outputIndex(token, feature))];
             }
-            yout[p.matrixOffset + feature * stride + token] = v;
+            yout[VKDNN_INDEX(p.matrixOffset + feature * stride + token)] = v;
             return;
         }
         if (mode == 13)
@@ -291,9 +293,9 @@ void main()
             if (feature < depthValue() && token < channelsValue() * 3)
             {
                 uint i = feature * channelsValue() * 3 + token;
-                v = p.op == 0 ? b[p.bOffset + i] : a[p.aOffset + i];
+                v = p.op == 0 ? b[VKDNN_INDEX(p.bOffset + i)] : a[VKDNN_INDEX(p.aOffset + i)];
             }
-            yout[p.nan + feature * features + token] = v;
+            yout[VKDNN_INDEX(p.nan + feature * features + token)] = v;
             return;
         }
         float sum = 0;
@@ -304,7 +306,7 @@ void main()
             outIdx = feature * channelsValue() * 3 + token;
             for (uint z = 0; z < p.kind; ++z)
             {
-                sum += a[p.matrixOffset + z * features * 64 + feature * features + token];
+                sum += a[VKDNN_INDEX(p.matrixOffset + z * features * 64 + feature * features + token)];
             }
         }
         else
@@ -320,7 +322,7 @@ void main()
                 {
                     if (token % widthValue() + 1 - tap < widthValue())
                     {
-                        sum += a[(feature * 3 + tap) * stride + token + 1 - tap];
+                        sum += a[VKDNN_INDEX((feature * 3 + tap) * stride + token + 1 - tap)];
                     }
                 }
             }
@@ -329,16 +331,16 @@ void main()
                 outIdx = outputIndex(token, feature);
                 for (uint z = 0; z < p.kind; ++z)
                 {
-                    sum += a[p.matrixOffset + (z * 64 + feature) * stride + token];
+                    sum += a[VKDNN_INDEX(p.matrixOffset + (z * 64 + feature) * stride + token)];
                 }
             }
         }
         precise float result = p.alpha * sum;
         if (p.beta != 0)
         {
-            result += p.beta * yout[p.cOffset + outIdx];
+            result += p.beta * yout[VKDNN_INDEX(p.cOffset + outIdx)];
         }
-        yout[p.cOffset + outIdx] = result;
+        yout[VKDNN_INDEX(p.cOffset + outIdx)] = result;
         return;
     }
     // Load a horizontal strip once per token and pack consecutive filter taps.
@@ -353,9 +355,9 @@ void main()
             float val = 0;
             if (token < tokens && yy < heightValue() && xx + tap - radius < widthValue())
             {
-                val = a[base + tap - radius];
+                val = a[VKDNN_INDEX(base + tap - radius)];
             }
-            yout[(feature * side + tap) * stride + token] = val;
+            yout[VKDNN_INDEX((feature * side + tap) * stride + token)] = val;
         }
         return;
     }
@@ -370,14 +372,14 @@ void main()
         float sum = 0;
         for (uint z = 0; z < p.kind; ++z)
         {
-            sum += a[p.matrixOffset + z * p.count + idx];
+            sum += a[VKDNN_INDEX(p.matrixOffset + z * p.count + idx)];
         }
         precise float v = p.alpha * sum;
         if (p.beta != 0)
         {
-            v += p.beta * yout[p.cOffset + idx];
+            v += p.beta * yout[VKDNN_INDEX(p.cOffset + idx)];
         }
-        yout[p.cOffset + idx] = v;
+        yout[VKDNN_INDEX(p.cOffset + idx)] = v;
         return;
     }
     // Gather every overlapping patch contribution for one input element.
@@ -396,7 +398,7 @@ void main()
             {
                 if (yy + radius - j < heightValue() && xx + radius - i < widthValue())
                 {
-                    sum += a[(feature * side * side + j * side + i) * stride + token + (radius - j) * widthValue() + radius - i];
+                    sum += a[VKDNN_INDEX((feature * side * side + j * side + i) * stride + token + (radius - j) * widthValue() + radius - i)];
                 }
             }
         }
@@ -404,26 +406,26 @@ void main()
         precise float result = p.alpha * sum;
         if (p.beta != 0)
         {
-            result += p.beta * yout[index];
+            result += p.beta * yout[VKDNN_INDEX(index)];
         }
-        yout[index] = result;
+        yout[VKDNN_INDEX(index)] = result;
         return;
     }
     uint packed = feature * stride + token;
-    if (mode == 2) { yout[p.matrixOffset + packed] = token < tokens ? b[p.bOffset + outputIndex(token, feature)] : 0; }
+    if (mode == 2) { yout[VKDNN_INDEX(p.matrixOffset + packed)] = token < tokens ? b[VKDNN_INDEX(p.bOffset + outputIndex(token, feature))] : 0; }
     if ((mode == 3 || mode == 10) && token < tokens)
     {
         uint i = p.cOffset + outputIndex(token, feature);
-        float sum = a[p.matrixOffset + packed];
+        float sum = a[VKDNN_INDEX(p.matrixOffset + packed)];
         if (mode == 10)
         {
             for (uint part = 1; part < p.kind; part++)
             {
-                sum += a[p.matrixOffset + packed + part * stride * depthValue()];
+                sum += a[VKDNN_INDEX(p.matrixOffset + packed + part * stride * depthValue())];
             }
         }
         precise float z = sum * p.alpha;
-        if (p.beta != 0) { z += p.beta * yout[i]; }
-        yout[i] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
+        if (p.beta != 0) { z += p.beta * yout[VKDNN_INDEX(i)]; }
+        yout[VKDNN_INDEX(i)] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
     }
 }

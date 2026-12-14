@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { uint src[]; };
 layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
@@ -13,12 +15,12 @@ void main()
 {
     uint token = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (token >= p.tokens) { return; }
-    float id = ids[p.idsOffset + token];
+    float id = ids[VKDNN_INDEX(p.idsOffset + token)];
     uint row = p.rows;
     if (id > -1.0 && id < 2147483648.0) { row = uint(int(id)); }
     uint base = token * p.width;
     for (uint feature = gl_LocalInvocationID.x; feature < p.width; feature += gl_WorkGroupSize.x)
     {
-        dst[p.dstOffset + base + feature] = row < p.rows ? src[p.srcOffset + row * p.width + feature] : 0u;
+        dst[VKDNN_INDEX(p.dstOffset + base + feature)] = row < p.rows ? src[VKDNN_INDEX(p.srcOffset + row * p.width + feature)] : 0u;
     }
 }

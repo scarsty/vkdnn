@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_spirv_intrinsics : require
 
 spirv_execution_mode(capabilities = [4466], 4461, 32);
@@ -22,7 +24,7 @@ shared vec4 terms[(tile + 4) * vectors];
 vec4 square(uint base, uint stride, int channel)
 {
     if (uint(channel) >= p.channels) { return vec4(0.0); }
-    vec4 v = x[base + uint(channel) * stride];
+    vec4 v = x[VKDNN_INDEX(base + uint(channel) * stride)];
     precise vec4 result = v * v;
     return result;
 }
@@ -44,7 +46,7 @@ void main()
     {
         i = start + uint(channel) * stride;
         uint base = p.offset[0] / 4 + start;
-        center = x[p.offset[0] / 4 + i];
+        center = x[VKDNN_INDEX(p.offset[0] / 4 + i)];
         precise vec4 sum = vec4(0.0);
         sum += square(base, stride, channel - 2);
         sum += square(base, stride, channel - 1);
@@ -53,8 +55,8 @@ void main()
         sum += square(base, stride, channel + 2);
         precise vec4 baseValue = vec4(p.epsilon) + p.lrnAlpha * sum;
         normBase = baseValue;
-        upstream = dy[p.offset[2] / 4 + i];
-        precise vec4 product = upstream * y[p.offset[1] / 4 + i];
+        upstream = dy[VKDNN_INDEX(p.offset[2] / 4 + i)];
+        precise vec4 product = upstream * y[VKDNN_INDEX(p.offset[1] / 4 + i)];
         term = product / normBase;
     }
     // The only shared data are the window terms, not squares or direct derivatives.
@@ -71,6 +73,6 @@ void main()
     precise vec4 direct = upstream * pow(normBase, vec4(-p.lrnBeta));
     precise vec4 value = p.alpha * (direct - ((2.0 * p.lrnAlpha * p.lrnBeta) * center) * sum);
     uint dst = p.offset[3] / 4 + i;
-    if (overwrite == 0) { value += p.beta * dx[dst]; }
-    dx[dst] = value;
+    if (overwrite == 0) { value += p.beta * dx[VKDNN_INDEX(dst)]; }
+    dx[VKDNN_INDEX(dst)] = value;
 }

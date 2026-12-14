@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint W = 1;
@@ -45,8 +47,8 @@ void main()
             if (oc + k < K)
             {
                 uint at = p.bOffset + ((batch * K + oc + k) * OH + row) * OW + col;
-                dy[k] = w[at];
-                if (col + 1 < OW) { dy2[k] = w[at + 1]; }
+                dy[k] = w[VKDNN_INDEX(at)];
+                if (col + 1 < OW) { dy2[k] = w[VKDNN_INDEX(at + 1)]; }
             }
         }
         uint iy = row * STRIDE + firstRow - 2;
@@ -56,7 +58,7 @@ void main()
         [[unroll]] for (uint t = 0; t < 5 + STRIDE; ++t)
         {
             uint ix = col * STRIDE + t - 2;
-            xs[t] = ix < W ? x[src + ix] : 0;
+            xs[t] = ix < W ? x[VKDNN_INDEX(src + ix)] : 0;
         }
         [[unroll]] for (uint j = 0; j < 5; ++j)
         {
@@ -80,6 +82,6 @@ void main()
         uint at = lane % 5 * 8, k = lane / 5;
         float a = (rowSub[at][k] + rowSub[at + 4][k]) + (rowSub[at + 2][k] + rowSub[at + 6][k]);
         float b = (rowSub[at + 1][k] + rowSub[at + 5][k]) + (rowSub[at + 3][k] + rowSub[at + 7][k]);
-        y[(((oc + k) * C + ic) * 25 + firstRow * 5 + lane % 5) * p.nan + part] = a + b;
+        y[VKDNN_INDEX((((oc + k) * C + ic) * 25 + firstRow * 5 + lane % 5) * p.nan + part)] = a + b;
     }
 }

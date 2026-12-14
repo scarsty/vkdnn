@@ -4,54 +4,118 @@
 
 namespace vkdnn
 {
-static const uint32_t normalizationSpirv[] =
+static constexpr uint32_t normalizationSpirv32[] =
 #include "training_normalization_spv.inc"
     ;
-static const uint32_t batchTrainPlaneSpirv[] =
+static constexpr uint32_t normalizationSpirv64[] =
+#include "training_normalization_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary normalizationSpirv[] = { normalizationSpirv32, normalizationSpirv64 };
+static constexpr uint32_t batchTrainPlaneSpirv32[] =
 #include "training_batch_train_plane_spv.inc"
     ;
-static const uint32_t batchInferenceVec4Spirv[] =
+static constexpr uint32_t batchTrainPlaneSpirv64[] =
+#include "training_batch_train_plane_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary batchTrainPlaneSpirv[] = { batchTrainPlaneSpirv32, batchTrainPlaneSpirv64 };
+static constexpr uint32_t batchInferenceVec4Spirv32[] =
 #include "training_batch_inference_vec4_spv.inc"
     ;
-static const uint32_t batchInferenceVec4WideSpirv[] =
+static constexpr uint32_t batchInferenceVec4Spirv64[] =
+#include "training_batch_inference_vec4_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary batchInferenceVec4Spirv[] = { batchInferenceVec4Spirv32, batchInferenceVec4Spirv64 };
+static constexpr uint32_t batchInferenceVec4WideSpirv32[] =
 #include "training_batch_inference_vec4_128_spv.inc"
     ;
-static const uint32_t batchInferenceGridSpirv[] =
+static constexpr uint32_t batchInferenceVec4WideSpirv64[] =
+#include "training_batch_inference_vec4_128_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary batchInferenceVec4WideSpirv[] = { batchInferenceVec4WideSpirv32, batchInferenceVec4WideSpirv64 };
+static constexpr uint32_t batchInferenceGridSpirv32[] =
 #include "training_batch_inference_vec4_batch_spv.inc"
     ;
-static const uint32_t batchInferenceGridWideSpirv[] =
+static constexpr uint32_t batchInferenceGridSpirv64[] =
+#include "training_batch_inference_vec4_batch_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary batchInferenceGridSpirv[] = { batchInferenceGridSpirv32, batchInferenceGridSpirv64 };
+static constexpr uint32_t batchInferenceGridWideSpirv32[] =
 #include "training_batch_inference_vec4_batch_128_spv.inc"
     ;
-static const uint32_t groupForwardVec4Spirv[] =
+static constexpr uint32_t batchInferenceGridWideSpirv64[] =
+#include "training_batch_inference_vec4_batch_128_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary batchInferenceGridWideSpirv[] = { batchInferenceGridWideSpirv32, batchInferenceGridWideSpirv64 };
+static constexpr uint32_t groupForwardVec4Spirv32[] =
 #include "training_group_forward_vec4_spv.inc"
     ;
-static const uint32_t pointwiseSpirv[] =
+static constexpr uint32_t groupForwardVec4Spirv64[] =
+#include "training_group_forward_vec4_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary groupForwardVec4Spirv[] = { groupForwardVec4Spirv32, groupForwardVec4Spirv64 };
+static constexpr uint32_t pointwiseSpirv32[] =
 #include "training_pointwise_spv.inc"
     ;
-static const uint32_t lrnForwardVec4Spirv[] =
+static constexpr uint32_t pointwiseSpirv64[] =
+#include "training_pointwise_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary pointwiseSpirv[] = { pointwiseSpirv32, pointwiseSpirv64 };
+static constexpr uint32_t lrnForwardVec4Spirv32[] =
 #include "training_lrn_forward_vec4_spv.inc"
     ;
-static const uint32_t lrnBackwardTileSpirv[] =
+static constexpr uint32_t lrnForwardVec4Spirv64[] =
+#include "training_lrn_forward_vec4_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary lrnForwardVec4Spirv[] = { lrnForwardVec4Spirv32, lrnForwardVec4Spirv64 };
+static constexpr uint32_t lrnBackwardTileSpirv32[] =
 #include "training_lrn_backward_tile_spv.inc"
     ;
-static const uint32_t batchGradApplyPlaneSpirv[] =
+static constexpr uint32_t lrnBackwardTileSpirv64[] =
+#include "training_lrn_backward_tile_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary lrnBackwardTileSpirv[] = { lrnBackwardTileSpirv32, lrnBackwardTileSpirv64 };
+static constexpr uint32_t batchGradApplyPlaneSpirv32[] =
 #include "training_batch_grad_apply_plane_spv.inc"
     ;
-static const uint32_t lrnForwardWindowSpirv[] =
+static constexpr uint32_t batchGradApplyPlaneSpirv64[] =
+#include "training_batch_grad_apply_plane_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary batchGradApplyPlaneSpirv[] = { batchGradApplyPlaneSpirv32, batchGradApplyPlaneSpirv64 };
+static constexpr uint32_t lrnForwardWindowSpirv32[] =
 #include "training_lrn_forward_window_spv.inc"
     ;
-static const uint32_t lrnBackwardTermsSpirv[] =
+static constexpr uint32_t lrnForwardWindowSpirv64[] =
+#include "training_lrn_forward_window_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary lrnForwardWindowSpirv[] = { lrnForwardWindowSpirv32, lrnForwardWindowSpirv64 };
+static constexpr uint32_t lrnBackwardTermsSpirv32[] =
 #include "training_lrn_backward_terms_spv.inc"
     ;
-static const uint32_t dropoutForwardSpirv[] =
+static constexpr uint32_t lrnBackwardTermsSpirv64[] =
+#include "training_lrn_backward_terms_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary lrnBackwardTermsSpirv[] = { lrnBackwardTermsSpirv32, lrnBackwardTermsSpirv64 };
+static constexpr uint32_t dropoutForwardSpirv32[] =
 #include "training_dropout_forward_spv.inc"
     ;
-static const uint32_t dropoutBackwardSpirv[] =
+static constexpr uint32_t dropoutForwardSpirv64[] =
+#include "training_dropout_forward_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary dropoutForwardSpirv[] = { dropoutForwardSpirv32, dropoutForwardSpirv64 };
+static constexpr uint32_t dropoutBackwardSpirv32[] =
 #include "training_dropout_backward_spv.inc"
     ;
-static const uint32_t dropoutBackward128Spirv[] =
+static constexpr uint32_t dropoutBackwardSpirv64[] =
+#include "training_dropout_backward_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary dropoutBackwardSpirv[] = { dropoutBackwardSpirv32, dropoutBackwardSpirv64 };
+static constexpr uint32_t dropoutBackward128Spirv32[] =
 #include "training_dropout_backward_128_spv.inc"
     ;
+static constexpr uint32_t dropoutBackward128Spirv64[] =
+#include "training_dropout_backward_128_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary dropoutBackward128Spirv[] = { dropoutBackward128Spirv32, dropoutBackward128Spirv64 };
 
 enum BatchStage : uint32_t
 {
@@ -103,7 +167,7 @@ static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t
         std::copy_n(memory, 8, buffers);
         buffers[binding] = scratch;
         p.counterHigh = count;
-        return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p), std::min(count, maxX), (count - 1) / maxX + 1, phase);
+        return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, &p, sizeof(p), std::min(count, maxX), (count - 1) / maxX + 1, phase);
     };
     // Keep aligned planes in registers, using one subgroup up to 1024 elements and a full group above that through 2048.
     if (planeStats == 3 && p.spatial <= 1024) { planeStats = 17; }
@@ -146,7 +210,7 @@ static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* m
         vkdnnMemory_t buffers[8];
         std::copy_n(memory, 8, buffers);
         buffers[binding] = scratch;
-        return dispatchBuffers(context, buffers, 8, normalizationSpirv, sizeof(normalizationSpirv), &p, sizeof(p),
+        return dispatchBuffers(context, buffers, 8, normalizationSpirv, &p, sizeof(p),
             std::min(count, maxX), (count - 1) / maxX + 1, phase);
     };
     if (p.op == BatchTrain || !(p.flags & 2u))
@@ -168,7 +232,7 @@ static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* m
         std::copy_n(memory, 8, buffers);
         buffers[4] = scratch;
         p.counterHigh = apply;
-        return dispatchBuffers(context, buffers, 8, batchGradApplyPlaneSpirv, sizeof(batchGradApplyPlaneSpirv), &p, sizeof(p),
+        return dispatchBuffers(context, buffers, 8, batchGradApplyPlaneSpirv, &p, sizeof(p),
             std::min(apply, maxX), (apply - 1) / maxX + 1);
     }
     return stage(BatchGradApply, groups, 4);
@@ -204,7 +268,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                 const uint32_t y = batch * ((p.channels - 1) / 4 + 1);
                 if (x <= limits.maxComputeWorkGroupCount[0] && y <= limits.maxComputeWorkGroupCount[1])
                 {
-                    return dispatchBuffers(context, memory, 2, lrnForwardWindowSpirv, sizeof(lrnForwardWindowSpirv), &p, sizeof(p), x, y, spec);
+                    return dispatchBuffers(context, memory, 2, lrnForwardWindowSpirv, &p, sizeof(p), x, y, spec);
                 }
             }
             else if (limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
@@ -214,7 +278,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                 const uint32_t y = batch * ((p.channels - 1) / 12 + 1);
                 if (x <= limits.maxComputeWorkGroupCount[0] && y <= limits.maxComputeWorkGroupCount[1])
                 {
-                    return dispatchBuffers(context, memory, bindings, lrnBackwardTermsSpirv, sizeof(lrnBackwardTermsSpirv), &p, sizeof(p), x, y, spec);
+                    return dispatchBuffers(context, memory, bindings, lrnBackwardTermsSpirv, &p, sizeof(p), x, y, spec);
                 }
             }
         }
@@ -228,7 +292,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (groups - 1) / x + 1;
         if (y <= limits.maxComputeWorkGroupCount[1])
         {
-            return dispatchBuffers(context, memory, 2, lrnForwardVec4Spirv, sizeof(lrnForwardVec4Spirv), &p, sizeof(p), x, y);
+            return dispatchBuffers(context, memory, 2, lrnForwardVec4Spirv, &p, sizeof(p), x, y);
         }
     }
     if (p.op == LrnBackward && p.inner == 5 && p.channels > 1 && p.spatial >= 32 && p.spatial <= lrnRegisterSpatial
@@ -239,7 +303,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (p.count / p.channels / p.spatial) * ((p.channels - 1) / 4 + 1);
         if (y >= 512 && y <= limits.maxComputeWorkGroupCount[1])
         {
-            return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, sizeof(lrnBackwardTileSpirv),
+            return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv,
                 &p, sizeof(p), 1, y, p.beta == 0 ? 1u : 2u);
         }
     }
@@ -253,7 +317,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (groups - 1) / x + 1;
         if (y <= limits.maxComputeWorkGroupCount[1])
         {
-            return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, sizeof(lrnBackwardTileSpirv), &p, sizeof(p), x, y);
+            return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, &p, sizeof(p), x, y);
         }
     }
     // A short plane fits one spatial position per lane. Keep the batch in registers.
@@ -261,18 +325,18 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     {
         auto tiled = p;
         tiled.counterLow = p.inner / p.spatial;
-        return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &tiled, sizeof(tiled), p.channels, 1, 18);
+        return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &tiled, sizeof(tiled), p.channels, 1, 18);
     }
     // One workgroup owns the full channel, including saved and running statistics.
     if (p.activation == 0 && p.spatial >= 128 && p.spatial <= 1024 && p.inner <= 8192 && p.inner > 1024 && p.alpha == 1 && p.beta == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)
     {
         if (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0)
         {
-            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p), p.channels, 1, (p.spatial > 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0) ? 7 : 6);
+            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, (p.spatial > 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0) ? 7 : 6);
         }
         if (p.op == BatchTrain && p.spatial % 4 && p.spatial <= 256)
         {
-            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p), p.channels, 1, 5);
+            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, 5);
         }
     }
     // Reduce each spatial plane independently, then merge the batch while applying the affine transform.
@@ -302,7 +366,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (p.op == BatchInference && p.activation == 0 && p.spatial >= 128 && p.spatial % 4 && p.alpha == 1 && p.beta == 0 && p.count / p.spatial <= limits.maxComputeWorkGroupCount[1] && (p.spatial - 1) / 256 < limits.maxComputeWorkGroupCount[0])
     {
-        return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, sizeof(batchInferenceVec4Spirv), &p, sizeof(p), (p.spatial - 1) / 256 + 1, p.count / p.spatial, 1);
+        return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, &p, sizeof(p), (p.spatial - 1) / 256 + 1, p.count / p.spatial, 1);
     }
     if (p.op == BatchTrain && p.activation == 0 && p.inner > batchShard
         && p.spatial >= 32 * 4 && p.spatial <= 2 * 32 * 4 && p.inner / p.spatial <= 2 * 32
@@ -349,8 +413,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             vector.counterLow = 0;
             for (uint32_t t = tiles; t > 1; t >>= 1) { ++vector.counterLow; }
             const auto* code = wide ? batchInferenceGridWideSpirv : batchInferenceGridSpirv;
-            const size_t size = wide ? sizeof(batchInferenceGridWideSpirv) : sizeof(batchInferenceGridSpirv);
-            return dispatchBuffers(context, memory, 6, code, size, &vector, sizeof(vector), tiles * p.channels, batches);
+            return dispatchBuffers(context, memory, 6, code, &vector, sizeof(vector), tiles * p.channels, batches);
         }
         const uint32_t x = std::min(vector.counterHigh, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (vector.counterHigh - 1) / x + 1;
@@ -358,10 +421,10 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         {
             if (wide)
             {
-                return dispatchBuffers(context, memory, 6, batchInferenceVec4WideSpirv, sizeof(batchInferenceVec4WideSpirv),
+                return dispatchBuffers(context, memory, 6, batchInferenceVec4WideSpirv,
                     &vector, sizeof(vector), x, y);
             }
-            return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, sizeof(batchInferenceVec4Spirv),
+            return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv,
                 &vector, sizeof(vector), x, y);
         }
     }
@@ -371,10 +434,14 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (p.owners - 1) / x + 1;
         if (y <= limits.maxComputeWorkGroupCount[1])
         {
-            static const uint32_t code[] =
+            static constexpr uint32_t code32[] =
 #include "training_group_backward_vec4_spv.inc"
                 ;
-            return dispatchBuffers(context, memory, 8, code, sizeof(code), &p, sizeof(p), x, y);
+            static constexpr uint32_t code64[] =
+#include "training_group_backward_vec4_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary code[] = { code32, code64 };
+            return dispatchBuffers(context, memory, 8, code, &p, sizeof(p), x, y);
         }
     }
     if (p.op == GroupForward && p.inner >= 512 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0
@@ -385,7 +452,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (p.owners - 1) / x + 1;
         if (y <= limits.maxComputeWorkGroupCount[1])
         {
-            return dispatchBuffers(context, memory, 6, groupForwardVec4Spirv, sizeof(groupForwardVec4Spirv), &p, sizeof(p), x, y);
+            return dispatchBuffers(context, memory, 6, groupForwardVec4Spirv, &p, sizeof(p), x, y);
         }
     }
     if (dropout)
@@ -397,13 +464,13 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (groups - 1) / x + 1;
         if (p.op == DropoutForward)
         {
-            return dispatchBuffers(context, memory, bindings, dropoutForwardSpirv, sizeof(dropoutForwardSpirv), &p, sizeof(p), x, y);
+            return dispatchBuffers(context, memory, bindings, dropoutForwardSpirv, &p, sizeof(p), x, y);
         }
         if (wide)
         {
-            return dispatchBuffers(context, memory, bindings, dropoutBackward128Spirv, sizeof(dropoutBackward128Spirv), &p, sizeof(p), x, y);
+            return dispatchBuffers(context, memory, bindings, dropoutBackward128Spirv, &p, sizeof(p), x, y);
         }
-        return dispatchBuffers(context, memory, bindings, dropoutBackwardSpirv, sizeof(dropoutBackwardSpirv), &p, sizeof(p), x, y);
+        return dispatchBuffers(context, memory, bindings, dropoutBackwardSpirv, &p, sizeof(p), x, y);
     }
     const bool perElement = !normalization || p.op == BatchInference;
     const uint32_t groups = perElement ? (p.count - 1) / 64 + 1 : p.owners;
@@ -411,8 +478,8 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     const uint32_t groupsY = (groups - 1) / groupsX + 1;
     if (normalization)
     {
-        return dispatchBuffers(context, memory, bindings, normalizationSpirv, sizeof(normalizationSpirv), &p, sizeof(p), groupsX, groupsY);
+        return dispatchBuffers(context, memory, bindings, normalizationSpirv, &p, sizeof(p), groupsX, groupsY);
     }
-    return dispatchBuffers(context, memory, bindings, pointwiseSpirv, sizeof(pointwiseSpirv), &p, sizeof(p), groupsX, groupsY);
+    return dispatchBuffers(context, memory, bindings, pointwiseSpirv, &p, sizeof(p), groupsX, groupsY);
 }
 }    //namespace vkdnn

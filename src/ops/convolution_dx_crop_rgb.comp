@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
@@ -38,7 +40,7 @@ void main()
         [[unroll]] for (uint v = 0; v <= 2u; v++)
         {
             uint pos = idx + min(v, h - r) * p.ow;
-            inputPair[v] = vec2(dy[pos + 1], dy[pos]);
+            inputPair[v] = vec2(dy[VKDNN_INDEX(pos + 1)], dy[VKDNN_INDEX(pos)]);
         }
         [[unroll]] for (uint ch = 0; ch < 3; ch++)
         {
@@ -46,7 +48,7 @@ void main()
             [[unroll]] for (uint t = 0; t < 4; t++)
             {
                 uint b = base + (t / 2) * 8 + (t % 2) * 2;
-                vec4 weight = t % 2 == 0 ? vec4(weight4[b / 4].xy, weight4[b / 4 + 1].xy) : vec4(weight4[b / 4].zw, weight4[b / 4 + 1].zw);
+                vec4 weight = t % 2 == 0 ? vec4(weight4[VKDNN_INDEX(b / 4)].xy, weight4[VKDNN_INDEX(b / 4 + 1)].xy) : vec4(weight4[VKDNN_INDEX(b / 4)].zw, weight4[VKDNN_INDEX(b / 4 + 1)].zw);
                 [[unroll]] for (uint v = 0; v < 2u; v++)
                 {
                     outp[v * 3 + ch] = fma(weight, vec4(inputPair[v + 1 - t / 2][t % 2]), outp[v * 3 + ch]);
@@ -76,8 +78,8 @@ void main()
                 {
                     uint dst = p.cOffset + ((batch * 3 + ch) * p.h + row) * p.w + col;
                     precise float value = p.alpha * outp[v * 3 + ch][j];
-                    if (p.beta != 0) { value += p.beta * dx[dst]; }
-                    dx[dst] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+                    if (p.beta != 0) { value += p.beta * dx[VKDNN_INDEX(dst)]; }
+                    dx[VKDNN_INDEX(dst)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
                 }
             }
         }

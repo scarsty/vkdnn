@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -52,8 +54,8 @@ void main()
                 {
                     [[unroll]] for (uint q = 0; q < 4; q++)
                     {
-                        vec4 bv = b[p.bOffset / 4 + (y + q * 32) * ldb + base / 4 + u];
-                        vec4 av = a[p.aOffset / 4 + min(rowGroup + lane % 4, p.m / 4 - 1) + (base + u * 4 + z) * lda];
+                        vec4 bv = b[VKDNN_INDEX(p.bOffset / 4 + (y + q * 32) * ldb + base / 4 + u)];
+                        vec4 av = a[VKDNN_INDEX(p.aOffset / 4 + min(rowGroup + lane % 4, p.m / 4 - 1) + (base + u * 4 + z) * lda)];
                         reg[q] = fma(av, vec4(bv[z]), reg[q]);
                     }
                 }
@@ -67,9 +69,9 @@ void main()
                 precise vec4 val = p.alpha * reg[q];
                 if (betaZero == 0)
                 {
-                    val += p.beta * c[idx];
+                    val += p.beta * c[VKDNN_INDEX(idx)];
                 }
-                c[idx] = val;
+                c[VKDNN_INDEX(idx)] = val;
             }
         }
         return;
@@ -84,17 +86,17 @@ void main()
     uint loadK = lane % 4, coordinate = lane / 4;
     uint bStart = p.bOffset / 4 + 4 * (colGroup + coordinate) * ldb + loadK;
     // Prefetch the extra eight rows one panel ahead.
-    float nextTail = a[p.aOffset / 4 + min(rowGroup + 32 + lane % 8 / 4, p.m / 4 - 1) + (lane / 8) * lda][lane % 4];
+    float nextTail = a[VKDNN_INDEX(p.aOffset / 4 + min(rowGroup + 32 + lane % 8 / 4, p.m / 4 - 1) + (lane / 8) * lda)][lane % 4];
     for (uint start = 0; start < p.k; start += 16)
     {
         uint ping = start % 32;
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint q = lane % 16 + i / 2 * 16, k = lane / 16 + i % 2 * 8;
-            tileA[ping + k][q] = a[p.aOffset / 4 + min(rowGroup + q, p.m / 4 - 1) + (start + k) * lda];
+            tileA[ping + k][q] = a[VKDNN_INDEX(p.aOffset / 4 + min(rowGroup + q, p.m / 4 - 1) + (start + k) * lda)];
         }
         uint bOffset = bStart + start / 4;
-        vec4 b0 = b[bOffset], b1 = b[bOffset + ldb], b2 = b[bOffset + 2 * ldb], b3 = b[bOffset + 3 * ldb];
+        vec4 b0 = b[VKDNN_INDEX(bOffset)], b1 = b[VKDNN_INDEX(bOffset + ldb)], b2 = b[VKDNN_INDEX(bOffset + 2 * ldb)], b3 = b[VKDNN_INDEX(bOffset + 3 * ldb)];
         [[unroll]] for (uint i = 0; i < 4; ++i)
         {
             tileB[ping + 4 * loadK + i][coordinate] = vec4(b0[i], b1[i], b2[i], b3[i]);
@@ -105,7 +107,7 @@ void main()
         {
             nextK = 0;
         }
-        nextTail = a[p.aOffset / 4 + min(rowGroup + 32 + lane % 8 / 4, p.m / 4 - 1) + (nextK + lane / 8) * lda][lane % 4];
+        nextTail = a[VKDNN_INDEX(p.aOffset / 4 + min(rowGroup + 32 + lane % 8 / 4, p.m / 4 - 1) + (nextK + lane / 8) * lda)][lane % 4];
         barrier();
         [[dont_unroll]] for (uint block = 0; block < 16; block += 4)
         {
@@ -148,9 +150,9 @@ void main()
                     precise vec4 val = p.alpha * sum;
                     if (betaZero == 0)
                     {
-                        val += p.beta * c[idx];
+                        val += p.beta * c[VKDNN_INDEX(idx)];
                     }
-                    c[idx] = val;
+                    c[VKDNN_INDEX(idx)] = val;
                 }
             }
             {
@@ -161,9 +163,9 @@ void main()
                     precise float val = p.alpha * (j == 0 ? sums[16][i] : upper[16][i]);
                     if (betaZero == 0)
                     {
-                        val += p.beta * c[idx][rowLane % 4];
+                        val += p.beta * c[VKDNN_INDEX(idx)][rowLane % 4];
                     }
-                    c[idx][rowLane % 4] = val;
+                    c[VKDNN_INDEX(idx)][rowLane % 4] = val;
                 }
             }
         }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint sourceWidth = 1;
 layout(constant_id = 1) const uint sourceHeight = 1;
@@ -67,7 +69,7 @@ void main()
                     int inputRow = int(row + entry / 4) - int(padH), inputColumn = int(column + entry % 4) - int(padW);
                     if (sampleIndex < samples && sourceChannel < inputs && inputRow >= 0 && inputColumn >= 0 && inputRow < int(sourceHeight) && inputColumn < int(sourceWidth))
                     {
-                        values[entry] = inputData[p.aOffset + ((batch * inputs + sourceChannel) * sourceHeight + uint(inputRow)) * sourceWidth + uint(inputColumn)];
+                        values[entry] = inputData[VKDNN_INDEX(p.aOffset + ((batch * inputs + sourceChannel) * sourceHeight + uint(inputRow)) * sourceWidth + uint(inputColumn))];
                     }
                 }
                 for (uint horizontal = 0; horizontal < 4; ++horizontal)
@@ -92,7 +94,7 @@ void main()
                 for (uint entry = 0; entry < 4; ++entry)
                 {
                     values[entry] = 0.0;
-                    if (sampleIndex < samples && gradientChannel < outputs && row + entry / 2 < gradientHeight && column + entry % 2 < gradientWidth) { values[entry] = gradientData[p.bOffset + ((batch * outputs + gradientChannel) * gradientHeight + row + entry / 2) * gradientWidth + column + entry % 2]; }
+                    if (sampleIndex < samples && gradientChannel < outputs && row + entry / 2 < gradientHeight && column + entry % 2 < gradientWidth) { values[entry] = gradientData[VKDNN_INDEX(p.bOffset + ((batch * outputs + gradientChannel) * gradientHeight + row + entry / 2) * gradientWidth + column + entry % 2)]; }
                 }
                 for (uint horizontal = 0; horizontal < 2; ++horizontal)
                 {
@@ -199,6 +201,6 @@ void main()
     {
         float sum = sums[tap];
         if (exceptional) { sum = uintBitsToFloat(0x7fc00000u); }
-        outputData[p.cOffset + partitionIndex * p.count + pair * 9 + tap] = floatBitsToUint(sum);
+        outputData[VKDNN_INDEX(p.cOffset + partitionIndex * p.count + pair * 9 + tap)] = floatBitsToUint(sum);
     }
 }

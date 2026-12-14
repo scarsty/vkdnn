@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -22,7 +24,7 @@ void loadRows(uint lane, uint rowGroup, uint lda, uint ping, uint base)
     [[unroll]] for (uint i = 0; i < 4; i++)
     {
         uint q = lane % 16 + i * 16, k = lane / 16;
-        tileA[ping + k][q] = a[p.aOffset / 4 + rowGroup + q + (base + k) * lda];
+        tileA[ping + k][q] = a[VKDNN_INDEX(p.aOffset / 4 + rowGroup + q + (base + k) * lda)];
     }
 }
 void loadColumns(uint bStart, uint ldb, uint loadK, uint coordinate, uint ping, uint base)
@@ -30,7 +32,7 @@ void loadColumns(uint bStart, uint ldb, uint loadK, uint coordinate, uint ping, 
     // Only the first 104 lanes load B. Both row halves read this panel.
     if (coordinate >= 26) { return; }
     uint bOffset = bStart + base / 4;
-    vec4 b0 = b[bOffset], b1 = b[bOffset + ldb], b2 = b[bOffset + 2 * ldb], b3 = b[bOffset + 3 * ldb];
+    vec4 b0 = b[VKDNN_INDEX(bOffset)], b1 = b[VKDNN_INDEX(bOffset + ldb)], b2 = b[VKDNN_INDEX(bOffset + 2 * ldb)], b3 = b[VKDNN_INDEX(bOffset + 3 * ldb)];
     [[unroll]] for (uint i = 0; i < 4; ++i)
     {
         uint k = ping + 4 * loadK + i;
@@ -109,10 +111,10 @@ void main()
         precise vec4 val = p.alpha * sums[i], top = p.alpha * upper[i];
         if (betaZero == 0)
         {
-            val += p.beta * c[index];
-            top += p.beta * c[index + 32];
+            val += p.beta * c[VKDNN_INDEX(index)];
+            top += p.beta * c[VKDNN_INDEX(index + 32)];
         }
-        c[index] = val;
-        c[index + 32] = top;
+        c[VKDNN_INDEX(index)] = val;
+        c[VKDNN_INDEX(index + 32)] = top;
     }
 }

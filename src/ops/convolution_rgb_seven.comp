@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -28,7 +30,7 @@ void main()
         float v = 0;
         for (uint j = lane / 16; j < p.groups; j += 8)
         {
-            v += x[j * p.count + i];
+            v += x[VKDNN_INDEX(j * p.count + i)];
         }
         patchValues[lane] = v;
         barrier();
@@ -41,9 +43,9 @@ void main()
             precise float z = v * p.alpha;
             if (p.beta != 0)
             {
-                z += p.beta * y[p.cOffset + i];
+                z += p.beta * y[VKDNN_INDEX(p.cOffset + i)];
             }
-            y[p.cOffset + i] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
+            y[VKDNN_INDEX(p.cOffset + i)] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
         }
         return;
     }
@@ -64,13 +66,13 @@ void main()
             for (uint i = lane; i < 7 * 40; i += 128)
             {
                 uint yy = row * 2 + i / 40 - 3, xx = col * 2 + i % 40 - 3;
-                patchValues[i] = yy < p.h && xx < p.w ? x[p.aOffset + ((batch * 3 + ch) * p.h + yy) * p.w + xx] : 0;
+                patchValues[i] = yy < p.h && xx < p.w ? x[VKDNN_INDEX(p.aOffset + ((batch * 3 + ch) * p.h + yy) * p.w + xx)] : 0;
             }
             [[unroll]] for (uint j = 0; j < 8; j++)
             {
                 uint channel = lane / 16 + j * 8;
                 uint offset = col + lane % 16;
-                gradValues[lane % 16][channel] = offset < p.ow ? w[p.bOffset + ((batch * p.k + firstK + channel) * p.oh + row) * p.ow + offset] : 0;
+                gradValues[lane % 16][channel] = offset < p.ow ? w[VKDNN_INDEX(p.bOffset + ((batch * p.k + firstK + channel) * p.oh + row) * p.ow + offset)] : 0;
             }
             barrier();
             [[unroll]] for (uint j = 0; j < 16; j++)
@@ -89,7 +91,7 @@ void main()
             {
                 [[unroll]] for (uint i = 0; i < 7; i++)
                 {
-                    y[part * p.count + ((firstK + outLane + j * 16) * 3 + ch) * 49 + ky * 7 + i] = sums[i][j];
+                    y[VKDNN_INDEX(part * p.count + ((firstK + outLane + j * 16) * 3 + ch) * 49 + ky * 7 + i)] = sums[i][j];
                 }
             }
         }
@@ -111,11 +113,11 @@ void main()
             for (uint i = lane; i < 8u * 220; i += 128)
             {
                 uint yy = top + i % 220 / 20 - 1, xx = left + i % 20 - 1;
-                patchValues[i] = yy < p.oh && xx < p.ow ? w[p.bOffset + ((n * p.k + base + i / 220) * p.oh + yy) * p.ow + xx] : 0;
+                patchValues[i] = yy < p.oh && xx < p.ow ? w[VKDNN_INDEX(p.bOffset + ((n * p.k + base + i / 220) * p.oh + yy) * p.ow + xx)] : 0;
             }
             for (uint i = lane; i < 8u * 147; i += 128)
             {
-                filterValues[i / 49][i % 49] = x[p.aOffset + base * 147 + i];
+                filterValues[i / 49][i % 49] = x[VKDNN_INDEX(p.aOffset + base * 147 + i)];
             }
             barrier();
             [[unroll]] for (uint k = 0; k < 8u; k++)
@@ -146,9 +148,9 @@ void main()
             precise float v = p.alpha * sums[i];
             if (p.beta != 0)
             {
-                v += p.beta * y[index];
+                v += p.beta * y[VKDNN_INDEX(index)];
             }
-            y[index] = v;
+            y[VKDNN_INDEX(index)] = v;
         }
         return;
     }
@@ -167,7 +169,7 @@ void main()
             {
                 if (top + j < p.oh)
                 {
-                    prev[i][j] = y[p.cOffset + ((n * p.k + kout + i) * p.oh + top + j) * p.ow + xout];
+                    prev[i][j] = y[VKDNN_INDEX(p.cOffset + ((n * p.k + kout + i) * p.oh + top + j) * p.ow + xout)];
                 }
             }
         }
@@ -182,11 +184,11 @@ void main()
         for (uint i = lane; i < 13 * 40; i += 128)
         {
             uint yy = top * 2 + i / 40 - 3, xx = left * 2 + i % 40 - 3;
-            patchValues[i] = yy < p.h && xx < p.w ? x[p.aOffset + ((n * 3 + ch) * p.h + yy) * p.w + xx] : 0;
+            patchValues[i] = yy < p.h && xx < p.w ? x[VKDNN_INDEX(p.aOffset + ((n * 3 + ch) * p.h + yy) * p.w + xx)] : 0;
         }
         for (uint i = lane; i < 64 * 49; i += 128)
         {
-            filterValues[i / 49][i % 49] = w[p.bOffset + ((firstK + i / 49) * 3 + ch) * 49 + i % 49];
+            filterValues[i / 49][i % 49] = w[VKDNN_INDEX(p.bOffset + ((firstK + i / 49) * 3 + ch) * 49 + i % 49)];
         }
         barrier();
         [[unroll]] for (uint a = 0; a < 7; ++a)
@@ -219,7 +221,7 @@ void main()
                 {
                     val += p.beta * prev[i][j];
                 }
-                y[index] = val;
+                y[VKDNN_INDEX(index)] = val;
             }
         }
     }

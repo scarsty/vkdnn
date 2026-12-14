@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -36,12 +38,12 @@ void main()
         [[unroll]] for (uint j = 0; j < 4; ++j)
         {
             uint k = lane / 16 + j * 8;
-            tileA[k][lane % 16] = a[p.aOffset / 4 + rowGroup + lane % 16 + (base + k) * lda];
+            tileA[k][lane % 16] = a[VKDNN_INDEX(p.aOffset / 4 + rowGroup + lane % 16 + (base + k) * lda)];
         }
         [[unroll]] for (uint j = 0; j < 8; ++j)
         {
             uint k = lane / 32 + j * 4;
-            tileB[k][lane % 32] = b[p.bOffset / 4 + colGroup / 4 + lane % 32 + (base + k) * ldb];
+            tileB[k][lane % 32] = b[VKDNN_INDEX(p.bOffset / 4 + colGroup / 4 + lane % 32 + (base + k) * ldb)];
         }
         barrier();
         [[dont_unroll]] for (uint block = 0; block < 4; ++block)
@@ -78,10 +80,10 @@ void main()
     {
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (betaZero == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
         precise vec4 top = p.alpha * upper[i];
-        if (betaZero == 0) { top += p.beta * c[index + 8]; }
-        c[index + 8] = top;
+        if (betaZero == 0) { top += p.beta * c[VKDNN_INDEX(index + 8)]; }
+        c[VKDNN_INDEX(index + 8)] = top;
     }
 }

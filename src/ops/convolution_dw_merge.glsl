@@ -1,5 +1,6 @@
 #ifndef VKDNN_CONVOLUTION_DW_MERGE_GLSL
 #define VKDNN_CONVOLUTION_DW_MERGE_GLSL
+#include "indexing.glsl"
 // Both producers write partition-major partials. Only the final weight
 // index differs when the producer groups coefficients by spatial tap.
 layout(local_size_x = 64) in;
@@ -23,7 +24,7 @@ void main()
     uint index = group * 64 + gl_LocalInvocationID.x;
     if (index >= p.count) { return; }
     float sum = 0;
-    for (uint part = 0; part < p.nan; ++part) { sum += partial[part * p.count + index]; }
+    for (uint part = 0; part < p.nan; ++part) { sum += partial[VKDNN_INDEX(part * p.count + index)]; }
 #ifdef VKDNN_TAP_MAJOR
     uint plane = p.count / 9;
     uint dst = p.cOffset + (index % plane) * 9 + index / plane;
@@ -31,8 +32,8 @@ void main()
     uint dst = p.cOffset + index;
 #endif
     float result = p.alpha * sum;
-    if (p.beta != 0) { result += p.beta * y[dst]; }
-    y[dst] = nanBits(result) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : result;
+    if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(dst)]; }
+    y[VKDNN_INDEX(dst)] = nanBits(result) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : result;
 }
 
 #endif

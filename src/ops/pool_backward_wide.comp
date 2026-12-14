@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 128) in;
 layout(binding = 0, std430) readonly buffer X { vec4 x[]; };
 layout(binding = 1, std430) readonly buffer D { vec2 d[]; };
@@ -32,7 +34,7 @@ void main()
             vec4 sums = vec4(0);
             for (uint j = lane; j < vectors; j += lanes)
             {
-                vec4 v = x[(start + head) / 4 + j];
+                vec4 v = x[VKDNN_INDEX((start + head) / 4 + j)];
                 sums += maskNan(v, v);
             }
             total = (sums.x + sums.y) + (sums.z + sums.w);
@@ -41,7 +43,7 @@ void main()
                 if (lane < head || (lane >= head && lane + 4 * vectors < p.rowWidth))
                 {
                     uint idx = lane < head ? lane : lane + 4 * vectors;
-                    float v = src[start + idx];
+                    float v = src[VKDNN_INDEX(start + idx)];
                     if ((floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u) { total += v; }
                 }
             }
@@ -52,31 +54,31 @@ void main()
             barrier();
             if (lane < step) { partial[slot] += partial[slot + step]; }
         }
-        if (lane == 0 && plane < p.pairs) { dst[p.yOffset + plane] = partial[slot] / float(p.rowWidth); }
+        if (lane == 0 && plane < p.pairs) { dst[VKDNN_INDEX(p.yOffset + plane)] = partial[slot] / float(p.rowWidth); }
         return;
     }
     if (i >= p.pairs) { return; }
     if (mode == 3)
     {
-        vec4 v = x[p.xOffset / 4 + i];
-        y[p.yOffset / 4 + i] = maskNan(v, vec4(diff[p.dOffset + i / p.rowWidth] / float(4 * p.rowWidth)));
+        vec4 v = x[VKDNN_INDEX(p.xOffset / 4 + i)];
+        y[VKDNN_INDEX(p.yOffset / 4 + i)] = maskNan(v, vec4(diff[VKDNN_INDEX(p.dOffset + i / p.rowWidth)] / float(4 * p.rowWidth)));
         return;
     }
     if (mode == 4)
     {
-        float v = src[p.xOffset + i];
-        dst[p.yOffset + i] = (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u ? 0 : diff[p.dOffset + i / p.rowWidth] / float(p.rowWidth);
+        float v = src[VKDNN_INDEX(p.xOffset + i)];
+        dst[VKDNN_INDEX(p.yOffset + i)] = (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u ? 0 : diff[VKDNN_INDEX(p.dOffset + i / p.rowWidth)] / float(p.rowWidth);
         return;
     }
     uint row = i / p.rowWidth, top = i + row * p.rowWidth, bottom = top + p.rowWidth;
-    vec4 delta = (d[p.dOffset + i] * 0.25).xxyy;
-    vec4 topResult = maskNan(x[p.xOffset + top], delta);
-    vec4 bottomResult = maskNan(x[p.xOffset + bottom], delta);
+    vec4 delta = (d[VKDNN_INDEX(p.dOffset + i)] * 0.25).xxyy;
+    vec4 topResult = maskNan(x[VKDNN_INDEX(p.xOffset + top)], delta);
+    vec4 bottomResult = maskNan(x[VKDNN_INDEX(p.xOffset + bottom)], delta);
     if (p.accumulate != 0)
     {
-        topResult += y[p.yOffset + top];
-        bottomResult += y[p.yOffset + bottom];
+        topResult += y[VKDNN_INDEX(p.yOffset + top)];
+        bottomResult += y[VKDNN_INDEX(p.yOffset + bottom)];
     }
-    y[p.yOffset + top] = topResult;
-    y[p.yOffset + bottom] = bottomResult;
+    y[VKDNN_INDEX(p.yOffset + top)] = topResult;
+    y[VKDNN_INDEX(p.yOffset + bottom)] = bottomResult;
 }

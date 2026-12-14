@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint reduction = 1;
@@ -31,7 +33,7 @@ void main()
     {
         uint r = i / 64, pos = spatial + i % 64;
         float v = 0.0;
-        if (pos < p.area) { v = src[p.srcOffset + (batch * p.channels + r) * p.area + pos]; }
+        if (pos < p.area) { v = src[VKDNN_INDEX(p.srcOffset + (batch * p.channels + r) * p.area + pos)]; }
         inputPanel[r][i % 64] = v;
     }
     for (uint i = lane; i < reduction * 16; i += 128)
@@ -52,7 +54,7 @@ void main()
         if (channel < p.outputs)
         {
             uint index = p.transposeWeights != 0 ? r * p.outputs + channel : channel * reduction + r;
-            v = weights[p.weightOffset + index];
+            v = weights[VKDNN_INDEX(p.weightOffset + index)];
         }
         weightPanel[r][column] = v;
     }
@@ -75,9 +77,9 @@ void main()
             if (at >= p.area) { continue; }
             uint index = p.dstOffset + (batch * p.outputs + channel) * p.area + at;
             float value = p.alpha * (halfTile == 0 ? lo[j] : hi[j]);
-            if (p.beta != 0.0) { value += p.beta * dst[index]; }
+            if (p.beta != 0.0) { value += p.beta * dst[VKDNN_INDEX(index)]; }
             if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-            dst[index] = value;
+            dst[VKDNN_INDEX(index)] = value;
         }
     }
 }

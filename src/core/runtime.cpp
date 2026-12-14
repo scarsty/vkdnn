@@ -493,17 +493,16 @@ vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const 
     return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, [&](auto context, auto first, auto second, auto output, GemmParams slice)
         {
             // Independent dot products with contiguous inputs and scalar outputs.
-            if (slice.m == 1 && slice.n == 1 && slice.k >= 32 && slice.k <= 65536 && !slice.transa && !slice.transb && slice.lda == 1 && slice.ldb == slice.k && strideA == slice.k && strideB == slice.k && strideC == 1 && batches <= 65535 && slice.alpha == 1 && slice.beta == 0)
+            if (slice.m == 1 && slice.n == 1 && slice.k >= 32 && slice.k <= 65536 && !slice.transa && !slice.transb && slice.lda == 1 && slice.ldb == slice.k && strideA == slice.k && strideB == slice.k && strideC == 1 && slice.alpha == 1 && slice.beta == 0)
             {
                 auto dots = slice;
                 dots.strideA = strideA;
                 dots.strideB = strideB;
                 dots.strideC = 1;
                 dots.batches = batches;
-                auto status = gemmBuffers(context, first, second, output, dots);
-                if (status != vkdnnErrorNotSupported) { return status; }
+                return gemmBuffers(context, first, second, output, dots);
             }
-            if (slice.m <= 256 && slice.n <= 256 && slice.k <= 256 && ((uint64_t(slice.n) + 15) / 16) * batches <= 65535)
+            if (slice.m <= 256 && slice.n <= 256 && slice.k <= 256)
             {
                 slice.strideA = strideA;
                 slice.strideB = strideB;

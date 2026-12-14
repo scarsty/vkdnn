@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
@@ -31,10 +33,10 @@ void store(uint address, float sum)
     precise float value = p.alpha * sum;
     if (p.beta != 0.0)
     {
-        precise float previous = p.beta * dx[address];
+        precise float previous = p.beta * dx[VKDNN_INDEX(address)];
         value += previous;
     }
-    dx[address] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+    dx[VKDNN_INDEX(address)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
 }
 
 void main()
@@ -68,7 +70,7 @@ void main()
                 {
                     if (i < depth * channels)
                     {
-                        coefficients[i] = weights[p.aOffset + ((k + i / channels) * p.c + block + i % channels) * 9 + tap];
+                        coefficients[i] = weights[VKDNN_INDEX(p.aOffset + ((k + i / channels) * p.c + block + i % channels) * 9 + tap)];
                     }
                 }
                 [[unroll]] for (uint j = channel; j < panel; j += 16)
@@ -76,7 +78,7 @@ void main()
                     uvec4 src = p.bOffset + (batch * p.k + k + j) * area + loadPos;
                     if (j < depth)
                     {
-                        gradients[j * (sites / 4) + slot] = vec4(dy[src.x], dy[src.y], dy[src.z], dy[src.w]);
+                        gradients[j * (sites / 4) + slot] = vec4(dy[VKDNN_INDEX(src.x)], dy[VKDNN_INDEX(src.y)], dy[VKDNN_INDEX(src.z)], dy[VKDNN_INDEX(src.w)]);
                     }
                 }
                 barrier();

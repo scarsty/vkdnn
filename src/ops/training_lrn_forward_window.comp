@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_spirv_intrinsics : require
 
 spirv_execution_mode(capabilities = [4466], 4461, 32);
@@ -17,7 +19,7 @@ p;
 vec4 loadChannel(uint base, uint stride, int channel)
 {
     if (uint(channel) >= p.channels) { return vec4(0.0); }
-    return x[base + uint(channel) * stride];
+    return x[VKDNN_INDEX(base + uint(channel) * stride)];
 }
 
 void storeChannel(uint dst, vec4 center, vec4 s0, vec4 s1, vec4 s2, vec4 s3, vec4 s4)
@@ -27,8 +29,8 @@ void storeChannel(uint dst, vec4 center, vec4 s0, vec4 s1, vec4 s2, vec4 s3, vec
     precise vec4 normBase = vec4(p.epsilon) + p.lrnAlpha * sum;
     vec4 normalizer = mix(pow(normBase, vec4(-p.lrnBeta)), normBase, isnan(normBase));
     precise vec4 value = (p.alpha * center) * normalizer;
-    if (overwrite == 0) { value += p.beta * y[dst]; }
-    y[dst] = value;
+    if (overwrite == 0) { value += p.beta * y[VKDNN_INDEX(dst)]; }
+    y[VKDNN_INDEX(dst)] = value;
 }
 
 void main()

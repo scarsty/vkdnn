@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer First { float firstData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Second { float secondData[]; };
@@ -74,7 +76,7 @@ float directValue(uint batch, uint channel, uint row, uint column)
             {
                 int inputRow = int(row + tap / p.kw) - int(p.ph), inputColumn = int(column + tap % p.kw) - int(p.pw);
                 if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
-                sum += firstData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)] * secondData[p.bOffset + (channel * p.c + inputChannel) * p.kh * p.kw + tap];
+                sum += firstData[VKDNN_INDEX(p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn))] * secondData[VKDNN_INDEX(p.bOffset + (channel * p.c + inputChannel) * p.kh * p.kw + tap)];
             }
         }
     }
@@ -86,7 +88,7 @@ float directValue(uint batch, uint channel, uint row, uint column)
             {
                 int outputRow = int(row + p.ph) - int(tap / p.kw), outputColumn = int(column + p.pw) - int(tap % p.kw);
                 if (outputRow < 0 || outputColumn < 0 || outputRow >= int(p.oh) || outputColumn >= int(p.ow)) { continue; }
-                sum += firstData[p.aOffset + (outputChannel * p.c + channel) * p.kh * p.kw + tap] * secondData[p.bOffset + (batch * p.k + outputChannel) * p.oh * p.ow + uint(outputRow) * p.ow + uint(outputColumn)];
+                sum += firstData[VKDNN_INDEX(p.aOffset + (outputChannel * p.c + channel) * p.kh * p.kw + tap)] * secondData[VKDNN_INDEX(p.bOffset + (batch * p.k + outputChannel) * p.oh * p.ow + uint(outputRow) * p.ow + uint(outputColumn))];
             }
         }
     }
@@ -98,7 +100,7 @@ float directValue(uint batch, uint channel, uint row, uint column)
             {
                 int inputRow = int(position / p.ow + row) - int(p.ph), inputColumn = int(position % p.ow + column) - int(p.pw);
                 if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
-                sum += firstData[p.aOffset + (image * p.c + batch) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)] * secondData[p.bOffset + (image * p.k + channel) * p.oh * p.ow + position];
+                sum += firstData[VKDNN_INDEX(p.aOffset + (image * p.c + batch) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn))] * secondData[VKDNN_INDEX(p.bOffset + (image * p.k + channel) * p.oh * p.ow + position)];
             }
         }
     }
@@ -202,7 +204,7 @@ void main()
                             sourceRow += int(spatialRow + p.ph) - int(p.kh - 1);
                             sourceColumn += int(spatialColumn + p.pw) - int(p.kw - 1);
                         }
-                        if (sourceRow >= 0 && sourceColumn >= 0 && sourceRow < int(p.oh) && sourceColumn < int(p.ow)) { first = secondData[p.bOffset + (batch * p.k + reduction) * p.oh * p.ow + uint(sourceRow) * p.ow + uint(sourceColumn)]; }
+                        if (sourceRow >= 0 && sourceColumn >= 0 && sourceRow < int(p.oh) && sourceColumn < int(p.ow)) { first = secondData[VKDNN_INDEX(p.bOffset + (batch * p.k + reduction) * p.oh * p.ow + uint(sourceRow) * p.ow + uint(sourceColumn))]; }
                     }
                     else
                     {
@@ -214,17 +216,17 @@ void main()
                         }
                         uint inputPlane = batch * p.c + reduction;
                         if (p.op == 2) { inputPlane = image * p.c + batch; }
-                        if (sourceRow >= 0 && sourceColumn >= 0 && sourceRow < int(p.h) && sourceColumn < int(p.w)) { first = firstData[p.aOffset + inputPlane * p.h * p.w + uint(sourceRow) * p.w + uint(sourceColumn)]; }
+                        if (sourceRow >= 0 && sourceColumn >= 0 && sourceRow < int(p.h) && sourceColumn < int(p.w)) { first = firstData[VKDNN_INDEX(p.aOffset + inputPlane * p.h * p.w + uint(sourceRow) * p.w + uint(sourceColumn))]; }
                     }
                 }
                 if (row < secondHeight && column < secondWidth)
                 {
-                    if (p.op == 0) { second = secondData[p.bOffset + (channel * p.c + reduction) * p.kh * p.kw + (p.kh - 1 - row) * p.kw + p.kw - 1 - column]; }
-                    else if (p.op == 1) { second = firstData[p.aOffset + (reduction * p.c + channel) * p.kh * p.kw + row * p.kw + column]; }
+                    if (p.op == 0) { second = secondData[VKDNN_INDEX(p.bOffset + (channel * p.c + reduction) * p.kh * p.kw + (p.kh - 1 - row) * p.kw + p.kw - 1 - column)]; }
+                    else if (p.op == 1) { second = firstData[VKDNN_INDEX(p.aOffset + (reduction * p.c + channel) * p.kh * p.kw + row * p.kw + column)]; }
                     else
                     {
                         uint sourceRow = secondHeight - 1 - row + spatialRow, sourceColumn = secondWidth - 1 - column + spatialColumn;
-                        if (sourceRow < p.oh && sourceColumn < p.ow) { second = secondData[p.bOffset + (image * p.k + channel) * p.oh * p.ow + sourceRow * p.ow + sourceColumn]; }
+                        if (sourceRow < p.oh && sourceColumn < p.ow) { second = secondData[VKDNN_INDEX(p.bOffset + (image * p.k + channel) * p.oh * p.ow + sourceRow * p.ow + sourceColumn)]; }
                     }
                 }
                 if (isnan(first) || isinf(first) || isnan(second) || isinf(second)) { atomicOr(exceptional, 1); }
@@ -268,8 +270,8 @@ void main()
         uint address = p.cOffset + plane * outputHeight * outputWidth + index;
         if (tiled && p.op != 2) { address = p.cOffset + plane * fullOutputHeight * fullOutputWidth + (tileRow + index / outputWidth) * fullOutputWidth + tileColumn + index % outputWidth; }
         float value = p.alpha * sum;
-        if (p.beta != 0.0) { value += p.beta * outputData[address]; }
+        if (p.beta != 0.0) { value += p.beta * outputData[VKDNN_INDEX(address)]; }
         if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-        outputData[address] = value;
+        outputData[VKDNN_INDEX(address)] = value;
     }
 }

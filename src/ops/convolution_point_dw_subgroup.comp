@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
@@ -24,7 +26,7 @@ void writeFinal(uint group)
     float acc = 0.0;
     if (weight < p.count)
     {
-        for (uint part = lane / 16; part < p.nan; part += 8) { acc += x[part * p.count + weight]; }
+        for (uint part = lane / 16; part < p.nan; part += 8) { acc += x[VKDNN_INDEX(part * p.count + weight)]; }
     }
     sums[lane] = acc;
     barrier();
@@ -32,9 +34,9 @@ void writeFinal(uint group)
     float a = (sums[lane] + sums[lane + 64]) + (sums[lane + 32] + sums[lane + 96]);
     float b = (sums[lane + 16] + sums[lane + 80]) + (sums[lane + 48] + sums[lane + 112]);
     float value = p.alpha * (a + b);
-    if (p.beta != 0.0) { value += p.beta * dst[p.cOffset + weight]; }
+    if (p.beta != 0.0) { value += p.beta * dst[VKDNN_INDEX(p.cOffset + weight)]; }
     if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-    dst[p.cOffset + weight] = value;
+    dst[VKDNN_INDEX(p.cOffset + weight)] = value;
 }
 
 void main()
@@ -65,13 +67,13 @@ void main()
             vec4 a = vec4(0.0);
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
-                if (ic + j < p.c) { a[j] = x[inBase + j * area + offset]; }
+                if (ic + j < p.c) { a[j] = x[VKDNN_INDEX(inBase + j * area + offset)]; }
             }
             [[unroll]] for (uint r = 0; r < 4; ++r)
             {
                 if (oc + r < p.k)
                 {
-                    float b = dy[outBase + r * area + offset];
+                    float b = dy[VKDNN_INDEX(outBase + r * area + offset)];
                     acc[r] = fma(vec4(b), a, acc[r]);
                 }
             }
@@ -84,7 +86,7 @@ void main()
         vec4 reduced = subgroupAdd(acc[r]);
         if (lane < 4 && ic + lane < p.c && oc + r < p.k)
         {
-            dst[part * p.count + (oc + r) * p.c + ic + lane] = reduced[lane];
+            dst[VKDNN_INDEX(part * p.count + (oc + r) * p.c + ic + lane)] = reduced[lane];
         }
     }
 }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec2 a[]; };
@@ -46,9 +48,9 @@ void main()
             vec4 x = vec4(0), v = vec4(0);
             if (batch < p.n)
             {
-                x = vec4(a[index], a[index + p.ow]);
+                x = vec4(a[VKDNN_INDEX(index)], a[VKDNN_INDEX(index + p.ow)]);
                 uint first = off + j * 16 * area;
-                v = vec4(b[first], b[first + area], b[first + 2 * area], b[first + 3 * area]);
+                v = vec4(b[VKDNN_INDEX(first)], b[VKDNN_INDEX(first + area)], b[VKDNN_INDEX(first + 2 * area)], b[VKDNN_INDEX(first + 3 * area)]);
             }
             tileA[lane % 32][slot] = x;
             tileB[lane % 32][slot] = v;
@@ -80,7 +82,7 @@ void main()
         uint outChannel = colGroup + 8 * kLane + i;
         if (outChannel < p.k)
         {
-            c[(split * p.k + outChannel) * p.c + feature + quartet] = sums[i];
+            c[VKDNN_INDEX((split * p.k + outChannel) * p.c + feature + quartet)] = sums[i];
         }
     }
 }

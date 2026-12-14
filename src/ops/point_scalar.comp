@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -62,9 +64,9 @@ float sampleInput(uint feature, uint pos)
         if (row >= inputHeightValue() || col >= inputWidthValue()) { return 0; }
         feature /= 9;
     }
-    return x[p.aOffset + (feature * inputHeightValue() + row) * inputWidthValue() + col];
+    return x[VKDNN_INDEX(p.aOffset + (feature * inputHeightValue() + row) * inputWidthValue() + col)];
 }
-vec4 readX(uint i) { return vec4(x[i], x[i + 1], x[i + 2], x[i + 3]); }
+vec4 readX(uint i) { return vec4(x[VKDNN_INDEX(i)], x[VKDNN_INDEX(i + 1)], x[VKDNN_INDEX(i + 2)], x[VKDNN_INDEX(i + 3)]); }
 vec4 readPlane(uint feature, uint pos)
 {
     if (!sampled) { return readX(p.aOffset + feature * (inputHeightValue() * inputWidthValue()) + pos); }
@@ -72,7 +74,7 @@ vec4 readPlane(uint feature, uint pos)
 }
 vec4 readW(uint i)
 {
-    return vec4(w[i], w[i + 1], w[i + 2], w[i + 3]);
+    return vec4(w[VKDNN_INDEX(i)], w[VKDNN_INDEX(i + 1)], w[VKDNN_INDEX(i + 2)], w[VKDNN_INDEX(i + 3)]);
 }
 void main()
 {
@@ -114,7 +116,7 @@ void main()
                 uint row = first + (scattered ? r + 16 * i : r * 4 + i);
                 if (row < m)
                 {
-                    old[j][i] = y[p.cOffset + (batch * cols + col) * m + row];
+                    old[j][i] = y[VKDNN_INDEX(p.cOffset + (batch * cols + col) * m + row)];
                 }
             }
         }
@@ -145,7 +147,7 @@ void main()
                             [[unroll]] for (uint l = 0; l < 4; ++l)
                             {
                                 uint idx = min(first + r + l * 16, area - 1);
-                                v[l] = sampled ? sampleInput(plane, idx) : x[p.aOffset + plane * area + idx];
+                                v[l] = sampled ? sampleInput(plane, idx) : x[VKDNN_INDEX(p.aOffset + plane * area + idx)];
                             }
                         }
                         else
@@ -167,7 +169,7 @@ void main()
                     {
                         [[unroll]] for (uint i = 0; i < 4; ++i)
                         {
-                            if (second + r * 4 + i < cols) { weights[i] = x[offset + i]; }
+                            if (second + r * 4 + i < cols) { weights[i] = x[VKDNN_INDEX(offset + i)]; }
                         }
                     }
                     bb[k][r] = weights;
@@ -207,11 +209,11 @@ void main()
                     {
                         if (second + ch < stop && k + l < depth)
                         {
-                            v[j][l] = w[idx + l];
+                            v[j][l] = w[VKDNN_INDEX(idx + l)];
                         }
                         if (mode == 3 && first + ch < channelsValue() && k + l < depth)
                         {
-                            u[j][l] = sampled ? sampleInput((batch * groupCount + groupIndex) * channelsValue() + first + ch, k + l) : x[i + l];
+                            u[j][l] = sampled ? sampleInput((batch * groupCount + groupIndex) * channelsValue() + first + ch, k + l) : x[VKDNN_INDEX(i + l)];
                         }
                     }
                 }
@@ -274,16 +276,16 @@ void main()
             if (variant == 14)
             {
                 uint comp = row - min(first + r * 4, area - 4);
-                y[(col * batchCountValue() + batch) * area + row] = sums[j][comp];
+                y[VKDNN_INDEX((col * batchCountValue() + batch) * area + row)] = sums[j][comp];
             }
             else if (mode == 3)
             {
-                y[idx + part * p.count] = sums[j][i];
+                y[VKDNN_INDEX(idx + part * p.count)] = sums[j][i];
             }
             else if (partial)
             {
                 uint comp = scattered ? i : row - min(first + r * 4, area - 4);
-                y[idx + part * p.count] = sums[j][comp];
+                y[VKDNN_INDEX(idx + part * p.count)] = sums[j][comp];
             }
             else
             {
@@ -293,7 +295,7 @@ void main()
                 {
                     v += p.beta * old[j][i];
                 }
-                y[p.cOffset + idx] = v;
+                y[VKDNN_INDEX(p.cOffset + idx)] = v;
             }
         }
     }

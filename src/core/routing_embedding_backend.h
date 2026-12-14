@@ -2,12 +2,20 @@
 
 #include "routing_embedding_internal.h"
 
-static const uint32_t moeGlobalGroupSpirv[] =
+static constexpr uint32_t moeGlobalGroupSpirv32[] =
 #include "moe_global_group_spv.inc"
     ;
-static const uint32_t sinTimeEmbedSpirv[] =
+static constexpr uint32_t moeGlobalGroupSpirv64[] =
+#include "moe_global_group_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary moeGlobalGroupSpirv[] = { moeGlobalGroupSpirv32, moeGlobalGroupSpirv64 };
+static constexpr uint32_t sinTimeEmbedSpirv32[] =
 #include "sin_time_embed_spv.inc"
     ;
+static constexpr uint32_t sinTimeEmbedSpirv64[] =
+#include "sin_time_embed_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary sinTimeEmbedSpirv[] = { sinTimeEmbedSpirv32, sinTimeEmbedSpirv64 };
 
 namespace vkdnn
 {
@@ -35,7 +43,7 @@ vkdnnError_t moeGlobalGroupDispatch(ContextHandle context, vkdnnMemory_t* buffer
     {
         p.op = op;
         p.count = count;
-        return dispatchBuffers(context, buffers, bindings, moeGlobalGroupSpirv, sizeof(moeGlobalGroupSpirv), &p, sizeof(p),
+        return dispatchBuffers(context, buffers, bindings, moeGlobalGroupSpirv, &p, sizeof(p),
             std::min(groups, limit), (groups - 1) / limit + 1);
     };
     auto status = run(MoeGlobalGroupParams::Pool, p.n, p.n);
@@ -50,7 +58,7 @@ vkdnnError_t sinTimeEmbedDispatch(ContextHandle context, vkdnnMemory_t* buffers,
 {
     const auto groups = (p.count - 1) / 64 + 1;
     const auto limit = context->properties.limits.maxComputeWorkGroupCount[0];
-    return dispatchBuffers(context, buffers, 2, sinTimeEmbedSpirv, sizeof(sinTimeEmbedSpirv), &p, sizeof(p),
+    return dispatchBuffers(context, buffers, 2, sinTimeEmbedSpirv, &p, sizeof(p),
         std::min(groups, limit), (groups - 1) / limit + 1);
 }
 }    //namespace vkdnn

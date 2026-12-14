@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { uint src[]; };
 layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
@@ -31,11 +33,11 @@ uint offset(uvec4 pos, uvec4 dims)
 
 void addGradient(uint addr, float value)
 {
-    uint old = atomicAdd(dst[addr], 0u);
+    uint old = atomicAdd(dst[VKDNN_INDEX(addr)], 0u);
     for (;;)
     {
         uint replacement = floatBitsToUint(uintBitsToFloat(old) + value);
-        uint seen = atomicCompSwap(dst[addr], old, replacement);
+        uint seen = atomicCompSwap(dst[VKDNN_INDEX(addr)], old, replacement);
         if (seen == old) { return; }
         old = seen;
     }
@@ -52,48 +54,52 @@ void main()
     uint row = p.dstOffset + group * p.iw;
     for (uint key = first + gl_LocalInvocationID.x; key < p.iw; key += gl_WorkGroupSize.x)
     {
-        dst[row + key] = floatBitsToUint(p.value);
+        dst[VKDNN_INDEX(row + key)] = floatBitsToUint(p.value);
     }
 #else
-    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+#ifdef VKDNN_INDEX64
+    if (block > (p.count - 1) / gl_WorkGroupSize.x) { return; }
+#endif
+    uint i = block * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
     uint dstIndex = p.dstOffset + i;
     if (p.op == Mask)
     {
         int key = int(i % p.iw), query = int((i / p.iw) % p.ih);
-        if (key - query > p.argument) { dst[dstIndex] = floatBitsToUint(p.value); }
+        if (key - query > p.argument) { dst[VKDNN_INDEX(dstIndex)] = floatBitsToUint(p.value); }
         return;
     }
     if (p.op == EmbedForward || p.op == EmbedBackward)
     {
-        float id = ids[p.idsOffset + i / p.iw];
+        float id = ids[VKDNN_INDEX(p.idsOffset + i / p.iw)];
         // Truncate like CUDA, but do not convert NaN/Inf or read beyond the vocabulary.
         uint row = p.inum;
         if (id > -1.0 && id < 2147483648.0) { row = uint(int(id)); }
         if (row < p.inum)
         {
             uint j = i % p.iw + row * p.iw;
-            if (p.op == EmbedForward) { dst[dstIndex] = src[p.srcOffset + j]; }
+            if (p.op == EmbedForward) { dst[VKDNN_INDEX(dstIndex)] = src[VKDNN_INDEX(p.srcOffset + j)]; }
             else
             {
-                addGradient(p.dstOffset + j, uintBitsToFloat(src[p.srcOffset + i]));
+                addGradient(p.dstOffset + j, uintBitsToFloat(src[VKDNN_INDEX(p.srcOffset + i)]));
             }
         }
-        else if (p.op == EmbedForward) { dst[dstIndex] = 0u; }
+        else if (p.op == EmbedForward) { dst[VKDNN_INDEX(dstIndex)] = 0u; }
         return;
     }
     if (p.op == RouteForward || p.op == RouteBackward)
     {
-        float id = ids[p.idsOffset + i / p.iw];
+        float id = ids[VKDNN_INDEX(p.idsOffset + i / p.iw)];
         bool selected = id >= 0.0 && id < 2147483648.0 && float(int(id)) == id && int(id) == p.argument;
         if (p.op == RouteForward)
         {
-            if (selected) { dst[dstIndex] = src[p.srcOffset + i]; }
+            if (selected) { dst[VKDNN_INDEX(dstIndex)] = src[VKDNN_INDEX(p.srcOffset + i)]; }
         }
         else
         {
-            precise float old = p.value == 0.0 ? 0.0 : p.value * uintBitsToFloat(dst[dstIndex]);
-            dst[dstIndex] = floatBitsToUint(old + (selected ? uintBitsToFloat(src[p.srcOffset + i]) : 0.0));
+            precise float old = p.value == 0.0 ? 0.0 : p.value * uintBitsToFloat(dst[VKDNN_INDEX(dstIndex)]);
+            dst[VKDNN_INDEX(dstIndex)] = floatBitsToUint(old + (selected ? uintBitsToFloat(src[VKDNN_INDEX(p.srcOffset + i)]) : 0.0));
         }
         return;
     }
@@ -101,11 +107,11 @@ void main()
     {
         uint start = p.srcOffset + 2 * i + (i / p.iw) * p.ow;
         precise float sum = 0;
-        sum += uintBitsToFloat(src[start]);
-        sum += uintBitsToFloat(src[start + 1]);
-        sum += uintBitsToFloat(src[start + p.ow]);
-        sum += uintBitsToFloat(src[start + p.ow + 1]);
-        dst[dstIndex] = floatBitsToUint(sum + 0.0);
+        sum += uintBitsToFloat(src[VKDNN_INDEX(start)]);
+        sum += uintBitsToFloat(src[VKDNN_INDEX(start + 1)]);
+        sum += uintBitsToFloat(src[VKDNN_INDEX(start + p.ow)]);
+        sum += uintBitsToFloat(src[VKDNN_INDEX(start + p.ow + 1)]);
+        dst[VKDNN_INDEX(dstIndex)] = floatBitsToUint(sum + 0.0);
         return;
     }
     uvec4 inputDims = uvec4(p.iw, p.ih, p.ic, p.inum);
@@ -119,13 +125,13 @@ void main()
         {
             pos /= repeats;
         }
-        dst[dstIndex] = src[p.srcOffset + offset(pos, inputDims)];
+        dst[VKDNN_INDEX(dstIndex)] = src[VKDNN_INDEX(p.srcOffset + offset(pos, inputDims))];
         return;
     }
     uvec4 pos = coord(i, inputDims);
     if (p.op == TileBackward)
     {
-        precise float sum = p.value == 0.0 ? 0.0 : uintBitsToFloat(dst[dstIndex]);
+        precise float sum = p.value == 0.0 ? 0.0 : uintBitsToFloat(dst[VKDNN_INDEX(dstIndex)]);
         for (uint n = 0; n < repeats.w; ++n)
         {
             for (uint c = 0; c < repeats.z; ++c)
@@ -135,12 +141,12 @@ void main()
                     for (uint w = 0; w < repeats.x; ++w)
                     {
                         uint j = offset(pos + inputDims * uvec4(w, h, c, n), outputDims);
-                        sum += uintBitsToFloat(src[p.srcOffset + j]);
+                        sum += uintBitsToFloat(src[VKDNN_INDEX(p.srcOffset + j)]);
                     }
                 }
             }
         }
-        dst[dstIndex] = floatBitsToUint(sum);
+        dst[VKDNN_INDEX(dstIndex)] = floatBitsToUint(sum);
     }
     else
     {
@@ -150,11 +156,11 @@ void main()
         {
             for (uint w = 0; w < repeats.x; ++w)
             {
-                sum += uintBitsToFloat(src[p.srcOffset + start + h * p.ow + w]);
+                sum += uintBitsToFloat(src[VKDNN_INDEX(p.srcOffset + start + h * p.ow + w)]);
             }
         }
-        precise float old = p.value == 0.0 ? 0.0 : p.value * uintBitsToFloat(dst[dstIndex]);
-        dst[dstIndex] = floatBitsToUint(old + sum);
+        precise float old = p.value == 0.0 ? 0.0 : p.value * uintBitsToFloat(dst[VKDNN_INDEX(dstIndex)]);
+        dst[VKDNN_INDEX(dstIndex)] = floatBitsToUint(old + sum);
     }
 #endif
 }

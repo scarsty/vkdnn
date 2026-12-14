@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint W = 1;
@@ -50,12 +52,12 @@ void main()
                 {
                     uint ix = col + 1 - rx;
                     if (ix >= OW) { continue; }
-                    float dy = w[p.bOffset + ((batch * K + oc) * OH + iy) * OW + ix];
+                    float dy = w[VKDNN_INDEX(p.bOffset + ((batch * K + oc) * OH + iy) * OW + ix)];
                     uint addr = p.aOffset + (oc * C + ic) * 25 + ry * 10 + rx * 2;
-                    sums.x += dy * x[addr];
-                    if (rx < 2) { sums.y += dy * x[addr + 1]; }
-                    if (ry < 2) { sums.z += dy * x[addr + 5]; }
-                    if (ry < 2 && rx < 2) { sums.w += dy * x[addr + 6]; }
+                    sums.x += dy * x[VKDNN_INDEX(addr)];
+                    if (rx < 2) { sums.y += dy * x[VKDNN_INDEX(addr + 1)]; }
+                    if (ry < 2) { sums.z += dy * x[VKDNN_INDEX(addr + 5)]; }
+                    if (ry < 2 && rx < 2) { sums.w += dy * x[VKDNN_INDEX(addr + 6)]; }
                 }
             }
         }
@@ -75,8 +77,8 @@ void main()
             if (iy >= H || ix >= W) { continue; }
             uint dst = p.cOffset + (plane * H + iy) * W + ix;
             float v = p.alpha * sums[i];
-            if (p.beta != 0) { v += p.beta * y[dst]; }
-            y[dst] = v;
+            if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+            y[VKDNN_INDEX(dst)] = v;
         }
         return;
     }
@@ -98,14 +100,14 @@ void main()
                 {
                     uint start = p.bOffset + ((batch * K + oc) * OH + row - 2) * OW + col + 2 - fx;
                     float grad[8];
-                    [[unroll]] for (uint r = 0; r < 8; ++r) { grad[r] = w[start + r * OW]; }
+                    [[unroll]] for (uint r = 0; r < 8; ++r) { grad[r] = w[VKDNN_INDEX(start + r * OW)]; }
                     [[unroll]] for (uint fy = 0; fy < 5; ++fy)
                     {
                         [[unroll]] for (uint c = 0; c < 4; ++c)
                         {
                             if (ic + c < C)
                             {
-                                float weight = x[p.aOffset + (oc * C + ic + c) * 25 + fy * 5 + fx];
+                                float weight = x[VKDNN_INDEX(p.aOffset + (oc * C + ic + c) * 25 + fy * 5 + fx)];
                                 [[unroll]] for (uint j = 0; j < 4; ++j) { sums[c][j] += grad[j + 4 - fy] * weight; }
                             }
                         }
@@ -121,7 +123,7 @@ void main()
                 [[unroll]] for (uint r = 0; r < 8; ++r)
                 {
                     uint iy = row + r - 2;
-                    if (iy < OH) { grad[r] = w[p.bOffset + ((batch * K + oc) * OH + iy) * OW + ix]; }
+                    if (iy < OH) { grad[r] = w[VKDNN_INDEX(p.bOffset + ((batch * K + oc) * OH + iy) * OW + ix)]; }
                 }
                 [[unroll]] for (uint fy = 0; fy < 5; ++fy)
                 {
@@ -129,7 +131,7 @@ void main()
                     {
                         if (ic + c < C)
                         {
-                            float weight = x[p.aOffset + (oc * C + ic + c) * 25 + fy * 5 + fx];
+                            float weight = x[VKDNN_INDEX(p.aOffset + (oc * C + ic + c) * 25 + fy * 5 + fx)];
                             [[unroll]] for (uint j = 0; j < 4; ++j)
                             {
                                 uint r = j + 4 - fy;
@@ -146,8 +148,8 @@ void main()
             {
                 uint dst = p.cOffset + (((batch * C + ic + c) * H + row + j) * W + col);
                 float v = p.alpha * sums[c][j];
-                if (p.beta != 0) { v += p.beta * y[dst]; }
-                y[dst] = v;
+                if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+                y[VKDNN_INDEX(dst)] = v;
             }
         }
         return;
@@ -182,8 +184,8 @@ void main()
                 if (oc + k < K)
                 {
                     uint at = p.bOffset + ((batch * K + oc + k) * OH + row) * OW + col;
-                    dy[k] = w[at];
-                    if (col + 1 < OW) { dy2[k] = w[at + 1]; }
+                    dy[k] = w[VKDNN_INDEX(at)];
+                    if (col + 1 < OW) { dy2[k] = w[VKDNN_INDEX(at + 1)]; }
                 }
             }
             [[unroll]] for (uint fy = 0; fy < kernelRows; ++fy)
@@ -195,7 +197,7 @@ void main()
                 [[unroll]] for (uint t = 0; t < 5 + STRIDE; ++t)
                 {
                     uint ix = col * STRIDE + t - 2;
-                    xs[t] = ix < W ? x[src + ix] : 0;
+                    xs[t] = ix < W ? x[VKDNN_INDEX(src + ix)] : 0;
                 }
                 [[unroll]] for (uint j = 0; j < 5; ++j)
                 {
@@ -227,7 +229,7 @@ void main()
                         uint at = lane * 8;
                         float a = (sub[at] + sub[at + 4]) + (sub[at + 2] + sub[at + 6]);
                         float b = (sub[at + 1] + sub[at + 5]) + (sub[at + 3] + sub[at + 7]);
-                        y[(((oc + k) * C + ic) * 25 + firstRow * 5 + lane) * p.nan + part] = a + b;
+                        y[VKDNN_INDEX((((oc + k) * C + ic) * 25 + firstRow * 5 + lane) * p.nan + part)] = a + b;
                     }
                 }
                 else
@@ -240,7 +242,7 @@ void main()
                         }
                         barrier();
                     }
-                    if (lane < 5) { y[(((oc + k) * C + ic) * 25 + fy * 5 + lane) * p.nan + part] = weights[lane * 64]; }
+                    if (lane < 5) { y[VKDNN_INDEX((((oc + k) * C + ic) * 25 + fy * 5 + lane) * p.nan + part)] = weights[lane * 64]; }
                 }
                 barrier();
             }
@@ -259,12 +261,12 @@ void main()
             vec4 dy = vec4(0);
             [[unroll]] for (uint k = 0; k < 4; ++k)
             {
-                if (oc + k < K) { dy[k] = w[p.bOffset + (batch * K + oc + k) * OH * OW + i % (OH * OW)]; }
+                if (oc + k < K) { dy[k] = w[VKDNN_INDEX(p.bOffset + (batch * K + oc + k) * OH * OW + i % (OH * OW))]; }
             }
             [[unroll]] for (uint j = 0; j < 5; ++j)
             {
                 uint ix = col + j - 2;
-                if (ix < W) { sums[j] += dy * x[p.aOffset + ((batch * C + ic) * H + row) * W + ix]; }
+                if (ix < W) { sums[j] += dy * x[VKDNN_INDEX(p.aOffset + ((batch * C + ic) * H + row) * W + ix)]; }
             }
         }
         for (uint k = 0; k < min(4u, K - oc); ++k)
@@ -279,7 +281,7 @@ void main()
                 }
                 barrier();
             }
-            if (lane < 5) { y[(((oc + k) * C + ic) * 25 + fy * 5 + lane) * p.nan + part] = weights[lane * 64]; }
+            if (lane < 5) { y[VKDNN_INDEX((((oc + k) * C + ic) * 25 + fy * 5 + lane) * p.nan + part)] = weights[lane * 64]; }
             barrier();
         }
         return;
@@ -300,12 +302,12 @@ void main()
             {
                 uint ix = ox + i % 36 - 2, iy = oy + i / 36 - 2;
                 inputTile[i] = 0;
-                if (ix < W && iy < H) { inputTile[i] = x[p.aOffset + ((batch * C + ic) * H + iy) * W + ix]; }
+                if (ix < W && iy < H) { inputTile[i] = x[VKDNN_INDEX(p.aOffset + ((batch * C + ic) * H + iy) * W + ix)]; }
             }
             for (uint i = lane; i < 400; i += 64)
             {
                 weights[i] = 0;
-                if (oc + i % 16 < K) { weights[i] = w[p.bOffset + ((oc + i % 16) * C + ic) * 25 + i / 16]; }
+                if (oc + i % 16 < K) { weights[i] = w[VKDNN_INDEX(p.bOffset + ((oc + i % 16) * C + ic) * 25 + i / 16)]; }
             }
             barrier();
             [[unroll]] for (uint t = 0; t < 25; ++t)
@@ -322,8 +324,8 @@ void main()
             {
                 uint dst = p.cOffset + ((batch * K + oc + j) * OH + row) * OW + col;
                 float v = p.alpha * sums[j];
-                if (p.beta != 0) { v += p.beta * y[dst]; }
-                y[dst] = v;
+                if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+                y[VKDNN_INDEX(dst)] = v;
             }
         }
         return;
@@ -335,7 +337,7 @@ void main()
         for (uint i = split * 64 + lane; i < N * H * W; i += p.nan * 64)
         {
             uint batch = i / (H * W), row = i / W % H, col = i % W;
-            val += x[p.aOffset + (batch * C + ic) * H * W + row * W + col] * w[p.bOffset + ((batch * K + oc) * OH + row + 4 - fy) * OW + col + 4 - fx];
+            val += x[VKDNN_INDEX(p.aOffset + (batch * C + ic) * H * W + row * W + col)] * w[VKDNN_INDEX(p.bOffset + ((batch * K + oc) * OH + row + 4 - fy) * OW + col + 4 - fx)];
         }
         sub[lane] = val;
         barrier();
@@ -344,7 +346,7 @@ void main()
             if (lane < step) { sub[lane] += sub[lane + step]; }
             barrier();
         }
-        if (lane == 0) { y[group] = sub[0]; }
+        if (lane == 0) { y[VKDNN_INDEX(group)] = sub[0]; }
         return;
     }
     uint plane = group / (OH * ((OW + 15) / 16)), batch = plane / K, oc = plane % K, row = group / ((OW + 15) / 16) % OH, col = (group % ((OW + 15) / 16)) * 16 + lane % 16;
@@ -358,7 +360,7 @@ void main()
             for (uint fx = 0; fx < 5; ++fx)
             {
                 uint ix = col + fx - 4;
-                if (ix < W) { val += x[p.aOffset + ((batch * C + ic) * H + iy) * W + ix] * w[p.bOffset + (oc * C + ic) * 25 + fy * 5 + fx]; }
+                if (ix < W) { val += x[VKDNN_INDEX(p.aOffset + ((batch * C + ic) * H + iy) * W + ix)] * w[VKDNN_INDEX(p.bOffset + (oc * C + ic) * 25 + fy * 5 + fx)]; }
             }
         }
     }
@@ -368,7 +370,7 @@ void main()
     {
         uint dst = p.cOffset + (plane * OH + row) * OW + col;
         float v = p.alpha * (sub[lane] + sub[lane + 16] + sub[lane + 32] + sub[lane + 48]);
-        if (p.beta != 0) { v += p.beta * y[dst]; }
-        y[dst] = v;
+        if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+        y[VKDNN_INDEX(dst)] = v;
     }
 }

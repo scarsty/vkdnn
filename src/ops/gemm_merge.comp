@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer Partial { float partial[]; };
 layout(binding = 1) buffer MatrixC { float c[]; };
@@ -21,21 +23,21 @@ void main()
         for (; j + 3 < p.transb; j += 4)
         {
             uint first = index + count * j;
-            v += vec4(partial[first], partial[first + count], partial[first + 2 * count], partial[first + 3 * count]);
+            v += vec4(partial[VKDNN_INDEX(first)], partial[VKDNN_INDEX(first + count)], partial[VKDNN_INDEX(first + 2 * count)], partial[VKDNN_INDEX(first + 3 * count)]);
         }
-        for (; j < p.transb; j++) { v.x += partial[index + count * j]; }
-        c[p.cOffset + index] = (v.x + v.y) + (v.z + v.w);
+        for (; j < p.transb; j++) { v.x += partial[VKDNN_INDEX(index + count * j)]; }
+        c[VKDNN_INDEX(p.cOffset + index)] = (v.x + v.y) + (v.z + v.w);
         return;
     }
-    float sum = partial[index] + partial[count + index];
-    sum += partial[2 * count + index];
-    sum += partial[3 * count + index];
+    float sum = partial[VKDNN_INDEX(index)] + partial[VKDNN_INDEX(count + index)];
+    sum += partial[VKDNN_INDEX(2 * count + index)];
+    sum += partial[VKDNN_INDEX(3 * count + index)];
     if (p.transa == 7)
     {
-        for (uint s = 4; s < 32; ++s) { sum += partial[s * count + index]; }
+        for (uint s = 4; s < 32; ++s) { sum += partial[VKDNN_INDEX(s * count + index)]; }
     }
     uint outputIndex = p.cOffset + index % p.m + (index / p.m) * p.ldc;
     float value = p.alpha * sum;
-    if (p.beta != 0.0) { value += p.beta * c[outputIndex]; }
-    c[outputIndex] = value;
+    if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(outputIndex)]; }
+    c[VKDNN_INDEX(outputIndex)] = value;
 }

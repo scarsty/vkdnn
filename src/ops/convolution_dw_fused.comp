@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
@@ -53,7 +55,7 @@ void main()
                 int inputRow = int(row + entry / 4) - 1, inputColumn = int(column + entry % 4) - 1;
                 if (batch < p.n && sourceChannel < p.c && inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w))
                 {
-                    values[entry] = inputData[p.aOffset + ((batch * p.c + sourceChannel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)];
+                    values[entry] = inputData[VKDNN_INDEX(p.aOffset + ((batch * p.c + sourceChannel) * p.h + uint(inputRow)) * p.w + uint(inputColumn))];
                 }
             }
             for (uint horizontal = 0; horizontal < 4; ++horizontal)
@@ -75,7 +77,7 @@ void main()
             for (uint entry = 0; entry < 4; ++entry)
             {
                 values[entry] = 0.0;
-                if (batch < p.n && gradientChannel < p.k && row + entry / 2 < p.oh && column + entry % 2 < p.ow) { values[entry] = gradientData[p.bOffset + ((batch * p.k + gradientChannel) * p.oh + row + entry / 2) * p.ow + column + entry % 2]; }
+                if (batch < p.n && gradientChannel < p.k && row + entry / 2 < p.oh && column + entry % 2 < p.ow) { values[entry] = gradientData[VKDNN_INDEX(p.bOffset + ((batch * p.k + gradientChannel) * p.oh + row + entry / 2) * p.ow + column + entry % 2)]; }
             }
             for (uint horizontal = 0; horizontal < 2; ++horizontal)
             {
@@ -162,6 +164,6 @@ void main()
     {
         float sum = sums[tap];
         if (exceptional) { sum = uintBitsToFloat(0x7fc00000u); }
-        outputData[p.cOffset + partitionIndex * p.count + pair * 9 + tap] = floatBitsToUint(sum);
+        outputData[VKDNN_INDEX(p.cOffset + partitionIndex * p.count + pair * 9 + tap)] = floatBitsToUint(sum);
     }
 }

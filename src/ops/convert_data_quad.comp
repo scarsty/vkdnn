@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 
 layout(local_size_x = 128) in;
 #if defined(CONVERT_F32_BF16)
@@ -85,22 +87,22 @@ void main()
     uint i = gl_GlobalInvocationID.x;
     if (i >= p.jobs) { return; }
 #if defined(CONVERT_F32_BF16)
-    dst[p.dstQuadOffset + i] = packWords(narrowBf16(src[p.srcQuadOffset + i]));
+    dst[VKDNN_INDEX(p.dstQuadOffset + i)] = packWords(narrowBf16(src[VKDNN_INDEX(p.srcQuadOffset + i)]));
 #else
-    uvec2 words = src[p.srcQuadOffset + i];
+    uvec2 words = src[VKDNN_INDEX(p.srcQuadOffset + i)];
     uvec4 bits = unpackWords(words);
 #if defined(CONVERT_F16_F32)
     uvec4 exponent = (bits >> 10u) & 31u;
     if (all(notEqual(exponent, uvec4(0u))) && all(notEqual(exponent, uvec4(31u))))
     {
-        dst[p.dstQuadOffset + i] = floatBitsToUint(vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y)));
+        dst[VKDNN_INDEX(p.dstQuadOffset + i)] = floatBitsToUint(vec4(unpackHalf2x16(words.x), unpackHalf2x16(words.y)));
         return;
     }
-    dst[p.dstQuadOffset + i] = widenHalf(bits);
+    dst[VKDNN_INDEX(p.dstQuadOffset + i)] = widenHalf(bits);
 #elif defined(CONVERT_F16_BF16)
-    dst[p.dstQuadOffset + i] = packWords(halfToBf16(bits));
+    dst[VKDNN_INDEX(p.dstQuadOffset + i)] = packWords(halfToBf16(bits));
 #elif defined(CONVERT_BF16_F16)
-    dst[p.dstQuadOffset + i] = packWords(bf16ToHalf(bits));
+    dst[VKDNN_INDEX(p.dstQuadOffset + i)] = packWords(bf16ToHalf(bits));
 #else
 #error Missing quad conversion format
 #endif

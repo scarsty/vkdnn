@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { float a[]; };
 layout(binding = 1) readonly buffer MatrixB { float b[]; };
@@ -34,8 +36,8 @@ void main()
             uint slot = (coordinate + (reduction % 8) * 4) % 32;
             uint k = base + reduction;
             float av = 0.0, bv = 0.0;
-            if (row + coordinate < p.m && k < p.k) { av = a[aBase + k + (row + coordinate) * p.lda]; }
-            if (col + coordinate < p.n && k < p.k) { bv = b[bBase + k + (col + coordinate) * p.ldb]; }
+            if (row + coordinate < p.m && k < p.k) { av = a[VKDNN_INDEX(aBase + k + (row + coordinate) * p.lda)]; }
+            if (col + coordinate < p.n && k < p.k) { bv = b[VKDNN_INDEX(bBase + k + (col + coordinate) * p.ldb)]; }
             tileA[reduction][slot / 2][slot % 2] = av;
             tileB[reduction][slot / 4][slot % 4] = bv;
         }
@@ -58,16 +60,16 @@ void main()
         {
             uint index = cBase + rr + cc * p.ldc;
             float value = p.alpha * sums0[i];
-            if (p.beta != 0.0) { value += p.beta * c[index]; }
-            c[index] = value;
+            if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+            c[VKDNN_INDEX(index)] = value;
         }
         rr += 1;
         if (cc < p.n && rr < p.m)
         {
             uint index = cBase + rr + cc * p.ldc;
             float value = p.alpha * sums1[i];
-            if (p.beta != 0.0) { value += p.beta * c[index]; }
-            c[index] = value;
+            if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+            c[VKDNN_INDEX(index)] = value;
         }
     }
 }

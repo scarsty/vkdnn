@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #ifdef ROI_ALIGN_NATIVE_BACKWARD
 #extension GL_EXT_shader_atomic_float : require
 #endif
@@ -21,13 +23,13 @@ p;
 void addGradient(uint address, float value)
 {
 #ifdef ROI_ALIGN_NATIVE_BACKWARD
-    atomicAdd(outputData[address], value);
+    atomicAdd(outputData[VKDNN_INDEX(address)], value);
 #else
-    uint old = atomicAdd(outputData[address], 0u);
+    uint old = atomicAdd(outputData[VKDNN_INDEX(address)], 0u);
     for (;;)
     {
         uint replacement = floatBitsToUint(uintBitsToFloat(old) + value);
-        uint seen = atomicCompSwap(outputData[address], old, replacement);
+        uint seen = atomicCompSwap(outputData[VKDNN_INDEX(address)], old, replacement);
         if (seen == old) { return; }
         old = seen;
     }
@@ -45,7 +47,7 @@ void main()
     uint roi = j / p.channels;
     uint batch = roi / p.boxCount;
     uint box = p.boxOffset + 4u * roi;
-    vec4 rect = vec4(boxes[box], boxes[box + 1u], boxes[box + 2u], boxes[box + 3u]);
+    vec4 rect = vec4(boxes[VKDNN_INDEX(box)], boxes[VKDNN_INDEX(box + 1u)], boxes[VKDNN_INDEX(box + 2u)], boxes[VKDNN_INDEX(box + 3u)]);
     precise vec2 start = rect.xy * p.spatialScale;
     precise vec2 binSize = fma(rect.zw, vec2(p.spatialScale), -start) / float(p.roiSize);
     precise vec2 xy = fma(vec2(bin) + 0.5, binSize, start) - 0.5;
@@ -53,7 +55,7 @@ void main()
     if (any(lessThan(xy, vec2(-1.0))) || any(greaterThan(xy, size)))
     {
 #ifndef ROI_ALIGN_NATIVE_BACKWARD
-        if (p.backward == 0u) { outputData[p.dstOffset + i] = 0u; }
+        if (p.backward == 0u) { outputData[VKDNN_INDEX(p.dstOffset + i)] = 0u; }
 #endif
         return;
     }
@@ -74,16 +76,16 @@ void main()
 #ifndef ROI_ALIGN_NATIVE_BACKWARD
     if (p.backward == 0u)
     {
-        float value = w00 * inputData[p.srcOffset + row0 + lo.x];
-        value = fma(w10, inputData[p.srcOffset + row0 + hi.x], value);
-        value = fma(w01, inputData[p.srcOffset + row1 + lo.x], value);
-        value = fma(w11, inputData[p.srcOffset + row1 + hi.x], value);
-        outputData[p.dstOffset + i] = floatBitsToUint(value);
+        float value = w00 * inputData[VKDNN_INDEX(p.srcOffset + row0 + lo.x)];
+        value = fma(w10, inputData[VKDNN_INDEX(p.srcOffset + row0 + hi.x)], value);
+        value = fma(w01, inputData[VKDNN_INDEX(p.srcOffset + row1 + lo.x)], value);
+        value = fma(w11, inputData[VKDNN_INDEX(p.srcOffset + row1 + hi.x)], value);
+        outputData[VKDNN_INDEX(p.dstOffset + i)] = floatBitsToUint(value);
     }
     else
 #endif
     {
-        float gradient = inputData[p.srcOffset + i];
+        float gradient = inputData[VKDNN_INDEX(p.srcOffset + i)];
         addGradient(p.dstOffset + row0 + lo.x, w00 * gradient);
         addGradient(p.dstOffset + row0 + hi.x, w10 * gradient);
         addGradient(p.dstOffset + row1 + lo.x, w01 * gradient);

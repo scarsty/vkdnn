@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer First { float a[]; };
@@ -36,84 +38,84 @@ void main()
     uint ei = p.offset[4] + i;
     if (p.op == 10u)
     {
-        float first = a[ai], outputValue = b[bi];
+        float first = a[VKDNN_INDEX(ai)], outputValue = b[VKDNN_INDEX(bi)];
         bool pickFirst = !nanBits(first) && !nanBits(outputValue) && first == outputValue;
-        float dy = p.alpha * c[ci];
-        float dx1 = p.beta * d[di];
+        float dy = p.alpha * c[VKDNN_INDEX(ci)];
+        float dx1 = p.beta * d[VKDNN_INDEX(di)];
         if (pickFirst) { dx1 = dy + dx1; }
         // When both operands are the same Matrix, CUDA updates their common gradient in operand order.
-        float dx2 = p.gamma * (((p.flags & 32u) != 0u) ? dx1 : e[ei]);
+        float dx2 = p.gamma * (((p.flags & 32u) != 0u) ? dx1 : e[VKDNN_INDEX(ei)]);
         if (!pickFirst) { dx2 = dy + dx2; }
-        if ((p.flags & 32u) == 0u) { d[di] = dx1; }
-        e[ei] = dx2;
+        if ((p.flags & 32u) == 0u) { d[VKDNN_INDEX(di)] = dx1; }
+        e[VKDNN_INDEX(ei)] = dx2;
     }
     else
     {
         bool mean = (p.flags & 8u) != 0u;
         bool variance = (p.flags & 16u) != 0u;
         bool sharedGrad = (p.flags & 32u) != 0u;
-        float dy = c[ci];
+        float dy = c[VKDNN_INDEX(ci)];
         float dMean = 0.0;
         if (mean)
         {
-            dMean = d[di] + p.alpha * dy;
-            if (!sharedGrad) { d[di] = dMean; }
+            dMean = d[VKDNN_INDEX(di)] + p.alpha * dy;
+            if (!sharedGrad) { d[VKDNN_INDEX(di)] = dMean; }
         }
         if (variance)
         {
-            float oldValue = sharedGrad ? dMean : e[ei];
-            e[ei] = oldValue + p.beta * dy * exp(a[ai] * 0.5) * 0.5 * b[bi];
+            float oldValue = sharedGrad ? dMean : e[VKDNN_INDEX(ei)];
+            e[VKDNN_INDEX(ei)] = oldValue + p.beta * dy * exp(a[VKDNN_INDEX(ai)] * 0.5) * 0.5 * b[VKDNN_INDEX(bi)];
         }
     }
 #else
-    float first = a[ai];
+    float first = a[VKDNN_INDEX(ai)];
     switch (p.op)
     {
-    case 0u: b[bi] = thresholdSign(first, p.alpha, p.beta); break;
-    case 1u: c[ci] = p.gamma * (first + p.alpha) / (b[bi] + p.beta); break;
-    case 2u: b[bi] = p.alpha + first * p.beta; break;
+    case 0u: b[VKDNN_INDEX(bi)] = thresholdSign(first, p.alpha, p.beta); break;
+    case 1u: c[VKDNN_INDEX(ci)] = p.gamma * (first + p.alpha) / (b[VKDNN_INDEX(bi)] + p.beta); break;
+    case 2u: b[VKDNN_INDEX(bi)] = p.alpha + first * p.beta; break;
     case 3u:
     {
-        float second = b[bi];
-        c[ci] = orderedGreater(first, second) ? first : second;
+        float second = b[VKDNN_INDEX(bi)];
+        c[VKDNN_INDEX(ci)] = orderedGreater(first, second) ? first : second;
         break;
     }
     case 4u:
     {
-        float second = b[bi];
-        c[ci] = orderedGreater(second, p.alpha) ? 0.0 : first - second;
+        float second = b[VKDNN_INDEX(bi)];
+        c[VKDNN_INDEX(ci)] = orderedGreater(second, p.alpha) ? 0.0 : first - second;
         break;
     }
     case 5u:
     {
-        float oldGradient = c[ci];
-        c[ci] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * thresholdSign(first - b[bi], 1.0, 0.0);
+        float oldGradient = c[VKDNN_INDEX(ci)];
+        c[VKDNN_INDEX(ci)] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * thresholdSign(first - b[VKDNN_INDEX(bi)], 1.0, 0.0);
         break;
     }
     case 6u:
     {
-        float oldGradient = b[bi];
-        b[bi] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * 0.5 * (exp(first) - 1.0);
+        float oldGradient = b[VKDNN_INDEX(bi)];
+        b[VKDNN_INDEX(bi)] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * 0.5 * (exp(first) - 1.0);
         break;
     }
     case 7u:
     {
-        float oldUpdateSquare = c[ci];
-        float gradientSquare = b[bi] * p.alpha + first * first * (1.0 - p.alpha);
+        float oldUpdateSquare = c[VKDNN_INDEX(ci)];
+        float gradientSquare = b[VKDNN_INDEX(bi)] * p.alpha + first * first * (1.0 - p.alpha);
         float update = first * sqrt((oldUpdateSquare + p.beta) / (gradientSquare + p.beta));
-        b[bi] = gradientSquare;
-        c[ci] = oldUpdateSquare * p.alpha + update * update * (1.0 - p.alpha);
-        d[di] = update;
+        b[VKDNN_INDEX(bi)] = gradientSquare;
+        c[VKDNN_INDEX(ci)] = oldUpdateSquare * p.alpha + update * update * (1.0 - p.alpha);
+        d[VKDNN_INDEX(di)] = update;
         break;
     }
     case 8u:
     {
-        float gradientSquare = b[bi] * p.alpha + first * first * (1.0 - p.alpha);
-        b[bi] = gradientSquare;
-        c[ci] = first / sqrt(gradientSquare + p.beta);
+        float gradientSquare = b[VKDNN_INDEX(bi)] * p.alpha + first * first * (1.0 - p.alpha);
+        b[VKDNN_INDEX(bi)] = gradientSquare;
+        c[VKDNN_INDEX(ci)] = first / sqrt(gradientSquare + p.beta);
         break;
     }
-    case 9u: d[di] = first + exp(b[bi] * 0.5) * c[ci]; break;
+    case 9u: d[VKDNN_INDEX(di)] = first + exp(b[VKDNN_INDEX(bi)] * 0.5) * c[VKDNN_INDEX(ci)]; break;
     }
 #endif
 }

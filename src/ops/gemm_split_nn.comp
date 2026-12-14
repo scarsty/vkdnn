@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0) readonly buffer MatrixA { float a[]; };
 layout(binding = 1) readonly buffer MatrixB { float b[]; };
@@ -34,18 +36,18 @@ void main()
             uint contiguous = slot % 32, major = slot / 32;
             uint rr = gl_WorkGroupID.x * 32 + contiguous;
             float av = 0.0;
-            if (rr < p.m && base + major < end) { av = a[p.aOffset + rr + (base + major) * p.lda]; }
+            if (rr < p.m && base + major < end) { av = a[VKDNN_INDEX(p.aOffset + rr + (base + major) * p.lda)]; }
             largeA[major][contiguous] = av;
             if (splitNT == 32)
             {
                 uint cc = tileN * 32 + contiguous;
-                largeB[major][contiguous] = base + major < end ? b[p.bOffset + cc + (base + major) * p.ldb] : 0;
+                largeB[major][contiguous] = base + major < end ? b[VKDNN_INDEX(p.bOffset + cc + (base + major) * p.ldb)] : 0;
             }
             else
             {
                 uint cc = tileN * 32 + major;
                 float bv = 0.0;
-                if (cc < p.n && base + contiguous < end) { bv = b[p.bOffset + base + contiguous + cc * p.ldb]; }
+                if (cc < p.n && base + contiguous < end) { bv = b[VKDNN_INDEX(p.bOffset + base + contiguous + cc * p.ldb)]; }
                 largeB[major][contiguous] = bv;
             }
         }
@@ -61,6 +63,6 @@ void main()
     for (uint i = 0; i < 4; ++i)
     {
         uint rr = r + (i % 2) * 16, cc = c0 + (i / 2) * 16;
-        if (rr < p.m && cc < p.n) { partial[split * p.m * p.n + rr + cc * p.m] = sums[i]; }
+        if (rr < p.m && cc < p.n) { partial[VKDNN_INDEX(split * p.m * p.n + rr + cc * p.m)] = sums[i]; }
     }
 }

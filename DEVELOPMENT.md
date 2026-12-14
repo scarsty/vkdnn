@@ -57,6 +57,15 @@
 
 ## 变更与验证
 
+### 存储缓冲区下标
+
+所有自有计算着色器都包含 `src/ops/indexing.glsl`。对运行时长度存储数组的动态下标使用 `VKDNN_INDEX(expr)`，包括原子操作、ID 数组、向量尾部、工作区和协作矩阵基址。局部数组、共享内存和工作组坐标保留原类型。示例见 `src/ops/absmax.comp`。
+
+- 主机用足够宽的整数检查偏移、步长、批距和访问末端。当前参数以 32 位无符号元素数传输。宏在存储数组访问处将已验证的下标零扩展到 64 位，不能修复表达式内部的溢出。用向量或打包数据时，先把偏移和长度换算到实际数组元素单位。
+- CMake 使用 `vkdnn_shader`，MSBuild 使用 `VkDnnShader`。同一特化参数和浮点控制生成 `*_spv.inc` 与 `*_index64_spv.inc`。在 C++ 中用静态字数组保存两份模块，按普通、宽索引顺序放入同一 `vkdnn::ShaderBinary` 数组。统一交给 `dispatchBuffers` 选择。不要为单个算子另设宽索引开关。
+- 使用支持 `GL_EXT_shader_64bit_indexing` 的 glslc。设备需要的功能和不支持时的行为见[大张量寻址](docs/NOT_CONVOLUTION.md#addressing-860)。
+- 在支持宽索引且有足够空闲显存的机器上配置 `-DVKDNN_TEST_LARGE_BUFFERS=ON`，构建后运行 `ctest --test-dir <构建目录> -C Release -R vkdnn.large_buffer --output-on-failure`。测试会申请超过 8 GiB 的单个缓冲区，检查跨边界步长、原地写入、保护值、ID 偏移和梯度累加。此测试默认关闭。
+
 ### 历史快路正确性验收
 
 N8/C200→50 的 1×1 卷积已接入批次化直接分块：前向和 dx 由 Find 按实测选用 311，dw 的 312 用 32 个空间分片后复用现有合并。受共享内存、独立 FP32 特殊值保留能力、空间整块和网格限制；不满足条件继续走原路。RTX 5090 最终合并版双 β、双轮，H32 三方向相对 strict cuDNN 最差 0.5382/0.4106/0.4674×，新增一个标准签名；H64 为 1.2066/0.5485/0.9052×，仅前向未过线。H64 前向、dx、dw 分别由 50.922–54.496、32.416–33.796、68.958–69.096 降至 36.514–38.062、29.730–33.008、65.540–65.932 µs。同场 cuDNN 分别为 31.544–32.212、59.456–62.528、72.730–73.854 µs。H16 原达标控制仍过线；奇数空间回退的 dx 曾在两条已有路线之间重选，独立复验未出现退化。剩余 H64 前向差距未分解为硬件成本。[正式双配](build/history-accept-point/formal-fixed-point-Release/pairs.csv) · [控制组](build/history-accept-point/formal-extra-controls-Release/pairs.csv) · [Debug 同步及永久回归](build/history-accept-point/permanent-point-ctest.log)。

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Input { uint x[]; };
 layout(std430, binding = 1) writeonly buffer Output { uint y[]; };
@@ -44,7 +46,7 @@ float similarity(uint crop, uint group)
     uint row = p.featureOffset + crop * p.featureDim;
     uint center = p.centroidOffset + group * p.featureDim;
     float score = 0.0;
-    for (uint j = 0; j < p.featureDim; ++j) { score = fma(features[row + j], centroids[center + j], score); }
+    for (uint j = 0; j < p.featureDim; ++j) { score = fma(features[VKDNN_INDEX(row + j)], centroids[VKDNN_INDEX(center + j)], score); }
     return score;
 }
 
@@ -73,17 +75,17 @@ void pool(uint crop, uint lane)
         float sum = 0.0;
         for (uint h = y0; h < y1; ++h)
         {
-            for (uint w = x0; w < x1; ++w) { sum += uintBitsToFloat(x[inputStart + h * p.w + w]); }
+            for (uint w = x0; w < x1; ++w) { sum += uintBitsToFloat(x[VKDNN_INDEX(inputStart + h * p.w + w)]); }
         }
         uint area = (x1 - x0) * (y1 - y0);
         // CUDA divides by zero when a pyramid cell is empty.
         float value = area == 0 ? uintBitsToFloat(0x7fc00000u) : sum / float(area);
-        features[featureStart + j] = value;
+        features[VKDNN_INDEX(featureStart + j)] = value;
         norm2 = fma(value, value, norm2);
     }
     float scale = normFactor(sumLanes(norm2, lane));
     // Each lane normalizes only the elements it wrote above.
-    for (uint j = lane; j < p.featureDim; j += 64) { features[featureStart + j] *= scale; }
+    for (uint j = lane; j < p.featureDim; j += 64) { features[VKDNN_INDEX(featureStart + j)] *= scale; }
 }
 
 uint farthestSample(uint group, uint lane)
@@ -133,9 +135,9 @@ void updateGroup(uint group, uint lane)
         uint count = 0;
         for (uint crop = 0; crop < p.n; ++crop)
         {
-            if (routes[p.routeOffset + crop] == float(group)) { ++count; }
+            if (routes[VKDNN_INDEX(p.routeOffset + crop)] == float(group)) { ++count; }
         }
-        counts[p.countOffset + group] = float(count);
+        counts[VKDNN_INDEX(p.countOffset + group)] = float(count);
         groupCount = count;
     }
     if (p.update == 0) { return; }
@@ -147,7 +149,7 @@ void updateGroup(uint group, uint lane)
         uint crop = farthestSample(group, lane);
         for (uint j = lane; j < p.featureDim; j += 64)
         {
-            nextCentroids[next + j] = features[p.featureOffset + crop * p.featureDim + j];
+            nextCentroids[VKDNN_INDEX(next + j)] = features[VKDNN_INDEX(p.featureOffset + crop * p.featureDim + j)];
         }
         return;
     }
@@ -158,14 +160,14 @@ void updateGroup(uint group, uint lane)
         float sum = 0.0;
         for (uint crop = 0; crop < p.n; ++crop)
         {
-            if (routes[p.routeOffset + crop] == float(group)) { sum += features[p.featureOffset + crop * p.featureDim + j]; }
+            if (routes[VKDNN_INDEX(p.routeOffset + crop)] == float(group)) { sum += features[VKDNN_INDEX(p.featureOffset + crop * p.featureDim + j)]; }
         }
-        float value = fma(1.0 - p.ema, centroids[center + j], p.ema * sum / float(groupCount));
-        nextCentroids[next + j] = value;
+        float value = fma(1.0 - p.ema, centroids[VKDNN_INDEX(center + j)], p.ema * sum / float(groupCount));
+        nextCentroids[VKDNN_INDEX(next + j)] = value;
         norm2 = fma(value, value, norm2);
     }
     float scale = normFactor(sumLanes(norm2, lane));
-    for (uint j = lane; j < p.featureDim; j += 64) { nextCentroids[next + j] *= scale; }
+    for (uint j = lane; j < p.featureDim; j += 64) { nextCentroids[VKDNN_INDEX(next + j)] *= scale; }
 }
 
 void main()
@@ -187,7 +189,7 @@ void main()
     if (p.op == Seed)
     {
         uint source = (i / p.featureDim) % p.n;
-        centroids[p.centroidOffset + i] = features[p.featureOffset + source * p.featureDim + i % p.featureDim];
+        centroids[VKDNN_INDEX(p.centroidOffset + i)] = features[VKDNN_INDEX(p.featureOffset + source * p.featureDim + i % p.featureDim)];
     }
     else if (p.op == Route)
     {
@@ -202,11 +204,11 @@ void main()
                 bestGroup = g;
             }
         }
-        routes[p.routeOffset + i] = float(bestGroup);
+        routes[VKDNN_INDEX(p.routeOffset + i)] = float(bestGroup);
     }
     else
     {
-        if (p.copyOutput != 0 && i < p.n * p.c * p.h * p.w) { y[p.yOffset + i] = x[p.xOffset + i]; }
-        if (p.update != 0 && i < p.g * p.featureDim) { centroids[p.centroidOffset + i] = nextCentroids[p.nextOffset + i]; }
+        if (p.copyOutput != 0 && i < p.n * p.c * p.h * p.w) { y[VKDNN_INDEX(p.yOffset + i)] = x[VKDNN_INDEX(p.xOffset + i)]; }
+        if (p.update != 0 && i < p.g * p.featureDim) { centroids[VKDNN_INDEX(p.centroidOffset + i)] = nextCentroids[VKDNN_INDEX(p.nextOffset + i)]; }
     }
 }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -30,7 +32,7 @@ void main()
         {
             for (uint i = part; i < p.nan; i += 8)
             {
-                sum += x[i * p.count + index];
+                sum += x[VKDNN_INDEX(i * p.count + index)];
             }
         }
         samples[lane] = sum;
@@ -45,10 +47,10 @@ void main()
             precise float result = p.alpha * sum;
             if (p.beta != 0)
             {
-                result += p.beta * y[dst];
+                result += p.beta * y[VKDNN_INDEX(dst)];
             }
             bool bad = (floatBitsToUint(result) & 0x7fffffff) > 0x7f800000u || (floatBitsToUint(p.alpha) & 0x7fffffff) > 0x7f800000u || (floatBitsToUint(p.beta) & 0x7fffffff) > 0x7f800000u;
-            y[dst] = bad ? uintBitsToFloat(0x7fc00000u) : result;
+            y[VKDNN_INDEX(dst)] = bad ? uintBitsToFloat(0x7fc00000u) : result;
         }
         return;
     }
@@ -75,12 +77,12 @@ void main()
             for (uint i = lane; i < 432; i += 128)
             {
                 uint xx = start * 2 + i % 36 - 1, yy = row * 2 + i % 108 / 36 - 1, ch = firstC + i / 108;
-                samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+                samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[VKDNN_INDEX(p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx)] : 0;
             }
             [[unroll]] for (uint i = 0; i < 4; i++)
             {
                 uint oc = lane / 16 + i * 8;
-                values[lane % 16][oc] = firstK + oc < p.k ? w[p.bOffset + ((n * p.k + firstK + oc) * p.oh + row) * p.ow + start + lane % 16] : 0;
+                values[lane % 16][oc] = firstK + oc < p.k ? w[VKDNN_INDEX(p.bOffset + ((n * p.k + firstK + oc) * p.oh + row) * p.ow + start + lane % 16)] : 0;
             }
             barrier();
             [[unroll]] for (uint j = 0; j < 16; j++)
@@ -102,7 +104,7 @@ void main()
             {
                 [[unroll]] for (uint i = 0; i < 9; i++)
                 {
-                    y[block * p.count + ((firstK + k) * p.c + firstC + c + cc * 4) * 9 + i] = sums[cc][i];
+                    y[VKDNN_INDEX(block * p.count + ((firstK + k) * p.c + firstC + c + cc * 4) * 9 + i)] = sums[cc][i];
                 }
             }
         }
@@ -119,7 +121,7 @@ void main()
             {
                 if (top + j < p.oh)
                 {
-                    old[i][j] = y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col];
+                    old[i][j] = y[VKDNN_INDEX(p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col)];
                 }
             }
         }
@@ -134,12 +136,12 @@ void main()
         for (uint i = lane; i < 1296; i += 128)
         {
             uint xx = left * 2 + i % 36 - 1, yy = top * 2 + i % 324 / 36 - 1, ch = base + i / 324;
-            samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+            samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[VKDNN_INDEX(p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx)] : 0;
         }
         for (uint i = lane; i < 1152; i += 128)
         {
             uint oc = first + i / 36, ch = base + i % 36 / 9;
-            values[i / 36][i % 36] = oc < p.k && ch < p.c ? w[p.bOffset + (oc * p.c + ch) * 9 + i % 9] : 0;
+            values[i / 36][i % 36] = oc < p.k && ch < p.c ? w[VKDNN_INDEX(p.bOffset + (oc * p.c + ch) * 9 + i % 9)] : 0;
         }
         barrier();
         [[unroll]] for (uint i = 0; i < 36; i++)
@@ -168,7 +170,7 @@ void main()
                 {
                     v += p.beta * old[i][j];
                 }
-                y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col] = v;
+                y[VKDNN_INDEX(p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col)] = v;
             }
         }
     }

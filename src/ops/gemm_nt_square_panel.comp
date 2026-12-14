@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -38,7 +40,7 @@ void main()
     uint q = lane % 32, loadK = lane / 32;
     uint aStart = p.aOffset / 4 + rowGroup + q + loadK * lda;
     uint bStart = p.bOffset / 4 + colGroup / 4 + q + loadK * ldb;
-    vec4 nextA = a[aStart], nextB = b[bStart];
+    vec4 nextA = a[VKDNN_INDEX(aStart)], nextB = b[VKDNN_INDEX(bStart)];
     for (uint start = 0; start < specK; start += 16)
     {
         [[unroll]] for (uint u = 0; u < 2; u++)
@@ -52,8 +54,8 @@ void main()
             {
                 nextK = 0;
             }
-            nextA = a[aStart + nextK * lda];
-            nextB = b[bStart + nextK * ldb];
+            nextA = a[VKDNN_INDEX(aStart + nextK * lda)];
+            nextB = b[VKDNN_INDEX(bStart + nextK * ldb)];
             // The previous panel is no longer read when this barrier completes.
             barrier();
             [[unroll]] for (uint j = 0; j < 8; ++j)
@@ -87,10 +89,10 @@ void main()
     {
         uint index = cStart + (i % 4 + i / 4 * 64) * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (betaZero == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
         precise vec4 top = p.alpha * upper[i];
-        if (betaZero == 0) { top += p.beta * c[index + 16]; }
-        c[index + 16] = top;
+        if (betaZero == 0) { top += p.beta * c[VKDNN_INDEX(index + 16)]; }
+        c[VKDNN_INDEX(index + 16)] = top;
     }
 }

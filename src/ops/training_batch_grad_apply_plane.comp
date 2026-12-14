@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_spirv_intrinsics : require
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 
@@ -26,11 +28,11 @@ void apply(uint i, vec2 stats, vec2 average, float gain)
     vec4 value = vec4(0.0);
     if (p.alpha != 0.0)
     {
-        vec4 xhat = (x[p.offset[0] / 4 + i] - stats.x) * stats.y;
-        value = p.alpha * (gain * (dy[p.offset[1] / 4 + i] - average.y - xhat * average.x));
+        vec4 xhat = (x[VKDNN_INDEX(p.offset[0] / 4 + i)] - stats.x) * stats.y;
+        value = p.alpha * (gain * (dy[VKDNN_INDEX(p.offset[1] / 4 + i)] - average.y - xhat * average.x));
     }
-    if (p.beta != 0.0) { value += p.beta * dx[dst]; }
-    dx[dst] = value;
+    if (p.beta != 0.0) { value += p.beta * dx[VKDNN_INDEX(dst)]; }
+    dx[VKDNN_INDEX(dst)] = value;
 }
 
 void main()
@@ -44,13 +46,13 @@ void main()
     uint channel = plane % p.channels;
     uint statsBase = 2 * p.owners * p.counterLow;
     vec2 stats;
-    if ((p.flags & 2) != 0) { stats = vec2(savedMean[p.offset[6] + channel], savedInv[p.offset[7] + channel]); }
+    if ((p.flags & 2) != 0) { stats = vec2(savedMean[VKDNN_INDEX(p.offset[6] + channel)], savedInv[VKDNN_INDEX(p.offset[7] + channel)]); }
     else
     {
-        stats = scratch[statsBase + channel];
+        stats = scratch[VKDNN_INDEX(statsBase + channel)];
     }
-    vec2 average = scratch[statsBase + p.owners + channel];
-    float gain = scale[p.offset[3] + channel] * stats.y;
+    vec2 average = scratch[VKDNN_INDEX(statsBase + p.owners + channel)];
+    float gain = scale[VKDNN_INDEX(p.offset[3] + channel)] * stats.y;
     uint i = plane * width + lane;
     apply(i, stats, average, gain);
     if (lane + Lanes < width) { apply(i + Lanes, stats, average, gain); }

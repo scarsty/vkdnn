@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { float a[]; };
 layout(binding = 1) readonly buffer MatrixB { float b[]; };
@@ -29,13 +31,13 @@ void main()
         {
             uint am = lane % 32, ak = lane / 32 + 4 * part;
             float av = 0.0;
-            if (row + am < p.m && base + ak < p.k) { av = a[aBase + row + am + (base + ak) * p.lda]; }
+            if (row + am < p.m && base + ak < p.k) { av = a[VKDNN_INDEX(aBase + row + am + (base + ak) * p.lda)]; }
             tileA[ak][am / 2][am % 2] = av;
 
             // Each group of 32 lanes stages eight columns at four reduction positions.
             uint bc = lane % 8 + (lane / 32) * 8, bk = lane / 8 % 4 + part * 4;
             float bv = 0.0;
-            if (col + bc < p.n && base + bk < p.k) { bv = b[bBase + col + bc + (base + bk) * p.ldb]; }
+            if (col + bc < p.n && base + bk < p.k) { bv = b[VKDNN_INDEX(bBase + col + bc + (base + bk) * p.ldb)]; }
             tileB[bk][bc / 4][bc % 4] = bv;
         }
         barrier();
@@ -56,16 +58,16 @@ void main()
         {
             uint index = cBase + rr + cc * p.ldc;
             float value = p.alpha * sums0[i];
-            if (p.beta != 0.0) { value += p.beta * c[index]; }
-            c[index] = value;
+            if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+            c[VKDNN_INDEX(index)] = value;
         }
         rr += 1;
         if (cc < p.n && rr < p.m)
         {
             uint index = cBase + rr + cc * p.ldc;
             float value = p.alpha * sums1[i];
-            if (p.beta != 0.0) { value += p.beta * c[index]; }
-            c[index] = value;
+            if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+            c[VKDNN_INDEX(index)] = value;
         }
     }
 }

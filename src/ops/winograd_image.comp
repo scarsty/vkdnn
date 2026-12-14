@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint path = 1;
@@ -45,7 +47,7 @@ float weight(uint i, uint o, uint tap)
     {
         addr = (i * p.k + o) * 9 + 8 - tap;
     }
-    return w[p.bOffset + addr];
+    return w[VKDNN_INDEX(p.bOffset + addr)];
 }
 uint extent(uint n, uint d) { return n / (4 * d) * d + min(n % (4 * d), d); }
 uint origin(uint a, uint d) { return a / d * (4 * d) + a % d; }
@@ -69,7 +71,7 @@ void main()
             [[unroll]] for (uint i = 0; i < 6; i++)
             {
                 uint r = row + j * p.dh - p.ph, c = col + i * p.dw - p.pw;
-                v[i] = ch < p.c && batch < p.n && r < p.h && c < p.w ? x[p.aOffset + ((batch * p.c + ch) * p.h + r) * p.w + c] : 0;
+                v[i] = ch < p.c && batch < p.n && r < p.h && c < p.w ? x[VKDNN_INDEX(p.aOffset + ((batch * p.c + ch) * p.h + r) * p.w + c)] : 0;
             }
             image(v, z);
             [[unroll]] for (uint i = 0; i < 6; i++)
@@ -87,7 +89,7 @@ void main()
             image(v, z);
             [[unroll]] for (uint i = 0; i < 6; i++)
             {
-                scratch[id + (i * 6 + j) * pitch * inputs] = z[i];
+                scratch[VKDNN_INDEX(id + (i * 6 + j) * pitch * inputs)] = z[i];
             }
         }
         return;
@@ -123,7 +125,7 @@ void main()
             filterTile(v, z);
             [[unroll]] for (uint i = 0; i < 6; i++)
             {
-                scratch[offset + id + (i * 6 + j) * inputs * outputs] = z[i];
+                scratch[VKDNN_INDEX(offset + id + (i * 6 + j) * inputs * outputs)] = z[i];
             }
         }
         return;
@@ -138,7 +140,7 @@ void main()
         float v[6], z[4];
         [[unroll]] for (uint i = 0; i < 6; i++)
         {
-            v[i] = scratch[outStart + id + (i * 6 + j) * pitch * outputs];
+            v[i] = scratch[VKDNN_INDEX(outStart + id + (i * 6 + j) * pitch * outputs)];
         }
         inverseTile(v, z);
         [[unroll]] for (uint i = 0; i < 4; i++)
@@ -177,7 +179,7 @@ void main()
                         uint rr = row + j * p.dh + tap / 3 * p.dh - p.ph, cc = col + i * p.dw + tap % 3 * p.dw - p.pw;
                         if (rr < p.h && cc < p.w)
                         {
-                            value += x[p.aOffset + ((batch * p.c + ic) * p.h + rr) * p.w + cc] * weight(ic, ch, tap);
+                            value += x[VKDNN_INDEX(p.aOffset + ((batch * p.c + ic) * p.h + rr) * p.w + cc)] * weight(ic, ch, tap);
                         }
                     }
                 }
@@ -185,9 +187,9 @@ void main()
             precise float s = p.alpha * value;
             if (p.beta != 0)
             {
-                s += p.beta * y[addr];
+                s += p.beta * y[VKDNN_INDEX(addr)];
             }
-            y[addr] = s;
+            y[VKDNN_INDEX(addr)] = s;
         }
     }
 }

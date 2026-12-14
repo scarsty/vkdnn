@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -71,21 +73,21 @@ void main()
             {
                 uint origin = p.aOffset + (image * p.k + base + ak) * p.m * 4;
                 uvec4 indices = origin + address * 2;
-                tileA[ak][rowLane] = vec4(samples[indices.x], samples[indices.y], samples[indices.z], samples[indices.w]);
+                tileA[ak][rowLane] = vec4(samples[VKDNN_INDEX(indices.x)], samples[VKDNN_INDEX(indices.y)], samples[VKDNN_INDEX(indices.z)], samples[VKDNN_INDEX(indices.w)]);
             }
             else
             {
-                tileA[ak][rowLane] = (betaZero >= 6 && betaZero != 10) && base + ak >= p.k ? vec4(0) : a[aStart + (base + ak) * lda];
+                tileA[ak][rowLane] = (betaZero >= 6 && betaZero != 10) && base + ak >= p.k ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
             }
         }
         uint bk = lane % 8;
         uint group = lane / 8;
         uint slot = group ^ bk;
         uint offset = bStart + base / 4;
-        vec4 v0 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset];
-        vec4 v1 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset + ldb];
-        vec4 v2 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset + 2 * ldb];
-        vec4 v3 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset + 3 * ldb];
+        vec4 v0 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset)];
+        vec4 v1 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
+        vec4 v2 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
+        vec4 v3 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
         tileB[4 * bk][slot] = vec4(v0.x, v1.x, v2.x, v3.x);
         tileB[4 * bk + 1][slot] = vec4(v0.y, v1.y, v2.y, v3.y);
         tileB[4 * bk + 2][slot] = vec4(v0.z, v1.z, v2.z, v3.z);
@@ -124,8 +126,8 @@ void main()
                 {
                     uint dst = start + pos[j];
                     precise float v = p.alpha * sums[i][j];
-                    if (p.beta != 0) { v += p.beta * expanded[dst]; }
-                    expanded[dst] = v;
+                    if (p.beta != 0) { v += p.beta * expanded[VKDNN_INDEX(dst)]; }
+                    expanded[VKDNN_INDEX(dst)] = v;
                 }
             }
         }
@@ -144,7 +146,7 @@ void main()
         }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
     }
 }

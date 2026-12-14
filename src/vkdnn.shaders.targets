@@ -89,20 +89,24 @@
       <Source Condition="'%(VkDnnShader.Source)'==''">ops\%(Identity).comp</Source>
       <TargetEnv Condition="'%(VkDnnShader.TargetEnv)'==''">vulkan1.2</TargetEnv>
       <Header>$(VkDnnShaderDir)\%(Identity)_spv.inc</Header>
+      <WideHeader>$(VkDnnShaderDir)\%(Identity)_index64_spv.inc</WideHeader>
     </VkDnnShader>
   </ItemGroup>
   <Target Name="CheckVkDnnSDK">
     <Error Condition="'$(VULKAN_SDK)'=='' Or !Exists('$(VkDnnShaderTools)\glslc.exe') Or !Exists('$(VULKAN_SDK)\Lib\vulkan-1.lib')" Text="Install the x64 Vulkan SDK and set VULKAN_SDK to its root directory." />
   </Target>
   <Target Name="BuildVkDnnShaders" BeforeTargets="ClCompile" DependsOnTargets="CheckVkDnnSDK"
-          Inputs="%(VkDnnShader.Source);%(VkDnnShader.ExtraInputs);$(MSBuildThisFileFullPath);$(VkDnnFloatControls);$(VkDnnShaderTools)\glslc.exe;$(VkDnnShaderTools)\spirv-dis.exe;$(VkDnnShaderTools)\spirv-as.exe;$(VkDnnShaderTools)\spirv-val.exe"
-          Outputs="%(VkDnnShader.Header)">
+          Inputs="ops\indexing.glsl;%(VkDnnShader.Source);%(VkDnnShader.ExtraInputs);$(MSBuildThisFileFullPath);$(VkDnnFloatControls);$(VkDnnShaderTools)\glslc.exe;$(VkDnnShaderTools)\spirv-dis.exe;$(VkDnnShaderTools)\spirv-as.exe;$(VkDnnShaderTools)\spirv-val.exe"
+          Outputs="%(VkDnnShader.Header);%(VkDnnShader.WideHeader)">
     <MakeDir Directories="$(VkDnnShaderDir)" />
     <Message Importance="high" Text="Compiling shader %(VkDnnShader.Source) -&gt; %(VkDnnShader.Identity)_spv.inc" />
     <Exec Condition="'%(VkDnnShader.Preserve)'!='true'" Command="&quot;$(VkDnnShaderTools)\glslc.exe&quot; --target-env=%(VkDnnShader.TargetEnv) %(VkDnnShader.Flags) -mfmt=c &quot;%(VkDnnShader.Source)&quot; -o &quot;%(VkDnnShader.Header)&quot;" />
+    <Exec Condition="'%(VkDnnShader.Preserve)'!='true'" Command="&quot;$(VkDnnShaderTools)\glslc.exe&quot; --target-env=%(VkDnnShader.TargetEnv) %(VkDnnShader.Flags) -DVKDNN_INDEX64 -mfmt=c &quot;%(VkDnnShader.Source)&quot; -o &quot;%(VkDnnShader.WideHeader)&quot;" />
     <Exec Condition="'%(VkDnnShader.Preserve)'=='true'" Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(VkDnnFloatControls)&quot; -Tools &quot;$(VkDnnShaderTools)&quot; -Source &quot;%(VkDnnShader.Source)&quot; -Output &quot;%(VkDnnShader.Header)&quot; %(VkDnnShader.Flags)" />
+    <Exec Condition="'%(VkDnnShader.Preserve)'=='true'" Command="powershell.exe -NoProfile -NonInteractive -File &quot;$(VkDnnFloatControls)&quot; -Tools &quot;$(VkDnnShaderTools)&quot; -Source &quot;%(VkDnnShader.Source)&quot; -Index64 -Output &quot;%(VkDnnShader.WideHeader)&quot; %(VkDnnShader.Flags)" />
   </Target>
   <Target Name="CleanVkDnnShaders" BeforeTargets="Clean">
     <Delete Files="@(VkDnnShader->'%(Header)')" />
+    <Delete Files="@(VkDnnShader->'%(WideHeader)')" />
   </Target>
 </Project>

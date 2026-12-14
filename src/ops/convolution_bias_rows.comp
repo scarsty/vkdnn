@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Weights { float w[]; };
@@ -25,7 +27,7 @@ void main()
     {
         for (uint i = lane / channels; i < p.n; i += rows)
         {
-            sum += x[p.aOffset + i * p.k + channel];
+            sum += x[VKDNN_INDEX(p.aOffset + i * p.k + channel)];
         }
     }
     sums[lane] = sum;
@@ -40,6 +42,6 @@ void main()
     }
     if (lane < channels && channel < p.k)
     {
-        y[p.cOffset + channel] = sums[lane] + sums[lane + channels];
+        y[VKDNN_INDEX(p.cOffset + channel)] = sums[lane] + sums[lane + channels];
     }
 }

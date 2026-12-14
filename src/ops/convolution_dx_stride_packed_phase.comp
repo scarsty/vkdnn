@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
@@ -37,10 +39,10 @@ void store(uint address, float sum)
     precise float value = p.alpha * sum;
     if (p.beta != 0.0)
     {
-        precise float previous = p.beta * dx[address];
+        precise float previous = p.beta * dx[VKDNN_INDEX(address)];
         value += previous;
     }
-    dx[address] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+    dx[VKDNN_INDEX(address)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
 }
 
 void main()
@@ -78,7 +80,7 @@ void main()
             float gs[8];
             [[unroll]] for (uint q = 0; q < 8; q++)
             {
-                gs[q] = dy[ga + 4 * q * area];
+                gs[q] = dy[VKDNN_INDEX(ga + 4 * q * area)];
             }
             [[dont_unroll]] for (uint start = 0; start < outputChannels; start += panel * panels)
             {
@@ -89,7 +91,7 @@ void main()
                     {
                         if (q < 4)
                         {
-                            coefficients[(it % 2) * panel * 16 + lane + 128 * q] = weights[wa + k * 16 + 128 * q];
+                            coefficients[(it % 2) * panel * 16 + lane + 128 * q] = weights[VKDNN_INDEX(wa + k * 16 + 128 * q)];
                         }
                         gradients[(it % 2) * panel * 8 + (lane / sites + q * 4) * 8 + slot2 % 8][slot2 / 8] = gs[q];
                     }
@@ -100,7 +102,7 @@ void main()
                         nextK = min(nextK, outputChannels - panel);
                         [[unroll]] for (uint q = 0; q < 8; q++)
                         {
-                            gs[q] = dy[ga + (nextK + 4 * q) * area];
+                            gs[q] = dy[VKDNN_INDEX(ga + (nextK + 4 * q) * area)];
                         }
                     }
                     barrier();

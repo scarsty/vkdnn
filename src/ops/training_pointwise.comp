@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #if defined(TRAINING_LRN_FORWARD_VEC4)
 #extension GL_EXT_spirv_intrinsics : require
 // SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.
@@ -51,16 +53,16 @@ void main()
     vec4 sum = vec4(0.0);
     for (uint j = first; j <= last; ++j)
     {
-        vec4 x = av[base + j * spatial];
+        vec4 x = av[VKDNN_INDEX(base + j * spatial)];
         sum += x * x;
     }
     vec4 normBase = vec4(p.epsilon) + p.lrnAlpha * sum;
     // Preserve NaN from any window member instead of relying on the driver's Pow lowering.
     vec4 normalizer = mix(pow(normBase, vec4(-p.lrnBeta)), normBase, isnan(normBase));
-    vec4 value = p.alpha * av[p.offset[0] / 4 + i] * normalizer;
+    vec4 value = p.alpha * av[VKDNN_INDEX(p.offset[0] / 4 + i)] * normalizer;
     uint dst = p.offset[1] / 4 + i;
-    if (p.beta != 0.0) { value += p.beta * bv[dst]; }
-    bv[dst] = value;
+    if (p.beta != 0.0) { value += p.beta * bv[VKDNN_INDEX(dst)]; }
+    bv[VKDNN_INDEX(dst)] = value;
 }
 #elif defined(TRAINING_LRN_BACKWARD_TILE)
 layout(constant_id = 0) const uint lrnBackwardVariant = 0;
@@ -77,12 +79,12 @@ struct LrnBackwardTerm
 vec4 lrnRegisterSquare(uint base, uint stride, int channel)
 {
     if (uint(channel) >= p.channels) { return vec4(0.0); }
-    vec4 x = lrnX[base + uint(channel) * stride];
+    vec4 x = lrnX[VKDNN_INDEX(base + uint(channel) * stride)];
     return x * x;
 }
 
 LrnBackwardTerm lrnRegisterTerm(uint xBase, uint yBase, uint dyBase, uint stride, int channel,
-    inout vec4 s0, inout vec4 s1, inout vec4 s2, inout vec4 s3)
+                                inout vec4 s0, inout vec4 s1, inout vec4 s2, inout vec4 s3)
 {
     vec4 s4 = lrnRegisterSquare(xBase, stride, channel + 2);
     vec4 sum = (((s0 + s1) + s2) + s3) + s4;
@@ -93,8 +95,8 @@ LrnBackwardTerm lrnRegisterTerm(uint xBase, uint yBase, uint dyBase, uint stride
     if (uint(channel) >= p.channels) { return LrnBackwardTerm(vec4(0.0), vec4(0.0), vec4(0.0)); }
     vec4 normBase = vec4(p.epsilon) + p.lrnAlpha * sum;
     uint i = uint(channel) * stride;
-    vec4 dy = lrnDy[dyBase + i];
-    return LrnBackwardTerm(dy * lrnY[yBase + i] / normBase, normBase, dy);
+    vec4 dy = lrnDy[VKDNN_INDEX(dyBase + i)];
+    return LrnBackwardTerm(dy * lrnY[VKDNN_INDEX(yBase + i)] / normBase, normBase, dy);
 }
 
 vec4 lrnRegisterSum(vec4 t0, vec4 t1, vec4 t2, vec4 t3, vec4 t4)
@@ -105,9 +107,9 @@ vec4 lrnRegisterSum(vec4 t0, vec4 t1, vec4 t2, vec4 t3, vec4 t4)
 void lrnRegisterStore(uint x, uint dx, LrnBackwardTerm center, vec4 sum)
 {
     vec4 direct = center.dy * pow(center.normBase, vec4(-p.lrnBeta));
-    vec4 value = p.alpha * (direct - (2.0 * p.lrnAlpha * p.lrnBeta) * lrnX[x] * sum);
-    if (lrnBackwardVariant == 2) { value += p.beta * lrnDx[dx]; }
-    lrnDx[dx] = value;
+    vec4 value = p.alpha * (direct - (2.0 * p.lrnAlpha * p.lrnBeta) * lrnX[VKDNN_INDEX(x)] * sum);
+    if (lrnBackwardVariant == 2) { value += p.beta * lrnDx[VKDNN_INDEX(dx)]; }
+    lrnDx[VKDNN_INDEX(dx)] = value;
 }
 
 void lrnBackwardRegister()
@@ -171,7 +173,7 @@ void lrnBackwardTiled(uint group, uint lane)
     {
         for (uint j = squareBegin + lane / lrnTileSpace; j < squareEnd; j += 2)
         {
-            float x = a[p.offset[0] + base + j * p.spatial];
+            float x = a[VKDNN_INDEX(p.offset[0] + base + j * p.spatial)];
             lrnSquares[(j - squareBegin) * lrnTileSpace + lane % lrnTileSpace] = x * x;
         }
     }
@@ -188,8 +190,8 @@ void lrnBackwardTiled(uint group, uint lane)
             }
             float normBase = p.epsilon + p.lrnAlpha * sum;
             uint i = base + j * p.spatial;
-            float dy = c[p.offset[2] + i];
-            lrnTerms[(j - termBegin) * lrnTileSpace + lane % lrnTileSpace] = dy * b[p.offset[1] + i] / normBase;
+            float dy = c[VKDNN_INDEX(p.offset[2] + i)];
+            lrnTerms[(j - termBegin) * lrnTileSpace + lane % lrnTileSpace] = dy * b[VKDNN_INDEX(p.offset[1] + i)] / normBase;
             if (j >= channel && j < end)
             {
                 lrnDirect[(j - channel) * lrnTileSpace + lane % lrnTileSpace] = dy * pow(normBase, -p.lrnBeta);
@@ -209,11 +211,11 @@ void lrnBackwardTiled(uint group, uint lane)
                 sum += lrnTerms[(k - termBegin) * lrnTileSpace + lane % lrnTileSpace];
             }
             float direct = lrnDirect[(j - channel) * lrnTileSpace + lane % lrnTileSpace];
-            float x = a[p.offset[0] + i];
+            float x = a[VKDNN_INDEX(p.offset[0] + i)];
             float value = p.alpha * (direct - (2.0 * p.lrnAlpha * p.lrnBeta) * x * sum);
             uint dst = p.offset[3] + i;
-            if (p.beta != 0.0) { value += p.beta * d[dst]; }
-            d[dst] = value;
+            if (p.beta != 0.0) { value += p.beta * d[VKDNN_INDEX(dst)]; }
+            d[VKDNN_INDEX(dst)] = value;
         }
     }
 }
@@ -277,24 +279,24 @@ void main()
 #if defined(TRAINING_DROPOUT_FORWARD)
     uint keep = dropoutMask(word);
     float scale = p.factor;
-    if (word == 0) { masks[p.offset[2]] = floatBitsToUint(scale); }
-    masks[p.offset[2] + 1 + word] = keep;
+    if (word == 0) { masks[VKDNN_INDEX(p.offset[2])] = floatBitsToUint(scale); }
+    masks[VKDNN_INDEX(p.offset[2] + 1 + word)] = keep;
 #else
-    uint keep = masks[p.offset[2] + 1 + word];
-    float scale = uintBitsToFloat(masks[p.offset[2]]);
+    uint keep = masks[VKDNN_INDEX(p.offset[2] + 1 + word)];
+    float scale = uintBitsToFloat(masks[VKDNN_INDEX(p.offset[2])]);
 #endif
     if (((src | dst) & 3) == 0 && p.count - i >= 4)
     {
         bvec4 enabled = notEqual(uvec4(keep) & uvec4(1, 2, 4, 8), uvec4(0));
-        bv[dst / 4] = mix(vec4(0), av[src / 4] * scale, enabled);
+        bv[VKDNN_INDEX(dst / 4)] = mix(vec4(0), av[VKDNN_INDEX(src / 4)] * scale, enabled);
     }
     else
     {
         for (uint j = 0; j < min(4, p.count - i); ++j)
         {
             float value = 0.0;
-            if ((keep & (1u << j)) != 0) { value = a[src + j] * scale; }
-            b[dst + j] = value;
+            if ((keep & (1u << j)) != 0) { value = a[VKDNN_INDEX(src + j)] * scale; }
+            b[VKDNN_INDEX(dst + j)] = value;
         }
     }
 }
@@ -307,7 +309,7 @@ float lrnBase(uint base, uint channel, uint behind, uint ahead)
     float sum = 0.0;
     for (uint j = first; j <= last; ++j)
     {
-        float x = a[p.offset[0] + base + j * p.spatial];
+        float x = a[VKDNN_INDEX(p.offset[0] + base + j * p.spatial)];
         sum += x * x;
     }
     return p.epsilon + p.lrnAlpha * sum;
@@ -323,7 +325,7 @@ void lrn(uint i)
         uint base = i - channel * p.spatial;
         uint behind = (p.inner - 1) / 2, ahead = p.inner - behind - 1;
         float normalizer = pow(lrnBase(base, channel, behind, ahead), -p.lrnBeta);
-        float x = a[p.offset[0] + i];
+        float x = a[VKDNN_INDEX(p.offset[0] + i)];
         if (p.op == LrnForward) { value = p.alpha * x * normalizer; }
         else
         {
@@ -335,23 +337,23 @@ void lrn(uint i)
                 for (uint j = first; j <= last; ++j)
                 {
                     uint at = base + j * p.spatial;
-                    sum += (c[p.offset[2] + at] * b[p.offset[1] + at]) / lrnBase(base, j, behind, ahead);
+                    sum += (c[VKDNN_INDEX(p.offset[2] + at)] * b[VKDNN_INDEX(p.offset[1] + at)]) / lrnBase(base, j, behind, ahead);
                 }
             }
-            value = p.alpha * (c[p.offset[2] + i] * normalizer - (2.0 * p.lrnAlpha * p.lrnBeta) * x * sum);
+            value = p.alpha * (c[VKDNN_INDEX(p.offset[2] + i)] * normalizer - (2.0 * p.lrnAlpha * p.lrnBeta) * x * sum);
         }
     }
     if (p.op == LrnForward)
     {
         uint dst = p.offset[1] + i;
-        if (p.beta != 0.0) { value += p.beta * b[dst]; }
-        b[dst] = value;
+        if (p.beta != 0.0) { value += p.beta * b[VKDNN_INDEX(dst)]; }
+        b[VKDNN_INDEX(dst)] = value;
     }
     else
     {
         uint dst = p.offset[3] + i;
-        if (p.beta != 0.0) { value += p.beta * d[dst]; }
-        d[dst] = value;
+        if (p.beta != 0.0) { value += p.beta * d[VKDNN_INDEX(dst)]; }
+        d[VKDNN_INDEX(dst)] = value;
     }
 }
 
@@ -389,14 +391,14 @@ void main()
     {
         mask = p.factor;
         if (p.flags != 0 && randomBits(i) < p.flags) { mask = 0.0; }
-        c[maskAt] = mask;
+        c[VKDNN_INDEX(maskAt)] = mask;
     }
     else
     {
-        mask = c[maskAt];
+        mask = c[VKDNN_INDEX(maskAt)];
     }
     float value = 0.0;
-    if (mask != 0.0) { value = mask * a[p.offset[0] + i]; }
-    b[p.offset[1] + i] = value;
+    if (mask != 0.0) { value = mask * a[VKDNN_INDEX(p.offset[0] + i)]; }
+    b[VKDNN_INDEX(p.offset[1] + i)] = value;
 }
 #endif

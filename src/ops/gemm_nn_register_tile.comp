@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -33,9 +35,9 @@ void main()
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            tileA[ak][rowLane] = a[aStart + (base + ak) * lda];
+            tileA[ak][rowLane] = a[VKDNN_INDEX(aStart + (base + ak) * lda)];
             uint bk = lane % 8, bc = lane / 8 + 16 * part;
-            vec4 bv = b[bStart + base / 4 + (16 * part) * ldb];
+            vec4 bv = b[VKDNN_INDEX(bStart + base / 4 + (16 * part) * ldb)];
             // XOR changes the shared bank quartet for each four-element K vector.
             uint bcGroup = bc / 4 ^ bk, bcComponent = bc % 4;
             tileB[4 * bk][bcGroup][bcComponent] = bv.x;
@@ -70,7 +72,7 @@ void main()
     {
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (betaZero == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
     }
 }

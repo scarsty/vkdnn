@@ -2,36 +2,68 @@
 
 #include "indexing_internal.h"
 
-static const uint32_t indexingSpirv[] =
+static constexpr uint32_t indexingSpirv32[] =
 #include "indexing_spv.inc"
     ;
-static const uint32_t indexingCausalRowSpirv[] =
+static constexpr uint32_t indexingSpirv64[] =
+#include "indexing_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary indexingSpirv[] = { indexingSpirv32, indexingSpirv64 };
+static constexpr uint32_t indexingCausalRowSpirv32[] =
 #include "indexing_causal_row_spv.inc"
     ;
-static const uint32_t embeddingBackwardAtomicSpirv[] =
+static constexpr uint32_t indexingCausalRowSpirv64[] =
+#include "indexing_causal_row_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary indexingCausalRowSpirv[] = { indexingCausalRowSpirv32, indexingCausalRowSpirv64 };
+static constexpr uint32_t embeddingBackwardAtomicSpirv32[] =
 #include "embedding_backward_atomic_spv.inc"
     ;
+static constexpr uint32_t embeddingBackwardAtomicSpirv64[] =
+#include "embedding_backward_atomic_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary embeddingBackwardAtomicSpirv[] = { embeddingBackwardAtomicSpirv32, embeddingBackwardAtomicSpirv64 };
 
 namespace
 {
-const uint32_t embeddingRowForwardSpirv[] =
+static constexpr uint32_t embeddingRowForwardSpirv32[] =
 #include "embedding_row_forward_spv.inc"
     ;
+static constexpr uint32_t embeddingRowForwardSpirv64[] =
+#include "embedding_row_forward_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary embeddingRowForwardSpirv[] = { embeddingRowForwardSpirv32, embeddingRowForwardSpirv64 };
 
-const uint32_t embeddingRowAccumulateSpirv[] =
+static constexpr uint32_t embeddingRowAccumulateSpirv32[] =
 #include "embedding_row_accumulate_spv.inc"
     ;
+static constexpr uint32_t embeddingRowAccumulateSpirv64[] =
+#include "embedding_row_accumulate_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary embeddingRowAccumulateSpirv[] = { embeddingRowAccumulateSpirv32, embeddingRowAccumulateSpirv64 };
 
-const uint32_t nearestForwardPairSpirv[] =
+static constexpr uint32_t nearestForwardPairSpirv32[] =
 #include "nearest_forward_pair_spv.inc"
     ;
+static constexpr uint32_t nearestForwardPairSpirv64[] =
+#include "nearest_forward_pair_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary nearestForwardPairSpirv[] = { nearestForwardPairSpirv32, nearestForwardPairSpirv64 };
 
-const uint32_t routePairForwardSpirv[] =
+static constexpr uint32_t routePairForwardSpirv32[] =
 #include "route_pair_forward_spv.inc"
     ;
-const uint32_t routePairBackwardSpirv[] =
+static constexpr uint32_t routePairForwardSpirv64[] =
+#include "route_pair_forward_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary routePairForwardSpirv[] = { routePairForwardSpirv32, routePairForwardSpirv64 };
+static constexpr uint32_t routePairBackwardSpirv32[] =
 #include "route_pair_backward_spv.inc"
     ;
+static constexpr uint32_t routePairBackwardSpirv64[] =
+#include "route_pair_backward_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary routePairBackwardSpirv[] = { routePairBackwardSpirv32, routePairBackwardSpirv64 };
 
 struct NearestForwardPairDivisor
 {
@@ -74,7 +106,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             const NearestForwardPairParams pair{ pairs, p.offset[0], p.offset[2] / 2, p.input[0],
                 nearestForwardPairDivisor(p.output[0]), nearestForwardPairDivisor(p.output[0] * rowsPerInput) };
             vkdnnMemory_t buffers[]{ memory[0], memory[2] };
-            return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, sizeof(nearestForwardPairSpirv), &pair, sizeof(pair), x, y, uint32_t(duplicateRows));
+            return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, &pair, sizeof(pair), x, y, uint32_t(duplicateRows));
         }
     }
     const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };
@@ -87,9 +119,9 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             const uint32_t row[]{ tokens, p.input[0], p.offset[0], p.offset[1], p.offset[2], p.input[3] };
             if (p.op == IndexingParams::EmbedForward)
             {
-                return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, sizeof(embeddingRowForwardSpirv), &row, sizeof(row), x, y);
+                return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), x, y);
             }
-            return dispatchBuffers(ctx, memory, 3, embeddingRowAccumulateSpirv, sizeof(embeddingRowAccumulateSpirv), &row, sizeof(row), x, y, 0, preclear);
+            return dispatchBuffers(ctx, memory, 3, embeddingRowAccumulateSpirv, &row, sizeof(row), x, y, 0, preclear);
         }
     }
     if (p.op == IndexingParams::Mask)
@@ -97,34 +129,34 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
         const auto rows = p.count / p.input[0];
         if ((rows - 1) / limit < ctx->properties.limits.maxComputeWorkGroupCount[1])
         {
-            return dispatchBuffers(ctx, memory, 3, indexingCausalRowSpirv, sizeof(indexingCausalRowSpirv), &p, sizeof(p), std::min(rows, limit), (rows - 1) / limit + 1);
+            return dispatchBuffers(ctx, memory, 3, indexingCausalRowSpirv, &p, sizeof(p), std::min(rows, limit), (rows - 1) / limit + 1);
         }
     }
     const auto groups = (p.count - 1) / 64 + 1;
     const uint32_t x = std::min(groups, limit), y = (groups - 1) / x + 1;
     if (p.op == IndexingParams::RoutePairForward)
     {
-        return dispatchBuffers(ctx, memory, 4, routePairForwardSpirv, sizeof(routePairForwardSpirv), &p, sizeof(p), x, y);
+        return dispatchBuffers(ctx, memory, 4, routePairForwardSpirv, &p, sizeof(p), x, y);
     }
     if (p.op == IndexingParams::RoutePairBackward)
     {
         if (ctx->preserveFloat32)
         {
-            return dispatchBuffers(ctx, memory, 3, routePairBackwardSpirv, sizeof(routePairBackwardSpirv), &p, sizeof(p), x, y);
+            return dispatchBuffers(ctx, memory, 3, routePairBackwardSpirv, &p, sizeof(p), x, y);
         }
         // Retain exactly the ordered legacy calls when the device cannot request FP32 preservation.
         auto branch = p;
         branch.op = IndexingParams::RouteBackward;
-        const auto status = dispatchBuffers(ctx, memory, 3, indexingSpirv, sizeof(indexingSpirv), &branch, sizeof(branch), x, y);
+        const auto status = dispatchBuffers(ctx, memory, 3, indexingSpirv, &branch, sizeof(branch), x, y);
         if (status != vkdnnSuccess) { return status; }
         branch.argument = int32_t(p.input[1]);
         branch.value = 1.0f;
-        return dispatchBuffers(ctx, memory, 3, indexingSpirv, sizeof(indexingSpirv), &branch, sizeof(branch), x, y);
+        return dispatchBuffers(ctx, memory, 3, indexingSpirv, &branch, sizeof(branch), x, y);
     }
     if (p.op == IndexingParams::EmbedBackward && ctx->storageFloat32AtomicAdd)
     {
-        return dispatchBuffers(ctx, memory, 3, embeddingBackwardAtomicSpirv, sizeof(embeddingBackwardAtomicSpirv), &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);
+        return dispatchBuffers(ctx, memory, 3, embeddingBackwardAtomicSpirv, &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);
     }
-    return dispatchBuffers(ctx, memory, 3, indexingSpirv, sizeof(indexingSpirv), &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);
+    return dispatchBuffers(ctx, memory, 3, indexingSpirv, &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);
 }
 }    //namespace vkdnn

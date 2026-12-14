@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint residentChannels = 8;
@@ -29,7 +31,7 @@ float multiply(float first, float second)
 }
 uint inputOffset(uint tap, uint position)
 {
-    if (p.nan == 304) { return lookupData[p.count + tap * p.oh * p.ow + position]; }
+    if (p.nan == 304) { return lookupData[VKDNN_INDEX(p.count + tap * p.oh * p.ow + position)]; }
     uint rowTap = tap / p.kw, columnTap = tap % p.kw;
     if (p.mode == 0)
     {
@@ -43,13 +45,13 @@ uint inputOffset(uint tap, uint position)
 }
 void addResult(uint address, float value)
 {
-    uint previous = atomicAdd(outputData[address], 0);
+    uint previous = atomicAdd(outputData[VKDNN_INDEX(address)], 0);
     for (;;)
     {
         uint expected = previous;
         float sum = uintBitsToFloat(expected) + value;
         if (isnan(sum)) { sum = uintBitsToFloat(0x7fc00000u); }
-        previous = atomicCompSwap(outputData[address], expected, floatBitsToUint(sum));
+        previous = atomicCompSwap(outputData[VKDNN_INDEX(address)], expected, floatBitsToUint(sum));
         if (previous == expected) { break; }
     }
 }
@@ -65,9 +67,9 @@ void main()
             uint c = i / 24, tap = i % 3, oc = i / 3 % 8;
             uint src = p.bOffset + ((block + oc) * residentChannels + c) * 9 + tap;
             uint dst = (tap * residentChannels + c) * 8 + oc;
-            componentLeft[dst] = gradientData[src];
-            componentRight[dst] = gradientData[src + 3];
-            componentResults[dst] = gradientData[src + 6];
+            componentLeft[dst] = gradientData[VKDNN_INDEX(src)];
+            componentRight[dst] = gradientData[VKDNN_INDEX(src + 3)];
+            componentResults[dst] = gradientData[VKDNN_INDEX(src + 6)];
         }
         barrier();
         for (uint i = lane; i < 72; i += 64)
@@ -103,7 +105,7 @@ void main()
                 uint start = p.aOffset + n * residentChannels * plane + off;
                 for (uint c = 0; c < residentChannels; ++c)
                 {
-                    float x = inputData[start + c * plane];
+                    float x = inputData[VKDNN_INDEX(start + c * plane)];
                     badInput = badInput || isnan(x);
                     [[unroll]] for (uint j = 0; j < 8; ++j)
                     {
@@ -124,8 +126,8 @@ void main()
         {
             uint dst = p.cOffset + (n * p.k + block + j) * area + pos;
             float v = multiply(p.alpha, badInput || (badWeights & (1u << j)) != 0 ? uintBitsToFloat(0x7fc00000u) : sums[j]);
-            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
-            outputData[dst] = floatBitsToUint(v);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst)])); }
+            outputData[VKDNN_INDEX(dst)] = floatBitsToUint(v);
         }
         return;
     }
@@ -142,10 +144,10 @@ void main()
                 for (uint c = 0; c < 8; ++c)
                 {
                     float x = 0;
-                    if (off != 0xffffffffu) { x = inputData[p.aOffset + ((n * p.c + base + c) * p.h * p.w) + off]; }
+                    if (off != 0xffffffffu) { x = inputData[VKDNN_INDEX(p.aOffset + ((n * p.c + base + c) * p.h * p.w) + off)]; }
                     componentLeft[c * 64 + lane] = x;
                 }
-                matrixRight[lane] = gradientData[p.bOffset + ((block + lane / 8) * p.c + base + lane % 8) * 9 + tap];
+                matrixRight[lane] = gradientData[VKDNN_INDEX(p.bOffset + ((block + lane / 8) * p.c + base + lane % 8) * 9 + tap)];
                 barrier();
                 if (off != 0xffffffffu)
                 {
@@ -162,8 +164,8 @@ void main()
         {
             uint dst = p.cOffset + (n * p.k + block + j) * area + pos + lane;
             float v = multiply(p.alpha, sums[j]);
-            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
-            outputData[dst] = floatBitsToUint(v);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst)])); }
+            outputData[VKDNN_INDEX(dst)] = floatBitsToUint(v);
         }
         return;
     }
@@ -175,9 +177,9 @@ void main()
         for (uint j = 0; j < 4; ++j) { sums[j] = vec4(0); }
         for (uint base = 0; base < p.c; base += 8)
         {
-            for (uint i = lane; i < 1024; i += 64) { componentLeft[i] = inputData[p.aOffset + ((n * p.c + base + i / 128) * area) + pos + i % 128]; }
+            for (uint i = lane; i < 1024; i += 64) { componentLeft[i] = inputData[VKDNN_INDEX(p.aOffset + ((n * p.c + base + i / 128) * area) + pos + i % 128)]; }
             uint oc = block + lane / 8;
-            matrixRight[lane] = oc < p.k ? gradientData[p.bOffset + oc * p.c + base + lane % 8] : 0;
+            matrixRight[lane] = oc < p.k ? gradientData[VKDNN_INDEX(p.bOffset + oc * p.c + base + lane % 8)] : 0;
             barrier();
             for (uint c = 0; c < 8; ++c)
             {
@@ -204,8 +206,8 @@ void main()
             {
                 uint dst = p.cOffset + (n * p.k + oc) * area + pos + lane % 32 + i * 32;
                 float v = multiply(p.alpha, sums[j][i]);
-                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
-                outputData[dst] = nanX[i] || nanW[j] ? 0x7fc00000u : floatBitsToUint(v);
+                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst)])); }
+                outputData[VKDNN_INDEX(dst)] = nanX[i] || nanW[j] ? 0x7fc00000u : floatBitsToUint(v);
             }
         }
         return;
@@ -216,15 +218,15 @@ void main()
         if (group >= p.count / 256) { return; }
         uint base = group * 256;
         uint area = p.h * p.w, plane = base / area, batch = plane / p.c, channel = plane % p.c;
-        float weight = inputData[p.aOffset + channel];
+        float weight = inputData[VKDNN_INDEX(p.aOffset + channel)];
         for (uint q = 0; q < 4; ++q)
         {
             uint i = gl_LocalInvocationID.x + 64 * q;
-            float dy = gradientData[p.bOffset + batch * area + base % area + i];
+            float dy = gradientData[VKDNN_INDEX(p.bOffset + batch * area + base % area + i)];
             float v = multiply(p.alpha, multiply(weight, dy));
             uint dst = p.cOffset + base + i;
-            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
-            outputData[dst] = floatBitsToUint(v);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst)])); }
+            outputData[VKDNN_INDEX(dst)] = floatBitsToUint(v);
         }
         return;
     }
@@ -242,15 +244,15 @@ void main()
                 if (oy >= p.h) { continue; }
                 uint start = p.bOffset + ((n * p.k + k) * p.h + oy) * p.w;
                 float right = 0;
-                if (x + 3 < p.w) { right = gradientData[start + x + 3]; }
+                if (x + 3 < p.w) { right = gradientData[VKDNN_INDEX(start + x + 3)]; }
                 for (uint kx = 0; kx < 5; ++kx)
                 {
                     uint ox = x + 2 - kx;
                     float left = 0;
-                    if (ox < p.w) { left = gradientData[start + ox]; }
+                    if (ox < p.w) { left = gradientData[VKDNN_INDEX(start + ox)]; }
                     [[unroll]] for (uint c = 0; c < 3; ++c)
                     {
-                        float wt = inputData[p.aOffset + k * 75 + c * 25 + ky * 5 + kx];
+                        float wt = inputData[VKDNN_INDEX(p.aOffset + k * 75 + c * 25 + ky * 5 + kx)];
                         if (ox < p.w) { acc[c] += multiply(left, wt); }
                         if (ox + 1 < p.w) { next[c] += multiply(right, wt); }
                     }
@@ -277,8 +279,8 @@ void main()
             for (uint s = 0; s < 2; ++s)
             {
                 float v = multiply(p.alpha, sum[s]);
-                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst + s])); }
-                outputData[dst + s] = floatBitsToUint(v);
+                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst + s)])); }
+                outputData[VKDNN_INDEX(dst + s)] = floatBitsToUint(v);
             }
         }
         return;
@@ -299,8 +301,8 @@ void main()
                 {
                     uint ox = x + 2 - kx;
                     if (ox >= p.w) { continue; }
-                    float dy = gradientData[p.bOffset + ((n * p.k + k) * p.h + oy) * p.w + ox];
-                    for (uint c = 0; c < 3; ++c) { acc[c] += multiply(dy, inputData[p.aOffset + k * 75 + c * 25 + ky * 5 + kx]); }
+                    float dy = gradientData[VKDNN_INDEX(p.bOffset + ((n * p.k + k) * p.h + oy) * p.w + ox)];
+                    for (uint c = 0; c < 3; ++c) { acc[c] += multiply(dy, inputData[VKDNN_INDEX(p.aOffset + k * 75 + c * 25 + ky * 5 + kx)]); }
                 }
             }
         }
@@ -313,8 +315,8 @@ void main()
             for (uint s = 0; s < 8; ++s) { sum += matrixLeft[c * 64 + 8 * s + lane % 8]; }
             uint dst = p.cOffset + ((n * 3 + c) * p.h + y) * p.w + x;
             float v = multiply(p.alpha, sum);
-            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
-            outputData[dst] = floatBitsToUint(v);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst)])); }
+            outputData[VKDNN_INDEX(dst)] = floatBitsToUint(v);
         }
         return;
     }
@@ -330,10 +332,10 @@ void main()
             uint n = base / area, pos = base % area + lane, off = inputOffset(tap, pos);
             if (off == 0xffffffffu) { continue; }
             float a[3];
-            for (uint j = 0; j < 3; ++j) { a[j] = inputData[p.aOffset + (n * 3 + j) * p.h * p.w + off]; }
+            for (uint j = 0; j < 3; ++j) { a[j] = inputData[VKDNN_INDEX(p.aOffset + (n * 3 + j) * p.h * p.w + off)]; }
             for (uint k = 0; k < 4; ++k)
             {
-                float dy = gradientData[p.bOffset + (n * p.k + oc + k) * area + pos];
+                float dy = gradientData[VKDNN_INDEX(p.bOffset + (n * p.k + oc + k) * area + pos)];
                 for (uint j = 0; j < 3; ++j) { acc[k * 3 + j] += multiply(a[j], dy); }
             }
         }
@@ -350,7 +352,7 @@ void main()
         {
             float sum = 0;
             for (uint s = 0; s < 8; ++s) { sum += matrixRight[lane * 8 + s]; }
-            outputData[(((oc + lane / 3) * 3 + lane % 3) * 9 + tap) * parts + part] = floatBitsToUint(sum);
+            outputData[VKDNN_INDEX((((oc + lane / 3) * 3 + lane % 3) * 9 + tap) * parts + part)] = floatBitsToUint(sum);
         }
         return;
     }
@@ -365,10 +367,10 @@ void main()
         {
             uint n = t / area, pos = t % area;
             float a[4];
-            for (uint j = 0; j < 4; ++j) { a[j] = inputData[p.aOffset + ((n * p.c + ic + j) * area) + pos]; }
+            for (uint j = 0; j < 4; ++j) { a[j] = inputData[VKDNN_INDEX(p.aOffset + ((n * p.c + ic + j) * area) + pos)]; }
             for (uint r = 0; r < 2; ++r)
             {
-                float dy = gradientData[p.bOffset + ((n * p.k + oc + r) * area) + pos];
+                float dy = gradientData[VKDNN_INDEX(p.bOffset + ((n * p.k + oc + r) * area) + pos)];
                 for (uint j = 0; j < 4; ++j) { acc[r * 4 + j] += multiply(dy, a[j]); }
             }
         }
@@ -383,7 +385,7 @@ void main()
         {
             sum = 0;
             for (uint j = 0; j < 8; ++j) { sum += matrixRight[lane + j]; }
-            outputData[((oc + weight / 4) * p.c + ic + weight % 4) * parts + part] = floatBitsToUint(sum);
+            outputData[VKDNN_INDEX(((oc + weight / 4) * p.c + ic + weight % 4) * parts + part)] = floatBitsToUint(sum);
         }
         return;
     }
@@ -404,9 +406,9 @@ void main()
             for (uint i = lane; i < 512; i += 64)
             {
                 uint chan = i / 16;
-                componentLeft[i] = gradientData[p.bOffset + gradientStart + chan * area];
+                componentLeft[i] = gradientData[VKDNN_INDEX(p.bOffset + gradientStart + chan * area)];
                 float v = 0;
-                if (offset != 0xffffffffu) { v = inputData[p.aOffset + inputStart + chan * inputArea + offset]; }
+                if (offset != 0xffffffffu) { v = inputData[VKDNN_INDEX(p.aOffset + inputStart + chan * inputArea + offset)]; }
                 componentRight[i] = v;
             }
             if (lane < 16) { matrixValid[lane] = uint(offset != 0xffffffffu); }
@@ -434,7 +436,7 @@ void main()
             for (uint c = 0; c < 4; ++c)
             {
                 uint idx = ((oc + lane / 8 + r * 8) * p.c + ic + lane % 8 + c * 8) * 9 + tap;
-                outputData[idx * parts + part] = invalidRow[r] || invalidCol[c] ? 0x7fc00000u : floatBitsToUint(acc[r * 4 + c]);
+                outputData[VKDNN_INDEX(idx * parts + part)] = invalidRow[r] || invalidCol[c] ? 0x7fc00000u : floatBitsToUint(acc[r * 4 + c]);
             }
         }
         return;
@@ -462,7 +464,7 @@ void main()
                     uint depth = min(64u, p.k - k);
                     for (uint j = lane; j < depth * 16; j += 64)
                     {
-                        float value = inputData[p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx];
+                        float value = inputData[VKDNN_INDEX(p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx)];
                         componentLeft[j] = value;
                         invalid = invalid || isnan(value);
                     }
@@ -471,13 +473,13 @@ void main()
                         uint start = p.bOffset + (batch * p.k + k + j) * area;
                         if (valid.x)
                         {
-                            float value = gradientData[start + uint(oy.x) * p.ow + uint(ox.x)];
+                            float value = gradientData[VKDNN_INDEX(start + uint(oy.x) * p.ow + uint(ox.x))];
                             componentRight[j * 16 + lane % 16] = value;
                             invalid = invalid || isnan(value);
                         }
                         if (valid.y)
                         {
-                            float value = gradientData[start + uint(oy.y) * p.ow + uint(ox.y)];
+                            float value = gradientData[VKDNN_INDEX(start + uint(oy.y) * p.ow + uint(ox.y))];
                             componentResults[j * 16 + lane % 16] = value;
                             invalid = invalid || isnan(value);
                         }
@@ -536,8 +538,8 @@ void main()
             for (uint s = 0; s < 2; ++s)
             {
                 float v = multiply(p.alpha, acc[q][s]);
-                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst[s]])); }
-                outputData[dst[s]] = floatBitsToUint(v);
+                if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst[s])])); }
+                outputData[VKDNN_INDEX(dst[s])] = floatBitsToUint(v);
             }
         }
         return;
@@ -558,10 +560,10 @@ void main()
                 for (uint k = 0; k < p.k; k += 64)
                 {
                     uint depth = min(64u, p.k - k);
-                    for (uint j = lane; j < depth * 16; j += 64) { componentLeft[j] = inputData[p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx]; }
+                    for (uint j = lane; j < depth * 16; j += 64) { componentLeft[j] = inputData[VKDNN_INDEX(p.aOffset + ((k + j / 16) * p.c + block + j % 16) * 9 + ky * 3 + kx)]; }
                     if (valid)
                     {
-                        for (uint j = lane / 16; j < depth; j += 4) { componentRight[j * 16 + lane % 16] = gradientData[p.bOffset + ((batch * p.k + k + j) * p.oh + uint(oy)) * p.ow + uint(ox)]; }
+                        for (uint j = lane / 16; j < depth; j += 4) { componentRight[j * 16 + lane % 16] = gradientData[VKDNN_INDEX(p.bOffset + ((batch * p.k + k + j) * p.oh + uint(oy)) * p.ow + uint(ox))]; }
                     }
                     barrier();
                     if (valid)
@@ -580,29 +582,29 @@ void main()
         {
             uint dst = p.cOffset + ((batch * p.c + block + lane / 16 + q * 4) * p.h + iy) * p.w + ix;
             float v = multiply(p.alpha, acc[q]);
-            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[dst])); }
-            outputData[dst] = floatBitsToUint(v);
+            if (p.beta != 0) { v += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(dst)])); }
+            outputData[VKDNN_INDEX(dst)] = floatBitsToUint(v);
         }
         return;
     }
     if (p.op == 24)
     {
-        if (linear < p.count) { outputData[linear] = 0; }
+        if (linear < p.count) { outputData[VKDNN_INDEX(linear)] = 0; }
         return;
     }
     if (p.op == 27)
     {
         if (linear >= p.count) { return; }
-        float value = multiply(p.alpha, inputData[linear]);
-        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + linear])); }
+        float value = multiply(p.alpha, inputData[VKDNN_INDEX(linear)]);
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(p.cOffset + linear)])); }
         if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-        outputData[p.cOffset + linear] = floatBitsToUint(value);
+        outputData[VKDNN_INDEX(p.cOffset + linear)] = floatBitsToUint(value);
         return;
     }
     if (p.op == 28)
     {
         if (linear >= p.kh * p.kw * p.oh * p.ow) { return; }
-        outputData[p.count + linear] = inputOffset(linear / (p.oh * p.ow), linear % (p.oh * p.ow));
+        outputData[VKDNN_INDEX(p.count + linear)] = inputOffset(linear / (p.oh * p.ow), linear % (p.oh * p.ow));
         return;
     }
     if (p.op == 29)
@@ -639,7 +641,7 @@ void main()
                 int inputRow = int(row + entry / 4) - int(p.ph), inputColumn = int(column + entry % 4) - int(p.pw);
                 if (inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w))
                 {
-                    values[entry] = inputData[p.aOffset + (batch * p.c + channel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)];
+                    values[entry] = inputData[VKDNN_INDEX(p.aOffset + (batch * p.c + channel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn))];
                 }
             }
             for (uint horizontal = 0; horizontal < 4; ++horizontal)
@@ -657,14 +659,14 @@ void main()
                 transformed[base + 2] = temporary[base + 2] - temporary[base + 1];
                 transformed[base + 3] = temporary[base + 1] - temporary[base + 3];
             }
-            for (uint entry = 0; entry < 16; ++entry) { outputData[blockAddress + entry * componentStride] = floatBitsToUint(transformed[entry]); }
+            for (uint entry = 0; entry < 16; ++entry) { outputData[VKDNN_INDEX(blockAddress + entry * componentStride)] = floatBitsToUint(transformed[entry]); }
         }
         else
         {
             for (uint entry = 0; entry < 4; ++entry)
             {
                 uint outputRow = row + entry / 2, outputColumn = column + entry % 2;
-                if (outputRow < p.oh && outputColumn < p.ow) { values[entry] = gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn]; }
+                if (outputRow < p.oh && outputColumn < p.ow) { values[entry] = gradientData[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn)]; }
             }
             for (uint horizontal = 0; horizontal < 2; ++horizontal)
             {
@@ -680,7 +682,7 @@ void main()
                 transformed[vertical * 4 + 2] = temporary[vertical * 2] - temporary[vertical * 2 + 1];
                 transformed[vertical * 4 + 3] = -temporary[vertical * 2 + 1];
             }
-            for (uint entry = 0; entry < 16; ++entry) { outputData[16 * inputTiles + blockAddress + entry * componentStride] = floatBitsToUint(transformed[entry]); }
+            for (uint entry = 0; entry < 16; ++entry) { outputData[VKDNN_INDEX(16 * inputTiles + blockAddress + entry * componentStride)] = floatBitsToUint(transformed[entry]); }
         }
         return;
     }
@@ -705,7 +707,7 @@ void main()
                 {
                     values[entry] = 0.0;
                     int inputRow = int(row + entry / 4) - int(p.ph), inputColumn = int(column + entry % 4) - int(p.pw);
-                    if (inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w)) { values[entry] = inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn)]; }
+                    if (inputRow >= 0 && inputColumn >= 0 && inputRow < int(p.h) && inputColumn < int(p.w)) { values[entry] = inputData[VKDNN_INDEX(p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + uint(inputRow) * p.w + uint(inputColumn))]; }
                 }
                 for (uint horizontal = 0; horizontal < 4; ++horizontal)
                 {
@@ -726,7 +728,7 @@ void main()
                 {
                     values[entry] = 0.0;
                     uint outputRow = row + entry / 2, outputColumn = column + entry % 2;
-                    if (outputRow < p.oh && outputColumn < p.ow) { values[entry] = gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn]; }
+                    if (outputRow < p.oh && outputColumn < p.ow) { values[entry] = gradientData[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn)]; }
                 }
                 for (uint horizontal = 0; horizontal < 2; ++horizontal)
                 {
@@ -770,13 +772,13 @@ void main()
                 uint offset = inputOffset(linear % 9, sampleIndex % (p.oh * p.ow));
                 if (offset == 0xffffffffu) { continue; }
                 uint batch = sampleIndex / (p.oh * p.ow);
-                sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+                sum += multiply(inputData[VKDNN_INDEX(p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset)], gradientData[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow))]);
             }
         }
         float value = multiply(p.alpha, sum);
-        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + linear])); }
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(p.cOffset + linear)])); }
         if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-        outputData[p.cOffset + linear] = floatBitsToUint(value);
+        outputData[VKDNN_INDEX(p.cOffset + linear)] = floatBitsToUint(value);
         return;
     }
     if (p.op == 30)
@@ -819,8 +821,8 @@ void main()
                     uint sourceStart = sourceChannel & ~7u, gradientStart = gradientChannel & ~7u;
                     uint sourceAddress = componentBase * p.c + sourceStart * blockSamples + entry / 8 * min(8u, p.c - sourceStart) + entry % 8;
                     uint gradientAddress = 16 * p.n * p.c * tiles + componentBase * p.k + gradientStart * blockSamples + entry / 8 * min(8u, p.k - gradientStart) + entry % 8;
-                    if (sampleIndex < p.n * tiles && sourceChannel < p.c) { first = uintBitsToFloat(lookupData[sourceAddress]); }
-                    if (sampleIndex < p.n * tiles && gradientChannel < p.k) { second = uintBitsToFloat(lookupData[gradientAddress]); }
+                    if (sampleIndex < p.n * tiles && sourceChannel < p.c) { first = uintBitsToFloat(lookupData[VKDNN_INDEX(sourceAddress)]); }
+                    if (sampleIndex < p.n * tiles && gradientChannel < p.k) { second = uintBitsToFloat(lookupData[VKDNN_INDEX(gradientAddress)]); }
                     componentLeft[load] = first;
                     componentRight[load] = second;
                 }
@@ -893,7 +895,7 @@ void main()
             if (p.groups > 1)
             {
                 if (exceptional) { sum = uintBitsToFloat(0x7fc00000u); }
-                outputData[address] = floatBitsToUint(sum);
+                outputData[VKDNN_INDEX(address)] = floatBitsToUint(sum);
                 continue;
             }
             if (exceptional || isnan(sum) || isinf(sum))
@@ -904,13 +906,13 @@ void main()
                     uint offset = inputOffset(tap, sampleIndex % (p.oh * p.ow));
                     if (offset == 0xffffffffu) { continue; }
                     uint batch = sampleIndex / (p.oh * p.ow);
-                    sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+                    sum += multiply(inputData[VKDNN_INDEX(p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset)], gradientData[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow))]);
                 }
             }
             float value = multiply(p.alpha, sum);
-            if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[address])); }
+            if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(address)])); }
             if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-            outputData[address] = floatBitsToUint(value);
+            outputData[VKDNN_INDEX(address)] = floatBitsToUint(value);
         }
         return;
     }
@@ -920,7 +922,7 @@ void main()
         float sum = 0.0, correction = 0.0;
         for (uint partitionIndex = 0; partitionIndex < p.groups; ++partitionIndex)
         {
-            float adjusted = uintBitsToFloat(lookupData[p.fc + partitionIndex * p.count + linear]) - correction;
+            float adjusted = uintBitsToFloat(lookupData[VKDNN_INDEX(p.fc + partitionIndex * p.count + linear)]) - correction;
             float next = sum + adjusted;
             correction = (next - sum) - adjusted;
             sum = next;
@@ -934,13 +936,13 @@ void main()
                 uint offset = inputOffset(linear % 9, sampleIndex % (p.oh * p.ow));
                 if (offset == 0xffffffffu) { continue; }
                 uint batch = sampleIndex / (p.oh * p.ow);
-                sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+                sum += multiply(inputData[VKDNN_INDEX(p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset)], gradientData[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow))]);
             }
         }
         float value = multiply(p.alpha, sum);
-        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + linear])); }
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(p.cOffset + linear)])); }
         if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-        outputData[p.cOffset + linear] = floatBitsToUint(value);
+        outputData[VKDNN_INDEX(p.cOffset + linear)] = floatBitsToUint(value);
         return;
     }
     bool dataGradient = p.op == 25;
@@ -981,9 +983,9 @@ void main()
             if (dataGradient && valid)
             {
                 uint channel = row / p.fc * (p.k / p.groups) + reduction / (p.kh * p.kw);
-                left = inputData[p.aOffset + (channel * p.fc + row % p.fc) * p.kh * p.kw + reduction % (p.kh * p.kw)];
+                left = inputData[VKDNN_INDEX(p.aOffset + (channel * p.fc + row % p.fc) * p.kh * p.kw + reduction % (p.kh * p.kw))];
             }
-            else if (valid) { left = gradientData[p.bOffset + (reduction / (p.oh * p.ow) * p.k + row) * p.oh * p.ow + reduction % (p.oh * p.ow)]; }
+            else if (valid) { left = gradientData[VKDNN_INDEX(p.bOffset + (reduction / (p.oh * p.ow) * p.k + row) * p.oh * p.ow + reduction % (p.oh * p.ow))]; }
             matrixLeft[entry] = left;
             uint column = firstColumn + entry % 16;
             reduction = reductionBase + entry / 16;
@@ -1005,7 +1007,7 @@ void main()
                 if (valid)
                 {
                     uint channel = firstRow / p.fc * (p.k / p.groups) + reduction / (p.kh * p.kw);
-                    right = gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn];
+                    right = gradientData[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + outputRow * p.ow + outputColumn)];
                 }
             }
             else if (valid)
@@ -1015,7 +1017,7 @@ void main()
                 if (valid)
                 {
                     uint channel = firstRow / (p.k / p.groups) * p.fc + column / (p.kh * p.kw);
-                    right = inputData[p.aOffset + (reduction / (p.oh * p.ow) * p.c + channel) * p.h * p.w + offset];
+                    right = inputData[VKDNN_INDEX(p.aOffset + (reduction / (p.oh * p.ow) * p.c + channel) * p.h * p.w + offset)];
                 }
             }
             matrixRight[entry] = right;
@@ -1040,7 +1042,7 @@ void main()
         if (row >= rows || column >= columns) { continue; }
         uint address = row * columns + column;
         if (dataGradient) { address += batch * p.c * p.h * p.w; }
-        if (deterministic) { outputData[address * partitions + partitionIndex] = floatBitsToUint(sums[entry]); }
+        if (deterministic) { outputData[VKDNN_INDEX(address * partitions + partitionIndex)] = floatBitsToUint(sums[entry]); }
         else
         {
             addResult(address, sums[entry]);

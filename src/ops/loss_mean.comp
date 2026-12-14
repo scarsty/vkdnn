@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 128) in;
 layout(binding = 0, std430) readonly buffer Values { float x[]; };
 layout(binding = 1, std430) readonly buffer Targets { uint target[]; };
@@ -32,9 +34,9 @@ void gradient(uint index, float value)
 {
     if (p.beta != 0)
     {
-        value += p.beta * y[p.off[2] + index];
+        value += p.beta * y[VKDNN_INDEX(p.off[2] + index)];
     }
-    y[p.off[2] + index] = value;
+    y[VKDNN_INDEX(p.off[2] + index)] = value;
 }
 void main()
 {
@@ -44,19 +46,19 @@ void main()
     {
         for (uint i = lane; i < p.interleaved; i += 128)
         {
-            sum += vec2(temp[2 * i], temp[2 * i + 1]);
+            sum += vec2(temp[VKDNN_INDEX(2 * i)], temp[VKDNN_INDEX(2 * i + 1)]);
         }
         sum = sumGroup(sum, lane);
         if (lane == 0)
         {
             if (p.op == 28)
             {
-                y[p.off[2]] = sum.x / p.count;
+                y[VKDNN_INDEX(p.off[2])] = sum.x / p.count;
             }
             else
             {
-                y[p.off[2]] = sum.y == 0 ? uintBitsToFloat(0x7fc00000u) : sum.x / sum.y;
-                y[p.off[2] + 1] = sum.y;
+                y[VKDNN_INDEX(p.off[2])] = sum.y == 0 ? uintBitsToFloat(0x7fc00000u) : sum.x / sum.y;
+                y[VKDNN_INDEX(p.off[2] + 1)] = sum.y;
             }
         }
         return;
@@ -66,7 +68,7 @@ void main()
         uint stride = gl_NumWorkGroups.x * 128;
         for (uint i = group * 128 + lane; i < p.count;)
         {
-            sum.x += abs(x[p.off[0] + i] - uintBitsToFloat(target[p.off[1] + i]));
+            sum.x += abs(x[VKDNN_INDEX(p.off[0] + i)] - uintBitsToFloat(target[VKDNN_INDEX(p.off[1] + i)]));
             if (stride >= p.count - i)
             {
                 break;
@@ -78,9 +80,9 @@ void main()
     {
         bool back = p.op == 30;
         float factor = 0;
-        if (back && temp[p.off[3] + 1] != 0)
+        if (back && temp[VKDNN_INDEX(p.off[3] + 1)] != 0)
         {
-            factor = p.scale / temp[p.off[3] + 1];
+            factor = p.scale / temp[VKDNN_INDEX(p.off[3] + 1)];
         }
         // Spatial classification uses adjacent pixels. Long rows share a workgroup.
         uint step = gl_NumWorkGroups.x;
@@ -93,7 +95,7 @@ void main()
         while (token < p.count)
         {
             uint pos = token % p.w, base = (token / p.w * p.c) * p.w + pos;
-            uint label = target[p.off[1] + token];
+            uint label = target[VKDNN_INDEX(p.off[1] + token)];
             bool ignore = label == p.position;
             uint first = 0, inc = 1;
             if (mode == 3)
@@ -104,7 +106,7 @@ void main()
             float peak = uintBitsToFloat(0xff800000u);
             for (uint j = first; j < p.c; j += inc)
             {
-                peak = max(peak, x[p.off[0] + base + j * p.w]);
+                peak = max(peak, x[VKDNN_INDEX(p.off[0] + base + j * p.w)]);
             }
             if (mode == 3)
             {
@@ -124,7 +126,7 @@ void main()
             float total = 0;
             for (uint j = first; j < p.c; j += inc)
             {
-                total += exp(x[p.off[0] + base + j * p.w] - peak);
+                total += exp(x[VKDNN_INDEX(p.off[0] + base + j * p.w)] - peak);
             }
             if (mode == 3)
             {
@@ -138,7 +140,7 @@ void main()
                     float v = 0;
                     if (!ignore)
                     {
-                        v = label < p.c ? (exp(x[p.off[0] + i] - peak) / total - float(j == label)) * factor : uintBitsToFloat(0x7fc00000u);
+                        v = label < p.c ? (exp(x[VKDNN_INDEX(p.off[0] + i)] - peak) / total - float(j == label)) * factor : uintBitsToFloat(0x7fc00000u);
                     }
                     gradient(i, v);
                 }
@@ -148,7 +150,7 @@ void main()
                 float loss = uintBitsToFloat(0x7fc00000u);
                 if (label < p.c)
                 {
-                    loss = (peak - x[p.off[0] + base + label * p.w]) + log(total);
+                    loss = (peak - x[VKDNN_INDEX(p.off[0] + base + label * p.w)]) + log(total);
                 }
                 sum += vec2(loss, 1);
             }
@@ -166,7 +168,7 @@ void main()
     sum = sumGroup(sum, lane);
     if (lane == 0)
     {
-        temp[2 * group] = sum.x;
-        temp[2 * group + 1] = sum.y;
+        temp[VKDNN_INDEX(2 * group)] = sum.x;
+        temp[VKDNN_INDEX(2 * group + 1)] = sum.y;
     }
 }

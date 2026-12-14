@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
@@ -50,7 +52,7 @@ void main()
             [[unroll]] for (uint i = 0; i < span + kernel - 1; i++)
             {
                 uint ix = col + i - kernel / 2;
-                data[i] = dy[start + y * p.w + min(ix, p.w - 1)];
+                data[i] = dy[VKDNN_INDEX(start + y * p.w + min(ix, p.w - 1))];
             }
             [[unroll]] for (uint fx = 0; fx < kernel; fx++)
             {
@@ -63,7 +65,7 @@ void main()
                 }
                 [[unroll]] for (uint c = 0; c < 3; c++)
                 {
-                    precise vec4 prod = grad * x[a + c * kernel * kernel + fx];
+                    precise vec4 prod = grad * x[VKDNN_INDEX(a + c * kernel * kernel + fx)];
                     sums[c] = mix(sums[c], sums[c] + prod, valid);
                 }
             }
@@ -88,9 +90,9 @@ void main()
             precise float v = p.alpha * sum[j];
             if (p.beta != 0)
             {
-                v += p.beta * dx[dst + j];
+                v += p.beta * dx[VKDNN_INDEX(dst + j)];
             }
-            dx[dst + j] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
+            dx[VKDNN_INDEX(dst + j)] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
         }
     }
 }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(push_constant) uniform Params
@@ -23,7 +25,7 @@ layout(set = 0, binding = 1, std430) readonly buffer Weights { float weights[]; 
 
 float originalWeight(uint channel, uint inputChannel, uint tap)
 {
-    return weights[p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap];
+    return weights[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)];
 }
 
 #ifdef DX_F43_WEIGHTS
@@ -60,7 +62,7 @@ void main()
     {
         float t[6];
         filterTransform(vec3(partial[0][row], partial[1][row], partial[2][row]), t);
-        [[unroll]] for (uint column = 0; column < 6; ++column) { transformed[(row * 6 + column) * pairs + index] = t[column]; }
+        [[unroll]] for (uint column = 0; column < 6; ++column) { transformed[VKDNN_INDEX((row * 6 + column) * pairs + index)] = t[column]; }
     }
 }
 #else
@@ -96,7 +98,7 @@ void inputTransform(vec4 a, vec4 b, vec4 c, vec4 d, vec4 e, vec4 f, out vec4 t[6
 float readColumn(uint base, int col)
 {
     if (uint(col) >= W) { return 0.0; }
-    return originalInput[base + uint(col)];
+    return originalInput[VKDNN_INDEX(base + uint(col))];
 }
 
 void stageInput(uint batch, uint firstTile, uint firstInput, uint lane, uint tileWidth, uint tiles, inout bool tileBad)
@@ -112,9 +114,9 @@ void stageInput(uint batch, uint firstTile, uint firstInput, uint lane, uint til
         if (tile < tiles && inputChannel < C && uint(row + r) < H)
         {
             uint base = p.aOffset + ((batch * C + inputChannel) * H + uint(row + r)) * W;
-            rows[r] = vec4(readColumn(base, col), originalInput[base + uint(col + 1)],
-                           originalInput[base + uint(col + 2)], originalInput[base + uint(col + 3)]);
-            trailing[r] = vec4(originalInput[base + uint(col + 4)], readColumn(base, col + 5), 0.0, 0.0);
+            rows[r] = vec4(readColumn(base, col), originalInput[VKDNN_INDEX(base + uint(col + 1))],
+                           originalInput[VKDNN_INDEX(base + uint(col + 2))], originalInput[VKDNN_INDEX(base + uint(col + 3))]);
+            trailing[r] = vec4(originalInput[VKDNN_INDEX(base + uint(col + 4))], readColumn(base, col + 5), 0.0, 0.0);
         }
     }
     vec4 left[6], right[6];
@@ -151,7 +153,7 @@ float direct(uint batch, uint channel, uint row, uint col)
         {
             uint r = row + tap / 3 - 1, c = col + tap % 3 - 1;
             if (r >= H || c >= W) { continue; }
-            float inputValue = originalInput[p.aOffset + ((batch * C + inputChannel) * H + r) * W + c];
+            float inputValue = originalInput[VKDNN_INDEX(p.aOffset + ((batch * C + inputChannel) * H + r) * W + c)];
             acc += product(inputValue, originalWeight(channel, inputChannel, tap));
         }
     }
@@ -185,7 +187,7 @@ void main()
                 uint component = entry / 32, channel = firstChannel / 2 + entry % 4;
                 uint inputChannel = firstInput + entry / 4 % 8;
                 vec2 v = vec2(0.0);
-                if (inputChannel < C && channel < K / 2) { v = transformed[(component * C + inputChannel) * (K / 2) + channel]; }
+                if (inputChannel < C && channel < K / 2) { v = transformed[VKDNN_INDEX((component * C + inputChannel) * (K / 2) + channel)]; }
                 kernel[entry] = v;
                 if (nonfinite(v.x)) { channelMask |= 1u << (entry % 4 * 2); }
                 if (nonfinite(v.y)) { channelMask |= 2u << (entry % 4 * 2); }
@@ -237,10 +239,10 @@ void main()
         {
             if (p.beta == 1.0)
             {
-                fast += vec4(outputValues[base], outputValues[base + 1], outputValues[base + 2], outputValues[base + 3]);
+                fast += vec4(outputValues[VKDNN_INDEX(base)], outputValues[VKDNN_INDEX(base + 1)], outputValues[VKDNN_INDEX(base + 2)], outputValues[VKDNN_INDEX(base + 3)]);
                 fast = mix(fast, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(fast) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
             }
-            [[unroll]] for (uint c = 0; c < 4; ++c) { outputValues[base + c] = fast[c]; }
+            [[unroll]] for (uint c = 0; c < 4; ++c) { outputValues[VKDNN_INDEX(base + c)] = fast[c]; }
             continue;
         }
         [[dont_unroll]] for (uint c = 0; c < 4; ++c)
@@ -249,9 +251,9 @@ void main()
             if (fallback || nonfinite(result)) { result = direct(batch, channel, row + r, col + c); }
             uint outIndex = base + c;
             float value = product(p.alpha, result);
-            if (p.beta != 0.0) { value += product(p.beta, outputValues[outIndex]); }
+            if (p.beta != 0.0) { value += product(p.beta, outputValues[VKDNN_INDEX(outIndex)]); }
             if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-            outputValues[outIndex] = value;
+            outputValues[VKDNN_INDEX(outIndex)] = value;
         }
     }
 }

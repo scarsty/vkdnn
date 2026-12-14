@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0) readonly buffer MatrixA { float a[]; };
 layout(binding = 1) readonly buffer MatrixB { float b[]; };
@@ -48,13 +50,13 @@ void main()
             {
                 rr = gl_WorkGroupID.x * 32 + contiguous;
                 ak = base + major;
-                if (rr < p.m && ak < p.k) { av = a[aBase + rr + ak * p.lda]; }
+                if (rr < p.m && ak < p.k) { av = a[VKDNN_INDEX(aBase + rr + ak * p.lda)]; }
                 largeA[major][contiguous] = av;
             }
             else
 #endif
             {
-                if (rr < p.m && ak < p.k) { av = a[aBase + ak + rr * p.lda]; }
+                if (rr < p.m && ak < p.k) { av = a[VKDNN_INDEX(aBase + ak + rr * p.lda)]; }
                 largeA[contiguous][major] = av;
             }
             uint cc = tile * 32 + major;
@@ -63,7 +65,7 @@ void main()
             if (p.transb == 0)
 #endif
             {
-                if (cc < p.n && base + contiguous < p.k) { bv = b[bBase + base + contiguous + cc * p.ldb]; }
+                if (cc < p.n && base + contiguous < p.k) { bv = b[VKDNN_INDEX(bBase + base + contiguous + cc * p.ldb)]; }
                 largeB[major][contiguous] = bv;
             }
 #ifdef VKDNN_BATCH_TILE
@@ -77,7 +79,7 @@ void main()
                     reduction = slot / 8 % 4 + (slot / 128) * 4;
                 }
                 cc = tile * 32 + column;
-                if (cc < p.n && base + reduction < p.k) { bv = b[bBase + cc + (base + reduction) * p.ldb]; }
+                if (cc < p.n && base + reduction < p.k) { bv = b[VKDNN_INDEX(bBase + cc + (base + reduction) * p.ldb)]; }
                 largeB[column][reduction] = bv;
             }
 #endif
@@ -108,8 +110,8 @@ void main()
         {
             uint index = cBase + rr + cc * p.ldc;
             float value = p.alpha * sums[i];
-            if (p.beta != 0.0) { value += p.beta * c[index]; }
-            c[index] = value;
+            if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+            c[VKDNN_INDEX(index)] = value;
         }
     }
 }

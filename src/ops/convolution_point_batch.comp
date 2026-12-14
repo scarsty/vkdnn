@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0, std430) readonly buffer Input { float src[]; };
 layout(binding = 1, std430) readonly buffer Weights { float weight[]; };
@@ -26,8 +28,8 @@ void main()
         for (uint q = 0; q < 4; ++q)
         {
             uint j = lane / 32 + q * 8, s = lane % 32;
-            aPanel[j][s] = ic + j < p.channels ? src[p.srcOffset + (batch * p.channels + ic + j) * p.area + pos + s] : 0;
-            bPanel[j][s] = oc + j < p.outputs ? weight[p.weightOffset + (batch * p.outputs + oc + j) * p.area + pos + s] : 0;
+            aPanel[j][s] = ic + j < p.channels ? src[VKDNN_INDEX(p.srcOffset + (batch * p.channels + ic + j) * p.area + pos + s)] : 0;
+            bPanel[j][s] = oc + j < p.outputs ? weight[VKDNN_INDEX(p.weightOffset + (batch * p.outputs + oc + j) * p.area + pos + s)] : 0;
         }
         barrier();
         for (uint s = 0; s < 32; ++s)
@@ -41,7 +43,7 @@ void main()
     for (uint i = 0; i < 4; ++i)
     {
         uint ci = ic + x + (i % 2) * 16, co = oc + y + (i / 2) * 16;
-        if (ci < p.channels && co < p.outputs) { outValue[(co * p.channels + ci) * p.parts + part] = sum[i]; }
+        if (ci < p.channels && co < p.outputs) { outValue[VKDNN_INDEX((co * p.channels + ci) * p.parts + part)] = sum[i]; }
     }
 }
 #else
@@ -74,11 +76,11 @@ void main()
         for (uint q = 0; q < 4; ++q)
         {
             uint i = lane + q * 256, r = base + i / 128;
-            aPanel[i / 32][i % 32] = r < reduction ? src[srcBase + r * spatialSize + row + i % 128] : 0;
+            aPanel[i / 32][i % 32] = r < reduction ? src[VKDNN_INDEX(srcBase + r * spatialSize + row + i % 128)] : 0;
         }
         uint cc = col + lane / 8, r = base + lane % 8;
         uint index = transposed == 0 ? cc * reduction + r : r * outputChannels + cc;
-        bPanel[lane / 8][lane % 8] = cc < outputChannels && r < reduction ? weight[p.weightOffset + index] : 0;
+        bPanel[lane / 8][lane % 8] = cc < outputChannels && r < reduction ? weight[VKDNN_INDEX(p.weightOffset + index)] : 0;
         barrier();
         for (uint k = 0; k < 8; ++k)
         {
@@ -96,8 +98,8 @@ void main()
         {
             uint at = dstBase + cc * spatialSize + row + lane % 32 + i * 32;
             float v = p.alpha * acc[j][i];
-            if (p.beta != 0.0) { v += p.beta * outValue[at]; }
-            outValue[at] = nanBits(v) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : v;
+            if (p.beta != 0.0) { v += p.beta * outValue[VKDNN_INDEX(at)]; }
+            outValue[VKDNN_INDEX(at)] = nanBits(v) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : v;
         }
     }
 }

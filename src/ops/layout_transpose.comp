@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
@@ -11,7 +13,7 @@ layout(push_constant) uniform Params
     float activationCoef;
 }
 p;
-float loadX(uint i) { return x[p.xOffset + i]; }
+float loadX(uint i) { return x[VKDNN_INDEX(p.xOffset + i)]; }
 bool isNanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 layout(binding = 0) readonly buffer WideInput { vec4 xv[]; };
 layout(binding = 1) writeonly buffer WideOutput { vec4 yv[]; };
@@ -29,8 +31,8 @@ void main()
         uint row = i / width, halfRow = i % width;
         uint channel = row / (2 * p.oh);
         uint a = p.xOffset / 2 + (channel * 4 + 2 * (row % 2)) * plane + ((row / 2) % p.oh) * width + halfRow;
-        vec2 u = pairInput[a], v = pairInput[a + plane];
-        yv[p.yOffset / 4 + i] = cleanVector(vec4(u.x, v.x, u.y, v.y));
+        vec2 u = pairInput[VKDNN_INDEX(a)], v = pairInput[VKDNN_INDEX(a + plane)];
+        yv[VKDNN_INDEX(p.yOffset / 4 + i)] = cleanVector(vec4(u.x, v.x, u.y, v.y));
         return;
     }
     if (p.op == 24)
@@ -42,14 +44,14 @@ void main()
         uint src = id % p.w * p.kw + t % p.h * p.kh + u % p.c * p.sw + v % p.n * p.sh + z % p.ow * p.pw + z / p.ow * p.ph;
         if (p.mode != 0)
         {
-            vec4 a = xv[(p.xOffset + src) / 4];
-            yv[(p.yOffset + id) / 4] = cleanVector(a);
+            vec4 a = xv[VKDNN_INDEX((p.xOffset + src) / 4)];
+            yv[VKDNN_INDEX((p.yOffset + id) / 4)] = cleanVector(a);
         }
         else
         {
             float value = loadX(src);
-            if (p.beta != 0) { value += p.beta * y[p.yOffset + id]; }
-            y[p.yOffset + id] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+            if (p.beta != 0) { value += p.beta * y[VKDNN_INDEX(p.yOffset + id)]; }
+            y[VKDNN_INDEX(p.yOffset + id)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
         }
         return;
     }
@@ -59,8 +61,8 @@ void main()
         if (id >= p.count) { return; }
         uint row = id / p.w, plane = row / p.h;
         uint src = id % p.w + row % p.h * p.kh + plane % p.c * p.sw + plane / p.c * p.sh;
-        vec4 a = xv[(p.xOffset + src) / 4];
-        yv[(p.yOffset + id) / 4] = cleanVector(a);
+        vec4 a = xv[VKDNN_INDEX((p.xOffset + src) / 4)];
+        yv[VKDNN_INDEX((p.yOffset + id) / 4)] = cleanVector(a);
         return;
     }
     if (p.op == 22)
@@ -81,7 +83,7 @@ void main()
             if (y0 + j < p.h && x0 + lane % 32 < p.w)
             {
                 float v = transposeTile[lane % 32][j];
-                y[p.yOffset + base + (y0 + j) * p.w + x0 + lane % 32] = isNanBits(v) ? uintBitsToFloat(0x7fc00000u) : v;
+                y[VKDNN_INDEX(p.yOffset + base + (y0 + j) * p.w + x0 + lane % 32)] = isNanBits(v) ? uintBitsToFloat(0x7fc00000u) : v;
             }
         }
         return;
@@ -103,7 +105,7 @@ void main()
         for (uint j = lane; j < 256; j += 64)
         {
             float value = transposeTile[j % 8][j / 8];
-            y[p.yOffset + a + j] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+            y[VKDNN_INDEX(p.yOffset + a + j)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
         }
         return;
     }
@@ -121,7 +123,7 @@ void main()
         for (uint j = 0; j < 8; j++)
         {
             float value = loadX(p.sh != 0 ? b + j * plane : a + j);
-            y[p.yOffset + (p.sh != 0 ? a + j : b + j * plane)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+            y[VKDNN_INDEX(p.yOffset + (p.sh != 0 ? a + j : b + j * plane))] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
         }
         return;
     }
@@ -136,7 +138,7 @@ void main()
         for (uint j = 0; j < 4; j++)
         {
             float value = loadX(src + j);
-            y[p.yOffset + idx + j] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+            y[VKDNN_INDEX(p.yOffset + idx + j)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
         }
         return;
     }
@@ -155,7 +157,7 @@ void main()
         for (uint j = lane / 32; j < 32; j += 2)
         {
             float value = transposeTile[lane % 32][j];
-            y[p.yOffset + base + (y0 + j) * p.w + x0 + lane % 32] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+            y[VKDNN_INDEX(p.yOffset + base + (y0 + j) * p.w + x0 + lane % 32)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
         }
         return;
     }

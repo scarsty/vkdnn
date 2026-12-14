@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint W = 32;
@@ -36,12 +38,12 @@ void main()
             {
                 uint ix = col + 1 - rx;
                 if (ix >= OW) { continue; }
-                float dy = w[p.bOffset + ((batch * K + oc) * OH + iy) * OW + ix];
+                float dy = w[VKDNN_INDEX(p.bOffset + ((batch * K + oc) * OH + iy) * OW + ix)];
                 uint addr = p.aOffset + (oc * 3 + ic) * 25 + ry * 10 + rx * 2;
-                sums.x += dy * x[addr];
-                if (rx < 2) { sums.y += dy * x[addr + 1]; }
-                if (ry < 2) { sums.z += dy * x[addr + 5]; }
-                if (ry < 2 && rx < 2) { sums.w += dy * x[addr + 6]; }
+                sums.x += dy * x[VKDNN_INDEX(addr)];
+                if (rx < 2) { sums.y += dy * x[VKDNN_INDEX(addr + 1)]; }
+                if (ry < 2) { sums.z += dy * x[VKDNN_INDEX(addr + 5)]; }
+                if (ry < 2 && rx < 2) { sums.w += dy * x[VKDNN_INDEX(addr + 6)]; }
             }
         }
     }
@@ -53,7 +55,7 @@ void main()
     {
         uint dst = p.cOffset + (plane * H + row * 2 + i / 2) * W + col * 2 + i % 2;
         float v = p.alpha * sums[i];
-        if (p.beta != 0) { v += p.beta * y[dst]; }
-        y[dst] = v;
+        if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+        y[VKDNN_INDEX(dst)] = v;
     }
 }

@@ -31,7 +31,7 @@ vkdnnStatus_t repeatTensor(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTen
     return guarded([&]
         {
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
-            const auto ni = viewCount(input), no = viewCount(output);
+            const auto ni = viewCount(input, UINT32_MAX), no = viewCount(output, UINT32_MAX);
             if (!ni || !no || output.w % input.w || output.h % input.h || output.c % input.c || output.n % input.n
                 || (nearest && (output.c != input.c || output.n != input.n)))
             {

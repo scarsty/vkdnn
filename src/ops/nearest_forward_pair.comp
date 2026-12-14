@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { uint src[]; };
 layout(binding = 1, std430) writeonly buffer Output { uvec2 dst[]; };
@@ -28,9 +30,9 @@ void main()
         }
         uint row = quotient(pair << 1u, p.rowDivisor);
         uint start = p.dstPairOffset + pair + row * p.width;
-        uvec2 val = uvec2(src[p.srcOffset + pair]);
-        dst[start] = val;
-        dst[start + p.width] = val;
+        uvec2 val = uvec2(src[VKDNN_INDEX(p.srcOffset + pair)]);
+        dst[VKDNN_INDEX(start)] = val;
+        dst[VKDNN_INDEX(start + p.width)] = val;
         return;
     }
     if (pair >= p.pairs) { return; }
@@ -38,5 +40,5 @@ void main()
     uint inputRow = quotient(pair << 1u, p.inputRowDivisor);
     // The flattened output row count is a multiple of sh per plane, so floor(row/sh) crosses planes correctly.
     uint source = pair - (row - inputRow) * p.width;
-    dst[p.dstPairOffset + pair] = uvec2(src[p.srcOffset + source]);
+    dst[VKDNN_INDEX(p.dstPairOffset + pair)] = uvec2(src[VKDNN_INDEX(p.srcOffset + source)]);
 }

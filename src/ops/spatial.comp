@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { float src[]; };
 layout(binding = 1, std430) buffer Output { float dst[]; };
@@ -12,14 +14,14 @@ layout(push_constant) uniform Params
 p;
 layout(binding = 1) buffer PairDest { vec2 pairs[]; };
 shared vec4 phaseSums[64];
-vec2 coord(uint j) { return vec2(src[p.offsets[0] + 2 * j], src[p.offsets[0] + 2 * j + 1]); }
+vec2 coord(uint j) { return vec2(src[VKDNN_INDEX(p.offsets[0] + 2 * j)], src[VKDNN_INDEX(p.offsets[0] + 2 * j + 1)]); }
 vec2 center(uint n)
 {
     vec2 v = vec2(0);
     uint count = 0;
     for (uint j = n * p.h; j < (n + 1) * p.h; ++j)
     {
-        if (tab[p.offsets[2] + j] > 0)
+        if (tab[VKDNN_INDEX(p.offsets[2] + j)] > 0)
         {
             v += coord(j);
             ++count;
@@ -77,13 +79,13 @@ void main()
         {
             for (uint x = lane * 2; x < p.c; x += 128)
             {
-                pairs[(dest + x) / 2] = vec2(src[base + reflectIndex(x, pw, p.w)], src[base + reflectIndex(x + 1, pw, p.w)]);
+                pairs[VKDNN_INDEX((dest + x) / 2)] = vec2(src[VKDNN_INDEX(base + reflectIndex(x, pw, p.w))], src[VKDNN_INDEX(base + reflectIndex(x + 1, pw, p.w))]);
             }
             return;
         }
         for (uint x = lane; x < p.c; x += 64)
         {
-            dst[dest + x] = src[base + reflectIndex(x, pw, p.w)];
+            dst[VKDNN_INDEX(dest + x)] = src[VKDNN_INDEX(base + reflectIndex(x, pw, p.w))];
         }
         return;
     }
@@ -98,20 +100,20 @@ void main()
         if (p.op == 25)
         {
             uint col = reflectIndex(idx % p.c, pw, p.w), row = reflectIndex(idx / p.c % p.n, ph, p.h);
-            dst[b + idx] = src[a + (idx / (p.c * p.n) * p.h + row) * p.w + col];
+            dst[VKDNN_INDEX(b + idx)] = src[VKDNN_INDEX(a + (idx / (p.c * p.n) * p.h + row) * p.w + col)];
             return;
         }
         uint x = idx % p.w, y = idx / p.w % p.h;
         uint center = a + (idx / (p.w * p.h) * p.n + y + ph) * p.c + x + pw;
-        float sum = src[center];
+        float sum = src[VKDNN_INDEX(center)];
         bool left = x > 0 && x <= pw, right = x + 1 < p.w && p.w - 1 - x <= pw;
         if (left)
         {
-            sum += src[center - 2 * x];
+            sum += src[VKDNN_INDEX(center - 2 * x)];
         }
         if (right)
         {
-            sum += src[center + 2 * (p.w - 1 - x)];
+            sum += src[VKDNN_INDEX(center + 2 * (p.w - 1 - x))];
         }
         for (uint side = 0; side < 2; side++)
         {
@@ -121,21 +123,21 @@ void main()
                 continue;
             }
             uint row = side == 0 ? center - 2 * delta * p.c : center + 2 * delta * p.c;
-            sum += src[row];
+            sum += src[VKDNN_INDEX(row)];
             if (left)
             {
-                sum += src[row - 2 * x];
+                sum += src[VKDNN_INDEX(row - 2 * x)];
             }
             if (right)
             {
-                sum += src[row + 2 * (p.w - 1 - x)];
+                sum += src[VKDNN_INDEX(row + 2 * (p.w - 1 - x))];
             }
         }
         if (p.beta != 0)
         {
-            sum += p.beta * dst[b + idx];
+            sum += p.beta * dst[VKDNN_INDEX(b + idx)];
         }
-        dst[b + idx] = sum;
+        dst[VKDNN_INDEX(b + idx)] = sum;
         return;
     }
     // Fourfold half-pixel interpolation. Reuse each horizontal blend across four rows.
@@ -148,14 +150,14 @@ void main()
         float u = (float((x + 2) % 4) + 0.5) * 0.25;
         uint base = p.offsets[0] + row * p.w;
         uint prev = base - uint(y > 0) * p.w, next = base + uint(y + 1 < p.h) * p.w;
-        float mid = mix(src[base + lo], src[base + hi], u);
-        float left = mix(src[prev + lo], src[prev + hi], u);
-        float right = mix(src[next + lo], src[next + hi], u);
+        float mid = mix(src[VKDNN_INDEX(base + lo)], src[VKDNN_INDEX(base + hi)], u);
+        float left = mix(src[VKDNN_INDEX(prev + lo)], src[VKDNN_INDEX(prev + hi)], u);
+        float right = mix(src[VKDNN_INDEX(next + lo)], src[VKDNN_INDEX(next + hi)], u);
         uint dest = p.offsets[1] + row * 4 * p.c + x;
-        dst[dest] = mix(left, mid, 0.625);
-        dst[dest + p.c] = mix(left, mid, 0.875);
-        dst[dest + 2 * p.c] = mix(mid, right, 0.125);
-        dst[dest + 3 * p.c] = mix(mid, right, 0.375);
+        dst[VKDNN_INDEX(dest)] = mix(left, mid, 0.625);
+        dst[VKDNN_INDEX(dest + p.c)] = mix(left, mid, 0.875);
+        dst[VKDNN_INDEX(dest + 2 * p.c)] = mix(mid, right, 0.125);
+        dst[VKDNN_INDEX(dest + 3 * p.c)] = mix(mid, right, 0.375);
         return;
     }
     // Eightfold half-pixel interpolation. Sixteen lanes cover the support of each input gradient.
@@ -175,16 +177,16 @@ void main()
             uint lo = uint(max(int(col) - 1, 0)), hi = min(col, p.w - 1);
             float u = (float((x + 4) % 8) + 0.5) * 0.125;
             uint base = a + row * p.w;
-            float mid = mix(src[base + lo], src[base + hi], u);
+            float mid = mix(src[VKDNN_INDEX(base + lo)], src[VKDNN_INDEX(base + hi)], u);
             uint prev = base - uint(y > 0) * p.w, next = base + uint(y + 1 < p.h) * p.w;
-            float left = mix(src[prev + lo], src[prev + hi], u);
-            float right = mix(src[next + lo], src[next + hi], u);
+            float left = mix(src[VKDNN_INDEX(prev + lo)], src[VKDNN_INDEX(prev + hi)], u);
+            float right = mix(src[VKDNN_INDEX(next + lo)], src[VKDNN_INDEX(next + hi)], u);
             uint dest = b + row * 8 * p.c + x;
             for (uint j = 0; j < 4; j++)
             {
                 float v = (float(j) + 0.5) * 0.125;
-                dst[dest + j * p.c] = mix(left, mid, 0.5 + v);
-                dst[dest + (j + 4) * p.c] = mix(mid, right, v);
+                dst[VKDNN_INDEX(dest + j * p.c)] = mix(left, mid, 0.5 + v);
+                dst[VKDNN_INDEX(dest + (j + 4) * p.c)] = mix(mid, right, v);
             }
             return;
         }
@@ -213,7 +215,7 @@ void main()
                     {
                         wy = 1;
                     }
-                    sum += wy * src[a + (i / (p.w * p.h) * p.n + yy) * p.c + xx];
+                    sum += wy * src[VKDNN_INDEX(a + (i / (p.w * p.h) * p.n + yy) * p.c + xx)];
                 }
                 sum *= wx;
             }
@@ -233,9 +235,9 @@ void main()
             float value = phaseSums[lane].x;
             if (p.beta != 0)
             {
-                value += p.beta * dst[b + i];
+                value += p.beta * dst[VKDNN_INDEX(b + i)];
             }
-            dst[b + i] = value;
+            dst[VKDNN_INDEX(b + i)] = value;
         }
         return;
     }
@@ -252,7 +254,7 @@ void main()
                 if (cell >= halfArea * p.c) { break; }
                 uint yy = (cell % halfArea) / halfW, xx = cell % halfW;
                 uint base = p.offsets[0] + (batch * p.c + cell / halfArea) * p.h * p.w + 2 * yy * p.w + 2 * xx;
-                vec4 v = vec4(src[base], src[base + 1], src[base + p.w], src[base + p.w + 1]);
+                vec4 v = vec4(src[VKDNN_INDEX(base)], src[VKDNN_INDEX(base + 1)], src[VKDNN_INDEX(base + p.w)], src[VKDNN_INDEX(base + p.w + 1)]);
                 sum += v * v;
             }
         }
@@ -261,7 +263,7 @@ void main()
             for (uint tile = lane; tile < p.position; tile += 64)
             {
                 uint base = p.offsets[1] + 4 * (group * p.position + tile);
-                sum += vec4(dst[base], dst[base + 1], dst[base + 2], dst[base + 3]);
+                sum += vec4(dst[VKDNN_INDEX(base)], dst[VKDNN_INDEX(base + 1)], dst[VKDNN_INDEX(base + 2)], dst[VKDNN_INDEX(base + 3)]);
             }
         }
         phaseSums[lane] = sum;
@@ -276,7 +278,7 @@ void main()
             vec4 total = phaseSums[0];
             if (p.op == 21)
             {
-                for (uint j = 0; j < 4; ++j) { dst[p.offsets[1] + group * 4 + j] = total[j]; }
+                for (uint j = 0; j < 4; ++j) { dst[VKDNN_INDEX(p.offsets[1] + group * 4 + j)] = total[j]; }
             }
             else
             {
@@ -285,7 +287,7 @@ void main()
                 {
                     if (total[j] > total[best]) { best = j; }
                 }
-                tab[p.offsets[2] + group] = float(best);
+                tab[VKDNN_INDEX(p.offsets[2] + group)] = float(best);
             }
         }
         return;
@@ -296,9 +298,9 @@ void main()
     if (p.op == 20)
     {
         uint base = b + i * p.w;
-        for (uint j = 0; j < p.w; ++j) { dst[base + j] = -1; }
-        if (tab[t + i] == 0) { return; }
-        dst[base] = float(i);
+        for (uint j = 0; j < p.w; ++j) { dst[VKDNN_INDEX(base + j)] = -1; }
+        if (tab[VKDNN_INDEX(t + i)] == 0) { return; }
+        dst[VKDNN_INDEX(base)] = float(i);
         uint used = 1;
         for (uint bucket = 0; bucket <= 16 && used < p.w; ++bucket)
         {
@@ -309,7 +311,7 @@ void main()
                 uint best = p.count;
                 for (uint j = 0; j < p.count; ++j)
                 {
-                    if (j == i || tab[t + j] == 0 || sn[p.offsets[3] + j / p.h] != sn[p.offsets[3] + i / p.h]) { continue; }
+                    if (j == i || tab[VKDNN_INDEX(t + j)] == 0 || sn[VKDNN_INDEX(p.offsets[3] + j / p.h)] != sn[VKDNN_INDEX(p.offsets[3] + i / p.h)]) { continue; }
                     vec2 delta = coord(j) - coord(i);
                     float r = max(abs(delta.x), abs(delta.y));
                     if (r > p.beta) { continue; }
@@ -324,7 +326,7 @@ void main()
                     bool seen = false;
                     for (uint l = 1; l < used; ++l)
                     {
-                        if (dst[base + l] == float(j))
+                        if (dst[VKDNN_INDEX(base + l)] == float(j))
                         {
                             seen = true;
                             break;
@@ -333,18 +335,18 @@ void main()
                     if (!seen && (best == p.count || before(j, best, i))) { best = j; }
                 }
                 if (best == p.count) { break; }
-                dst[base + used++] = float(best);
+                dst[VKDNN_INDEX(base + used++)] = float(best);
             }
         }
         return;
     }
     if (p.op == 19)
     {
-        float m = tab[t + i / p.w], v = 0;
-        if (m > 0) { v = src[a + i]; }
+        float m = tab[VKDNN_INDEX(t + i / p.w)], v = 0;
+        if (m > 0) { v = src[VKDNN_INDEX(a + i)]; }
         if (!(m >= 0) || isinf(m)) { v = uintBitsToFloat(0x7fc00000u); }
-        if (p.beta != 0) { v += p.beta * dst[b + i]; }
-        dst[b + i] = v;
+        if (p.beta != 0) { v += p.beta * dst[VKDNN_INDEX(b + i)]; }
+        dst[VKDNN_INDEX(b + i)] = v;
         return;
     }
     if (p.op == 17 || p.op == 18)
@@ -352,28 +354,28 @@ void main()
         uint area = p.w * p.h, n = i / (area * p.c), ch = i / area % p.c, rec = p.offsets[3] + 5 * n;
         ivec2 pixel = ivec2(i % p.w, i / p.w % p.h);
         float value = 0;
-        if (pixel.x < int(sn[rec + 2]) && pixel.y < int(sn[rec + 3]) && tab[t + n * area + i % area] > 0)
+        if (pixel.x < int(sn[VKDNN_INDEX(rec + 2)]) && pixel.y < int(sn[VKDNN_INDEX(rec + 3)]) && tab[VKDNN_INDEX(t + n * area + i % area)] > 0)
         {
-            ivec2 global = pixel + ivec2(sn[rec], sn[rec + 1]);
+            ivec2 global = pixel + ivec2(sn[VKDNN_INDEX(rec)], sn[VKDNN_INDEX(rec + 1)]);
             float sum = 0;
             for (uint m = 0; m < p.n; ++m)
             {
                 uint z = p.offsets[3] + 5 * m;
-                if (sn[z + 4] != sn[rec + 4]) { continue; }
-                ivec2 local = global - ivec2(sn[z], sn[z + 1]);
-                if (any(lessThan(local, ivec2(0))) || local.x >= min(int(sn[z + 2]), int(p.w)) || local.y >= min(int(sn[z + 3]), int(p.h))) { continue; }
+                if (sn[VKDNN_INDEX(z + 4)] != sn[VKDNN_INDEX(rec + 4)]) { continue; }
+                ivec2 local = global - ivec2(sn[VKDNN_INDEX(z)], sn[VKDNN_INDEX(z + 1)]);
+                if (any(lessThan(local, ivec2(0))) || local.x >= min(int(sn[VKDNN_INDEX(z + 2)]), int(p.w)) || local.y >= min(int(sn[VKDNN_INDEX(z + 3)]), int(p.h))) { continue; }
                 uint pos = uint(local.y) * p.w + uint(local.x);
-                if (!(tab[t + m * area + pos] > 0)) { continue; }
+                if (!(tab[VKDNN_INDEX(t + m * area + pos)] > 0)) { continue; }
                 float wt = tent(local);
                 sum += wt;
-                float v = src[a + (m * p.c + ch) * area + pos];
+                float v = src[VKDNN_INDEX(a + (m * p.c + ch) * area + pos)];
                 value += p.op == 17 ? wt * v : v;
             }
             if (p.op == 18) { value *= tent(pixel); }
             value /= sum;
         }
-        if (p.op == 18 && p.beta != 0) { value += p.beta * dst[b + i]; }
-        dst[b + i] = value;
+        if (p.op == 18 && p.beta != 0) { value += p.beta * dst[VKDNN_INDEX(b + i)]; }
+        dst[VKDNN_INDEX(b + i)] = value;
         return;
     }
     if (p.op == 15 || p.op == 16)
@@ -382,9 +384,9 @@ void main()
         bool invalid = false;
         for (uint j = 0; j < p.w; ++j)
         {
-            float w = sn[p.offsets[3] + j];
+            float w = sn[VKDNN_INDEX(p.offsets[3] + j)];
             if (w == 0) { continue; }
-            float z = src[a + j], label = tab[t + j];
+            float z = src[VKDNN_INDEX(a + j)], label = tab[VKDNN_INDEX(t + j)];
             if (!(w >= 0 && !isinf(w) && label >= 0 && label <= 1 && !isinf(z) && !isnan(z)))
             {
                 invalid = true;
@@ -408,15 +410,15 @@ void main()
         {
             float v = 0;
             if (weight > 0) { v = p.c == 0 ? total / weight : 1 - num / den; }
-            dst[b] = invalid ? nanVal : v;
+            dst[VKDNN_INDEX(b)] = invalid ? nanVal : v;
             return;
         }
         for (uint j = 0; j < p.w; ++j)
         {
-            float w = sn[p.offsets[3] + j], v = 0;
+            float w = sn[VKDNN_INDEX(p.offsets[3] + j)], v = 0;
             if (w != 0 && !invalid)
             {
-                float z = src[a + j], e = exp(-abs(z)), prob = z >= 0 ? 1 / (1 + e) : e / (1 + e), label = tab[t + j];
+                float z = src[VKDNN_INDEX(a + j)], e = exp(-abs(z)), prob = z >= 0 ? 1 / (1 + e) : e / (1 + e), label = tab[VKDNN_INDEX(t + j)];
                 if (p.c == 0) { v = w * (prob - label) / weight; }
                 else
                 {
@@ -424,31 +426,31 @@ void main()
                 }
                 v *= p.betaCls;
             }
-            if (p.beta != 0) { v += p.beta * dst[b + j]; }
-            dst[b + j] = invalid ? nanVal : v;
+            if (p.beta != 0) { v += p.beta * dst[VKDNN_INDEX(b + j)]; }
+            dst[VKDNN_INDEX(b + j)] = invalid ? nanVal : v;
         }
         return;
     }
     if (p.op == 13)
     {
-        float id = tab[t + i];
+        float id = tab[VKDNN_INDEX(t + i)];
         uint base = b + i * p.n;
         if (!(id >= 0 && id < float(p.h) && floor(id) == id))
         {
-            for (uint j = 0; j < p.n; ++j) { dst[base + j] = id == -1 ? 0 : uintBitsToFloat(0x7fc00000u); }
+            for (uint j = 0; j < p.n; ++j) { dst[VKDNN_INDEX(base + j)] = id == -1 ? 0 : uintBitsToFloat(0x7fc00000u); }
             return;
         }
         uint q = i / p.w, k = uint(id);
         for (uint axis = 0; axis < 2; ++axis)
         {
-            float delta = (src[a + 2 * k + axis] - src[a + 2 * q + axis]) / p.betaCls;
-            dst[base + axis] = delta;
+            float delta = (src[VKDNN_INDEX(a + 2 * k + axis)] - src[VKDNN_INDEX(a + 2 * q + axis)]) / p.betaCls;
+            dst[VKDNN_INDEX(base + axis)] = delta;
             float freq = 3.141592653589793;
             for (uint l = 0; l < p.c; ++l)
             {
                 uint f = base + 2 + 4 * l + 2 * axis;
-                dst[f] = sin(freq * delta);
-                dst[f + 1] = cos(freq * delta);
+                dst[VKDNN_INDEX(f)] = sin(freq * delta);
+                dst[VKDNN_INDEX(f + 1)] = cos(freq * delta);
                 freq *= 2;
             }
         }
@@ -460,7 +462,7 @@ void main()
         float sum = 0;
         for (uint edge = 0; edge < p.h * p.w; ++edge)
         {
-            float id = tab[t + edge];
+            float id = tab[VKDNN_INDEX(t + edge)];
             if (id == -1) { continue; }
             if (!(id >= 0 && id < float(p.h) && floor(id) == id))
             {
@@ -470,18 +472,18 @@ void main()
             uint k = uint(id), q = edge / p.w;
             if (k == q || (node != q && node != k)) { continue; }
             uint base = p.offsets[3] + edge * p.n;
-            float delta = (src[a + 2 * k + axis] - src[a + 2 * q + axis]) / p.betaCls, v = sn[base + axis], freq = 3.141592653589793;
+            float delta = (src[VKDNN_INDEX(a + 2 * k + axis)] - src[VKDNN_INDEX(a + 2 * q + axis)]) / p.betaCls, v = sn[VKDNN_INDEX(base + axis)], freq = 3.141592653589793;
             for (uint l = 0; l < p.c; ++l)
             {
                 uint f = base + 2 + 4 * l + 2 * axis;
-                v += freq * (sn[f] * cos(freq * delta) - sn[f + 1] * sin(freq * delta));
+                v += freq * (sn[VKDNN_INDEX(f)] * cos(freq * delta) - sn[VKDNN_INDEX(f + 1)] * sin(freq * delta));
                 freq *= 2;
             }
             sum += node == k ? v : -v;
         }
         sum /= p.betaCls;
-        if (p.beta != 0) { sum += p.beta * dst[b + i]; }
-        dst[b + i] = sum;
+        if (p.beta != 0) { sum += p.beta * dst[VKDNN_INDEX(b + i)]; }
+        dst[VKDNN_INDEX(b + i)] = sum;
         return;
     }
     if (p.op == 11 || p.op == 12)
@@ -497,14 +499,14 @@ void main()
             uint x = i % p.w, y = i / p.w % p.h;
             uint left = i - uint(x > 0), right = i + uint(x + 1 < p.w);
             uint outputIndex = b + ((i / p.w) * 2 * large.x + 2 * x);
-            vec2 mid = 0.75 * src[a + i] + 0.25 * vec2(src[a + left], src[a + right]);
+            vec2 mid = 0.75 * src[VKDNN_INDEX(a + i)] + 0.25 * vec2(src[VKDNN_INDEX(a + left)], src[VKDNN_INDEX(a + right)]);
             for (uint j = 0; j < 2; ++j)
             {
                 uint offset = j == 0 ? 0u - p.w * uint(y > 0) : p.w * uint(y + 1 < p.h);
-                vec2 side = 0.75 * src[a + i + offset] + 0.25 * vec2(src[a + left + offset], src[a + right + offset]);
+                vec2 side = 0.75 * src[VKDNN_INDEX(a + i + offset)] + 0.25 * vec2(src[VKDNN_INDEX(a + left + offset)], src[VKDNN_INDEX(a + right + offset)]);
                 vec2 value = 0.75 * mid + 0.25 * side;
-                dst[outputIndex + j * large.x] = value.x;
-                dst[outputIndex + j * large.x + 1] = value.y;
+                dst[VKDNN_INDEX(outputIndex + j * large.x)] = value.x;
+                dst[VKDNN_INDEX(outputIndex + j * large.x + 1)] = value.y;
             }
             return;
         }
@@ -521,12 +523,12 @@ void main()
                 for (int k = 0; k < 4; ++k)
                 {
                     uint x = uint(clamp(origin.x + k, 0, int(large.x) - 1));
-                    row += weights[k] * src[a + (plane * large.y + y) * large.x + x];
+                    row += weights[k] * src[VKDNN_INDEX(a + (plane * large.y + y) * large.x + x)];
                 }
                 v += weights[j] * row;
             }
-            if (p.beta != 0) { v += p.beta * dst[b + i]; }
-            dst[b + i] = v;
+            if (p.beta != 0) { v += p.beta * dst[VKDNN_INDEX(b + i)]; }
+            dst[VKDNN_INDEX(b + i)] = v;
             return;
         }
         ivec2 lo = ivec2(xy), hi = lo + 1;
@@ -549,14 +551,14 @@ void main()
                     {
                         uvec2 pixel = min(start + uvec2(k, j), small - 1);
                         float weight = (k == 0 ? 1 - f.x : f.x) * (j == 0 ? 1 - f.y : f.y);
-                        if (!back) { value += weight * src[a + (plane * small.y + pixel.y) * small.x + pixel.x]; }
-                        else if (all(equal(pixel, xy)) && weight != 0) { value += weight * src[a + (plane * large.y + uint(yy)) * large.x + uint(xx)]; }
+                        if (!back) { value += weight * src[VKDNN_INDEX(a + (plane * small.y + pixel.y) * small.x + pixel.x)]; }
+                        else if (all(equal(pixel, xy)) && weight != 0) { value += weight * src[VKDNN_INDEX(a + (plane * large.y + uint(yy)) * large.x + uint(xx))]; }
                     }
                 }
             }
         }
-        if (back && p.beta != 0) { value += p.beta * dst[b + i]; }
-        dst[b + i] = value;
+        if (back && p.beta != 0) { value += p.beta * dst[VKDNN_INDEX(b + i)]; }
+        dst[VKDNN_INDEX(b + i)] = value;
         return;
     }
     if (p.op >= 7)
@@ -565,32 +567,32 @@ void main()
         if (p.op == 7)
         {
             uint pos = row % (p.h + 1);
-            if (pos == 0) { dst[b + i] = tab[t + j]; }
+            if (pos == 0) { dst[VKDNN_INDEX(b + i)] = tab[VKDNN_INDEX(t + j)]; }
             else
             {
-                dst[b + i] = src[a + (row - row / (p.h + 1) - 1) * p.w + j];
+                dst[VKDNN_INDEX(b + i)] = src[VKDNN_INDEX(a + (row - row / (p.h + 1) - 1) * p.w + j)];
             }
             return;
         }
         if (p.op == 9)
         {
-            dst[b + i] = src[a + row * p.h * p.w + j];
+            dst[VKDNN_INDEX(b + i)] = src[VKDNN_INDEX(a + row * p.h * p.w + j)];
             return;
         }
         if (p.op == 8 && i < p.w && p.interleaved != 0)
         {
             float sum = 0;
-            for (uint n = 0; n < p.n; ++n) { sum += src[a + n * (p.h + 1) * p.w + i]; }
-            if (p.betaCls != 0) { sum += p.betaCls * tab[t + i]; }
-            tab[t + i] = sum;
+            for (uint n = 0; n < p.n; ++n) { sum += src[VKDNN_INDEX(a + n * (p.h + 1) * p.w + i)]; }
+            if (p.betaCls != 0) { sum += p.betaCls * tab[VKDNN_INDEX(t + i)]; }
+            tab[VKDNN_INDEX(t + i)] = sum;
         }
         if (p.position != 0)
         {
             float v = 0;
-            if (p.op == 8) { v = src[a + (row + row / p.h + 1) * p.w + j]; }
-            else if (row % p.h == 0) { v = src[a + row / p.h * p.w + j]; }
-            if (p.beta != 0) { v += p.beta * dst[b + i]; }
-            dst[b + i] = v;
+            if (p.op == 8) { v = src[VKDNN_INDEX(a + (row + row / p.h + 1) * p.w + j)]; }
+            else if (row % p.h == 0) { v = src[VKDNN_INDEX(a + row / p.h * p.w + j)]; }
+            if (p.beta != 0) { v += p.beta * dst[VKDNN_INDEX(b + i)]; }
+            dst[VKDNN_INDEX(b + i)] = v;
         }
         return;
     }
@@ -602,11 +604,11 @@ void main()
             l = row * p.w + 2 * j;
             r = l + 1;
         }
-        float cs = tab[t + k], s = sn[p.offsets[3] + k];
+        float cs = tab[VKDNN_INDEX(t + k)], s = sn[VKDNN_INDEX(p.offsets[3] + k)];
         if (p.op == 6) { s = -s; }
-        float x = src[a + l], y = src[a + r];
-        dst[b + l] = x * cs - y * s;
-        dst[b + r] = y * cs + x * s;
+        float x = src[VKDNN_INDEX(a + l)], y = src[VKDNN_INDEX(a + r)];
+        dst[VKDNN_INDEX(b + l)] = x * cs - y * s;
+        dst[VKDNN_INDEX(b + r)] = y * cs + x * s;
         return;
     }
     uint ow = (p.w + 1) / 2, oh = (p.h + 1) / 2, area = p.w * p.h, small = ow * oh;
@@ -616,47 +618,47 @@ void main()
         float sum = 0;
         if (y != 0)
         {
-            if (x != 0) { sum += src[base - p.w - 1] * 0.0625; }
-            sum += src[base - p.w] * 0.125 + src[base - p.w + 1] * 0.0625;
+            if (x != 0) { sum += src[VKDNN_INDEX(base - p.w - 1)] * 0.0625; }
+            sum += src[VKDNN_INDEX(base - p.w)] * 0.125 + src[VKDNN_INDEX(base - p.w + 1)] * 0.0625;
         }
-        if (x != 0) { sum += src[base - 1] * 0.125; }
-        sum += src[base] * 0.25 + src[base + 1] * 0.125;
-        if (x != 0) { sum += src[base + p.w - 1] * 0.0625; }
-        sum += src[base + p.w] * 0.125 + src[base + p.w + 1] * 0.0625;
-        dst[b + i] = sum;
+        if (x != 0) { sum += src[VKDNN_INDEX(base - 1)] * 0.125; }
+        sum += src[VKDNN_INDEX(base)] * 0.25 + src[VKDNN_INDEX(base + 1)] * 0.125;
+        if (x != 0) { sum += src[VKDNN_INDEX(base + p.w - 1)] * 0.0625; }
+        sum += src[VKDNN_INDEX(base + p.w)] * 0.125 + src[VKDNN_INDEX(base + p.w + 1)] * 0.0625;
+        dst[VKDNN_INDEX(b + i)] = sum;
         return;
     }
     if (p.op == 1 && p.w % 2 == 0 && p.h % 2 == 0)
     {
         if (i >= p.count / 4) { return; }
         uint x = i % ow, y = i / ow % oh, base = b + (i / small) * area + 2 * y * p.w + 2 * x;
-        float mid = src[a + i], right = 0, down = 0, corner = 0;
-        if (x + 1 < ow) { right = src[a + i + 1]; }
+        float mid = src[VKDNN_INDEX(a + i)], right = 0, down = 0, corner = 0;
+        if (x + 1 < ow) { right = src[VKDNN_INDEX(a + i + 1)]; }
         if (y + 1 < oh)
         {
-            down = src[a + i + ow];
-            if (x + 1 < ow) { corner = src[a + i + ow + 1]; }
+            down = src[VKDNN_INDEX(a + i + ow)];
+            if (x + 1 < ow) { corner = src[VKDNN_INDEX(a + i + ow + 1)]; }
         }
         vec4 v = vec4(mid * 0.25, mid * 0.125 + right * 0.125, mid * 0.125 + down * 0.125, (mid * 0.0625 + right * 0.0625) + (down * 0.0625 + corner * 0.0625));
         for (uint j = 0; j < 4; ++j)
         {
             uint pos = base + j / 2 * p.w + j % 2;
-            if (p.beta != 0) { v[j] += p.beta * dst[pos]; }
-            dst[pos] = v[j];
+            if (p.beta != 0) { v[j] += p.beta * dst[VKDNN_INDEX(pos)]; }
+            dst[VKDNN_INDEX(pos)] = v[j];
         }
         return;
     }
     if (p.op == 3 && p.w % 2 == 0 && p.h % 2 == 0)
     {
         if (i >= p.count / 4) { return; }
-        uint phase = uint(tab[t + i / (small * p.c)]), base = b + (i / small) * area + 2 * (i % small / ow) * p.w + 2 * (i % ow);
-        float g = src[a + i];
+        uint phase = uint(tab[VKDNN_INDEX(t + i / (small * p.c))]), base = b + (i / small) * area + 2 * (i % small / ow) * p.w + 2 * (i % ow);
+        float g = src[VKDNN_INDEX(a + i)];
         for (uint j = 0; j < 4; ++j)
         {
             uint pos = base + (j / 2) * p.w + j % 2;
             float r = j == phase ? g : 0;
-            if (p.beta != 0) { r += p.beta * dst[pos]; }
-            dst[pos] = r;
+            if (p.beta != 0) { r += p.beta * dst[VKDNN_INDEX(pos)]; }
+            dst[VKDNN_INDEX(pos)] = r;
         }
         return;
     }
@@ -669,7 +671,7 @@ void main()
             {
                 for (uint x = 0; x < p.w; ++x)
                 {
-                    float v = src[a + (i * p.c + c) * area + y * p.w + x];
+                    float v = src[VKDNN_INDEX(a + (i * p.c + c) * area + y * p.w + x)];
                     norm[(y % 2) * 2 + x % 2] += v * v;
                 }
             }
@@ -679,7 +681,7 @@ void main()
         {
             if (norm[j] > norm[best]) { best = j; }
         }
-        tab[t + i] = float(best);
+        tab[VKDNN_INDEX(t + i)] = float(best);
         return;
     }
     bool back = (p.op % 2) != 0;
@@ -687,15 +689,15 @@ void main()
     float v = 0;
     if (p.op >= 2)
     {
-        uint phase = uint(tab[t + plane / p.c]);
+        uint phase = uint(tab[VKDNN_INDEX(t + plane / p.c)]);
         if (back)
         {
-            if (phase == 2 * (yy % 2) + xx % 2) { v = src[a + plane * small + (yy / 2) * ow + xx / 2]; }
+            if (phase == 2 * (yy % 2) + xx % 2) { v = src[VKDNN_INDEX(a + plane * small + (yy / 2) * ow + xx / 2)]; }
         }
         else
         {
             uint x = 2 * xx + phase % 2, y = 2 * yy + phase / 2;
-            if (x < p.w && y < p.h) { v = src[a + plane * area + y * p.w + x]; }
+            if (x < p.w && y < p.h) { v = src[VKDNN_INDEX(a + plane * area + y * p.w + x)]; }
         }
     }
     else
@@ -726,10 +728,10 @@ void main()
                     base = plane * area;
                 }
                 float wt = float((2 - abs(k)) * (2 - abs(j))) / 16;
-                v += src[a + base + uint(y) * stride + uint(x)] * wt;
+                v += src[VKDNN_INDEX(a + base + uint(y) * stride + uint(x))] * wt;
             }
         }
     }
-    if (back && p.beta != 0) { v += p.beta * dst[b + i]; }
-    dst[b + i] = v;
+    if (back && p.beta != 0) { v += p.beta * dst[VKDNN_INDEX(b + i)]; }
+    dst[VKDNN_INDEX(b + i)] = v;
 }

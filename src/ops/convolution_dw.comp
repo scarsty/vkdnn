@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
@@ -34,15 +36,15 @@ void fiveTapRow(uint lane, uint split, uint tile)
         int inputRow = int(position / p.ow % p.oh * 2 + filterRow) - 2;
         if (inputRow < 0 || inputRow >= int(p.h)) { continue; }
         uint base = p.bOffset + (batch * p.k + firstChannel) * spatial + position % spatial;
-        vec4 deltas = vec4(gradient[base], 0.0, 0.0, 0.0);
-        if (firstChannel + 1 < p.k) { deltas.y = gradient[base + spatial]; }
-        if (firstChannel + 2 < p.k) { deltas.z = gradient[base + 2 * spatial]; }
-        if (firstChannel + 3 < p.k) { deltas.w = gradient[base + 3 * spatial]; }
+        vec4 deltas = vec4(gradient[VKDNN_INDEX(base)], 0.0, 0.0, 0.0);
+        if (firstChannel + 1 < p.k) { deltas.y = gradient[VKDNN_INDEX(base + spatial)]; }
+        if (firstChannel + 2 < p.k) { deltas.z = gradient[VKDNN_INDEX(base + 2 * spatial)]; }
+        if (firstChannel + 3 < p.k) { deltas.w = gradient[VKDNN_INDEX(base + 3 * spatial)]; }
         for (uint tap = 0; tap < 5; ++tap)
         {
             int inputColumn = int(column * 2 + tap) - 2;
             if (inputColumn < 0 || inputColumn >= int(p.w)) { continue; }
-            float value = x[p.aOffset + ((batch * p.c + channel) * p.h + uint(inputRow)) * p.w + uint(inputColumn)];
+            float value = x[VKDNN_INDEX(p.aOffset + ((batch * p.c + channel) * p.h + uint(inputRow)) * p.w + uint(inputColumn))];
             sums[tap] += product(value, deltas.x);
             sums[5 + tap] += product(value, deltas.y);
             sums[10 + tap] += product(value, deltas.z);
@@ -63,7 +65,7 @@ void fiveTapRow(uint lane, uint split, uint tile)
     for (uint outputChannel = 0; outputChannel < 4 && firstChannel + outputChannel < p.k; ++outputChannel)
     {
         uint weightIndex = ((firstChannel + outputChannel) * p.fc + channel) * 25 + filterRow * 5;
-        for (uint tap = 0; tap < 5; ++tap) { y[(weightIndex + tap) * p.nan + split] = tilePartial[(outputChannel * 5 + tap) * 64]; }
+        for (uint tap = 0; tap < 5; ++tap) { y[VKDNN_INDEX((weightIndex + tap) * p.nan + split)] = tilePartial[(outputChannel * 5 + tap) * 64]; }
     }
 }
 void main()
@@ -98,13 +100,13 @@ void main()
             uint sharedIndex = (entry % 16) * 33 + entry / 16;
             inputTile[sharedIndex] = 0.0;
             validPatch[sharedIndex] = uint(valid);
-            if (valid) { inputTile[sharedIndex] = x[p.aOffset + ((batch * p.c + column / 9) * p.h + uint(inputRow)) * p.w + uint(inputColumn)]; }
+            if (valid) { inputTile[sharedIndex] = x[VKDNN_INDEX(p.aOffset + ((batch * p.c + column / 9) * p.h + uint(inputRow)) * p.w + uint(inputColumn))]; }
             if (entry < 256)
             {
                 uint channel = firstChannel + entry / 16;
                 uint gradientIndex = (entry % 16) * 17 + entry / 16;
                 deltaTile[gradientIndex] = 0.0;
-                if (channel < p.k && position < length) { deltaTile[gradientIndex] = gradient[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + position % (p.oh * p.ow)]; }
+                if (channel < p.k && position < length) { deltaTile[gradientIndex] = gradient[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + position % (p.oh * p.ow))]; }
             }
         }
         barrier();
@@ -131,6 +133,6 @@ void main()
         uint outputEntry = lane + entry * 64;
         uint channel = firstChannel + outputEntry / 32;
         uint column = firstColumn + outputEntry % 32;
-        if (channel < p.k && column < filterWidth) { y[(channel * filterWidth + column) * p.nan + split] = sums[entry]; }
+        if (channel < p.k && column < filterWidth) { y[VKDNN_INDEX((channel * filterWidth + column) * p.nan + split)] = sums[entry]; }
     }
 }

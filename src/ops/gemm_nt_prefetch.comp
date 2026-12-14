@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -43,12 +45,12 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[p.aOffset / 4 + row + rr + (base + k) * lda] : vec4(0);
+            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (N / 4), cc = i % (N / 4);
-            vb[j] = base + k < depth ? b[p.bOffset / 4 + col / 4 + cc + (base + k) * ldb] : vec4(0);
+            vb[j] = base + k < depth ? b[VKDNN_INDEX(p.bOffset / 4 + col / 4 + cc + (base + k) * ldb)] : vec4(0);
         }
     }
     for (uint iter = 0; iter < depth; iter += K)
@@ -67,12 +69,12 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[p.aOffset / 4 + row + rr + (base + k) * lda] : vec4(0);
+            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (N / 4), cc = i % (N / 4);
-            vb[j] = base + k < depth ? b[p.bOffset / 4 + col / 4 + cc + (base + k) * ldb] : vec4(0);
+            vb[j] = base + k < depth ? b[VKDNN_INDEX(p.bOffset / 4 + col / 4 + cc + (base + k) * ldb)] : vec4(0);
         }
         barrier();
         [[dont_unroll]] for (uint block = 0; block < K; block += span)
@@ -123,7 +125,7 @@ void main()
             {
                 cc = col + 64 + s % 8 * 4 + 2 * (s / 8) + z - 4;
             }
-            c[p.cOffset / 4 + cc * ldc + rr] = p.alpha * sum[j * columns + z];
+            c[VKDNN_INDEX(p.cOffset / 4 + cc * ldc + rr)] = p.alpha * sum[j * columns + z];
         }
     }
 }

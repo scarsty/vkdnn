@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Partial { float partial[]; };
@@ -32,7 +34,7 @@ void main()
     {
         [[unroll]] for (uint tap = 0; tap < 9; ++tap)
         {
-            sums[tap] += partial[part * p.count + tap * plane + base + lane];
+            sums[tap] += partial[VKDNN_INDEX(part * p.count + tap * plane + base + lane)];
         }
     }
     [[unroll]] for (uint tap = 0; tap < 9; ++tap) { staged[9 * lane + tap] = sums[tap]; }
@@ -43,8 +45,8 @@ void main()
         float result = p.alpha * staged[lane + i * 64];
         if (p.beta != 0)
         {
-            result += p.beta * y[dst];
+            result += p.beta * y[VKDNN_INDEX(dst)];
         }
-        y[dst] = nanBits(result) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : result;
+        y[VKDNN_INDEX(dst)] = nanBits(result) || nanBits(p.alpha) || nanBits(p.beta) ? uintBitsToFloat(0x7fc00000u) : result;
     }
 }

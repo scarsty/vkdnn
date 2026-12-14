@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint columns = 1;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
@@ -20,8 +22,8 @@ void main()
     for (uint j = 0; j < 8; ++j) { acc[j] = 0; }
     for (uint k = lane % width; k < p.k / 4 && row < p.m; k += width)
     {
-        vec4 av = a[(p.ao + row * p.lda) / 4 + k];
-        for (uint j = 0; j < columns; ++j) { acc[j] += dot(av, b[(p.bo + j * p.ldb) / 4 + k]); }
+        vec4 av = a[VKDNN_INDEX((p.ao + row * p.lda) / 4 + k)];
+        for (uint j = 0; j < columns; ++j) { acc[j] += dot(av, b[VKDNN_INDEX((p.bo + j * p.ldb) / 4 + k)]); }
     }
     for (uint j = 0; j < 8; ++j) { partial[j][lane] = acc[j]; }
     barrier();
@@ -38,8 +40,8 @@ void main()
             v = (partial[col][base] + partial[col][base + 1]) + (partial[col][base + 2] + partial[col][base + 3]);
             uint dst = p.co + col * p.ldc + row;
             v *= p.alpha;
-            if (p.beta != 0) { v += p.beta * c[dst]; }
-            c[dst] = v;
+            if (p.beta != 0) { v += p.beta * c[VKDNN_INDEX(dst)]; }
+            c[VKDNN_INDEX(dst)] = v;
         }
         return;
     }
@@ -55,7 +57,7 @@ void main()
     {
         uint dst = p.co + (lane % width) * p.ldc + row;
         float v = p.alpha * partial[lane % width][lane / width * width];
-        if (p.beta != 0) { v += p.beta * c[dst]; }
-        c[dst] = v;
+        if (p.beta != 0) { v += p.beta * c[VKDNN_INDEX(dst)]; }
+        c[VKDNN_INDEX(dst)] = v;
     }
 }

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #ifdef ROUTE_PAIR_BACKWARD
 #extension GL_EXT_spirv_intrinsics : require
 // SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.
@@ -37,21 +39,21 @@ void main()
 {
     uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
-    int selected = branchId(ids[p.idsOffset + i / p.sampleSize]);
+    int selected = branchId(ids[VKDNN_INDEX(p.idsOffset + i / p.sampleSize)]);
     bool first = selected == p.firstBranch;
     bool second = selected == int(p.secondBranch);
     uint outIndex = p.dstOffset + i;
 #ifdef ROUTE_PAIR_BACKWARD
     float value = 0.0;
-    if (first || second) { value = uintBitsToFloat(src[p.srcOffset + i]); }
+    if (first || second) { value = uintBitsToFloat(src[VKDNN_INDEX(p.srcOffset + i)]); }
     precise float scaled = 0.0;
-    if (p.beta != 0.0) { scaled = p.beta * uintBitsToFloat(dst[outIndex]); }
+    if (p.beta != 0.0) { scaled = p.beta * uintBitsToFloat(dst[VKDNN_INDEX(outIndex)]); }
     // Both +0 operations are significant, including for a signed zero or a NaN.
     precise float intermediate = scaled + (first ? value : 0.0);
     precise float result = 1.0 * intermediate + (second ? value : 0.0);
-    dst[outIndex] = floatBitsToUint(result);
+    dst[VKDNN_INDEX(outIndex)] = floatBitsToUint(result);
 #else
-    if (first) { dst[outIndex] = src[p.srcOffset + i]; }
-    else if (second) { dst[outIndex] = src2[p.secondOffset + i]; }
+    if (first) { dst[VKDNN_INDEX(outIndex)] = src[VKDNN_INDEX(p.srcOffset + i)]; }
+    else if (second) { dst[VKDNN_INDEX(outIndex)] = src2[VKDNN_INDEX(p.secondOffset + i)]; }
 #endif
 }

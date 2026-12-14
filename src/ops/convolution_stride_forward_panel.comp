@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -47,11 +49,11 @@ void main()
             [[unroll]] for (uint d = 0; d < depth; d += 2)
             {
                 const uint ch = d + lane / spatialTile;
-                panelX[ch][(lane % spatialTile) / 4][lane % 4] = loadValid ? x[src + (base + ch) * plane] : 0.0;
+                panelX[ch][(lane % spatialTile) / 4][lane % 4] = loadValid ? x[VKDNN_INDEX(src + (base + ch) * plane)] : 0.0;
             }
             [[unroll]] for (uint outK = 0; outK < channelTile; outK += 128 / depth)
             {
-                panelW[outK + lane / depth][lane % depth] = w[weightBase + (base + outK * p.c) * 9];
+                panelW[outK + lane / depth][lane % depth] = w[VKDNN_INDEX(weightBase + (base + outK * p.c) * 9)];
             }
             barrier();
             [[unroll]] for (uint ch = 0; ch < depth; ++ch)
@@ -75,8 +77,8 @@ void main()
         {
             const uint address = dst + positions[i];
             precise float result = p.alpha * accum[j][i];
-            if (p.beta != 0.0) { result += p.beta * y[address]; }
-            y[address] = result;
+            if (p.beta != 0.0) { result += p.beta * y[VKDNN_INDEX(address)]; }
+            y[VKDNN_INDEX(address)] = result;
         }
     }
 }

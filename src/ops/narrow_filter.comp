@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -30,7 +32,7 @@ void main()
         float value = 0;
         for (uint part = 0; part < p.mode; ++part)
         {
-            value += partial[part * p.count + idx];
+            value += partial[VKDNN_INDEX(part * p.count + idx)];
         }
         if (isnan(value))
         {
@@ -45,15 +47,15 @@ void main()
                 }
                 uint ai = p.aOffset + ((batch * p.c + ic) * p.h + row) * p.w + col;
                 uint bi = p.bOffset + (batch * p.k + oc) * p.h * p.w + i % (p.h * p.w);
-                value += a[ai / 4][ai % 4] * b[bi / 4][bi % 4];
+                value += a[VKDNN_INDEX(ai / 4)][ai % 4] * b[VKDNN_INDEX(bi / 4)][bi % 4];
             }
         }
         precise float v = p.alpha * value;
         if (p.beta != 0)
         {
-            v += p.beta * c[p.cOffset + idx];
+            v += p.beta * c[VKDNN_INDEX(p.cOffset + idx)];
         }
-        c[p.cOffset + idx] = v;
+        c[VKDNN_INDEX(p.cOffset + idx)] = v;
         return;
     }
 
@@ -80,14 +82,14 @@ void main()
         float left = 0, right = 0;
         if (ic < p.c && row < p.h)
         {
-            v = a[idx];
+            v = a[VKDNN_INDEX(idx)];
             if (col > 0)
             {
-                left = a[idx - 1].w;
+                left = a[VKDNN_INDEX(idx - 1)].w;
             }
             if (col + 4 < p.w)
             {
-                right = a[idx + 1].x;
+                right = a[VKDNN_INDEX(idx + 1)].x;
             }
         }
         uint slot = loadCoordinate ^ loadK;
@@ -102,10 +104,10 @@ void main()
             vec4 b0 = vec4(0), b1 = vec4(0), b2 = vec4(0), b3 = vec4(0);
             if (oc < p.k)
             {
-                b0 = b[off];
-                b1 = b[off + ldb];
-                b2 = b[off + 2 * ldb];
-                b3 = b[off + 3 * ldb];
+                b0 = b[VKDNN_INDEX(off)];
+                b1 = b[VKDNN_INDEX(off + ldb)];
+                b2 = b[VKDNN_INDEX(off + 2 * ldb)];
+                b3 = b[VKDNN_INDEX(off + 3 * ldb)];
             }
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
@@ -140,9 +142,9 @@ void main()
         if (outChannel < p.k && feature + quartet < p.c * 3)
         {
             uint start = ((split * p.k + outChannel) * p.c * 3 + feature + quartet) * 3;
-            c[start] = sums[i].x;
-            c[start + 1] = sums[i].y;
-            c[start + 2] = sums[i].z;
+            c[VKDNN_INDEX(start)] = sums[i].x;
+            c[VKDNN_INDEX(start + 1)] = sums[i].y;
+            c[VKDNN_INDEX(start + 2)] = sums[i].z;
         }
     }
 }

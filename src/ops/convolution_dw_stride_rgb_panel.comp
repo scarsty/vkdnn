@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -35,10 +37,10 @@ void main()
             uint iy = pos / p.ow * 2 + tap / 3 - 1, ix = pos % p.ow * 2 + tap % 3 - 1;
             bool valid = iy < p.h && ix < p.w;
             uint start = p.aOffset + batch * 3 * plane + (valid ? iy * p.w + ix : 0);
-            vec3 inputValue = vec3(x[start], x[start + plane], x[start + plane * 2]);
+            vec3 inputValue = vec3(x[VKDNN_INDEX(start)], x[VKDNN_INDEX(start + plane)], x[VKDNN_INDEX(start + plane * 2)]);
             [[unroll]] for (uint k = 0; k < outputs; k++)
             {
-                precise vec3 product = inputValue * dy[p.bOffset + (batch * p.k + oc + k) * area + pos];
+                precise vec3 product = inputValue * dy[VKDNN_INDEX(p.bOffset + (batch * p.k + oc + k) * area + pos)];
                 if (valid)
                 {
                     acc[k] += product;
@@ -71,6 +73,6 @@ void main()
         {
             sum += blocks[lane * 8 + i];
         }
-        partial[((3 * oc + lane) * 9 + tap) * 32 + part] = sum;
+        partial[VKDNN_INDEX(((3 * oc + lane) * 9 + tap) * 32 + part)] = sum;
     }
 }

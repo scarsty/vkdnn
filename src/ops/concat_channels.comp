@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint config = 0;
@@ -27,28 +29,28 @@ void main()
             if (local < p.widthA)
             {
                 uint x = p.offsets[1] + batch * p.widthA + local;
-                if (backward) { a[x] = accumulate ? joined[y] + p.beta * a[x] : joined[y]; }
+                if (backward) { a[VKDNN_INDEX(x)] = accumulate ? joined[VKDNN_INDEX(y)] + p.beta * a[VKDNN_INDEX(x)] : joined[VKDNN_INDEX(y)]; }
                 else
                 {
-                    joined[y] = a[x];
+                    joined[VKDNN_INDEX(y)] = a[VKDNN_INDEX(x)];
                 }
             }
             else if (local < p.widthA + p.widthB)
             {
                 uint x = p.offsets[2] + batch * p.widthB + local - p.widthA;
-                if (backward) { b[x] = accumulate ? joined[y] + p.beta * b[x] : joined[y]; }
+                if (backward) { b[VKDNN_INDEX(x)] = accumulate ? joined[VKDNN_INDEX(y)] + p.beta * b[VKDNN_INDEX(x)] : joined[VKDNN_INDEX(y)]; }
                 else
                 {
-                    joined[y] = b[x];
+                    joined[VKDNN_INDEX(y)] = b[VKDNN_INDEX(x)];
                 }
             }
             else
             {
                 uint x = p.offsets[3] + batch * p.widthC + local - p.widthA - p.widthB;
-                if (backward) { c[x] = accumulate ? joined[y] + p.beta * c[x] : joined[y]; }
+                if (backward) { c[VKDNN_INDEX(x)] = accumulate ? joined[VKDNN_INDEX(y)] + p.beta * c[VKDNN_INDEX(x)] : joined[VKDNN_INDEX(y)]; }
                 else
                 {
-                    joined[y] = c[x];
+                    joined[VKDNN_INDEX(y)] = c[VKDNN_INDEX(x)];
                 }
             }
         }

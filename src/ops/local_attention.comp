@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer A { float a[]; };
 layout(std430, binding = 1) readonly buffer B { float b[]; };
@@ -12,10 +14,10 @@ layout(push_constant) uniform Params
 p;
 void addValue(uint j, float v)
 {
-    uint old = atomicAdd(o[j], 0u);
+    uint old = atomicAdd(o[VKDNN_INDEX(j)], 0u);
     for (;;)
     {
-        uint got = atomicCompSwap(o[j], old, floatBitsToUint(uintBitsToFloat(old) + v));
+        uint got = atomicCompSwap(o[VKDNN_INDEX(j)], old, floatBitsToUint(uintBitsToFloat(old) + v));
         if (got == old) { return; }
         old = got;
     }
@@ -29,10 +31,10 @@ void main()
     if (p.op == 0 || p.op == 3)
     {
         uint edge = id / p.heads, h = id % p.heads;
-        float index = c[cc + edge], value = 0;
+        float index = c[VKDNN_INDEX(cc + edge)], value = 0;
         if (isnan(index) || isinf(index) || floor(index) != index || index < -1 || index > 16777216 || (index >= 0 && uint(index) >= p.tokens))
         {
-            atomicOr(o[oo + 2 * p.edges], 1u);
+            atomicOr(o[VKDNN_INDEX(oo + 2 * p.edges)], 1u);
             return;
         }
         if (index >= 0)
@@ -40,13 +42,13 @@ void main()
             uint q = (edge / p.slots) * p.width + h * dim, k = uint(index) * p.width + h * dim;
             for (uint d = 0; d < dim; ++d)
             {
-                float x = a[aa + q + d];
+                float x = a[VKDNN_INDEX(aa + q + d)];
                 if (p.op == 0) { x *= scale; }
-                value += x * b[bb + k + d];
+                value += x * b[VKDNN_INDEX(bb + k + d)];
             }
         }
         if (p.op == 3) { oo += p.edges; }
-        o[oo + id] = floatBitsToUint(value);
+        o[VKDNN_INDEX(oo + id)] = floatBitsToUint(value);
         return;
     }
     if (p.op == 1 || p.op == 4)
@@ -56,20 +58,20 @@ void main()
         for (uint s = 0; s < p.slots; ++s)
         {
             uint j = base + s * p.heads;
-            if (!(b[bb + row * p.slots + s] >= 0)) { continue; }
+            if (!(b[VKDNN_INDEX(bb + row * p.slots + s)] >= 0)) { continue; }
             if (p.op == 1)
             {
-                float x = c[cc + j] + a[aa + j];
+                float x = c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)];
                 if (isnan(x) || isinf(x))
                 {
-                    atomicOr(o[oo + 2 * p.edges], 1u);
+                    atomicOr(o[VKDNN_INDEX(oo + 2 * p.edges)], 1u);
                     return;
                 }
                 mx = max(mx, x);
             }
             else
             {
-                sum += c[cc + j] * c[cc + p.edges + j];
+                sum += c[VKDNN_INDEX(cc + j)] * c[VKDNN_INDEX(cc + p.edges + j)];
             }
         }
         if (p.op == 1)
@@ -77,36 +79,36 @@ void main()
             for (uint s = 0; s < p.slots; ++s)
             {
                 uint j = base + s * p.heads;
-                if (b[bb + row * p.slots + s] >= 0) { sum += exp(c[cc + j] + a[aa + j] - mx); }
+                if (b[VKDNN_INDEX(bb + row * p.slots + s)] >= 0) { sum += exp(c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)] - mx); }
             }
         }
         for (uint s = 0; s < p.slots; ++s)
         {
             uint j = base + s * p.heads;
             float x = 0;
-            if (b[bb + row * p.slots + s] >= 0)
+            if (b[VKDNN_INDEX(bb + row * p.slots + s)] >= 0)
             {
-                if (p.op == 1) { x = exp(c[cc + j] + a[aa + j] - mx) / sum; }
+                if (p.op == 1) { x = exp(c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)] - mx) / sum; }
                 else
                 {
-                    x = c[cc + j] * (c[cc + p.edges + j] - sum);
+                    x = c[VKDNN_INDEX(cc + j)] * (c[VKDNN_INDEX(cc + p.edges + j)] - sum);
                 }
             }
             if (p.op == 4) { j += p.edges; }
-            o[oo + j] = floatBitsToUint(x);
+            o[VKDNN_INDEX(oo + j)] = floatBitsToUint(x);
         }
         return;
     }
     if (p.op == 5)
     {
         float x = 0;
-        if (p.beta != 0) { x = p.beta * a[aa + id]; }
-        o[oo + id] = floatBitsToUint(x);
+        if (p.beta != 0) { x = p.beta * a[VKDNN_INDEX(aa + id)]; }
+        o[VKDNN_INDEX(oo + id)] = floatBitsToUint(x);
         return;
     }
     if (p.op == 9)
     {
-        o[oo + id] = floatBitsToUint(uintBitsToFloat(o[oo + id]) + a[aa + p.edges + id]);
+        o[VKDNN_INDEX(oo + id)] = floatBitsToUint(uintBitsToFloat(o[VKDNN_INDEX(oo + id)]) + a[VKDNN_INDEX(aa + p.edges + id)]);
         return;
     }
     uint row = id / p.width, d = id % p.width, h = d / dim;
@@ -114,17 +116,17 @@ void main()
     for (uint s = 0; s < p.slots; ++s)
     {
         uint edge = row * p.slots + s;
-        float index = b[bb + edge];
+        float index = b[VKDNN_INDEX(bb + edge)];
         if (index < 0) { continue; }
         uint j = uint(index) * p.width + d, slot = edge * p.heads + h;
-        if (p.op == 2) { sum += c[cc + slot] * a[aa + j]; }
-        else if (p.op == 6) { sum += c[cc + p.edges + slot] * scale * a[aa + j]; }
-        else if (p.op == 7) { addValue(oo + j, c[cc + p.edges + slot] * scale * a[aa + id]); }
+        if (p.op == 2) { sum += c[VKDNN_INDEX(cc + slot)] * a[VKDNN_INDEX(aa + j)]; }
+        else if (p.op == 6) { sum += c[VKDNN_INDEX(cc + p.edges + slot)] * scale * a[VKDNN_INDEX(aa + j)]; }
+        else if (p.op == 7) { addValue(oo + j, c[VKDNN_INDEX(cc + p.edges + slot)] * scale * a[VKDNN_INDEX(aa + id)]); }
         else
         {
-            addValue(oo + j, c[cc + slot] * a[aa + id]);
+            addValue(oo + j, c[VKDNN_INDEX(cc + slot)] * a[VKDNN_INDEX(aa + id)]);
         }
     }
-    if (p.op == 6) { sum += uintBitsToFloat(o[oo + id]); }
-    if (p.op == 2 || p.op == 6) { o[oo + id] = floatBitsToUint(sum); }
+    if (p.op == 6) { sum += uintBitsToFloat(o[VKDNN_INDEX(oo + id)]); }
+    if (p.op == 2 || p.op == 6) { o[VKDNN_INDEX(oo + id)] = floatBitsToUint(sum); }
 }

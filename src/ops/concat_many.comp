@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint backward = 0;
 layout(binding = 0, std430) buffer Joined { vec4 joined[]; };
@@ -69,10 +71,10 @@ void main()
     {
 #define COPY_PART(N) \
     case N - 1: \
-        if (backward != 0) { a##N[x] = joined[y]; } \
+        if (backward != 0) { a##N[VKDNN_INDEX(x)] = joined[VKDNN_INDEX(y)]; } \
         else \
         { \
-            joined[y] = a##N[x]; \
+            joined[VKDNN_INDEX(y)] = a##N[VKDNN_INDEX(x)]; \
         } \
         break
         COPY_PART(1);

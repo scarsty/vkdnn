@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 
@@ -57,12 +59,12 @@ void main()
                 c -= p.pw;
                 if (r < p.h && c < p.w)
                 {
-                    x[i] = inputData[p.aOffset + ((batch * p.c + channel) * p.h + r) * p.w + c];
+                    x[i] = inputData[VKDNN_INDEX(p.aOffset + ((batch * p.c + channel) * p.h + r) * p.w + c)];
                 }
             }
             else if (i < 4 && j < 4 && r < p.oh && c < p.ow)
             {
-                x[i] = gradientData[p.bOffset + ((batch * p.k + channel) * p.oh + r) * p.ow + c];
+                x[i] = gradientData[VKDNN_INDEX(p.bOffset + ((batch * p.k + channel) * p.oh + r) * p.ow + c)];
             }
         }
         if (inputTransform)
@@ -115,7 +117,7 @@ void main()
         }
         [[unroll]] for (uint i = 0; i < 6; i++)
         {
-            outputData[addr + (6 * i + j) * stride] = floatBitsToUint(z[i]);
+            outputData[VKDNN_INDEX(addr + (6 * i + j) * stride)] = floatBitsToUint(z[i]);
         }
     }
     return;

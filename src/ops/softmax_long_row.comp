@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_KHR_shader_subgroup_arithmetic : require
 layout(local_size_x = 1024) in;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
@@ -18,7 +20,7 @@ void main()
         for (uint j = 0; j < 20; ++j)
         {
             uint i = lane + 1024 * j;
-            if (i < p.width) { sum += x[p.a + base + i] * dy[p.b + base + i]; }
+            if (i < p.width) { sum += x[VKDNN_INDEX(p.a + base + i)] * dy[VKDNN_INDEX(p.b + base + i)]; }
         }
     }
     else
@@ -28,7 +30,7 @@ void main()
         for (uint j = 0; j < 20; ++j)
         {
             uint i = lane + 1024 * j;
-            float v = i < p.width ? x[p.a + base + i] : uintBitsToFloat(0xff800000u);
+            float v = i < p.width ? x[VKDNN_INDEX(p.a + base + i)] : uintBitsToFloat(0xff800000u);
             bad |= uint((floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u);
             value[j] = v;
             m = max(m, v);
@@ -46,7 +48,7 @@ void main()
         barrier();
         if (bad != 0 || (floatBitsToUint(m) & 0x7fffffffu) >= 0x7f800000u)
         {
-            for (uint i = lane; i < p.width; i += 1024) { y[p.c + base + i] = uintBitsToFloat(0x7fc00000u); }
+            for (uint i = lane; i < p.width; i += 1024) { y[VKDNN_INDEX(p.c + base + i)] = uintBitsToFloat(0x7fc00000u); }
             return;
         }
         for (uint j = 0; j < 20; ++j)
@@ -64,8 +66,8 @@ void main()
         uint i = lane + 1024 * j;
         if (i < p.width)
         {
-            float z = p.backward == 0 ? value[j] / sum : x[p.a + base + i] * (dy[p.b + base + i] - sum);
-            y[p.c + base + i] = z;
+            float z = p.backward == 0 ? value[j] / sum : x[VKDNN_INDEX(p.a + base + i)] * (dy[VKDNN_INDEX(p.b + base + i)] - sum);
+            y[VKDNN_INDEX(p.c + base + i)] = z;
         }
     }
 }

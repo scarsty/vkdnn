@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
@@ -20,11 +22,11 @@ void main()
 {
     uint index = gl_GlobalInvocationID.x;
     uint l = gl_LocalInvocationIndex;
-    [[unroll]] for (uint a = 0; a < 9; ++a) { coefficients[a * 128 + l] = weights[p.aOffset + gl_WorkGroupID.x * 1152 + a * 128 + l]; }
+    [[unroll]] for (uint a = 0; a < 9; ++a) { coefficients[a * 128 + l] = weights[VKDNN_INDEX(p.aOffset + gl_WorkGroupID.x * 1152 + a * 128 + l)]; }
     barrier();
     uint ic = index % p.c, oc = index / p.c;
     [[unroll]] for (uint z = 0; z < 9; ++z)
     {
-        packedWeights[((ic / 32 * 9 + z) * p.k + oc) * 32 + ic % 32] = coefficients[l * 9 + z];
+        packedWeights[VKDNN_INDEX(((ic / 32 * 9 + z) * p.k + oc) * 32 + ic % 32)] = coefficients[l * 9 + z];
     }
 }

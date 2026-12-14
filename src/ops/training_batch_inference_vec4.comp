@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #if defined(TRAINING_BATCH_INFERENCE_128)
 layout(local_size_x = 128) in;
 #else
@@ -26,14 +28,14 @@ void main()
     if (unaligned != 0)
     {
         uint plane = gl_WorkGroupID.y, ch = plane % p.channels;
-        float inv = inversesqrt(variance[p.offset[5] + ch] + p.epsilon);
+        float inv = inversesqrt(variance[VKDNN_INDEX(p.offset[5] + ch)] + p.epsilon);
         for (uint k = 0; k < 4; k++)
         {
             uint j = gl_WorkGroupID.x * 256 + gl_LocalInvocationIndex + k * 64;
             if (j < p.spatial)
             {
                 uint index = plane * p.spatial + j;
-                dst[p.offset[1] + index] = scale[p.offset[2] + ch] * ((src[p.offset[0] + index] - mean[p.offset[4] + ch]) * inv) + bias[p.offset[3] + ch];
+                dst[VKDNN_INDEX(p.offset[1] + index)] = scale[VKDNN_INDEX(p.offset[2] + ch)] * ((src[VKDNN_INDEX(p.offset[0] + index)] - mean[VKDNN_INDEX(p.offset[4] + ch)]) * inv) + bias[VKDNN_INDEX(p.offset[3] + ch)];
             }
         }
         return;
@@ -59,10 +61,10 @@ void main()
 #else
         uint ch = plane % p.channels;
 #endif
-        float inv = inversesqrt(variance[p.offset[5] + ch] + p.epsilon);
-        value = p.alpha * (scale[p.offset[2] + ch] * ((x[p.offset[0] / 4 + i] - mean[p.offset[4] + ch]) * inv) + bias[p.offset[3] + ch]);
+        float inv = inversesqrt(variance[VKDNN_INDEX(p.offset[5] + ch)] + p.epsilon);
+        value = p.alpha * (scale[VKDNN_INDEX(p.offset[2] + ch)] * ((x[VKDNN_INDEX(p.offset[0] / 4 + i)] - mean[VKDNN_INDEX(p.offset[4] + ch)]) * inv) + bias[VKDNN_INDEX(p.offset[3] + ch)]);
     }
     uint dst = p.offset[1] / 4 + i;
-    if (p.beta != 0.0) { value += p.beta * y[dst]; }
-    y[dst] = value;
+    if (p.beta != 0.0) { value += p.beta * y[VKDNN_INDEX(dst)]; }
+    y[VKDNN_INDEX(dst)] = value;
 }

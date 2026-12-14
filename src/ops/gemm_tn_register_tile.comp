@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -67,10 +69,10 @@ void main()
                 aOffset += (image + imageBase * batches) * p.m * lda;
             }
 
-            vec4 a0 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset];
-            vec4 a1 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + lda];
-            vec4 a2 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + 2 * lda];
-            vec4 a3 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[aOffset + 3 * lda];
+            vec4 a0 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[VKDNN_INDEX(aOffset)];
+            vec4 a1 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[VKDNN_INDEX(aOffset + lda)];
+            vec4 a2 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[VKDNN_INDEX(aOffset + 2 * lda)];
+            vec4 a3 = (maskedImage && 4 * (rowGroup + loadCoordinate) >= p.m) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : a[VKDNN_INDEX(aOffset + 3 * lda)];
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 tileA[4 * loadK + j][loadCoordinate ^ loadK] = vec4(a0[j], a1[j], a2[j], a3[j]);
@@ -81,10 +83,10 @@ void main()
                 bOffset += (image + imageBase * batches) * p.n * ldb;
             }
 
-            vec4 b0 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset];
-            vec4 b1 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + ldb];
-            vec4 b2 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + 2 * ldb];
-            vec4 b3 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[bOffset + 3 * ldb];
+            vec4 b0 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset)];
+            vec4 b1 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + ldb)];
+            vec4 b2 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 2 * ldb)];
+            vec4 b3 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 3 * ldb)];
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 tileB[4 * loadK + j][loadCoordinate ^ loadK] = vec4(b0[j], b1[j], b2[j], b3[j]);
@@ -121,7 +123,7 @@ void main()
         }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (betaZero == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
     }
 }

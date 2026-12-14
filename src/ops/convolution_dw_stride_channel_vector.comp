@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -51,8 +53,8 @@ void main()
                     vec4 value;
                     [[unroll]] for (uint i = 0; i < 4; ++i)
                     {
-                        value[i] = x[srcX + (first + i) * inputArea];
-                        float grad = dy[srcY + (first + i) * gradArea];
+                        value[i] = x[VKDNN_INDEX(srcX + (first + i) * inputArea)];
+                        float grad = dy[VKDNN_INDEX(srcY + (first + i) * gradArea)];
                         gradPanel[spatial][first + i] = grad;
                     }
                     inputPanel[spatial][j] = value;
@@ -67,9 +69,9 @@ void main()
                     vec4 value = vec4(0);
                     [[unroll]] for (uint i = 0; i < 4; ++i)
                     {
-                        if (ic + first + i < p.c) { value[i] = x[srcX + (first + i) * inputArea]; }
+                        if (ic + first + i < p.c) { value[i] = x[VKDNN_INDEX(srcX + (first + i) * inputArea)]; }
                         float grad = 0;
-                        if (oc + first + i < p.k) { grad = dy[srcY + (first + i) * gradArea]; }
+                        if (oc + first + i < p.k) { grad = dy[VKDNN_INDEX(srcY + (first + i) * gradArea)]; }
                         gradPanel[spatial][first + i] = grad;
                     }
                     inputPanel[spatial][j] = value;
@@ -98,8 +100,8 @@ void main()
         {
             uint channel = ic + col * 4 + c;
             uint dst = part * p.count + tap * (p.count / 9) + k * p.c + channel;
-            if (channel < p.c) { partial[dst] = sums[r * 2][c]; }
-            if (channel + 32 < p.c) { partial[dst + 32] = sums[r * 2 + 1][c]; }
+            if (channel < p.c) { partial[VKDNN_INDEX(dst)] = sums[r * 2][c]; }
+            if (channel + 32 < p.c) { partial[VKDNN_INDEX(dst + 32)] = sums[r * 2 + 1][c]; }
         }
     }
 }

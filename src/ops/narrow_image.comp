@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint path = 1;
@@ -37,10 +39,10 @@ void main()
                 {
                     addr = (ic * p.k + oc + j) * 9 + 8 - tap;
                 }
-                val[j] = w[p.bOffset + addr];
+                val[j] = w[VKDNN_INDEX(p.bOffset + addr)];
             }
         }
-        weight[i] = val;
+        weight[VKDNN_INDEX(i)] = val;
         return;
     }
     uint group = gl_WorkGroupID.x, oc = gl_WorkGroupID.y % blocks, b = gl_WorkGroupID.y / blocks;
@@ -59,7 +61,7 @@ void main()
                 if (channel < p.k && row < p.h && col < p.w / 4)
                 {
                     uint idx = p.cOffset / 4 + ((b * p.k + channel) * p.h + row) * (p.w / 4) + col;
-                    previous[2 * j + i] = y[idx];
+                    previous[2 * j + i] = y[VKDNN_INDEX(idx)];
                 }
             }
         }
@@ -77,7 +79,7 @@ void main()
             if (slot < 240)
             {
                 uint channel = base + slot / 60, row = r + slot / 10 % 6 - 1, col = c + slot % 10 - 1;
-                tile[slot] = channel < p.c && row < p.h && col < p.w / 4 ? x[p.aOffset / 4 + ((b * p.c + channel) * p.h + row) * (p.w / 4) + col] : vec4(0);
+                tile[slot] = channel < p.c && row < p.h && col < p.w / 4 ? x[VKDNN_INDEX(p.aOffset / 4 + ((b * p.c + channel) * p.h + row) * (p.w / 4) + col)] : vec4(0);
             }
         }
         [[unroll]] for (uint j = 0; j < 3; j++)
@@ -85,7 +87,7 @@ void main()
             uint slot = l + j * 128;
             if (slot < 288)
             {
-                filterData[slot] = weight[((base * 9 + slot / 8) * blocks + oc) * 8 + slot % 8];
+                filterData[slot] = weight[VKDNN_INDEX(((base * 9 + slot / 8) * blocks + oc) * 8 + slot % 8)];
             }
         }
         barrier();
@@ -153,7 +155,7 @@ void main()
                                 {
                                     at = (ic * p.k + channel) * 9 + 8 - tap;
                                 }
-                                acc += x[p.aOffset / 4 + ((b * p.c + ic) * p.h + yy) * (p.w / 4) + xx / 4][xx % 4] * w[p.bOffset + at];
+                                acc += x[VKDNN_INDEX(p.aOffset / 4 + ((b * p.c + ic) * p.h + yy) * (p.w / 4) + xx / 4)][xx % 4] * w[VKDNN_INDEX(p.bOffset + at)];
                             }
                         }
                         value[u] = acc;
@@ -164,7 +166,7 @@ void main()
                 {
                     val += p.beta * previous[2 * j + i];
                 }
-                y[idx] = val;
+                y[VKDNN_INDEX(idx)] = val;
             }
         }
     }

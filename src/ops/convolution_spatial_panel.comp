@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint path = 1;
@@ -30,9 +32,9 @@ void storeResult(uint at, float value)
     precise float result = p.alpha * value;
     if (p.beta != 0.0)
     {
-        result += p.beta * y[at];
+        result += p.beta * y[VKDNN_INDEX(at)];
     }
-    y[at] = isnan(result) ? uintBitsToFloat(0x7fc00000u) : result;
+    y[VKDNN_INDEX(at)] = isnan(result) ? uintBitsToFloat(0x7fc00000u) : result;
 }
 // A zero inserted for padding must not propagate an unrelated nonfinite weight.
 float repair(uint batch, uint channel, uint pos)
@@ -74,11 +76,11 @@ float repair(uint batch, uint channel, uint pos)
             uint w = (inputGrad ? q * p.c + channel : channel * p.c + q) * p.kh * p.kw + tap;
             if (inputGrad)
             {
-                sum = fma(a[p.aOffset + w], b[p.bOffset + (batch * p.k + q) * area + uint(row) * p.ow + uint(col)], sum);
+                sum = fma(a[VKDNN_INDEX(p.aOffset + w)], b[VKDNN_INDEX(p.bOffset + (batch * p.k + q) * area + uint(row) * p.ow + uint(col))], sum);
             }
             else
             {
-                sum = fma(b[p.bOffset + w], a[p.aOffset + (batch * p.c + q) * plane + uint(row) * p.w + uint(col)], sum);
+                sum = fma(b[VKDNN_INDEX(p.bOffset + w)], a[VKDNN_INDEX(p.aOffset + (batch * p.c + q) * plane + uint(row) * p.w + uint(col))], sum);
             }
         }
     }
@@ -107,7 +109,7 @@ void main()
                 float value = 0.0;
                 if (oc + r < p.k && ic + x < p.c)
                 {
-                    value = b[p.bOffset + ((oc + r) * p.c + ic + x) * taps + tap];
+                    value = b[VKDNN_INDEX(p.bOffset + ((oc + r) * p.c + ic + x) * taps + tap)];
                 }
                 leftTile[r][x] = value;
             }
@@ -117,7 +119,7 @@ void main()
                 uint r = lane / side + v;
                 if (ic + r < p.c && oc + x < p.k)
                 {
-                    y[(tap * p.c + ic + r) * p.k + oc + x] = leftTile[x][r];
+                    y[VKDNN_INDEX((tap * p.c + ic + r) * p.k + oc + x)] = leftTile[x][r];
                 }
             }
         }
@@ -126,7 +128,7 @@ void main()
             uint index = id * 64 + lane;
             if (index < p.c * p.k * taps)
             {
-                y[(index % taps) * p.k * p.c + index / taps] = a[p.aOffset + index];
+                y[VKDNN_INDEX((index % taps) * p.k * p.c + index / taps)] = a[VKDNN_INDEX(p.aOffset + index)];
             }
         }
         return;
@@ -141,7 +143,7 @@ void main()
         float sum = 0.0;
         for (uint s = 0; s < p.groups; ++s)
         {
-            sum += a[s * p.count + i];
+            sum += a[VKDNN_INDEX(s * p.count + i)];
         }
         storeResult(p.cOffset + i, sum);
         return;
@@ -252,16 +254,16 @@ void main()
                     uint cc = at % p.ow * 2 + f % p.kw - p.pw;
                     if (im < p.n && f < cols && rr < p.h && cc < p.w)
                     {
-                        av = a[p.aOffset + (im * p.c + f / taps) * plane + rr * p.w + cc];
+                        av = a[VKDNN_INDEX(p.aOffset + (im * p.c + f / taps) * plane + rr * p.w + cc)];
                     }
                 }
                 else if (valid && off < width && tx + off < p.c)
                 {
-                    av = a[p.aOffset + (im * p.c + tx + off) * plane + row * p.w + col];
+                    av = a[VKDNN_INDEX(p.aOffset + (im * p.c + tx + off) * plane + row * p.w + col)];
                 }
                 if ((rgb ? im < p.n : valid) && ty + off < p.k)
                 {
-                    bv = b[p.bOffset + (im * p.k + ty + off) * area + at];
+                    bv = b[VKDNN_INDEX(p.bOffset + (im * p.k + ty + off) * area + at)];
                 }
                 leftTile[q][off] = av;
                 rightTile[q][off] = bv;
@@ -295,16 +297,16 @@ void main()
                 {
                     if (inputGrad)
                     {
-                        av = b[p.bOffset + (batch * p.k + channel) * area + row * p.ow + col];
+                        av = b[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * area + row * p.ow + col)];
                     }
                     else
                     {
-                        av = a[p.aOffset + (batch * p.c + channel) * plane + row * p.w + col];
+                        av = a[VKDNN_INDEX(p.aOffset + (batch * p.c + channel) * plane + row * p.w + col)];
                     }
                 }
                 if (ty + off < rows && channel < channels)
                 {
-                    bv = weights[(tap * channels + channel) * rows + ty + off];
+                    bv = weights[VKDNN_INDEX((tap * channels + channel) * rows + ty + off)];
                 }
                 leftTile[q][off] = av;
                 rightTile[q][off] = bv;
@@ -362,14 +364,14 @@ void main()
                             uint rr = at / p.ow * 2 + (pos % taps) / p.kw - p.ph, cc = at % p.ow * 2 + pos % p.kw - p.pw;
                             if (im < p.n && rr < p.h && cc < p.w)
                             {
-                                val = fma(a[p.aOffset + (im * p.c + pos / taps) * plane + rr * p.w + cc], b[p.bOffset + (im * p.k + channel) * area + at], val);
+                                val = fma(a[VKDNN_INDEX(p.aOffset + (im * p.c + pos / taps) * plane + rr * p.w + cc)], b[VKDNN_INDEX(p.bOffset + (im * p.k + channel) * area + at)], val);
                             }
                         }
                     }
                 }
                 if (p.groups > 1)
                 {
-                    y[(rgb ? z : z / taps) * p.count + idx] = val;
+                    y[VKDNN_INDEX((rgb ? z : z / taps) * p.count + idx)] = val;
                 }
                 else
                 {

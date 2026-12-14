@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 128) in;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) writeonly buffer Output { vec4 y[]; };
@@ -40,25 +42,25 @@ void main()
     uint xd = p.offset[0] / 4 + base;
     uint yd = p.offset[1] / 4 + base;
     vec4 sum = vec4(0.0);
-    for (uint j = lane; j < inner; j += 128) { sum += x[xd + j]; }
+    for (uint j = lane; j < inner; j += 128) { sum += x[VKDNN_INDEX(xd + j)]; }
     float m = reduceSum(sum, lane) / float(p.inner);
     sum = vec4(0.0);
     for (uint j = lane; j < inner; j += 128)
     {
-        vec4 centered = x[xd + j] - m;
+        vec4 centered = x[VKDNN_INDEX(xd + j)] - m;
         sum += centered * centered;
     }
     float inv = inversesqrt(reduceSum(sum, lane) / float(p.inner) + p.epsilon);
     if (lane == 0)
     {
-        mean[p.offset[4] + owner] = m;
-        invStd[p.offset[5] + owner] = inv;
+        mean[VKDNN_INDEX(p.offset[4] + owner)] = m;
+        invStd[VKDNN_INDEX(p.offset[5] + owner)] = inv;
     }
     uint spatial = p.spatial / 4;
     for (uint j = lane; j < inner; j += 128)
     {
         uint channel = ((base + j) / spatial) % p.channels;
-        vec4 normalized = (x[xd + j] - m) * inv;
-        y[yd + j] = scale[p.offset[2] + channel] * normalized + bias[p.offset[3] + channel];
+        vec4 normalized = (x[VKDNN_INDEX(xd + j)] - m) * inv;
+        y[VKDNN_INDEX(yd + j)] = scale[VKDNN_INDEX(p.offset[2] + channel)] * normalized + bias[VKDNN_INDEX(p.offset[3] + channel)];
     }
 }

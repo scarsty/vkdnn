@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
@@ -48,8 +50,8 @@ void main()
         vec4 ax[4], bx[4];
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
-            ax[j] = ic + ch * 4 + j < inputs ? lookupData[ia + j * 8] : vec4(0);
-            bx[j] = oc + ch * 4 + j < outputs ? lookupData[ib + j * 8] : vec4(0);
+            ax[j] = ic + ch * 4 + j < inputs ? lookupData[VKDNN_INDEX(ia + j * 8)] : vec4(0);
+            bx[j] = oc + ch * 4 + j < outputs ? lookupData[VKDNN_INDEX(ib + j * 8)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
@@ -95,7 +97,7 @@ void main()
             {
                 if (ic + 4 * u + z < inputs)
                 {
-                    outputData[addr + z] = total[j][z];
+                    outputData[VKDNN_INDEX(addr + z)] = total[j][z];
                 }
             }
         }

@@ -1,4 +1,6 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_bfloat16 : require
@@ -54,12 +56,12 @@ void main()
             if (rowBase + row < p.m && start + ak < p.k)
             {
                 uint r = rowBase + row, j = start + ak;
-                av = a[aBase + (p.transa == 0 ? r + j * p.lda : j + r * p.lda)];
+                av = a[VKDNN_INDEX(aBase + (p.transa == 0 ? r + j * p.lda : j + r * p.lda))];
             }
             if (colBase + col < p.n && start + bk < p.k)
             {
                 uint c = colBase + col, j = start + bk;
-                bv = b[bBase + (p.transb == 0 ? j + c * p.ldb : c + j * p.ldb)];
+                bv = b[VKDNN_INDEX(bBase + (p.transb == 0 ? j + c * p.ldb : c + j * p.ldb))];
             }
             panelA[ak * pitch + row] = av;
             panelB[bk * pitch + col] = bv;
@@ -83,10 +85,10 @@ void main()
     if (rowBase + block <= p.m && colBase + block <= p.n && ((cBase | p.ldc) & 3) == 0 && p.beta == 0.0)
     {
         uint base = cBase + rowBase + sr + (colBase + sc) * p.ldc;
-        coopMatStore(v00 * p.alpha, c, base, p.ldc, cm);
-        coopMatStore(v10 * p.alpha, c, base + 16, p.ldc, cm);
-        coopMatStore(v01 * p.alpha, c, base + 16 * p.ldc, p.ldc, cm);
-        coopMatStore(v11 * p.alpha, c, base + 16 * (p.ldc + 1), p.ldc, cm);
+        coopMatStore(v00 * p.alpha, c, VKDNN_INDEX(base), p.ldc, cm);
+        coopMatStore(v10 * p.alpha, c, VKDNN_INDEX(base + 16), p.ldc, cm);
+        coopMatStore(v01 * p.alpha, c, VKDNN_INDEX(base + 16 * p.ldc), p.ldc, cm);
+        coopMatStore(v11 * p.alpha, c, VKDNN_INDEX(base + 16 * (p.ldc + 1)), p.ldc, cm);
     }
     else
     {
@@ -103,8 +105,8 @@ void main()
             {
                 uint index = cBase + row + col * p.ldc;
                 float value = p.alpha * outputTile[i];
-                if (p.beta != 0.0) { value += p.beta * c[index]; }
-                c[index] = value;
+                if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+                c[VKDNN_INDEX(index)] = value;
             }
         }
     }

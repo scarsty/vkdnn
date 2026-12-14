@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint mode = 0;
@@ -35,18 +37,18 @@ void main()
             [[unroll]] for (uint j = 0; j < 2; j++)
             {
                 uint k = lane / 8 + j * 8;
-                wide[k][lane % 8] = base + k < p.k ? b[startA + (base + k) * (p.lda / 4) + lane % 8] : vec4(0);
+                wide[k][lane % 8] = base + k < p.k ? b[VKDNN_INDEX(startA + (base + k) * (p.lda / 4) + lane % 8)] : vec4(0);
             }
             [[unroll]] for (uint j = 0; j < 16; j++)
             {
                 if (mode == 3)
                 {
                     uint k = lane % 16, offset = lane / 16 + j * 4;
-                    narrow[k][offset] = base + k < p.k && col + offset < p.n ? a[startB + (col + offset) * p.ldb + base + k] : 0;
+                    narrow[k][offset] = base + k < p.k && col + offset < p.n ? a[VKDNN_INDEX(startB + (col + offset) * p.ldb + base + k)] : 0;
                 }
                 else
                 {
-                    narrow[j][lane] = base + j < p.k && col + lane < p.n ? a[startB + (base + j) * p.ldb + col + lane] : 0;
+                    narrow[j][lane] = base + j < p.k && col + lane < p.n ? a[VKDNN_INDEX(startB + (base + j) * p.ldb + col + lane)] : 0;
                 }
             }
             barrier();
@@ -60,7 +62,7 @@ void main()
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
             uint dest = col + lane / 8 + j * 8;
-            if (dest < p.n) { cv[(p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % 8] = sums[j]; }
+            if (dest < p.n) { cv[VKDNN_INDEX((p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % 8)] = sums[j]; }
         }
         return;
     }
@@ -83,7 +85,7 @@ void main()
             uint idx = longStart + (base + z) * longPitch + lane % 16 * 4;
             vec4 v = vec4(0);
             {
-                v = b[idx / 4];
+                v = b[VKDNN_INDEX(idx / 4)];
             }
             wide[z][lane % 16] = v;
         }
@@ -91,7 +93,7 @@ void main()
         {
             uint z = lane / 32 + t * 2, l = lane % 32;
             uint idx = shortStart + (base + z) * shortPitch + l;
-            narrow[z][l] = (first + l < size) ? a[idx] : 0;
+            narrow[z][l] = (first + l < size) ? a[VKDNN_INDEX(idx)] : 0;
         }
         barrier();
         [[unroll]] for (uint z = 0; z < 16; z++)
@@ -111,14 +113,14 @@ void main()
             uint z = lane / 16 + t * 4;
             uint idx = longStart + (base + z) * longPitch + lane % 16 * 4;
             vec4 v = vec4(0);
-            if (base + z < p.k) { v = b[idx / 4]; }
+            if (base + z < p.k) { v = b[VKDNN_INDEX(idx / 4)]; }
             wide[z][lane % 16] = v;
         }
         [[unroll]] for (uint t = 0; t < 8; t++)
         {
             uint z = lane / 32 + t * 2, l = lane % 32;
             uint idx = shortStart + (base + z) * shortPitch + l;
-            narrow[z][l] = (first + l < size && base + z < p.k) ? a[idx] : 0;
+            narrow[z][l] = (first + l < size && base + z < p.k) ? a[VKDNN_INDEX(idx)] : 0;
         }
         barrier();
         for (uint z = 0; z < p.k - base; z++)
@@ -138,13 +140,13 @@ void main()
         {
             if (wideA)
             {
-                cv[(startC + small * p.ldc + r) / 4 + lane % 16] = sums[j];
+                cv[VKDNN_INDEX((startC + small * p.ldc + r) / 4 + lane % 16)] = sums[j];
                 continue;
             }
             [[unroll]] for (uint i = 0; i < 4; i++)
             {
                 uint big = s + lane % 16 * 4 + i;
-                c[startC + big * p.ldc + small] = sums[j][i];
+                c[VKDNN_INDEX(startC + big * p.ldc + small)] = sums[j][i];
             }
         }
     }

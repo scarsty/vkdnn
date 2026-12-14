@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Image { vec4 x[]; };
@@ -34,11 +36,11 @@ void main()
         uint pos = it * 16 + lane % 16;
         uint row = (pos / p.ow) * 4 + lane / 16;
         uint col = pos % p.ow;
-        images[lane % 16][lane / 16] = x[p.aOffset / 4 + ((batch * p.c + channel) * p.h + row) * p.ow + col];
+        images[lane % 16][lane / 16] = x[VKDNN_INDEX(p.aOffset / 4 + ((batch * p.c + channel) * p.h + row) * p.ow + col)];
         [[unroll]] for (uint v = 0; v < 8; v++)
         {
             uint f = lane / 16 + 4 * v;
-            grads[lane % 16][f] = dy[p.bOffset + ((batch * p.k + first + f) * area) + pos];
+            grads[lane % 16][f] = dy[VKDNN_INDEX(p.bOffset + ((batch * p.k + first + f) * area) + pos)];
         }
         barrier();
         [[unroll]] for (uint t = 0; t < 16; t++)
@@ -57,7 +59,7 @@ void main()
     {
         [[unroll]] for (uint j = 0; j < 2; j++)
         {
-            outp[part * p.count + ((first + ly + 8 * i) * p.c + channel) * 16 + lx + j * 8] = acc[i][j];
+            outp[VKDNN_INDEX(part * p.count + ((first + ly + 8 * i) * p.c + channel) * 16 + lx + j * 8)] = acc[i][j];
         }
     }
 }

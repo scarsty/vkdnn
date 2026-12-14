@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 32) in;
@@ -33,10 +35,10 @@ void main()
         {
             uint iy = row + tap / 3 - 1, ix = col + tap % 3 - 1;
             bool valid = iy < p.h && ix < p.w;
-            float v = x[p.aOffset + (batch * 3 + c) * plane + (valid ? iy * p.w + ix : 0)];
+            float v = x[VKDNN_INDEX(p.aOffset + (batch * 3 + c) * plane + (valid ? iy * p.w + ix : 0))];
             [[unroll]] for (uint j = 0; j < 8u; j++)
             {
-                precise float product = v * w[p.bOffset + (first + j) * 27 + c * 9 + tap];
+                precise float product = v * w[VKDNN_INDEX(p.bOffset + (first + j) * 27 + c * 9 + tap)];
                 if (valid)
                 {
                     sums[j] += product;
@@ -50,9 +52,9 @@ void main()
         precise float value = p.alpha * sums[j];
         if (p.beta != 0)
         {
-            precise float previous = p.beta * y[idx];
+            precise float previous = p.beta * y[VKDNN_INDEX(idx)];
             value += previous;
         }
-        y[idx] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        y[VKDNN_INDEX(idx)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
     }
 }

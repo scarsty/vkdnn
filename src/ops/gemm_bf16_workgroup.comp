@@ -1,4 +1,6 @@
 #version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_NV_cooperative_matrix2 : require
@@ -93,27 +95,27 @@ void main()
         TYPE_A aTile;
         TYPE_B bTile;
 #ifdef VKDNN_BF16_STATIC_NT
-        coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
-        coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
+        coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
+        coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
 #elif defined(VKDNN_BF16_STATIC_NN)
-        coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
-        coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
+        coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
+        coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
 #else
         if (p.transa == 0)
         {
-            coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
+            coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
         }
         else
         {
-            coopMatLoadTensorNV(aTile, a, aBase, sliceTensorLayoutNV(aLayout, row, ROWS, start, DEPTH));
+            coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, row, ROWS, start, DEPTH));
         }
         if (p.transb == 0)
         {
-            coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
+            coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
         }
         else
         {
-            coopMatLoadTensorNV(bTile, b, bBase, sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
+            coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
         }
 #endif
         sum = coopMatMulAdd(aTile, bTile, sum);
@@ -123,8 +125,8 @@ void main()
     if (p.beta != 0.0)
     {
         TYPE_C previous;
-        coopMatLoadTensorNV(previous, c, cBase, cLayout, transpose);
+        coopMatLoadTensorNV(previous, c, VKDNN_INDEX(cBase), cLayout, transpose);
         result = result + previous * p.beta;
     }
-    coopMatStoreTensorNV(result, c, cBase, cLayout, transpose);
+    coopMatStoreTensorNV(result, c, VKDNN_INDEX(cBase), cLayout, transpose);
 }

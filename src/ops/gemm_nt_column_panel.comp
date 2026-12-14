@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -37,10 +39,10 @@ void main()
     uint q = lane % 32, loadK = lane / 32;
     uint aStart = p.aOffset / 4 + rowGroup + q + loadK * lda;
     uint bStart = p.bOffset / 4 + min(colGroup / 4 + q, p.n / 4 - 1) + loadK * ldb;
-    tileA[loadK][q] = a[aStart];
-    tileB[loadK][q] = b[bStart];
-    tileA[loadK + 8][q] = a[aStart + 8 * lda];
-    tileB[loadK + 8][q] = b[bStart + 8 * ldb];
+    tileA[loadK][q] = a[VKDNN_INDEX(aStart)];
+    tileB[loadK][q] = b[VKDNN_INDEX(bStart)];
+    tileA[loadK + 8][q] = a[VKDNN_INDEX(aStart + 8 * lda)];
+    tileB[loadK + 8][q] = b[VKDNN_INDEX(bStart + 8 * ldb)];
     // All lanes finish reading the old panel before reusing it for the next K slice.
     for (uint start = 0; start < specK; start += 32)
     {
@@ -54,13 +56,13 @@ void main()
                 // Overlap loading the next panel with the current panel's ascending K reduction.
                 if (j == 3)
                 {
-                    tileA[other + loadK + 8][q] = a[aStart + (nextK + 8) * lda];
-                    tileB[other + loadK + 8][q] = b[bStart + (nextK + 8) * ldb];
+                    tileA[other + loadK + 8][q] = a[VKDNN_INDEX(aStart + (nextK + 8) * lda)];
+                    tileB[other + loadK + 8][q] = b[VKDNN_INDEX(bStart + (nextK + 8) * ldb)];
                 }
                 if (j == 5)
                 {
-                    tileA[other + loadK][q] = a[aStart + nextK * lda];
-                    tileB[other + loadK][q] = b[bStart + nextK * ldb];
+                    tileA[other + loadK][q] = a[VKDNN_INDEX(aStart + nextK * lda)];
+                    tileB[other + loadK][q] = b[VKDNN_INDEX(bStart + nextK * ldb)];
                 }
                 uint k = ping + j;
                 vec4 av = tileA[k][rowLane];
@@ -87,8 +89,8 @@ void main()
         precise vec4 val = p.alpha * sums[i];
         if (betaZero == 0)
         {
-            val += p.beta * c[idx];
+            val += p.beta * c[VKDNN_INDEX(idx)];
         }
-        c[idx] = val;
+        c[VKDNN_INDEX(idx)] = val;
     }
 }

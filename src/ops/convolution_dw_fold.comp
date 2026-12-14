@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
@@ -55,7 +57,7 @@ void main()
     {
         for (uint j = 0; j < 16; j++)
         {
-            float val = uintBitsToFloat(lookupData[base + (i * 16 + j) * count]) - errors[j], next = components[j] + val;
+            float val = uintBitsToFloat(lookupData[VKDNN_INDEX(base + (i * 16 + j) * count)]) - errors[j], next = components[j] + val;
             errors[j] = (next - components[j]) - val;
             components[j] = next;
         }
@@ -99,13 +101,13 @@ void main()
                 uint offset = inputOffset(index % 9, sampleIndex % (p.oh * p.ow));
                 if (offset == 0xffffffffu) { continue; }
                 uint batch = sampleIndex / (p.oh * p.ow);
-                sum += multiply(inputData[p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset], gradientData[p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow)]);
+                sum += multiply(inputData[VKDNN_INDEX(p.aOffset + (batch * p.c + inputChannel) * p.h * p.w + offset)], gradientData[VKDNN_INDEX(p.bOffset + (batch * p.k + channel) * p.oh * p.ow + sampleIndex % (p.oh * p.ow))]);
             }
         }
         float value = multiply(p.alpha, sum);
-        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[p.cOffset + index])); }
+        if (p.beta != 0.0) { value += multiply(p.beta, uintBitsToFloat(outputData[VKDNN_INDEX(p.cOffset + index)])); }
         if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-        outputData[p.cOffset + index] = floatBitsToUint(value);
+        outputData[VKDNN_INDEX(p.cOffset + index)] = floatBitsToUint(value);
     }
     return;
 }

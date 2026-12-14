@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer X { vec4 x[]; };
 layout(binding = 1, std430) readonly buffer D { vec2 d[]; };
@@ -11,15 +13,15 @@ void main()
     uint i = gl_GlobalInvocationID.x;
     if (i >= p.pairs) { return; }
     uint row = i / (p.width / 4), base = row * (p.width / 2) + i % (p.width / 4);
-    vec4 top = x[p.a + base], bottom = x[p.a + base + p.width / 4];
+    vec4 top = x[VKDNN_INDEX(p.a + base)], bottom = x[VKDNN_INDEX(p.a + base + p.width / 4)];
     if (p.back != 0)
     {
-        vec2 delta = d[p.b + i] * 0.25;
+        vec2 delta = d[VKDNN_INDEX(p.b + i)] * 0.25;
         for (uint j = 0; j < 2; ++j)
         {
             uint dest = p.c + 2 * base + j;
-            y[dest] = vec2(bad(top[2 * j]) ? 0 : delta[j], bad(top[2 * j + 1]) ? 0 : delta[j]);
-            y[dest + p.width / 2] = vec2(bad(bottom[2 * j]) ? 0 : delta[j], bad(bottom[2 * j + 1]) ? 0 : delta[j]);
+            y[VKDNN_INDEX(dest)] = vec2(bad(top[2 * j]) ? 0 : delta[j], bad(top[2 * j + 1]) ? 0 : delta[j]);
+            y[VKDNN_INDEX(dest + p.width / 2)] = vec2(bad(bottom[2 * j]) ? 0 : delta[j], bad(bottom[2 * j + 1]) ? 0 : delta[j]);
         }
         return;
     }
@@ -38,5 +40,5 @@ void main()
             result[j] = ((v.x + v.y) + v.z + v.w) * 0.25;
         }
     }
-    y[p.c + i] = result;
+    y[VKDNN_INDEX(p.c + i)] = result;
 }

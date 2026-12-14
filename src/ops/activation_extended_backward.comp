@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #ifdef ACTIVATION_BACKWARD_WIDE
 layout(local_size_x = 512) in;
 #elif defined(ACTIVATION_BACKWARD_PAIR)
@@ -101,32 +103,32 @@ void processVector(uint i)
 #ifdef ACTIVATION_BACKWARD_WIDE
     if (mode == 4 && unitAlpha && !accumulate)
     {
-        vec4 inputValue = x[p.xOffset + i];
-        vec4 gradient = dy[p.dyOffset + i];
+        vec4 inputValue = x[VKDNN_INDEX(p.xOffset + i)];
+        vec4 gradient = dy[VKDNN_INDEX(p.dyOffset + i)];
         uvec4 bits = floatBitsToUint(inputValue);
         bvec4 positive = lessThan(bits - uvec4(1u), uvec4(0x7fffffffu));
         vec4 derivative = mix(p.coef * exp(inputValue), one, positive);
         vec4 product = gradient * derivative;
         bvec4 bad = greaterThan(max(bits & 0x7fffffffu, floatBitsToUint(gradient) & 0x7fffffffu), uvec4(0x7f800000u));
-        dst[p.dstOffset + i] = mix(product, qnan, either(bad, nanBits(derivative)));
+        dst[VKDNN_INDEX(p.dstOffset + i)] = mix(product, qnan, either(bad, nanBits(derivative)));
         return;
     }
 #endif
-    vec4 value = evaluate(x[p.xOffset + i]);
+    vec4 value = evaluate(x[VKDNN_INDEX(p.xOffset + i)]);
     bvec4 bad = nanBits(value);
     if (!unitAlpha) { bad = either(bad, nanBits(vec4(p.alpha))); }
     if (accumulate) { bad = either(bad, nanBits(vec4(p.beta))); }
-    vec4 gradient = dy[p.dyOffset + i];
+    vec4 gradient = dy[VKDNN_INDEX(p.dyOffset + i)];
     bad = either(bad, nanBits(gradient));
     value = gradient * value;
     if (!unitAlpha) { value = p.alpha * value; }
     if (accumulate)
     {
-        vec4 prior = dst[p.dstOffset + i];
+        vec4 prior = dst[VKDNN_INDEX(p.dstOffset + i)];
         bad = either(bad, nanBits(prior));
         value += p.beta * prior;
     }
-    dst[p.dstOffset + i] = mix(value, qnan, bad);
+    dst[VKDNN_INDEX(p.dstOffset + i)] = mix(value, qnan, bad);
 }
 
 void main()

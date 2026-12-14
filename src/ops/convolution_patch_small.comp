@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint mode = 1;
@@ -16,8 +18,8 @@ p;
 void storeValue(uint i, vec4 sum)
 {
     precise vec4 v = sum * p.alpha;
-    if (p.beta != 0) { v += p.beta * y[i]; }
-    y[i] = mix(v, vec4(uintBitsToFloat(0x7fc00000u)), isnan(v));
+    if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(i)]; }
+    y[VKDNN_INDEX(i)] = mix(v, vec4(uintBitsToFloat(0x7fc00000u)), isnan(v));
 }
 // A workgroup shares four patch rows and the 32 corresponding filters.
 shared vec4 tile[8][65];
@@ -36,12 +38,12 @@ void main()
             uint start = p.aOffset / 4 + ((batch * p.c + ch) * p.h + (pos / p.ow) * 4) * p.ow + pos % p.ow;
             [[unroll]] for (uint r = 0; r < 4; r++)
             {
-                tile[r][lane] = pos < area ? a[start + r * p.ow] : vec4(0);
+                tile[r][lane] = pos < area ? a[VKDNN_INDEX(start + r * p.ow)] : vec4(0);
             }
             [[unroll]] for (uint i = 0; i < 2; i++)
             {
                 uint index = lane + 64 * i;
-                tile[4 + index / 32][index % 32] = b[p.bOffset / 4 + ((first * 32 + index / 4) * p.c + ch) * 4 + index % 4];
+                tile[4 + index / 32][index % 32] = b[VKDNN_INDEX(p.bOffset / 4 + ((first * 32 + index / 4) * p.c + ch) * 4 + index % 4)];
             }
             barrier();
             [[unroll]] for (uint r = 0; r < 4; r++)
@@ -76,10 +78,10 @@ void main()
         {
             [[unroll]] for (uint t = 0; t < 4; t++)
             {
-                float grad = b[(p.bOffset + (batch * p.k + k + t) * area + pos) / 4][pos % 4];
+                float grad = b[VKDNN_INDEX((p.bOffset + (batch * p.k + k + t) * area + pos) / 4)][pos % 4];
                 [[unroll]] for (uint j = 0; j < 4; j++)
                 {
-                    sums[j] = fma(vec4(grad), a[p.aOffset / 4 + ((k + t) * p.c + first) * 4 + j], sums[j]);
+                    sums[j] = fma(vec4(grad), a[VKDNN_INDEX(p.aOffset / 4 + ((k + t) * p.c + first) * 4 + j)], sums[j]);
                 }
             }
         }

@@ -1,3 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+
+// The shared implementation uses VKDNN_INDEX.
 #include "convolution_dw_merge.glsl"

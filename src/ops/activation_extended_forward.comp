@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint variant = 0;
@@ -71,15 +73,15 @@ void main()
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
             uint idx = i + j * stride;
-            inputs[j] = idx < p.count ? x[p.xOffset + idx] : vec4(0);
+            inputs[j] = idx < p.count ? x[VKDNN_INDEX(p.xOffset + idx)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
             uint idx = i + j * stride;
-            if (idx < p.count) { y[p.yOffset + idx] = evaluateVector(inputs[j]); }
+            if (idx < p.count) { y[VKDNN_INDEX(p.yOffset + idx)] = evaluateVector(inputs[j]); }
         }
         return;
     }
     if (i >= p.count) { return; }
-    y[p.yOffset + i] = evaluateVector(x[p.xOffset + i]);
+    y[VKDNN_INDEX(p.yOffset + i)] = evaluateVector(x[VKDNN_INDEX(p.xOffset + i)]);
 }

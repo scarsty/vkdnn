@@ -165,6 +165,7 @@ vkdnnStatus_t convolutionShape(vkdnnConvolutionDescriptor_t p, vkdnnTensorDescri
     {
         return VKDNN_STATUS_BAD_PARAM;
     }
+    if (x->count > INT_MAX / 4) { return VKDNN_STATUS_NOT_SUPPORTED; }
     if (x->c % p->groups || f->k % p->groups || x->c / p->groups != f->c)
     {
         return VKDNN_STATUS_BAD_PARAM;
@@ -650,7 +651,7 @@ vkdnnStatus_t vkdnnSetTensor4dDescriptor(vkdnnTensorDescriptor_t t, vkdnnTensorF
             for (int d : { n, c, h, w })
             {
                 count *= uint32_t(d);
-                if (count > INT_MAX / 4)
+                if (count > INT_MAX)
                 {
                     return VKDNN_STATUS_NOT_SUPPORTED;
                 }
@@ -1000,12 +1001,12 @@ vkdnnStatus_t vkdnnGetPooling2dForwardOutputDim(vkdnnPoolingDescriptor_t p, vkdn
             return VKDNN_STATUS_SUCCESS;
         });
 }
-static uint32_t viewCount(vkdnnTensorView v)
+static uint32_t viewCount(vkdnnTensorView v, uint32_t limit = INT_MAX)
 {
     uint32_t n = 1;
     for (int d : { v.n, v.c, v.h, v.w })
     {
-        if (d <= 0 || n > uint32_t(INT_MAX / 4) / uint32_t(d)) { return 0; }
+        if (d <= 0 || n > limit / uint32_t(d)) { return 0; }
         n *= d;
     }
     return n;

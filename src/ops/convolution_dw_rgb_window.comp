@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint W = 1;
@@ -48,8 +50,8 @@ void main()
                 if (oc + k < K)
                 {
                     uint at = p.bOffset + ((batch * K + oc + k) * OH + row) * OW + col;
-                    dy[k] = w[at];
-                    if (col + 1 < OW) { dy2[k] = w[at + 1]; }
+                    dy[k] = w[VKDNN_INDEX(at)];
+                    if (col + 1 < OW) { dy2[k] = w[VKDNN_INDEX(at + 1)]; }
                 }
             }
             [[unroll]] for (uint fy = 0; fy < taps; ++fy)
@@ -61,7 +63,7 @@ void main()
                 [[unroll]] for (uint t = 0; t < taps + STRIDE; ++t)
                 {
                     uint ix = col * STRIDE + t - PH;
-                    xs[t] = ix < W ? x[src + ix] : 0;
+                    xs[t] = ix < W ? x[VKDNN_INDEX(src + ix)] : 0;
                 }
                 [[unroll]] for (uint j = 0; j < taps; ++j)
                 {
@@ -98,7 +100,7 @@ void main()
                 uint co = oc + t % 4;
                 if (co < K)
                 {
-                    y[((co * C + ic) * taps * taps + fy * taps + t / 4) * p.nan + part] = a + b;
+                    y[VKDNN_INDEX(((co * C + ic) * taps * taps + fy * taps + t / 4) * p.nan + part)] = a + b;
                 }
             }
             barrier();
@@ -115,12 +117,12 @@ void main()
         vec4 dy = vec4(0);
         [[unroll]] for (uint k = 0; k < 4; ++k)
         {
-            if (oc + k < K) { dy[k] = w[p.bOffset + (batch * K + oc + k) * OH * OW + i % (OH * OW)]; }
+            if (oc + k < K) { dy[k] = w[VKDNN_INDEX(p.bOffset + (batch * K + oc + k) * OH * OW + i % (OH * OW))]; }
         }
         [[unroll]] for (uint j = 0; j < 5; ++j)
         {
             uint ix = col + j - 2;
-            if (ix < W) { sums[j] += dy * x[p.aOffset + ((batch * C + ic) * H + row) * W + ix]; }
+            if (ix < W) { sums[j] += dy * x[VKDNN_INDEX(p.aOffset + ((batch * C + ic) * H + row) * W + ix)]; }
         }
     }
     [[unroll]] for (uint j = 0; j < 5; j++)
@@ -148,7 +150,7 @@ void main()
         uint co = oc + t % 4;
         if (co < K)
         {
-            y[((co * C + ic) * 25 + fy * 5 + t / 4) * p.nan + part] = a + b;
+            y[VKDNN_INDEX(((co * C + ic) * 25 + fy * 5 + t / 4) * p.nan + part)] = a + b;
         }
     }
 }

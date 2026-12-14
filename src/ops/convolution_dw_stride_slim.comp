@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -38,11 +40,11 @@ void main()
         }
         [[unroll]] for (uint j = lane; j < 16 * 32u; j += 64)
         {
-            inputs[j] = ok ? x[p.aOffset + (batch * p.c + ic + j / 32u) * plane + iy * p.w + ix] : 0;
+            inputs[j] = ok ? x[VKDNN_INDEX(p.aOffset + (batch * p.c + ic + j / 32u) * plane + iy * p.w + ix)] : 0;
         }
         [[unroll]] for (uint j = lane; j < 32u * 32u; j += 64)
         {
-            gradients[j] = dy[p.bOffset + (batch * p.k + oc + j / 32u) * area + pos];
+            gradients[j] = dy[VKDNN_INDEX(p.bOffset + (batch * p.k + oc + j / 32u) * area + pos)];
         }
         barrier();
         [[unroll]] for (uint j = 0; j < 32u; j++)
@@ -68,7 +70,7 @@ void main()
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint idx = ((oc + lane / 4 + u * 16) * p.c + ic + lane % 4 + i * 4) * 9 + tap;
-            partial[idx * 32 + part] = sums[u][i];
+            partial[VKDNN_INDEX(idx * 32 + part)] = sums[u][i];
         }
     }
 }

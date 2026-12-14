@@ -2,9 +2,13 @@
 
 #include "absmax_internal.h"
 
-static const uint32_t absMaxSpirv[] =
+static constexpr uint32_t absMaxSpirv32[] =
 #include "absmax_spv.inc"
     ;
+static constexpr uint32_t absMaxSpirv64[] =
+#include "absmax_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary absMaxSpirv[] = { absMaxSpirv32, absMaxSpirv64 };
 
 namespace vkdnn
 {
@@ -12,7 +16,7 @@ vkdnnError_t absMaxDispatch(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
 {
     vkdnnMemory_t buffers[] = { x, y };
     const uint32_t groupsX = std::min(params.columns, context->properties.limits.maxComputeWorkGroupCount[0]);
-    return dispatchBuffers(context, buffers, 2, absMaxSpirv, sizeof(absMaxSpirv), &params, sizeof(params), groupsX,
+    return dispatchBuffers(context, buffers, 2, absMaxSpirv, &params, sizeof(params), groupsX,
         (params.columns - 1) / groupsX + 1);
 }
 

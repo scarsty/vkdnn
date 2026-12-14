@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(binding = 0) readonly buffer MatrixA { uint a[]; };
 layout(binding = 1) readonly buffer MatrixB { uint b[]; };
@@ -34,12 +36,12 @@ void main()
         if (row < p.m && ak < p.k)
         {
             uint index = aBase + (p.transa == 0 ? row + ak * p.lda : ak + row * p.lda);
-            av = unpackBf16(a[index >> 1], index);
+            av = unpackBf16(a[VKDNN_INDEX(index >> 1)], index);
         }
         if (col < p.n && bk < p.k)
         {
             uint index = bBase + (p.transb == 0 ? bk + col * p.ldb : col + bk * p.ldb);
-            bv = unpackBf16(b[index >> 1], index);
+            bv = unpackBf16(b[VKDNN_INDEX(index >> 1)], index);
         }
         tileA[y][x] = av;
         tileB[y][x] = bv;
@@ -51,7 +53,7 @@ void main()
     {
         uint index = p.cOffset + batch * p.strideC + row + col * p.ldc;
         float value = p.alpha * sum;
-        if (p.beta != 0.0) { value += p.beta * c[index]; }
-        c[index] = value;
+        if (p.beta != 0.0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        c[VKDNN_INDEX(index)] = value;
     }
 }

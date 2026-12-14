@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 
 layout(local_size_x = 128) in;
 #ifdef CROSS_ENTROPY_ALIGNED
@@ -104,24 +106,24 @@ void main()
 #ifdef CROSS_ENTROPY_ALIGNED
     const uint i = gl_GlobalInvocationID.x;
     if (i >= p.count) { return; }
-    const vec4 x = prediction[p.predictionOffset + i];
-    const vec4 y = target[p.targetOffset + i];
+    const vec4 x = prediction[VKDNN_INDEX(p.predictionOffset + i)];
+    const vec4 y = target[VKDNN_INDEX(p.targetOffset + i)];
 #ifdef CROSS_ENTROPY_BINARY
-    outputValue[p.outputOffset + i] = vec4(binaryCrossEntropy(x.x, y.x), binaryCrossEntropy(x.y, y.y), binaryCrossEntropy(x.z, y.z), binaryCrossEntropy(x.w, y.w));
+    outputValue[VKDNN_INDEX(p.outputOffset + i)] = vec4(binaryCrossEntropy(x.x, y.x), binaryCrossEntropy(x.y, y.y), binaryCrossEntropy(x.z, y.z), binaryCrossEntropy(x.w, y.w));
 #else
-    outputValue[p.outputOffset + i] = vec4(crossEntropy(x.x, y.x), crossEntropy(x.y, y.y), crossEntropy(x.z, y.z), crossEntropy(x.w, y.w));
+    outputValue[VKDNN_INDEX(p.outputOffset + i)] = vec4(crossEntropy(x.x, y.x), crossEntropy(x.y, y.y), crossEntropy(x.z, y.z), crossEntropy(x.w, y.w));
 #endif
 #else
     const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (group > (p.count - 1u) / 128u) { return; }
     const uint i = group * 128u + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
-    const float x = prediction[p.predictionOffset + i];
-    const float y = target[p.targetOffset + i];
-    if (p.binary != 0u) { outputValue[p.outputOffset + i] = binaryCrossEntropy(x, y); }
+    const float x = prediction[VKDNN_INDEX(p.predictionOffset + i)];
+    const float y = target[VKDNN_INDEX(p.targetOffset + i)];
+    if (p.binary != 0u) { outputValue[VKDNN_INDEX(p.outputOffset + i)] = binaryCrossEntropy(x, y); }
     else
     {
-        outputValue[p.outputOffset + i] = crossEntropy(x, y);
+        outputValue[VKDNN_INDEX(p.outputOffset + i)] = crossEntropy(x, y);
     }
 #endif
 }

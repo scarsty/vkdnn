@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 32) in;
@@ -47,7 +49,7 @@ void main()
                 [[unroll]] for (uint i = 0; i < 8u; i++)
                 {
                     uint id = p.aOffset + (base + i) * (3 * taps) + tap;
-                    precise vec3 v = vec3(x[id], x[id + taps], x[id + 2 * taps]) * dy[p.bOffset + (batch * p.k + base + i) * area + oy * p.ow + ox];
+                    precise vec3 v = vec3(x[VKDNN_INDEX(id)], x[VKDNN_INDEX(id + taps)], x[VKDNN_INDEX(id + 2 * taps)]) * dy[VKDNN_INDEX(p.bOffset + (batch * p.k + base + i) * area + oy * p.ow + ox)];
                     sum += v;
                 }
             }
@@ -60,9 +62,9 @@ void main()
         precise float value = p.alpha * sum[c];
         if (p.beta != 0)
         {
-            precise float previous = p.beta * dx[idx];
+            precise float previous = p.beta * dx[VKDNN_INDEX(idx)];
             value += previous;
         }
-        dx[idx] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        dx[VKDNN_INDEX(idx)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
     }
 }

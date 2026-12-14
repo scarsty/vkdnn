@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -27,9 +29,9 @@ void store(uint i, float v)
     precise float val = p.alpha * v;
     if (p.beta != 0)
     {
-        val += p.beta * y[p.cOffset + i];
+        val += p.beta * y[VKDNN_INDEX(p.cOffset + i)];
     }
-    y[p.cOffset + i] = val;
+    y[VKDNN_INDEX(p.cOffset + i)] = val;
 }
 void main()
 {
@@ -49,21 +51,21 @@ void main()
             // and column also receive gradients from adjacent output sites.
             uint src = p.bOffset + plane * outputs + token;
             uint filterBase = p.aOffset + ch * 9;
-            float grad = w[src];
-            vec4 cell = grad * vec4(x[filterBase + 4], x[filterBase + 5], x[filterBase + 7], x[filterBase + 8]);
+            float grad = w[VKDNN_INDEX(src)];
+            vec4 cell = grad * vec4(x[VKDNN_INDEX(filterBase + 4)], x[VKDNN_INDEX(filterBase + 5)], x[VKDNN_INDEX(filterBase + 7)], x[VKDNN_INDEX(filterBase + 8)]);
             bool right = col + 2 < p.w, below = row + 2 < p.h;
             if (right)
             {
-                float next = w[src + 1];
-                cell.y = fma(next, x[filterBase + 3], cell.y);
-                cell.w = fma(next, x[filterBase + 6], cell.w);
+                float next = w[VKDNN_INDEX(src + 1)];
+                cell.y = fma(next, x[VKDNN_INDEX(filterBase + 3)], cell.y);
+                cell.w = fma(next, x[VKDNN_INDEX(filterBase + 6)], cell.w);
             }
             if (below)
             {
-                float next = w[src + p.ow];
-                cell.z = fma(next, x[filterBase + 1], cell.z);
-                cell.w = fma(next, x[filterBase + 2], cell.w);
-                if (right) { cell.w = fma(w[src + p.ow + 1], x[filterBase], cell.w); }
+                float next = w[VKDNN_INDEX(src + p.ow)];
+                cell.z = fma(next, x[VKDNN_INDEX(filterBase + 1)], cell.z);
+                cell.w = fma(next, x[VKDNN_INDEX(filterBase + 2)], cell.w);
+                if (right) { cell.w = fma(w[VKDNN_INDEX(src + p.ow + 1)], x[VKDNN_INDEX(filterBase)], cell.w); }
             }
             uint dst = plane * area + row * p.w + col;
             store(dst, cell.x);
@@ -83,7 +85,7 @@ void main()
                 uint yy = row + ky - 1, xx = col + kx - 1;
                 if (yy < p.h && xx < p.w)
                 {
-                    sum = fma(x[p.aOffset + plane * area + yy * p.w + xx], w[p.bOffset + ch * 9 + ky * 3 + kx], sum);
+                    sum = fma(x[VKDNN_INDEX(p.aOffset + plane * area + yy * p.w + xx)], w[VKDNN_INDEX(p.bOffset + ch * 9 + ky * 3 + kx)], sum);
                 }
             }
         }
@@ -109,13 +111,13 @@ void main()
             uint row = offset / p.ow * stepSize + ky * dilation - pad;
             uint col = offset % p.ow * stepSize;
             uint base = (batch * p.c + ch) * area;
-            float v = w[p.bOffset + (batch * p.c + ch) * outputs + offset];
+            float v = w[VKDNN_INDEX(p.bOffset + (batch * p.c + ch) * outputs + offset)];
             [[unroll]] for (uint j = 0; j < taps; ++j)
             {
                 uint xx = col + j * dilation - pad;
                 if (row < p.h && xx < p.w)
                 {
-                    acc[j] = fma(v, x[p.aOffset + base + row * p.w + xx], acc[j]);
+                    acc[j] = fma(v, x[VKDNN_INDEX(p.aOffset + base + row * p.w + xx)], acc[j]);
                 }
             }
         }
@@ -144,7 +146,7 @@ void main()
             }
             else
             {
-                y[idx * parts + part] = sums[lane][0];
+                y[VKDNN_INDEX(idx * parts + part)] = sums[lane][0];
             }
         }
         return;
@@ -159,7 +161,7 @@ void main()
         if (xx < p.w && yy < p.h)
         {
             uint idx = plane * area + yy * p.w + xx;
-            val = direction == 0 ? x[p.aOffset + idx] : w[p.bOffset + idx];
+            val = direction == 0 ? x[VKDNN_INDEX(p.aOffset + idx)] : w[VKDNN_INDEX(p.bOffset + idx)];
         }
         tile[i] = val;
     }
@@ -177,7 +179,7 @@ void main()
         {
             uint idx = (top + a * dilation) * pitch + left + b * dilation;
             uint f = a * taps + b;
-            float wt = direction == 0 ? w[p.bOffset + ch * taps * taps + f] : x[p.aOffset + (ch + 1) * taps * taps - 1 - f];
+            float wt = direction == 0 ? w[VKDNN_INDEX(p.bOffset + ch * taps * taps + f)] : x[VKDNN_INDEX(p.aOffset + (ch + 1) * taps * taps - 1 - f)];
             sum = fma(vec2(tile[idx], tile[idx + 8 * pitch]), vec2(wt), sum);
         }
     }

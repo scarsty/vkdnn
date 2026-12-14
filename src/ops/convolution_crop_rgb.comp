@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
@@ -35,10 +37,10 @@ void main()
             {
                 uint base = tap + 4 * v;
                 uint idx = p.aOffset + ((batch * 3 + base / 16) * p.h + row + base / 4 % 4) * p.w + col;
-                vec4 a = vec4(x[idx], x[idx + 1], x[idx + 2], x[idx + 3]);
+                vec4 a = vec4(x[VKDNN_INDEX(idx)], x[VKDNN_INDEX(idx + 1)], x[VKDNN_INDEX(idx + 2)], x[VKDNN_INDEX(idx + 3)]);
                 [[unroll]] for (uint j = 0; j < channels; j++)
                 {
-                    vec4 weight = weights[(p.bOffset + (first + j) * 48 + base) / 4];
+                    vec4 weight = weights[VKDNN_INDEX((p.bOffset + (first + j) * 48 + base) / 4)];
                     [[unroll]] for (uint u = 0; u < 4; u++) { sums[j] = fma(a[u], weight[u], sums[j]); }
                 }
             }
@@ -54,10 +56,10 @@ void main()
                 uint c = col + u;
                 if (r < p.h && c < p.w)
                 {
-                    float a = x[p.aOffset + ((batch * 3 + tap / 16) * p.h + r) * p.w + c];
+                    float a = x[VKDNN_INDEX(p.aOffset + ((batch * 3 + tap / 16) * p.h + r) * p.w + c)];
                     [[unroll]] for (uint j = 0; j < channels; j++)
                     {
-                        sums[j] = fma(a, weights[(p.bOffset + (first + j) * 48 + tap) / 4][u], sums[j]);
+                        sums[j] = fma(a, weights[VKDNN_INDEX((p.bOffset + (first + j) * 48 + tap) / 4)][u], sums[j]);
                     }
                 }
             }
@@ -68,7 +70,7 @@ void main()
     {
         [[unroll]] for (uint j = 0; j < channels; j++)
         {
-            prior[j] = y[p.cOffset + ((batch * p.k + first + j) * area) + pos];
+            prior[j] = y[VKDNN_INDEX(p.cOffset + ((batch * p.k + first + j) * area) + pos)];
         }
     }
     [[unroll]] for (uint j = 0; j < channels; j++)
@@ -76,6 +78,6 @@ void main()
         uint idx = p.cOffset + ((batch * p.k + first + j) * area) + pos;
         precise float z = sums[j] * p.alpha;
         if (p.beta != 0) { z += p.beta * prior[j]; }
-        y[idx] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
+        y[VKDNN_INDEX(idx)] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
     }
 }

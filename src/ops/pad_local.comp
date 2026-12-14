@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(constant_id = 0) const uint W = 1;
 layout(constant_id = 1) const uint H = 1;
 layout(constant_id = 2) const uint OW = 1;
@@ -34,8 +36,8 @@ shared float kernel[16 * panelElements];
 bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float originalWeight(uint channel, uint inputChannel, uint tap)
 {
-    if (p.nan == 19) { return w[p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap]; }
-    return w[p.bOffset + (channel * C + inputChannel) * 9 + tap];
+    if (p.nan == 19) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)]; }
+    return w[VKDNN_INDEX(p.bOffset + (channel * C + inputChannel) * 9 + tap)];
 }
 float product(float a, float b)
 {
@@ -93,7 +95,7 @@ void main()
                     {
                         bool valid = inputChannel < C && uint(inputRow) < H && uint(inputColumn) < W;
                         uint idx = ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn);
-                        float value = originalInput[p.aOffset + (valid ? idx : 0u)];
+                        float value = originalInput[VKDNN_INDEX(p.aOffset + (valid ? idx : 0u))];
                         data[entry] = valid ? value : 0.0;
                     }
                     else
@@ -101,7 +103,7 @@ void main()
                         data[entry] = 0.0;
                         if (inputChannel < C && uint(inputRow) < H && uint(inputColumn) < W)
                         {
-                            data[entry] = originalInput[p.aOffset + ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn)];
+                            data[entry] = originalInput[VKDNN_INDEX(p.aOffset + ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn))];
                         }
                     }
                 }
@@ -146,7 +148,7 @@ void main()
                     uint component = entry / panelElements, inputChannel = firstInput + entry % panel;
                     uint outputChannel = firstChannel + entry % panelElements / panel;
                     float value = 0.0;
-                    if (inputChannel < C && outputChannel < K) { value = x[weightBase + component * K * C + outputChannel * C + inputChannel]; }
+                    if (inputChannel < C && outputChannel < K) { value = x[VKDNN_INDEX(weightBase + component * K * C + outputChannel * C + inputChannel)]; }
                     uint kernelIndex = entry;
                     if (transposeKernel) { kernelIndex = component * panelElements + (entry % panel) * 16 + (entry % panelElements) / panel; }
                     kernel[kernelIndex] = value;
@@ -213,16 +215,16 @@ void main()
                         int inputRow = int(row + vertical + tap / 3) - int(PH);
                         int inputColumn = int(column + horizontal + tap % 3) - int(PW);
                         if (uint(inputRow) >= H || uint(inputColumn) >= W) { continue; }
-                        float inputValue = originalInput[p.aOffset + ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn)];
+                        float inputValue = originalInput[VKDNN_INDEX(p.aOffset + ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn))];
                         result += product(inputValue, originalWeight(channel, inputChannel, tap));
                     }
                 }
             }
             uint outputIndex = p.cOffset + ((batch * K + channel) * OH + row + vertical) * OW + column + horizontal;
             float value = product(p.alpha, result);
-            if (p.beta != 0.0) { value += product(p.beta, y[outputIndex]); }
+            if (p.beta != 0.0) { value += product(p.beta, y[VKDNN_INDEX(outputIndex)]); }
             if (nanBits(value) || nanBits(p.alpha) || nanBits(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }
-            y[outputIndex] = value;
+            y[VKDNN_INDEX(outputIndex)] = value;
         }
     }
 }

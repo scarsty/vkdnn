@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Times { float times[]; };
 layout(std430, binding = 1) writeonly buffer Embedding { float embedding[]; };
@@ -69,11 +71,11 @@ void main()
     uint halfWidth = p.width / 2;
     if (column >= halfWidth * 2)
     {
-        embedding[p.embeddingOffset + i] = 0.0;
+        embedding[VKDNN_INDEX(p.embeddingOffset + i)] = 0.0;
         return;
     }
     uint frequencyIndex = column % halfWidth;
     precise float exponent = -2.0 * float(frequencyIndex) / float(p.width);
-    precise float angle = times[p.timeOffset + i / p.width] * frequency(exponent);
-    embedding[p.embeddingOffset + i] = timeWave(angle, column < halfWidth);
+    precise float angle = times[VKDNN_INDEX(p.timeOffset + i / p.width)] * frequency(exponent);
+    embedding[VKDNN_INDEX(p.embeddingOffset + i)] = timeWave(angle, column < halfWidth);
 }

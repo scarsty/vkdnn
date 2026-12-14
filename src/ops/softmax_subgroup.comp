@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_vote : require
@@ -41,21 +43,21 @@ bool nan4(vec4 v) { return any(greaterThan(floatBitsToUint(v) & 0x7fffffffu, uve
 vec4 loadInput(uint base, uint lane, uint strip, float padding)
 {
     uint i = lane + strip * lanes;
-    if (i < elements) { return inputValues[base + i]; }
+    if (i < elements) { return inputValues[VKDNN_INDEX(base + i)]; }
     return vec4(padding);
 }
 #ifdef SOFTMAX_BACKWARD
 vec4 loadGradient(uint base, uint lane, uint strip)
 {
     uint i = lane + strip * lanes;
-    if (i < elements) { return gradients[base + i]; }
+    if (i < elements) { return gradients[VKDNN_INDEX(base + i)]; }
     return vec4(0);
 }
 #endif
 #else
 float loadInputElement(uint base, uint i, float padding)
 {
-    if (i < elements) { return inputValues[base + i]; }
+    if (i < elements) { return inputValues[VKDNN_INDEX(base + i)]; }
     return padding;
 }
 vec4 loadInput(uint base, uint lane, uint strip, float padding)
@@ -67,7 +69,7 @@ vec4 loadInput(uint base, uint lane, uint strip, float padding)
 #ifdef SOFTMAX_BACKWARD
 float loadGradientElement(uint base, uint i)
 {
-    if (i < elements) { return gradients[base + i]; }
+    if (i < elements) { return gradients[VKDNN_INDEX(base + i)]; }
     return 0;
 }
 vec4 loadGradient(uint base, uint lane, uint strip)
@@ -89,13 +91,13 @@ void store(uint base, uint i, Element value)
 {
     if (i >= elements) { return; }
     Element result = p.alpha * value;
-    if (accumulate) { result += p.beta * outputValues[base + i]; }
+    if (accumulate) { result += p.beta * outputValues[VKDNN_INDEX(base + i)]; }
 #ifdef SOFTMAX_VECTOR
     result = vec4(canonicalize(result.x), canonicalize(result.y), canonicalize(result.z), canonicalize(result.w));
 #else
     result = canonicalize(result);
 #endif
-    outputValues[base + i] = result;
+    outputValues[VKDNN_INDEX(base + i)] = result;
 }
 
 void storeStrip(uint base, uint lane, uint strip, vec4 value)
@@ -133,7 +135,7 @@ void main()
 #ifndef SOFTMAX_VECTOR
     if (elements <= 64)
     {
-        float u = inputValues[a + lane], v = loadInputElement(a, lane + lanes, minusInf);
+        float u = inputValues[VKDNN_INDEX(a + lane)], v = loadInputElement(a, lane + lanes, minusInf);
         float peak = subgroupMax(max(u, v));
         float first = exp(u - peak), second = exp(v - peak);
         float scale = 1.0 / subgroupAdd(first + second);
