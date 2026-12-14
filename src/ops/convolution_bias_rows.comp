@@ -1,0 +1,45 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weights { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+layout(constant_id = 0) const uint channels = 8u;
+const uint rows = 256u / channels;
+shared float sums[channels * rows];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint channel = gl_WorkGroupID.x * channels + lane % channels;
+    float sum = 0;
+    if (channel < p.k)
+    {
+        for (uint i = lane / channels; i < p.n; i += rows)
+        {
+            sum += x[p.aOffset + i * p.k + channel];
+        }
+    }
+    sums[lane] = sum;
+    barrier();
+    for (uint step = rows / 2; step > 1; step /= 2)
+    {
+        if (lane < step * channels)
+        {
+            sums[lane] += sums[lane + step * channels];
+        }
+        barrier();
+    }
+    if (lane < channels && channel < p.k)
+    {
+        y[p.cOffset + channel] = sums[lane] + sums[lane + channels];
+    }
+}

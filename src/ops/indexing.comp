@@ -97,6 +97,17 @@ void main()
         }
         return;
     }
+    if (p.op == 9 && p.ow == 2 * p.iw && p.oh == 2 * p.ih && p.value == 0)
+    {
+        uint start = p.srcOffset + 2 * i + (i / p.iw) * p.ow;
+        precise float sum = 0;
+        sum += uintBitsToFloat(src[start]);
+        sum += uintBitsToFloat(src[start + 1]);
+        sum += uintBitsToFloat(src[start + p.ow]);
+        sum += uintBitsToFloat(src[start + p.ow + 1]);
+        dst[dstIndex] = floatBitsToUint(sum + 0.0);
+        return;
+    }
     uvec4 inputDims = uvec4(p.iw, p.ih, p.ic, p.inum);
     uvec4 outputDims = uvec4(p.ow, p.oh, p.oc, p.onum);
     uvec4 repeats = outputDims / inputDims;

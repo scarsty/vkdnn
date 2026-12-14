@@ -1,0 +1,171 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint path = 1;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
+layout(binding = 2, std430) buffer Output { vec4 y[]; };
+layout(binding = 3, std430) buffer Scratch { vec4 weight[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+}
+p;
+// Four input channels, six rows of 40 values, and 32 filters per workgroup.
+shared vec4 tile[240], filterData[288];
+void main()
+{
+    uint l = gl_LocalInvocationID.x;
+    uint blocks = (p.k + 31) / 32;
+    if (path == 1)
+    {
+        uint i = gl_WorkGroupID.x * 128 + l;
+        if (i >= blocks * ((p.c + 3) / 4) * 288)
+        {
+            return;
+        }
+        uint ic = i / (blocks * 72), oc = (i % (blocks * 8)) * 4, tap = i / blocks / 8 % 9;
+        vec4 val = vec4(0);
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            if (ic < p.c && oc + j < p.k)
+            {
+                uint addr = ((oc + j) * p.c + ic) * 9 + tap;
+                if (p.nan == 19)
+                {
+                    addr = (ic * p.k + oc + j) * 9 + 8 - tap;
+                }
+                val[j] = w[p.bOffset + addr];
+            }
+        }
+        weight[i] = val;
+        return;
+    }
+    uint group = gl_WorkGroupID.x, oc = gl_WorkGroupID.y % blocks, b = gl_WorkGroupID.y / blocks;
+    uint across = (p.w + 31) / 32;
+    uint r = group / across * 4, c = group % across * 8;
+    uint tx = l % 8, ty = l / 8 % 2, z = l / 16;
+    vec4 previous[8];
+    if (p.beta != 0)
+    {
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint channel = oc * 32 + z * 4 + j;
+            [[unroll]] for (uint i = 0; i < 2; i++)
+            {
+                uint row = r + ty + 2 * i, col = c + tx;
+                if (channel < p.k && row < p.h && col < p.w / 4)
+                {
+                    uint idx = p.cOffset / 4 + ((b * p.k + channel) * p.h + row) * (p.w / 4) + col;
+                    previous[2 * j + i] = y[idx];
+                }
+            }
+        }
+    }
+    precise vec4 sum[8];
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        sum[i] = vec4(0);
+    }
+    for (uint base = 0; base < p.c; base += 4)
+    {
+        [[unroll]] for (uint j = 0; j < 2; j++)
+        {
+            uint slot = l + 128 * j;
+            if (slot < 240)
+            {
+                uint channel = base + slot / 60, row = r + slot / 10 % 6 - 1, col = c + slot % 10 - 1;
+                tile[slot] = channel < p.c && row < p.h && col < p.w / 4 ? x[p.aOffset / 4 + ((b * p.c + channel) * p.h + row) * (p.w / 4) + col] : vec4(0);
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 3; j++)
+        {
+            uint slot = l + j * 128;
+            if (slot < 288)
+            {
+                filterData[slot] = weight[((base * 9 + slot / 8) * blocks + oc) * 8 + slot % 8];
+            }
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 4; k++)
+        {
+            [[unroll]] for (uint row = 0; row < 3; row++)
+            {
+                uint pos = k * 60 + (ty + row) * 10 + tx;
+                vec4 left = tile[pos], a = tile[pos + 1], b1 = tile[pos + 21], right = tile[pos + 2];
+                [[unroll]] for (uint col = 0; col < 3; col++)
+                {
+                    vec4 wv = filterData[(k * 9 + row * 3 + col) * 8 + z];
+                    vec4 u = a, v = b1;
+                    if (col == 0)
+                    {
+                        u = vec4(left.w, a.xyz);
+                        v = vec4(tile[pos + 20].w, b1.xyz);
+                    }
+                    if (col == 2)
+                    {
+                        u = vec4(a.yzw, right.x);
+                        v = vec4(b1.yzw, tile[pos + 22].x);
+                    }
+                    [[unroll]] for (uint j = 0; j < 4; j++)
+                    {
+                        sum[2 * j] = fma(u, vec4(wv[j]), sum[2 * j]);
+                        sum[2 * j + 1] = fma(v, vec4(wv[j]), sum[2 * j + 1]);
+                    }
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        uint channel = oc * 32 + z * 4 + j;
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            uint row = r + ty + 2 * i, col = c + tx;
+            if (channel < p.k && row < p.h && col < p.w / 4)
+            {
+                uint idx = p.cOffset / 4 + ((b * p.k + channel) * p.h + row) * (p.w / 4) + col;
+                vec4 value = sum[2 * j + i];
+                // At an edge, only valid taps may interact with a nonfinite weight.
+                if (any(isnan(value)) && (row == 0 || row + 1 == p.h || col == 0 || col + 1 == p.w / 4))
+                {
+                    for (uint u = 0; u < 4; u++)
+                    {
+                        if (!isnan(value[u]))
+                        {
+                            continue;
+                        }
+                        float acc = 0;
+                        for (uint ic = 0; ic < p.c; ic++)
+                        {
+                            for (uint tap = 0; tap < 9; tap++)
+                            {
+                                uint yy = row + tap / 3 - 1, xx = col * 4 + u + tap % 3 - 1;
+                                if (yy >= p.h || xx >= p.w)
+                                {
+                                    continue;
+                                }
+                                uint at = (channel * p.c + ic) * 9 + tap;
+                                if (p.nan == 19)
+                                {
+                                    at = (ic * p.k + channel) * 9 + 8 - tap;
+                                }
+                                acc += x[p.aOffset / 4 + ((b * p.c + ic) * p.h + yy) * (p.w / 4) + xx / 4][xx % 4] * w[p.bOffset + at];
+                            }
+                        }
+                        value[u] = acc;
+                    }
+                }
+                precise vec4 val = p.alpha * value;
+                if (p.beta != 0)
+                {
+                    val += p.beta * previous[2 * j + i];
+                }
+                y[idx] = val;
+            }
+        }
+    }
+}

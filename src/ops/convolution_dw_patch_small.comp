@@ -1,0 +1,63 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Image { vec4 x[]; };
+layout(binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(binding = 2, std430) writeonly buffer Partial { float outp[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, kind, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+}
+p;
+// Each tile accumulates one input plane against 32 output channels.
+shared vec4 images[16][4];
+shared float grads[16][33];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, lx = lane % 8, ly = lane / 8;
+    uint channel = gl_WorkGroupID.x % p.c, first = gl_WorkGroupID.x / p.c * 32;
+    uint area = p.ow * p.oh, part = gl_WorkGroupID.y, blocks = area / 16;
+
+    uint batch = gl_WorkGroupID.y / p.groups;
+    uint start = (part % p.groups) * blocks / p.groups;
+    uint end = (part % p.groups + 1) * blocks / p.groups;
+    float acc[4][2];
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        [[unroll]] for (uint j = 0; j < 2; j++) { acc[i][j] = 0; }
+    }
+    for (uint it = start; it < end; it++)
+    {
+        uint pos = it * 16 + lane % 16;
+        uint row = (pos / p.ow) * 4 + lane / 16;
+        uint col = pos % p.ow;
+        images[lane % 16][lane / 16] = x[p.aOffset / 4 + ((batch * p.c + channel) * p.h + row) * p.ow + col];
+        [[unroll]] for (uint v = 0; v < 8; v++)
+        {
+            uint f = lane / 16 + 4 * v;
+            grads[lane % 16][f] = dy[p.bOffset + ((batch * p.k + first + f) * area) + pos];
+        }
+        barrier();
+        [[unroll]] for (uint t = 0; t < 16; t++)
+        {
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                [[unroll]] for (uint j = 0; j < 2; j++)
+                {
+                    acc[i][j] = fma(grads[t][ly + i * 8], images[t][lx / 4 + j * 2][lx % 4], acc[i][j]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        [[unroll]] for (uint j = 0; j < 2; j++)
+        {
+            outp[part * p.count + ((first + ly + 8 * i) * p.c + channel) * 16 + lx + j * 8] = acc[i][j];
+        }
+    }
+}

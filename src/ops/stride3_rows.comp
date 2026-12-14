@@ -1,0 +1,208 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint mode = 1;
+shared float samples[2880];
+shared float values[64][37];
+void store(uint idx, float sum)
+{
+    precise float v = p.alpha * sum;
+    if (p.beta != 0)
+    {
+        v += p.beta * y[p.cOffset + idx];
+    }
+    y[p.cOffset + idx] = v;
+}
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint tiles = p.ow / 16;
+    uint block = gl_WorkGroupID.x, group = gl_WorkGroupID.y;
+    uint left = block % tiles * 16;
+    uint col = left + lane % 16;
+    // Partial filter gradients use partition-major storage for the common merge.
+    if (mode == 3)
+    {
+        uint firstC = group % ((p.c + 15) / 16) * 16, firstK = group / ((p.c + 15) / 16) * 32;
+        uint c = lane / 32, k = lane % 32;
+        float sums[4][9];
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            [[unroll]] for (uint i = 0; i < 9; i++)
+            {
+                sums[j][i] = 0;
+            }
+        }
+        for (uint tile = block; tile < tiles * (p.oh / 2) * p.n; tile += p.nan)
+        {
+            uint row = tile / tiles % (p.oh / 2) * 2, start = tile % tiles * 16, n = tile / (tiles * (p.oh / 2));
+            for (uint i = lane; i < 2880; i += 128)
+            {
+                uint xx = start * 2 + i % 36 - 1, yy = row * 2 + i % 180 / 36 - 1, ch = firstC + i / 180;
+                samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+            }
+            [[unroll]] for (uint u = 0; u < 2; u++)
+            {
+                [[unroll]] for (uint i = 0; i < 4; i++)
+                {
+                    uint oc = lane / 16 + i * 8;
+                    values[u * 16 + lane % 16][oc] = firstK + oc < p.k ? w[p.bOffset + ((n * p.k + firstK + oc) * p.oh + row + u) * p.ow + start + lane % 16] : 0;
+                }
+            }
+            barrier();
+            [[dont_unroll]] for (uint u = 0; u < 2; u++)
+            {
+                [[unroll]] for (uint j = 0; j < 16; j++)
+                {
+                    float v = values[u * 16 + j][k];
+                    [[unroll]] for (uint i = 0; i < 9; i++)
+                    {
+                        [[unroll]] for (uint cc = 0; cc < 4; cc++)
+                        {
+                            sums[cc][i] = fma(v, samples[(c + cc * 4) * 180 + (u * 2 + i / 3) * 36 + j * 2 + i % 3], sums[cc][i]);
+                        }
+                    }
+                }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint cc = 0; cc < 4; cc++)
+        {
+            if (firstK + k < p.k && firstC + c + cc * 4 < p.c)
+            {
+                [[unroll]] for (uint i = 0; i < 9; i++)
+                {
+                    y[block * p.count + ((firstK + k) * p.c + firstC + c + cc * 4) * 9 + i] = sums[cc][i];
+                }
+            }
+        }
+        return;
+    }
+    if (mode == 2)
+    {
+        uint top = block / tiles * 8, n = group / ((p.c + 3) / 4), first = group % ((p.c + 3) / 4) * 4;
+        uint row = top + lane / 16;
+        vec4 sums[4];
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            sums[i] = vec4(0);
+        }
+        for (uint base = 0; base < p.k; base += 8)
+        {
+            for (uint i = lane; i < 8 * 153; i += 128)
+            {
+                uint xx = left + i % 17, yy = top + i % 153 / 17;
+                samples[i] = xx < p.ow && yy < p.oh ? w[p.bOffset + ((n * p.k + base + i / 153) * p.oh + yy) * p.ow + xx] : 0;
+            }
+            for (uint i = lane; i < 8 * 36; i += 128)
+            {
+                uint ci = first + i % 36 / 9;
+                values[i / 36][i % 36] = ci < p.c ? x[p.aOffset + ((base + i / 36) * p.c + ci) * 9 + i % 9] : 0;
+            }
+            barrier();
+            [[unroll]] for (uint k = 0; k < 8; k++)
+            {
+                uint idx = k * 153 + lane / 16 * 17 + lane % 16;
+                [[unroll]] for (uint i = 0; i < 9; i++)
+                {
+                    uint a = i / 3, b = i % 3;
+                    float v = samples[idx + uint(a == 0) * 17 + uint(b == 0)];
+                    uint phase = (1 - a % 2) * 2 + 1 - b % 2;
+                    sums[phase] = fma(vec4(v), vec4(values[k][i], values[k][i + 9], values[k][i + 18], values[k][i + 27]), sums[phase]);
+                }
+            }
+            barrier();
+        }
+        if (row >= p.oh)
+        {
+            return;
+        }
+        [[unroll]] for (uint c = 0; c < 4; c++)
+        {
+            if (first + c < p.c)
+            {
+                [[unroll]] for (uint j = 0; j < 4; j++)
+                {
+                    store(((n * p.c + first + c) * p.h + row * 2 + j / 2) * p.w + col * 2 + j % 2, sums[j][c]);
+                }
+            }
+        }
+        return;
+    }
+    uint top = block / tiles * 4, n = group / ((p.k + 63) / 64), first = group % ((p.k + 63) / 64) * 64;
+    uint k = lane / 16 * 8;
+    vec4 old[8];
+    if (mode == 4 && first + k < p.k)
+    {
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                if (top + j < p.oh)
+                {
+                    old[i][j] = y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col];
+                }
+            }
+        }
+    }
+    vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        sums[i] = vec4(0);
+    }
+    for (uint base = 0; base < p.c; base += 4)
+    {
+        for (uint i = lane; i < 1188; i += 128)
+        {
+            uint xx = left * 2 + i % 33 - 1, yy = top * 2 + i % 297 / 33 - 1, ch = base + i / 297;
+            samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+        }
+        for (uint i = lane; i < 2304; i += 128)
+        {
+            uint oc = first + i / 36, ch = base + i % 36 / 9;
+            values[i / 36][i % 36] = oc < p.k && ch < p.c ? w[p.bOffset + (oc * p.c + ch) * 9 + i % 9] : 0;
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 36; i++)
+        {
+            uint idx = i / 9 * 297 + i % 9 / 3 * 33 + lane % 16 * 2 + i % 3;
+            vec4 val = vec4(samples[idx], samples[idx + 66], samples[idx + 132], samples[idx + 198]);
+            [[unroll]] for (uint j = 0; j < 8; j++)
+            {
+                sums[j] = fma(val, vec4(values[k + j][i]), sums[j]);
+            }
+        }
+        barrier();
+    }
+    if (first + k >= p.k)
+    {
+        return;
+    }
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            if (top + j < p.oh)
+            {
+                precise float v = p.alpha * sums[i][j];
+                if (mode == 4)
+                {
+                    v += p.beta * old[i][j];
+                }
+                y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col] = v;
+            }
+        }
+    }
+}

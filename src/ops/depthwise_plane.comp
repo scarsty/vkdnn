@@ -1,0 +1,135 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint spec = 51;
+const uint taps = spec / 16;
+const uint dilation = spec % 16 / 3;
+const uint direction = spec % 16 % 3;
+const uint pad = (taps / 2) * dilation;
+const uint pitch = 16 + 2 * pad;
+shared float tile[pitch * pitch];
+shared float sums[7][128];
+void store(uint i, float v)
+{
+    precise float val = p.alpha * v;
+    if (p.beta != 0)
+    {
+        val += p.beta * y[p.cOffset + i];
+    }
+    y[p.cOffset + i] = val;
+}
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint area = p.w * p.h;
+    uint plane = gl_WorkGroupID.y;
+    uint ch = plane % p.c;
+    // One group accumulates a filter row over all images of a channel.
+    if (direction == 2)
+    {
+        uint parts = gl_NumWorkGroups.x / taps;
+        uint part = gl_WorkGroupID.x % parts;
+        uint ky = gl_WorkGroupID.x / parts;
+        float acc[taps];
+        [[unroll]] for (uint j = 0; j < taps; ++j)
+        {
+            acc[j] = 0;
+        }
+        for (uint i = lane + 128 * part; i < p.n * area; i += 128 * parts)
+        {
+            uint batch = i / area;
+            uint offset = i % area;
+            uint row = offset / p.w + ky * dilation - pad;
+            uint col = offset % p.w;
+            uint base = (batch * p.c + ch) * area;
+            float v = w[p.bOffset + base + offset];
+            [[unroll]] for (uint j = 0; j < taps; ++j)
+            {
+                uint xx = col + j * dilation - pad;
+                if (row < p.h && xx < p.w)
+                {
+                    acc[j] = fma(v, x[p.aOffset + base + row * p.w + xx], acc[j]);
+                }
+            }
+        }
+        [[unroll]] for (uint j = 0; j < taps; ++j)
+        {
+            sums[j][lane] = acc[j];
+        }
+        barrier();
+        for (uint step = 64; step > 0; step /= 2)
+        {
+            if (lane < step)
+            {
+                [[unroll]] for (uint j = 0; j < taps; ++j)
+                {
+                    sums[j][lane] += sums[j][lane + step];
+                }
+            }
+            barrier();
+        }
+        if (lane < taps)
+        {
+            uint idx = (ch * taps + ky) * taps + lane;
+            if (parts == 1)
+            {
+                store(idx, sums[lane][0]);
+            }
+            else
+            {
+                y[idx * parts + part] = sums[lane][0];
+            }
+        }
+        return;
+    }
+    // The shared tile includes the halo. Each lane computes two output rows.
+    uint cols = (p.w + 15) / 16;
+    uint firstX = gl_WorkGroupID.x % cols * 16, firstY = gl_WorkGroupID.x / cols * 16;
+    for (uint i = lane; i < pitch * pitch; i += 128)
+    {
+        uint xx = firstX + i % pitch - pad, yy = firstY + i / pitch - pad;
+        float val = 0;
+        if (xx < p.w && yy < p.h)
+        {
+            uint idx = plane * area + yy * p.w + xx;
+            val = direction == 0 ? x[p.aOffset + idx] : w[p.bOffset + idx];
+        }
+        tile[i] = val;
+    }
+    barrier();
+    uint left = lane % 16, top = lane / 16;
+    uint xx = firstX + left, yy = firstY + top;
+    if (xx >= p.w || yy >= p.h)
+    {
+        return;
+    }
+    vec2 sum = vec2(0);
+    [[unroll]] for (uint a = 0; a < taps; ++a)
+    {
+        [[unroll]] for (uint b = 0; b < taps; ++b)
+        {
+            uint idx = (top + a * dilation) * pitch + left + b * dilation;
+            uint f = a * taps + b;
+            float wt = direction == 0 ? w[p.bOffset + ch * taps * taps + f] : x[p.aOffset + (ch + 1) * taps * taps - 1 - f];
+            sum = fma(vec2(tile[idx], tile[idx + 8 * pitch]), vec2(wt), sum);
+        }
+    }
+    uint outIdx = plane * area + yy * p.w + xx;
+    store(outIdx, sum.x);
+    if (yy + 8 < p.h)
+    {
+        store(outIdx + 8 * p.w, sum.y);
+    }
+}

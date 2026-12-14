@@ -1,0 +1,71 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 1024) in;
+layout(binding = 0, std430) readonly buffer X { float x[]; };
+layout(binding = 1, std430) readonly buffer D { float dy[]; };
+layout(binding = 2, std430) buffer Y { float y[]; };
+layout(push_constant) uniform Params { uint width, a, b, c, backward; }
+p;
+shared float partial[32];
+shared uint invalid[32];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, base = gl_WorkGroupID.x * p.width;
+    float value[20];
+    float sum = 0;
+    if (p.backward != 0)
+    {
+        for (uint j = 0; j < 20; ++j)
+        {
+            uint i = lane + 1024 * j;
+            if (i < p.width) { sum += x[p.a + base + i] * dy[p.b + base + i]; }
+        }
+    }
+    else
+    {
+        float m = uintBitsToFloat(0xff800000u);
+        uint bad = 0;
+        for (uint j = 0; j < 20; ++j)
+        {
+            uint i = lane + 1024 * j;
+            float v = i < p.width ? x[p.a + base + i] : uintBitsToFloat(0xff800000u);
+            bad |= uint((floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u);
+            value[j] = v;
+            m = max(m, v);
+        }
+        m = subgroupMax(m);
+        bad = subgroupOr(bad);
+        if (subgroupElect())
+        {
+            partial[gl_SubgroupID] = m;
+            invalid[gl_SubgroupID] = bad;
+        }
+        barrier();
+        m = subgroupMax(partial[gl_SubgroupInvocationID]);
+        bad = subgroupOr(invalid[gl_SubgroupInvocationID]);
+        barrier();
+        if (bad != 0 || (floatBitsToUint(m) & 0x7fffffffu) >= 0x7f800000u)
+        {
+            for (uint i = lane; i < p.width; i += 1024) { y[p.c + base + i] = uintBitsToFloat(0x7fc00000u); }
+            return;
+        }
+        for (uint j = 0; j < 20; ++j)
+        {
+            value[j] = exp(value[j] - m);
+            sum += value[j];
+        }
+    }
+    sum = subgroupAdd(sum);
+    if (subgroupElect()) { partial[gl_SubgroupID] = sum; }
+    barrier();
+    sum = subgroupAdd(partial[gl_SubgroupInvocationID]);
+    for (uint j = 0; j < 20; ++j)
+    {
+        uint i = lane + 1024 * j;
+        if (i < p.width)
+        {
+            float z = p.backward == 0 ? value[j] / sum : x[p.a + base + i] * (dy[p.b + base + i] - sum);
+            y[p.c + base + i] = z;
+        }
+    }
+}

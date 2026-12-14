@@ -280,6 +280,27 @@ void nearest(vkdnnHandle_t handle)
     for (float& value : gradient) { value *= 1.25f; }
     dx.expect(gradient);
 
+    for (int width : { 1, 19, 20, 33 })
+    {
+        int size = 2 * 3 * width;
+        Buffer grad(size * 4), out(size, std::numeric_limits<float>::quiet_NaN());
+        std::vector<float> host(size * 4), ref(size);
+        for (int i = 0; i < size * 4; ++i)
+        {
+            host[i] = float(i % 23 - 10);
+            ref[i / (4 * width) * width + i % (2 * width) / 2] += host[i];
+        }
+        grad.put(host);
+        vkdnnTensorView a{ 1, 2, 3, width, nullptr, out.data() }, b{ 1, 2, 6, 2 * width, nullptr, grad.data() };
+        ok(vkdnnNearestUpsampleBackwardEx(handle, a, b, 0));
+        out.expect(ref);
+        ok(vkdnnNearestUpsampleBackwardEx(handle, a, b, 1));
+        for (auto& val : ref)
+        {
+            val *= 2;
+        }
+        out.expect(ref);
+    }
     constexpr int wide = 131;
     Buffer wideX(2 * wide), wideY(12 * wide);
     std::vector<float> src(2 * wide), ref(12 * wide);
@@ -296,10 +317,14 @@ void nearest(vkdnnHandle_t handle)
 void nearestForwardPair(vkdnnHandle_t handle)
 {
     const uint32_t patterns[]{ 0x80000000u, 0x7f800000u, 0xff800000u, 0x7fc00011u, 1u };
-    for (const int w : { 1, 30, 31, 32, 33 })
+    for (const int w : { 1, 19, 20, 30, 31, 32, 33 })
     {
         constexpr int n = 2, c = 2, h = 3, inputPrefix = 2;
-        const int sh = w == 1 ? 1 : 3;
+        int sh = w == 1 ? 1 : 3;
+        if (w == 19 || w == 20)
+        {
+            sh = 2;
+        }
         const int sw = w == 30 ? 1 : 2;
         const int oh = h * sh, ow = w * sw;
         Buffer x(inputPrefix + n * c * h * w);

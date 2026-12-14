@@ -1,0 +1,122 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
+layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Lookup { uint lookupData[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+// F(4,3) stores a row of 32 consecutive tiles for each channel and component.
+// fc is the padded tile count. Zero-fill the last block before reduction.
+uint extent(uint n, uint d) { return n / (4 * d) * d + min(n % (4 * d), d); }
+uint origin(uint a, uint d) { return a / d * (4 * d) + a % d; }
+void main()
+{
+    uint linear = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+
+    uint tw = extent(p.ow, p.dw), tiles = tw * extent(p.oh, p.dh);
+    uint inputTiles = p.fc * p.c;
+    if (linear >= p.fc * (p.c + p.k))
+    {
+        return;
+    }
+    bool inputTransform = linear < inputTiles;
+    uint localIndex = inputTransform ? linear : linear - inputTiles;
+    uint channels = inputTransform ? p.c : p.k;
+    uint stride = channels * 32;
+    uint channel = localIndex / 32 % channels;
+    uint sampleIndex = localIndex / stride * 32 + localIndex % 32;
+    uint addr = (inputTransform ? 0 : 36 * inputTiles) + localIndex / stride * 36 * stride + localIndex % stride;
+    uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
+    uint row = origin(tile / tw, p.dh), col = origin(tile % tw, p.dw);
+    float tmp[36];
+    [[unroll]] for (uint j = 0; j < 6; j++)
+    {
+        float x[6], z[6];
+        [[unroll]] for (uint i = 0; i < 6; i++)
+        {
+            uint r = row + j * p.dh, c = col + i * p.dw;
+            x[i] = 0;
+            if (batch >= p.n)
+            {
+                continue;
+            }
+            if (inputTransform)
+            {
+                r -= p.ph;
+                c -= p.pw;
+                if (r < p.h && c < p.w)
+                {
+                    x[i] = inputData[p.aOffset + ((batch * p.c + channel) * p.h + r) * p.w + c];
+                }
+            }
+            else if (i < 4 && j < 4 && r < p.oh && c < p.ow)
+            {
+                x[i] = gradientData[p.bOffset + ((batch * p.k + channel) * p.oh + r) * p.ow + c];
+            }
+        }
+        if (inputTransform)
+        {
+            z[0] = 4 * x[0] - 5 * x[2] + x[4];
+            z[1] = -4 * (x[1] + x[2]) + x[3] + x[4];
+            z[2] = 4 * (x[1] - x[2]) - x[3] + x[4];
+            z[3] = 2 * (x[3] - x[1]) - x[2] + x[4];
+            z[4] = 2 * (x[1] - x[3]) - x[2] + x[4];
+            z[5] = 4 * x[1] - 5 * x[3] + x[5];
+        }
+        else
+        {
+            z[0] = x[0];
+            z[1] = x[0] + x[1] + x[2] + x[3];
+            z[2] = x[0] - x[1] + x[2] - x[3];
+            z[3] = x[0] + 2 * x[1] + 4 * x[2] + 8 * x[3];
+            z[4] = x[0] - 2 * x[1] + 4 * x[2] - 8 * x[3];
+            z[5] = x[3];
+        }
+        [[unroll]] for (uint i = 0; i < 6; i++)
+        {
+            tmp[6 * i + j] = z[i];
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 6; j++)
+    {
+        float x[6], z[6];
+        [[unroll]] for (uint i = 0; i < 6; i++)
+        {
+            x[i] = tmp[6 * j + i];
+        }
+        if (inputTransform)
+        {
+            z[0] = 4 * x[0] - 5 * x[2] + x[4];
+            z[1] = -4 * (x[1] + x[2]) + x[3] + x[4];
+            z[2] = 4 * (x[1] - x[2]) - x[3] + x[4];
+            z[3] = 2 * (x[3] - x[1]) - x[2] + x[4];
+            z[4] = 2 * (x[1] - x[3]) - x[2] + x[4];
+            z[5] = 4 * x[1] - 5 * x[3] + x[5];
+        }
+        else
+        {
+            z[0] = x[0];
+            z[1] = x[0] + x[1] + x[2] + x[3];
+            z[2] = x[0] - x[1] + x[2] - x[3];
+            z[3] = x[0] + 2 * x[1] + 4 * x[2] + 8 * x[3];
+            z[4] = x[0] - 2 * x[1] + 4 * x[2] - 8 * x[3];
+            z[5] = x[3];
+        }
+        [[unroll]] for (uint i = 0; i < 6; i++)
+        {
+            outputData[addr + (6 * i + j) * stride] = floatBitsToUint(z[i]);
+        }
+    }
+    return;
+}

@@ -64,7 +64,9 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     if (p.op == IndexingParams::NearestForward && p.output[0] == 2 * p.input[0] && p.offset[2] % 2 == 0)
     {
         constexpr uint32_t lanes = 64;
-        const uint32_t pairs = p.count / 2, groups = (pairs - 1) / lanes + 1;
+        const bool duplicateRows = p.output[1] == 2 * p.input[1];
+        const uint32_t pairs = p.count / 2, elements = duplicateRows ? pairs / 2 : pairs;
+        const uint32_t groups = (elements - 1) / lanes + 1;
         const uint32_t x = std::min(groups, limit), y = (groups - 1) / x + 1;
         if (y <= ctx->properties.limits.maxComputeWorkGroupCount[1])
         {
@@ -72,7 +74,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             const NearestForwardPairParams pair{ pairs, p.offset[0], p.offset[2] / 2, p.input[0],
                 nearestForwardPairDivisor(p.output[0]), nearestForwardPairDivisor(p.output[0] * rowsPerInput) };
             vkdnnMemory_t buffers[]{ memory[0], memory[2] };
-            return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, sizeof(nearestForwardPairSpirv), &pair, sizeof(pair), x, y);
+            return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, sizeof(nearestForwardPairSpirv), &pair, sizeof(pair), x, y, uint32_t(duplicateRows));
         }
     }
     const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };

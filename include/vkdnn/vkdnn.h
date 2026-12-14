@@ -262,7 +262,9 @@ typedef enum vkdnnActivationMode_t
     VKDNN_ACTIVATION_SIN_STEP = 12,
     VKDNN_ACTIVATION_ZIGZAG = 13,
     VKDNN_ACTIVATION_ABS = 14,
-    VKDNN_ACTIVATION_SOFTPLUS = 15
+    VKDNN_ACTIVATION_SOFTPLUS = 15,
+    VKDNN_ACTIVATION_SILU = 16,
+    VKDNN_ACTIVATION_HARDSWISH = 17
 } vkdnnActivationMode_t;
 typedef enum vkdnnPoolingMode_t
 {
@@ -570,7 +572,9 @@ typedef enum vkdnnActivationKind
     VKDNN_HELPER_SIN_STEP,
     VKDNN_HELPER_ZIGZAG,
     VKDNN_HELPER_ABS,
-    VKDNN_HELPER_SOFTPLUS
+    VKDNN_HELPER_SOFTPLUS,
+    VKDNN_HELPER_SILU,
+    VKDNN_HELPER_HARDSWISH
 } vkdnnActivationKind;
 
 /* Dense disjoint FP32 views. Pool output has ceil(H/2),ceil(W/2).
@@ -623,6 +627,29 @@ VKDNN_API vkdnnStatus_t vkdnnFirstTokenForwardEx(vkdnnHandle_t, vkdnnTensorView 
 VKDNN_API vkdnnStatus_t vkdnnFirstTokenBackwardEx(vkdnnHandle_t, vkdnnTensorView tokens, vkdnnTensorView output, float beta);
 /* FP32 pow(input + bias, exponent); exact in-place is supported. */
 VKDNN_API vkdnnStatus_t vkdnnElementPowEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float exponent, float bias);
+/* Row-major FP32 output[rows,cols] = input[rows,depth] * weight[depth,cols] + bias[cols].
+ * All four device ranges must be disjoint. */
+VKDNN_API vkdnnStatus_t vkdnnLinearForwardEx(vkdnnHandle_t handle, uint32_t rows, uint32_t depth, uint32_t cols, const float* input, const float* weight, const float* bias, float* output);
+/* Dense device arrays. All active ranges must be disjoint. L1 writes one mean.
+ * Indexed cross entropy reads FP32 NCHW logits and N*H*W signed 32-bit labels.
+ * Forward writes two floats (mean loss, number of nonignored positions). Use
+ * the same pair for backward, which writes scale*dLoss + beta*old gradient.
+ * All ignored returns NaN loss and zero contribution. Out-of-range nonignored
+ * labels give NaN loss and NaN gradients at those positions. */
+VKDNN_API vkdnnStatus_t vkdnnL1LossMeanForwardEx(vkdnnHandle_t handle, size_t count, const float* prediction, const float* target, float* loss);
+VKDNN_API vkdnnStatus_t vkdnnIndexedCrossEntropyForwardEx(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, float* lossAndCount);
+VKDNN_API vkdnnStatus_t vkdnnIndexedCrossEntropyBackwardEx(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, const float* lossAndCount, float scale, float beta);
+/* Symmetric reflection padding without repeating edge pixels.
+ * Each padding width is half the difference in the corresponding view extent,
+ * and must be smaller than that input extent. Active FP32 ranges must be disjoint.
+ * Backward gathers output.gradient and adds beta times the old input.gradient. */
+VKDNN_API vkdnnStatus_t vkdnnReflectPadForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnReflectPadBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta);
+/* Concatenate two or three disjoint dense FP32 NCHW views on the channel axis.
+ * Forward uses data pointers. Backward splits output.gradient and adds beta
+ * times the previous input gradients. All active ranges must be disjoint. */
+VKDNN_API vkdnnStatus_t vkdnnConcatChannelsForwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnConcatChannelsBackwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output, float beta);
 /* Dense, disjoint FP32 views. Blocks must tile the image. Patch output is
  * [N,1,tokens,C*block*block]; space-to-depth is [N,C*block*block,H/block,W/block]. */
 VKDNN_API vkdnnStatus_t vkdnnBlockLayoutForwardEx(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout);

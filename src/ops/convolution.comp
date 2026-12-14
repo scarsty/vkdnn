@@ -262,13 +262,49 @@ void main()
         }
         return;
     }
+    if (p.op == 55)
+    {
+        uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
+        for (uint j = 0; j < 8; j++)
+        {
+            uint idx = base + j * 64;
+            uint r = p.h == 1 && p.w == 1 ? idx / (p.oh * p.ow) : idx;
+            float a = x[p.aOffset + idx], b = w[p.bOffset + r];
+            if (p.nan == 0)
+            {
+                if (nanBits(a))
+                {
+                    a = 0;
+                }
+                if (nanBits(b))
+                {
+                    b = 0;
+                }
+            }
+            float v = product(a, b);
+            y[p.cOffset + idx] = nanBits(v) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+        return;
+    }
     if (p.op == 24)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
         {
             uint idx = base + j * 64;
-            float v = x[p.aOffset + idx] + w[p.bOffset + idx];
+            float a = x[p.aOffset + idx], b = w[p.bOffset + idx];
+            if (p.nan == 0)
+            {
+                if (nanBits(a))
+                {
+                    a = 0;
+                }
+                if (nanBits(b))
+                {
+                    b = 0;
+                }
+            }
+            float v = a + b;
             y[p.cOffset + idx] = nanBits(v) ? uintBitsToFloat(0x7fc00000u) : v;
         }
         return;

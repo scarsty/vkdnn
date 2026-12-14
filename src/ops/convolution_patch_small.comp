@@ -1,0 +1,89 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint mode = 1;
+layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
+layout(binding = 1, std430) readonly buffer B { vec4 b[]; };
+layout(binding = 2, std430) buffer Y { vec4 y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, kind, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+}
+p;
+void storeValue(uint i, vec4 sum)
+{
+    precise vec4 v = sum * p.alpha;
+    if (p.beta != 0) { v += p.beta * y[i]; }
+    y[i] = mix(v, vec4(uintBitsToFloat(0x7fc00000u)), isnan(v));
+}
+// A workgroup shares four patch rows and the 32 corresponding filters.
+shared vec4 tile[8][65];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, area = p.ow * p.oh;
+    uint batch = gl_WorkGroupID.y / (mode == 1 ? p.k / 32 : p.c);
+    uint first = gl_WorkGroupID.y % (mode == 1 ? p.k / 32 : p.c);
+    uint pos = gl_WorkGroupID.x * 64 + lane;
+    if (mode == 1)
+    {
+        vec4 sums[8];
+        [[unroll]] for (uint i = 0; i < 8; i++) { sums[i] = vec4(0); }
+        for (uint ch = 0; ch < p.c; ch++)
+        {
+            uint start = p.aOffset / 4 + ((batch * p.c + ch) * p.h + (pos / p.ow) * 4) * p.ow + pos % p.ow;
+            [[unroll]] for (uint r = 0; r < 4; r++)
+            {
+                tile[r][lane] = pos < area ? a[start + r * p.ow] : vec4(0);
+            }
+            [[unroll]] for (uint i = 0; i < 2; i++)
+            {
+                uint index = lane + 64 * i;
+                tile[4 + index / 32][index % 32] = b[p.bOffset / 4 + ((first * 32 + index / 4) * p.c + ch) * 4 + index % 4];
+            }
+            barrier();
+            [[unroll]] for (uint r = 0; r < 4; r++)
+            {
+                [[unroll]] for (uint j = 0; j < 4; j++)
+                {
+                    vec4 pix = vec4(tile[r][lane % 16 * 4][j], tile[r][lane % 16 * 4 + 1][j], tile[r][lane % 16 * 4 + 2][j], tile[r][lane % 16 * 4 + 3][j]);
+                    [[unroll]] for (uint i = 0; i < 8; i++)
+                    {
+                        uint f = lane / 16 + 4 * i;
+                        sums[i] = fma(pix, vec4(tile[4 + f / 8][f % 8 * 4 + r][j]), sums[i]);
+                    }
+                }
+            }
+            barrier();
+        }
+        uint col = gl_WorkGroupID.x * 64 + lane % 16 * 4;
+        if (col < area)
+        {
+            [[unroll]] for (uint i = 0; i < 8; i++)
+            {
+                storeValue((p.cOffset + (batch * p.k + first * 32 + lane / 16 + 4 * i) * area + col) / 4, sums[i]);
+            }
+        }
+    }
+    else
+    {
+        vec4 sums[4];
+        [[unroll]] for (uint j = 0; j < 4; j++) { sums[j] = vec4(0); }
+        if (pos >= area) { return; }
+        for (uint k = 0; k < p.k; k += 4)
+        {
+            [[unroll]] for (uint t = 0; t < 4; t++)
+            {
+                float grad = b[(p.bOffset + (batch * p.k + k + t) * area + pos) / 4][pos % 4];
+                [[unroll]] for (uint j = 0; j < 4; j++)
+                {
+                    sums[j] = fma(vec4(grad), a[p.aOffset / 4 + ((k + t) * p.c + first) * 4 + j], sums[j]);
+                }
+            }
+        }
+        uint start = p.cOffset / 4 + ((batch * p.c + first) * p.h + pos / p.ow * 4) * p.ow + pos % p.ow;
+        [[unroll]] for (uint r = 0; r < 4; r++) { storeValue(start + r * p.ow, sums[r]); }
+    }
+}

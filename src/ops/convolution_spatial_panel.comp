@@ -1,0 +1,393 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint path = 1;
+layout(set = 0, binding = 0, std430) readonly buffer First { float a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Second { float b[]; };
+layout(set = 0, binding = 2, std430) buffer Result { float y[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Packed { float weights[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+}
+p;
+// Specialization IDs: 1 forward, 2 input gradient, 3 filter gradient,
+// 4 input gradient by parity, 5 merge, 6/7 pack, 8 narrow filter panel.
+const bool slim = path == 8;
+// Narrow RGB filters share the gradient panel across multiple taps.
+const bool rgb = path == 9;
+const bool filterGrad = path == 3 || slim || rgb;
+const uint width = slim ? 32 : 64;
+const uint perLane = width / 8;
+const bool inputGrad = path == 2 || path == 4;
+shared float leftTile[16][65];
+shared float rightTile[16][65];
+void storeResult(uint at, float value)
+{
+    precise float result = p.alpha * value;
+    if (p.beta != 0.0)
+    {
+        result += p.beta * y[at];
+    }
+    y[at] = isnan(result) ? uintBitsToFloat(0x7fc00000u) : result;
+}
+// A zero inserted for padding must not propagate an unrelated nonfinite weight.
+float repair(uint batch, uint channel, uint pos)
+{
+    uint area = p.oh * p.ow, plane = p.h * p.w;
+    uint width = inputGrad ? p.w : p.ow;
+    uint channels = inputGrad ? p.k : p.c;
+    float sum = 0.0;
+    for (uint tap = 0; tap < p.kh * p.kw; ++tap)
+    {
+        int dr = int(tap / p.kw * p.dh) - int(p.ph), dc = int(tap % p.kw * p.dw) - int(p.pw);
+        int row = int(pos / width), col = int(pos % width);
+        if (inputGrad)
+        {
+            row -= dr;
+            col -= dc;
+            if (row < 0 || col < 0 || uint(row) % p.sh != 0 || uint(col) % p.sw != 0)
+            {
+                continue;
+            }
+            row /= int(p.sh);
+            col /= int(p.sw);
+            if (row >= int(p.oh) || col >= int(p.ow))
+            {
+                continue;
+            }
+        }
+        else
+        {
+            row = row * int(p.sh) + dr;
+            col = col * int(p.sw) + dc;
+            if (uint(row) >= p.h || uint(col) >= p.w)
+            {
+                continue;
+            }
+        }
+        for (uint q = 0; q < channels; ++q)
+        {
+            uint w = (inputGrad ? q * p.c + channel : channel * p.c + q) * p.kh * p.kw + tap;
+            if (inputGrad)
+            {
+                sum = fma(a[p.aOffset + w], b[p.bOffset + (batch * p.k + q) * area + uint(row) * p.ow + uint(col)], sum);
+            }
+            else
+            {
+                sum = fma(b[p.bOffset + w], a[p.aOffset + (batch * p.c + q) * plane + uint(row) * p.w + uint(col)], sum);
+            }
+        }
+    }
+    return sum;
+}
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint id = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (path == 6 || path == 7)
+    {
+        // Repack each call so updated training weights are visible immediately.
+        const uint side = 16;
+        uint taps = p.kh * p.kw;
+        if (path == 6)
+        {
+            // Transpose a channel tile in shared memory. Both global writes
+            // and the channel dimension of the incoming patch stay contiguous.
+            uint tile = id / taps, tap = id % taps;
+            uint columns = (p.c + side - 1) / side;
+            uint ic = tile % columns * side, oc = tile / columns * side;
+            uint x = lane % side;
+            [[unroll]] for (uint v = 0; v < side; v += 4)
+            {
+                uint r = lane / side + v;
+                float value = 0.0;
+                if (oc + r < p.k && ic + x < p.c)
+                {
+                    value = b[p.bOffset + ((oc + r) * p.c + ic + x) * taps + tap];
+                }
+                leftTile[r][x] = value;
+            }
+            barrier();
+            [[unroll]] for (uint v = 0; v < side; v += 4)
+            {
+                uint r = lane / side + v;
+                if (ic + r < p.c && oc + x < p.k)
+                {
+                    y[(tap * p.c + ic + r) * p.k + oc + x] = leftTile[x][r];
+                }
+            }
+        }
+        else
+        {
+            uint index = id * 64 + lane;
+            if (index < p.c * p.k * taps)
+            {
+                y[(index % taps) * p.k * p.c + index / taps] = a[p.aOffset + index];
+            }
+        }
+        return;
+    }
+    if (path == 5)
+    {
+        uint i = id * 64 + lane;
+        if (i >= p.count)
+        {
+            return;
+        }
+        float sum = 0.0;
+        for (uint s = 0; s < p.groups; ++s)
+        {
+            sum += a[s * p.count + i];
+        }
+        storeResult(p.cOffset + i, sum);
+        return;
+    }
+    uint area = p.oh * p.ow, plane = p.h * p.w, taps = p.kh * p.kw;
+    uint rows = inputGrad ? p.c : p.k, cols = area;
+    if (filterGrad)
+    {
+        cols = rgb ? p.c * taps : p.c;
+    }
+    uint nt = (cols + width - 1) / width, mt = (rows + 63) / 64;
+    uint tx = id % nt * width, ty = id / nt % mt * 64, z = id / nt / mt;
+    uint batch = z, phase = 0, part = 0;
+    if (path == 4)
+    {
+        batch = z / 4;
+        phase = z % 4;
+    }
+    if (filterGrad)
+    {
+        part = rgb ? z : z / taps;
+        if (part >= p.groups)
+        {
+            return;
+        }
+    }
+    else if (batch >= p.n)
+    {
+        return;
+    }
+    // A workgroup owns a 64 by 64 output tile (32 columns for narrow dW).
+    // All lanes participate in both barriers, even at the image and channel tails.
+    uint laneX = lane % 8, laneY = lane / 8;
+    float acc[8][8];
+    [[unroll]] for (uint m = 0; m < 8; m++)
+    {
+        [[unroll]] for (uint v = 0; v < perLane; v++)
+        {
+            acc[m][v] = 0.0;
+        }
+    }
+    uint channels = inputGrad ? p.k : p.c;
+    uint steps = (channels + 15) / 16;
+    uint blocks = taps * steps;
+    if (path == 4)
+    {
+        blocks = (taps / 4) * steps;
+    }
+    if (filterGrad)
+    {
+        blocks = (p.n * area + 15) / 16;
+    }
+    uint span = p.ow, validArea = area;
+    uint dyBase = 0;
+    if (filterGrad && p.sh == 1)
+    {
+        // Skip padding entirely: every reduction step visits a valid X/dY pair.
+        int dr = int((z % taps) / p.kw * p.dh) - int(p.ph);
+        int dc = int((z % taps) % p.kw * p.dw) - int(p.pw);
+        span = p.ow - uint(abs(dc));
+        validArea = span * (p.oh - uint(abs(dr)));
+        dyBase = uint(max(-dr, 0)) * p.ow + uint(max(-dc, 0));
+        blocks = (p.n * validArea + 15) / 16;
+    }
+
+    if (filterGrad)
+    {
+        // Keep consecutive pixels in each partition to improve cache locality.
+        uint spanBlocks = (blocks + p.groups - 1) / p.groups;
+        blocks = min(blocks, (part + 1) * spanBlocks);
+        part *= spanBlocks;
+    }
+    [[dont_unroll]] for (uint block = part; block < blocks; ++block)
+    {
+        uint tap = block / steps;
+        if (path == 4)
+        {
+            if (p.kh == 2)
+            {
+                tap = phase;
+            }
+            else
+            {
+                tap = (1 - phase / 2 + 2 * (tap / 2)) * 4 + 1 - phase % 2 + 2 * (tap % 2);
+            }
+        }
+        if (filterGrad)
+        {
+            tap = z % taps;
+        }
+        int dr = int(tap / p.kw * p.dh) - int(p.ph), dc = int(tap % p.kw * p.dw) - int(p.pw);
+        uint q0 = block % steps * 16;
+        if (filterGrad)
+        {
+            // Distribute the spatial reduction over independent filter panels.
+            uint q = lane % 16, index = block * 16 + q, im = index / validArea, offset = index % validArea;
+            uint at = dyBase + (offset / span) * p.ow + offset % span;
+            uint row = at / p.ow * p.sh + uint(dr), col = at % p.ow * p.sw + uint(dc);
+            bool valid = im < p.n && row < p.h && col < p.w;
+            [[unroll]] for (uint u = 0; u < 16; ++u)
+            {
+                uint off = lane / 16 + 4 * u;
+                float av = 0.0, bv = 0.0;
+                if (rgb)
+                {
+                    uint f = tx + off;
+                    uint rr = at / p.ow * 2 + (f % taps) / p.kw - p.ph;
+                    uint cc = at % p.ow * 2 + f % p.kw - p.pw;
+                    if (im < p.n && f < cols && rr < p.h && cc < p.w)
+                    {
+                        av = a[p.aOffset + (im * p.c + f / taps) * plane + rr * p.w + cc];
+                    }
+                }
+                else if (valid && off < width && tx + off < p.c)
+                {
+                    av = a[p.aOffset + (im * p.c + tx + off) * plane + row * p.w + col];
+                }
+                if ((rgb ? im < p.n : valid) && ty + off < p.k)
+                {
+                    bv = b[p.bOffset + (im * p.k + ty + off) * area + at];
+                }
+                leftTile[q][off] = av;
+                rightTile[q][off] = bv;
+            }
+        }
+        else
+        {
+            uint off = lane % 64, pos = tx + off;
+            uint row = pos / p.ow, col = pos % p.ow;
+            if (path == 4)
+            {
+                row = (row * 2 + phase / 2 - uint(dr)) / 2;
+                col = (col * 2 + phase % 2 - uint(dc)) / 2;
+            }
+            else if (inputGrad)
+            {
+                row -= uint(dr);
+                col -= uint(dc);
+            }
+            else
+            {
+                row = row * p.sh + uint(dr);
+                col = col * p.sw + uint(dc);
+            }
+            bool valid = pos < area && row < (inputGrad ? p.oh : p.h) && col < (inputGrad ? p.ow : p.w);
+            [[unroll]] for (uint u = 0; u < 16; ++u)
+            {
+                uint q = u, channel = q0 + q;
+                float av = 0.0, bv = 0.0;
+                if (valid && channel < channels)
+                {
+                    if (inputGrad)
+                    {
+                        av = b[p.bOffset + (batch * p.k + channel) * area + row * p.ow + col];
+                    }
+                    else
+                    {
+                        av = a[p.aOffset + (batch * p.c + channel) * plane + row * p.w + col];
+                    }
+                }
+                if (ty + off < rows && channel < channels)
+                {
+                    bv = weights[(tap * channels + channel) * rows + ty + off];
+                }
+                leftTile[q][off] = av;
+                rightTile[q][off] = bv;
+            }
+        }
+        barrier();
+        [[unroll]] for (uint q = 0; q < 16; ++q)
+        {
+            float l[8];
+            [[unroll]] for (uint v = 0; v < perLane; v++)
+            {
+                l[v] = leftTile[q][laneX + v * 8];
+            }
+            [[unroll]] for (uint m = 0; m < 8; m++)
+            {
+                float r = rightTile[q][laneY + 8 * m];
+                [[unroll]] for (uint v = 0; v < perLane; v++)
+                {
+                    acc[m][v] = fma(l[v], r, acc[m][v]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint m = 0; m < 8; m++)
+    {
+        uint channel = ty + laneY + 8 * m;
+        if (channel >= rows)
+        {
+            continue;
+        }
+        [[unroll]] for (uint v = 0; v < perLane; v++)
+        {
+            uint pos = tx + laneX + 8 * v;
+            if (pos >= cols)
+            {
+                continue;
+            }
+            float val = acc[m][v];
+            if (filterGrad)
+            {
+                uint idx = (channel * p.c + pos) * taps + z % taps;
+                if (rgb)
+                {
+                    idx = channel * cols + pos;
+                    // Avoid multiplying an implicit zero at the border by an infinite or NaN gradient.
+                    if (isinf(val) || isnan(val))
+                    {
+                        val = 0.0;
+                        uint count = (blocks - part) * 16;
+                        for (uint r = 0; r < count; ++r)
+                        {
+                            uint index = part * 16 + r;
+                            uint im = index / area, at = index % area;
+                            uint rr = at / p.ow * 2 + (pos % taps) / p.kw - p.ph, cc = at % p.ow * 2 + pos % p.kw - p.pw;
+                            if (im < p.n && rr < p.h && cc < p.w)
+                            {
+                                val = fma(a[p.aOffset + (im * p.c + pos / taps) * plane + rr * p.w + cc], b[p.bOffset + (im * p.k + channel) * area + at], val);
+                            }
+                        }
+                    }
+                }
+                if (p.groups > 1)
+                {
+                    y[(rgb ? z : z / taps) * p.count + idx] = val;
+                }
+                else
+                {
+                    storeResult(p.cOffset + idx, val);
+                }
+            }
+            else
+            {
+                if (path == 4)
+                {
+                    pos = (pos / p.ow * 2 + phase / 2) * p.w + pos % p.ow * 2 + phase % 2;
+                }
+                if (isnan(val) || isinf(val))
+                {
+                    val = repair(batch, channel, pos);
+                }
+                storeResult(p.cOffset + (batch * rows + channel) * (inputGrad ? plane : area) + pos, val);
+            }
+        }
+    }
+}

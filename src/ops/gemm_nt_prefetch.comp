@@ -1,0 +1,129 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint N = 128;
+// Each lane keeps two groups of four rows in registers. Stage the next
+// reduction slab while the current slab is consumed from shared memory.
+const uint M = 128, T = 256, K = 32, span = 16;
+shared vec4 A[K][M / 4];
+shared vec4 B[K][N / 4];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint gx = gl_WorkGroupID.x, gy = gl_WorkGroupID.y;
+    if (N == 96)
+    {
+        uint id = gx + gy * gl_NumWorkGroups.x;
+        gx = id / gl_NumWorkGroups.y;
+        gy = id % gl_NumWorkGroups.y;
+    }
+    const uint split = 2;
+    uint r = lane % split + lane / (split * 16) * split, s = lane / split % 16;
+    uint row = gx * M / 4, col = gy * N;
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4, depth = p.k, cols = p.n;
+    precise vec4 sum[16];
+    [[unroll]] for (uint j = 0; j < 16; j++)
+    {
+        sum[j] = vec4(0);
+    }
+    vec4 va[K * M / 4 / T], vb[K * N / 4 / T];
+    {
+        uint base = 0;
+        [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
+        {
+            uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
+            va[j] = base + k < depth ? a[p.aOffset / 4 + row + rr + (base + k) * lda] : vec4(0);
+        }
+        [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
+        {
+            uint i = lane + j * T, k = i / (N / 4), cc = i % (N / 4);
+            vb[j] = base + k < depth ? b[p.bOffset / 4 + col / 4 + cc + (base + k) * ldb] : vec4(0);
+        }
+    }
+    for (uint iter = 0; iter < depth; iter += K)
+    {
+        uint base = iter + K < depth ? iter + K : 0;
+        [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
+        {
+            uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
+            A[k][rr] = va[j];
+        }
+        [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
+        {
+            uint i = lane + j * T, k = i / (N / 4), cc = i % (N / 4);
+            B[k][cc] = vb[j];
+        }
+        [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
+        {
+            uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
+            va[j] = base + k < depth ? a[p.aOffset / 4 + row + rr + (base + k) * lda] : vec4(0);
+        }
+        [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
+        {
+            uint i = lane + j * T, k = i / (N / 4), cc = i % (N / 4);
+            vb[j] = base + k < depth ? b[p.bOffset / 4 + col / 4 + cc + (base + k) * ldb] : vec4(0);
+        }
+        barrier();
+        [[dont_unroll]] for (uint block = 0; block < K; block += span)
+        {
+            [[unroll]] for (uint j = 0; j < span; j++)
+            {
+                uint k = block + j;
+                vec4 a0 = A[k][r], a1 = A[k][r + M / 8];
+                if (N == 96)
+                {
+                    // Six columns per lane. The last 32 columns share pairs of lanes.
+                    vec4 b0 = B[k][s], b1 = B[k][16 + s % 8];
+                    [[unroll]] for (uint z = 0; z < 4; z++)
+                    {
+                        sum[z] = fma(a0, vec4(b0[z]), sum[z]);
+                        sum[6 + z] = fma(a1, vec4(b0[z]), sum[6 + z]);
+                    }
+                    [[unroll]] for (uint z = 0; z < 2; z++)
+                    {
+                        sum[4 + z] = fma(a0, vec4(b1[z + 2 * (s / 8)]), sum[4 + z]);
+                        sum[10 + z] = fma(a1, vec4(b1[z + 2 * (s / 8)]), sum[10 + z]);
+                    }
+                }
+                else
+                {
+                    uint mask = 0;
+                    vec4 b0 = B[k][s ^ mask], b1 = B[k][(s + 16) ^ mask];
+                    [[unroll]] for (uint z = 0; z < 4; z++)
+                    {
+                        sum[z] = fma(a0, vec4(b0[z]), sum[z]);
+                        sum[4 + z] = fma(a0, vec4(b1[z]), sum[4 + z]);
+                        sum[8 + z] = fma(a1, vec4(b0[z]), sum[8 + z]);
+                        sum[12 + z] = fma(a1, vec4(b1[z]), sum[12 + z]);
+                    }
+                }
+            }
+        }
+        barrier();
+    }
+    const uint columns = N / 16;
+    [[unroll]] for (uint j = 0; j < 2; j++)
+    {
+        uint rr = row + r + j * 16;
+        [[unroll]] for (uint z = 0; z < columns; z++)
+        {
+            uint cc = col + s * 4 + z % 4 + z / 4 * 64;
+            if (N == 96 && z >= 4)
+            {
+                cc = col + 64 + s % 8 * 4 + 2 * (s / 8) + z - 4;
+            }
+            c[p.cOffset / 4 + cc * ldc + rr] = p.alpha * sum[j * columns + z];
+        }
+    }
+}

@@ -617,6 +617,10 @@ int main(int argc, char** argv)
     batch(handle, VKDNN_BATCHNORM_SPATIAL_PERSISTENT, 7, 5, 17, 19);
     group(handle);
     group(handle, 20, 12);
+    group(handle, 73, 7);
+    group(handle, 32, 16);
+    group(handle, 57, 9);
+    group(handle, 68, 39);
     lrn(handle);
     lrnBackwardTile(handle, 252, 5, true);
     lrnBackwardTile(handle, 256, 5, true);

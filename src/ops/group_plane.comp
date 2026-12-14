@@ -1,0 +1,136 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint spec = 16;
+const uint width = spec / 4;
+const uint direction = spec % 4;
+shared float tile[4 * 324];
+shared float filterTile[144];
+shared vec3 tmp[128];
+void store(uint i, float v)
+{
+    precise float val = p.alpha * v;
+    if (p.beta != 0)
+    {
+        val += p.beta * y[p.cOffset + i];
+    }
+    y[p.cOffset + i] = val;
+}
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, area = p.w * p.h;
+    if (direction == 2)
+    {
+        uint ch = gl_WorkGroupID.y;
+        uint ky = gl_WorkGroupID.x % 3, ci = gl_WorkGroupID.x / 3;
+        vec3 acc = vec3(0);
+        for (uint i = lane; i < p.n * area; i += 128)
+        {
+            uint batch = i / area, offset = i % area, row = offset / p.w + ky - 1, col = offset % p.w;
+            if (row >= p.h)
+            {
+                continue;
+            }
+            uint pos = p.aOffset + ((batch * p.c + ch / width * width + ci) * p.h + row) * p.w + col;
+            float v = w[p.bOffset + (batch * p.c + ch) * area + offset];
+            vec3 sampleX = vec3(col > 0 ? x[pos - 1] : 0, x[pos], col + 1 < p.w ? x[pos + 1] : 0);
+            if (col > 0)
+            {
+                acc.x = fma(v, sampleX.x, acc.x);
+            }
+            acc.y = fma(v, sampleX.y, acc.y);
+            if (col + 1 < p.w)
+            {
+                acc.z = fma(v, sampleX.z, acc.z);
+            }
+        }
+        tmp[lane] = acc;
+        barrier();
+        for (uint step = 64; step > 0; step /= 2)
+        {
+            if (lane < step)
+            {
+                tmp[lane] += tmp[lane + step];
+            }
+            barrier();
+        }
+        if (lane < 3)
+        {
+            store((ch * width + ci) * 9 + ky * 3 + lane, tmp[0][lane]);
+        }
+        return;
+    }
+    uint cols = (p.w + 15) / 16;
+    uint firstX = gl_WorkGroupID.x % cols * 16, firstY = gl_WorkGroupID.x / cols * 16;
+    uint left = lane % 16, top = lane / 16;
+    uint xx = firstX + left, yy = firstY + top;
+    uint origin = gl_WorkGroupID.y * 4, firstK = origin % p.c;
+    vec4 lo = vec4(0), hi = vec4(0);
+    for (uint base = 0; base < width; base += 4)
+    {
+        for (uint i = lane; i < 4 * 324; i += 128)
+        {
+            uint col = firstX + i % 18 - 1, row = firstY + i % 324 / 18 - 1;
+            float val = 0;
+            if (col < p.w && row < p.h)
+            {
+                uint idx = (origin / width * width + base + i / 324) * area + row * p.w + col;
+                val = direction == 0 ? x[p.aOffset + idx] : w[p.bOffset + idx];
+            }
+            tile[i] = val;
+        }
+        for (uint i = lane; i < 144; i += 128)
+        {
+            uint ch = i / 36, k = i / 9 % 4, tap = i % 9;
+            uint fi = ((firstK + k) * width + base + ch) * 9 + tap;
+            uint bi = ((firstK / width * width + base + ch) * width + firstK % width + k) * 9 + 8 - tap;
+            filterTile[i] = direction == 0 ? w[p.bOffset + fi] : x[p.aOffset + bi];
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 36; ++i)
+        {
+            uint idx = i / 9 * 324 + (top + i % 9 / 3) * 18 + left + i % 3;
+            uint f = i / 9 * 36 + i % 9;
+            vec4 wt = vec4(filterTile[f], filterTile[f + 9], filterTile[f + 18], filterTile[f + 27]);
+            // Skip padding to keep non-finite coefficients outside the image out of the sum.
+            if (xx + i % 3 - 1 >= p.w)
+            {
+                continue;
+            }
+            if (yy + i % 9 / 3 - 1 < p.h)
+            {
+                lo = fma(vec4(tile[idx]), wt, lo);
+            }
+            if (yy + 8 + i % 9 / 3 - 1 < p.h)
+            {
+                hi = fma(vec4(tile[idx + 144]), wt, hi);
+            }
+        }
+        barrier();
+    }
+    if (xx >= p.w || yy >= p.h)
+    {
+        return;
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        uint idx = (origin + j) * area + yy * p.w + xx;
+        store(idx, lo[j]);
+        if (yy + 8 < p.h)
+        {
+            store(idx + 8 * p.w, hi[j]);
+        }
+    }
+}

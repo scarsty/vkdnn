@@ -1,0 +1,193 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint path = 1;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
+layout(binding = 2, std430) buffer Output { float y[]; };
+layout(binding = 3, std430) buffer Scratch { float scratch[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+}
+p;
+void image(float x[6], out float z[6])
+{
+    z[0] = 4 * x[0] - 5 * x[2] + x[4];
+    z[1] = -4 * (x[1] + x[2]) + x[3] + x[4];
+    z[2] = 4 * (x[1] - x[2]) - x[3] + x[4];
+    z[3] = 2 * (x[3] - x[1]) - x[2] + x[4];
+    z[4] = 2 * (x[1] - x[3]) - x[2] + x[4];
+    z[5] = 4 * x[1] - 5 * x[3] + x[5];
+}
+void filterTile(float x[3], out float z[6])
+{
+    z[0] = x[0] * .25;
+    z[1] = -(x[0] + x[1] + x[2]) / 6;
+    z[2] = (x[1] - x[0] - x[2]) / 6;
+    z[3] = (x[0] + 2 * x[1] + 4 * x[2]) / 24;
+    z[4] = (x[0] - 2 * x[1] + 4 * x[2]) / 24;
+    z[5] = x[2];
+}
+void inverseTile(float x[6], out float z[4])
+{
+    z[0] = x[0] + (x[1] + x[2]) + (x[3] + x[4]);
+    z[1] = (x[1] - x[2]) + 2 * (x[3] - x[4]);
+    z[2] = (x[1] + x[2]) + 4 * (x[3] + x[4]);
+    z[3] = x[5] + (x[1] - x[2]) + 8 * (x[3] - x[4]);
+}
+float weight(uint i, uint o, uint tap)
+{
+    uint addr = (o * p.c + i) * 9 + tap;
+    if (p.nan == 19)
+    {
+        addr = (i * p.k + o) * 9 + 8 - tap;
+    }
+    return w[p.bOffset + addr];
+}
+uint extent(uint n, uint d) { return n / (4 * d) * d + min(n % (4 * d), d); }
+uint origin(uint a, uint d) { return a / d * (4 * d) + a % d; }
+void main()
+{
+    uint id = (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y) * 64 + gl_LocalInvocationID.x;
+    uint pitch = p.groups, inputs = p.fc, outputs = p.mode, tw = extent(p.ow, p.dw), tiles = tw * extent(p.oh, p.dh);
+    uint index = id % pitch, ch = id / pitch, batch = index / tiles, local = index % tiles;
+    uint row = origin(local / tw, p.dh), col = origin(local % tw, p.dw);
+    uint offset = pitch * inputs * 36, outStart = offset + inputs * outputs * 36;
+    if (path == 1)
+    {
+        if (id >= pitch * inputs)
+        {
+            return;
+        }
+        float tmp[36];
+        [[unroll]] for (uint j = 0; j < 6; j++)
+        {
+            float v[6], z[6];
+            [[unroll]] for (uint i = 0; i < 6; i++)
+            {
+                uint r = row + j * p.dh - p.ph, c = col + i * p.dw - p.pw;
+                v[i] = ch < p.c && batch < p.n && r < p.h && c < p.w ? x[p.aOffset + ((batch * p.c + ch) * p.h + r) * p.w + c] : 0;
+            }
+            image(v, z);
+            [[unroll]] for (uint i = 0; i < 6; i++)
+            {
+                tmp[i * 6 + j] = z[i];
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 6; j++)
+        {
+            float v[6], z[6];
+            [[unroll]] for (uint i = 0; i < 6; i++)
+            {
+                v[i] = tmp[j * 6 + i];
+            }
+            image(v, z);
+            [[unroll]] for (uint i = 0; i < 6; i++)
+            {
+                scratch[id + (i * 6 + j) * pitch * inputs] = z[i];
+            }
+        }
+        return;
+    }
+    if (path == 2)
+    {
+        if (id >= inputs * outputs)
+        {
+            return;
+        }
+        uint iChannel = id / outputs, o = id % outputs;
+        float tmp[18];
+        [[unroll]] for (uint j = 0; j < 3; j++)
+        {
+            float v[3], z[6];
+            [[unroll]] for (uint i = 0; i < 3; i++)
+            {
+                v[i] = iChannel < p.c && o < p.k ? weight(iChannel, o, 3 * j + i) : 0;
+            }
+            filterTile(v, z);
+            [[unroll]] for (uint i = 0; i < 6; i++)
+            {
+                tmp[i * 3 + j] = z[i];
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 6; j++)
+        {
+            float v[3], z[6];
+            [[unroll]] for (uint i = 0; i < 3; i++)
+            {
+                v[i] = tmp[j * 3 + i];
+            }
+            filterTile(v, z);
+            [[unroll]] for (uint i = 0; i < 6; i++)
+            {
+                scratch[offset + id + (i * 6 + j) * inputs * outputs] = z[i];
+            }
+        }
+        return;
+    }
+    if (ch >= p.k || batch >= p.n)
+    {
+        return;
+    }
+    float tmp[24];
+    [[unroll]] for (uint j = 0; j < 6; j++)
+    {
+        float v[6], z[4];
+        [[unroll]] for (uint i = 0; i < 6; i++)
+        {
+            v[i] = scratch[outStart + id + (i * 6 + j) * pitch * outputs];
+        }
+        inverseTile(v, z);
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            tmp[6 * i + j] = z[i];
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        if (row + j * p.dh >= p.oh)
+        {
+            continue;
+        }
+        float v[6], z[4];
+        [[unroll]] for (uint i = 0; i < 6; i++)
+        {
+            v[i] = tmp[j * 6 + i];
+        }
+        inverseTile(v, z);
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            if (col + i * p.dw >= p.ow)
+            {
+                continue;
+            }
+            uint addr = p.cOffset + ((batch * p.k + ch) * p.oh + row + j * p.dh) * p.ow + col + i * p.dw;
+            float value = z[i];
+            // Nonfinite samples outside this output footprint must not contaminate it.
+            if (isnan(value) || isinf(value))
+            {
+                value = 0;
+                for (uint ic = 0; ic < p.c; ++ic)
+                {
+                    for (uint tap = 0; tap < 9; ++tap)
+                    {
+                        uint rr = row + j * p.dh + tap / 3 * p.dh - p.ph, cc = col + i * p.dw + tap % 3 * p.dw - p.pw;
+                        if (rr < p.h && cc < p.w)
+                        {
+                            value += x[p.aOffset + ((batch * p.c + ic) * p.h + rr) * p.w + cc] * weight(ic, ch, tap);
+                        }
+                    }
+                }
+            }
+            precise float s = p.alpha * value;
+            if (p.beta != 0)
+            {
+                s += p.beta * y[addr];
+            }
+            y[addr] = s;
+        }
+    }
+}

@@ -1,0 +1,62 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint config = 0;
+const bool backward = (config & 1) != 0, accumulate = (config & 2) != 0;
+layout(binding = 0, std430) buffer Joined { float joined[]; };
+layout(binding = 1, std430) buffer A { float a[]; };
+layout(binding = 2, std430) buffer B { float b[]; };
+layout(binding = 3, std430) buffer C { float c[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, widthA, widthB, widthC, batches, width, unused, offsets[4];
+    float beta, betaCls, epsilon;
+}
+p;
+void main()
+{
+    uint index = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 512 + gl_LocalInvocationIndex;
+    if (index >= p.count) { return; }
+    uint batch = index / p.width, local = index % p.width;
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        uint at = index + i * 128;
+        if (at < p.count)
+        {
+            uint y = p.offsets[0] + at;
+            if (local < p.widthA)
+            {
+                uint x = p.offsets[1] + batch * p.widthA + local;
+                if (backward) { a[x] = accumulate ? joined[y] + p.beta * a[x] : joined[y]; }
+                else
+                {
+                    joined[y] = a[x];
+                }
+            }
+            else if (local < p.widthA + p.widthB)
+            {
+                uint x = p.offsets[2] + batch * p.widthB + local - p.widthA;
+                if (backward) { b[x] = accumulate ? joined[y] + p.beta * b[x] : joined[y]; }
+                else
+                {
+                    joined[y] = b[x];
+                }
+            }
+            else
+            {
+                uint x = p.offsets[3] + batch * p.widthC + local - p.widthA - p.widthB;
+                if (backward) { c[x] = accumulate ? joined[y] + p.beta * c[x] : joined[y]; }
+                else
+                {
+                    joined[y] = c[x];
+                }
+            }
+        }
+        local += 128;
+        if (local >= p.width)
+        {
+            batch += local / p.width;
+            local %= p.width;
+        }
+    }
+}

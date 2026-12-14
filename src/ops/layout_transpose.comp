@@ -1,0 +1,92 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, n, c, h, w, oh, ow, kh, kw, ph, pw, sh, sw, mode, nan;
+    float alpha, beta;
+    uint xOffset, yOffset;
+    uint outputC;
+    float activationCoef;
+}
+p;
+float loadX(uint i) { return x[p.xOffset + i]; }
+bool isNanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+shared float transposeTile[32][33];
+void main()
+{
+    // Read packed channels in contiguous strips and emit complete image rows.
+    if (p.op == 21)
+    {
+        uint plane = p.ow * p.oh;
+        uint tile = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        uint group = tile / (plane / 32), token = tile * 32 % plane;
+        uint a = ((group / 8 * p.oh + token / p.ow) * 8 + group % 8) * p.w + token % p.ow * 8;
+        uint b = group * 8 * plane + token;
+        uint lane = gl_LocalInvocationIndex;
+        for (uint j = lane / 32; j < 8; j += 2)
+        {
+            transposeTile[j][lane % 32] = loadX(b + j * plane + lane % 32);
+        }
+        barrier();
+        for (uint j = lane; j < 256; j += 64)
+        {
+            float value = transposeTile[j % 8][j / 8];
+            y[p.yOffset + a + j] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        }
+        return;
+    }
+    if (p.op == 18)
+    {
+        uint idx = gl_GlobalInvocationID.x;
+        if (idx >= p.count / 8)
+        {
+            return;
+        }
+        uint plane = p.ow * p.oh;
+        uint group = idx / plane, token = idx % plane;
+        uint a = ((group / 8 * p.oh + token / p.ow) * 8 + group % 8) * p.w + token % p.ow * 8;
+        uint b = group * 8 * plane + token;
+        for (uint j = 0; j < 8; j++)
+        {
+            float value = loadX(p.sh != 0 ? b + j * plane : a + j);
+            y[p.yOffset + (p.sh != 0 ? a + j : b + j * plane)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        }
+        return;
+    }
+    if (p.op == 19)
+    {
+        uint idx = gl_GlobalInvocationID.x * 4;
+        if (idx >= p.count)
+        {
+            return;
+        }
+        uint src = idx % p.w + idx / p.w % p.h * p.kh + idx / (p.w * p.h) % p.c * p.sw + idx / (p.w * p.h * p.c) * p.sh;
+        for (uint j = 0; j < 4; j++)
+        {
+            float value = loadX(src + j);
+            y[p.yOffset + idx + j] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        }
+        return;
+    }
+    // Transpose full 32 by 32 tiles in each sample.
+    if (p.op == 20)
+    {
+        uint block = gl_WorkGroupID.x;
+        uint base = block / (p.sh / 1024) * p.sh;
+        uint x0 = block % (p.w / 32) * 32, y0 = block / (p.w / 32) % (p.h / 32) * 32;
+        uint lane = gl_LocalInvocationIndex;
+        for (uint j = lane / 32; j < 32; j += 2)
+        {
+            transposeTile[j][lane % 32] = loadX(base + (x0 + j) * p.h + y0 + lane % 32);
+        }
+        barrier();
+        for (uint j = lane / 32; j < 32; j += 2)
+        {
+            float value = transposeTile[lane % 32][j];
+            y[p.yOffset + base + (y0 + j) * p.w + x0 + lane % 32] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        }
+        return;
+    }
+}

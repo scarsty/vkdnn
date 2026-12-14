@@ -1,0 +1,143 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer X { float x[]; };
+layout(binding = 1, std430) readonly buffer D { float dy[]; };
+layout(binding = 2, std430) buffer Y { float dx[]; };
+layout(push_constant) uniform Params { uint width, height, xOffset, dOffset, yOffset, accumulate, backward; }
+p;
+// A two-pixel halo on all sides avoids bounds checks inside both scans.
+shared float values[784];
+shared uint winners[784];
+shared float grads[784];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    if (p.backward == 2)
+    {
+        uint width = p.width / 2, height = p.height / 2, plane = gl_WorkGroupID.y;
+        uint tiles = (width + 15) / 16;
+        uint x0 = gl_WorkGroupID.x % tiles * 16, y0 = gl_WorkGroupID.x / tiles * 16;
+        // The right and bottom neighbors can also select an odd input coordinate.
+        for (uint j = lane; j < 289; j += 256)
+        {
+            uint xx = x0 + j % 17, yy = y0 + j / 17;
+            uint winner = 0xffffffffu;
+            float best = uintBitsToFloat(0xff800000u);
+            bool valid = xx < width && yy < height;
+            if (valid)
+            {
+                for (uint a = 0; a < 3; a++)
+                {
+                    for (uint b = 0; b < 3; b++)
+                    {
+                        uint ix = 2 * xx + b - 1, iy = 2 * yy + a - 1;
+                        if (ix < p.width && iy < p.height)
+                        {
+                            uint index = (plane * p.height + iy) * p.width + ix;
+                            float value = x[p.xOffset + index];
+                            bool take = (floatBitsToUint(value) & 0x7fffffffu) <= 0x7f800000u && (winner == 0xffffffffu || value > best);
+                            best = take ? value : best;
+                            winner = take ? index : winner;
+                        }
+                    }
+                }
+            }
+            winners[j] = winner;
+            grads[j] = valid ? dy[p.dOffset + (plane * height + yy) * width + xx] : 0;
+        }
+        barrier();
+        uint col = x0 + lane % 16, row = y0 + lane / 16;
+        if (col >= width || row >= height)
+        {
+            return;
+        }
+        uint base = (plane * p.height + row * 2) * p.width + col * 2;
+        uint start = lane + lane / 16;
+        for (uint j = 0; j < 4; j++)
+        {
+            uint i = base + j / 2 * p.width + j % 2;
+            float v = winners[start] == i ? grads[start] : 0;
+            if (winners[start + 1] == i)
+            {
+                v += grads[start + 1];
+            }
+            if (winners[start + 17] == i)
+            {
+                v += grads[start + 17];
+            }
+            if (winners[start + 18] == i)
+            {
+                v += grads[start + 18];
+            }
+            dx[p.yOffset + i] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+        return;
+    }
+    uint stride = p.width + 4, area = p.width * p.height;
+    uint base = gl_WorkGroupID.x * area;
+    for (uint j = lane; j < stride * (p.height + 4); j += 256)
+    {
+        uint col = j % stride - 2, row = j / stride - 2;
+        bool valid = col < p.width && row < p.height;
+        uint i = base + row * p.width + col;
+        values[j] = valid ? x[p.xOffset + i] : uintBitsToFloat(0x7fc00000u);
+        grads[j] = valid && p.backward != 0 ? dy[p.dOffset + i] : 0.0;
+        winners[j] = 0xffffffffu;
+    }
+    barrier();
+    if (p.backward == 0)
+    {
+        for (uint i = lane; i < area; i += 256)
+        {
+            uint start = i + 4 * (i / p.width);
+            float best = uintBitsToFloat(0xff800000u);
+            for (uint a = 0; a < 5; ++a)
+            {
+                for (uint b = 0; b < 5; ++b)
+                {
+                    float v = values[start + a * stride + b];
+                    if ((floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u) { best = max(best, v); }
+                }
+            }
+            uint outIndex = p.yOffset + base + i;
+            if (p.accumulate != 0) { best += dx[outIndex]; }
+            dx[outIndex] = best;
+        }
+        return;
+    }
+    for (uint i = lane; i < area; i += 256)
+    {
+        uint start = i + 4 * (i / p.width);
+        float best = uintBitsToFloat(0xff800000u);
+        uint winner = 0xffffffffu;
+        for (uint a = 0; a < 5; ++a)
+        {
+            for (uint b = 0; b < 5; ++b)
+            {
+                uint j = start + a * stride + b;
+                float v = values[j];
+                bool take = (floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u && (winner == 0xffffffffu || v > best);
+                best = take ? v : best;
+                winner = take ? j : winner;
+            }
+        }
+        winners[start + 2 * stride + 2] = winner;
+    }
+    barrier();
+    for (uint i = lane; i < area; i += 256)
+    {
+        uint start = i + 4 * (i / p.width), center = start + 2 * stride + 2;
+        float sum = 0;
+        for (uint a = 0; a < 5; ++a)
+        {
+            for (uint b = 0; b < 5; ++b)
+            {
+                uint j = start + a * stride + b;
+                sum += winners[j] == center ? grads[j] : 0.0;
+            }
+        }
+        uint outIndex = p.yOffset + base + i;
+        if (p.accumulate != 0) { sum += dx[outIndex]; }
+        dx[outIndex] = sum;
+    }
+}

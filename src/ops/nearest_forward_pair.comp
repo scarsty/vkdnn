@@ -16,9 +16,23 @@ uint quotient(uint doubled, uvec2 divisor)
     return high >> divisor.y;
 }
 
+layout(constant_id = 0) const uint duplicateRows = 0;
 void main()
 {
     uint pair = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (duplicateRows != 0)
+    {
+        if (pair >= p.pairs / 2)
+        {
+            return;
+        }
+        uint row = quotient(pair << 1u, p.rowDivisor);
+        uint start = p.dstPairOffset + pair + row * p.width;
+        uvec2 val = uvec2(src[p.srcOffset + pair]);
+        dst[start] = val;
+        dst[start + p.width] = val;
+        return;
+    }
     if (pair >= p.pairs) { return; }
     uint row = quotient(pair << 1u, p.rowDivisor);
     uint inputRow = quotient(pair << 1u, p.inputRowDivisor);

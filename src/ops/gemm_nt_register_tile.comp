@@ -20,10 +20,22 @@ void main()
 {
     uint lane = gl_LocalInvocationIndex;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 16;
+    // Specializations 3 and 4 use a separate spatial matrix per image. 6 and 7 also mask partial channel tiles.
+    // Mode 8 advances both operands for each transform component.
+    uint image = 0;
+    if (betaZero >= 3)
+    {
+        image = gl_WorkGroupID.y / ((p.n + 63) / 64);
+        colGroup = gl_WorkGroupID.y % ((p.n + 63) / 64) * 16;
+    }
     uint quartet = lane % 16, kLane = lane / 16;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
-    uint aStart = p.aOffset / 4 + rowGroup + quartet;
+    uint aStart = p.aOffset / 4 + image * p.k * lda + (betaZero >= 3 ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
     uint bStart = p.bOffset / 4 + colGroup + quartet;
+    if (betaZero == 8)
+    {
+        bStart += image * p.k * ldb;
+    }
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
@@ -33,11 +45,11 @@ void main()
         {
             uint k = kLane + 8 * part;
             // B is physically N-by-K, so each half warp reads consecutive columns at fixed K.
-            tileA[k][quartet] = a[aStart + (base + k) * lda];
-            tileB[k][quartet] = b[bStart + (base + k) * ldb];
+            tileA[k][quartet] = (betaZero == 2 && base + k >= p.k) || (betaZero == 6 || betaZero == 7) && base + k >= p.k ? vec4(0) : a[aStart + (base + k) * lda];
+            tileB[k][quartet] = (betaZero == 2 && base + k >= p.k) || (betaZero == 6 || betaZero == 7) && (base + k >= p.k || colGroup + quartet >= p.n / 4) ? vec4(0) : b[bStart + (base + k) * ldb];
         }
         barrier();
-        [[dont_unroll]] for (uint block = 0; block < 4; ++block)
+        [[unroll]] for (uint block = 0; block < 4; ++block)
         {
             [[unroll]] for (uint j = 0; j < 8; ++j)
             {
@@ -58,12 +70,20 @@ void main()
         barrier();
     }
 
-    uint cStart = p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
+    if (betaZero >= 3 && rowGroup + quartet >= ldc)
+    {
+        return;
+    }
+    uint cStart = image * p.n * ldc + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
+        if ((betaZero == 6 || betaZero == 7) && 4 * colGroup + 8 * kLane + i >= p.n)
+        {
+            continue;
+        }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[index]; }
+        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[index]; }
         c[index] = value;
     }
 }

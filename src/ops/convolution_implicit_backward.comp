@@ -920,7 +920,7 @@ void main()
         float sum = 0.0, correction = 0.0;
         for (uint partitionIndex = 0; partitionIndex < p.groups; ++partitionIndex)
         {
-            float adjusted = uintBitsToFloat(lookupData[p.n * ((p.oh + 1) / 2) * ((p.ow + 1) / 2) * (p.c + p.k) * 16 + partitionIndex * p.count + linear]) - correction;
+            float adjusted = uintBitsToFloat(lookupData[p.fc + partitionIndex * p.count + linear]) - correction;
             float next = sum + adjusted;
             correction = (next - sum) - adjusted;
             sum = next;

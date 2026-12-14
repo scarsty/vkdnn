@@ -15,30 +15,39 @@ layout(push_constant) uniform Params
 }
 p;
 
+layout(constant_id = 0) const uint kernel = 3;
+const uint taps = kernel * kernel;
+const uint pad = kernel == 3 ? 1 : 3;
 void main()
 {
     uint area = p.oh * p.ow, plane = p.h * p.w;
-    uint group = gl_WorkGroupID.x, tiles = area / 32u;
+    // The output of a transposed convolution can be cropped by its padding.
+    uint phaseWidth = p.w / 2, phaseArea = plane / 4;
+    uint group = gl_WorkGroupID.x, tiles = (phaseArea + 31u) / 32u;
     uint phase = 3 - group / (tiles * p.n), batch = group / tiles % p.n;
     uint pos = group % tiles * 32u + gl_LocalInvocationIndex;
-    uint row = pos / p.ow, col = pos % p.ow;
-    precise vec3 sum = vec3(0);
-    for (uint fy = 1 - phase / 2; fy < 3; fy += 2)
+    if (pos >= phaseArea)
     {
-        for (uint fx = 1 - phase % 2; fx < 3; fx += 2)
+        return;
+    }
+    uint row = pos / phaseWidth, col = pos % phaseWidth;
+    precise vec3 sum = vec3(0);
+    for (uint fy = 1 - phase / 2; fy < kernel; fy += 2)
+    {
+        for (uint fx = 1 - phase % 2; fx < kernel; fx += 2)
         {
-            uint oy = row + (phase / 2 + 1 - fy) / 2, ox = col + (phase % 2 + 1 - fx) / 2;
+            uint oy = (2 * row + phase / 2 + pad - fy) / 2, ox = (2 * col + phase % 2 + pad - fx) / 2;
             if (oy >= p.oh || ox >= p.ow)
             {
                 continue;
             }
-            uint tap = fy * 3 + fx;
+            uint tap = fy * kernel + fx;
             for (uint base = 0; base < p.k; base += 8u)
             {
                 [[unroll]] for (uint i = 0; i < 8u; i++)
                 {
-                    uint id = p.aOffset + (base + i) * 27 + tap;
-                    precise vec3 v = vec3(x[id], x[id + 9], x[id + 18]) * dy[p.bOffset + (batch * p.k + base + i) * area + oy * p.ow + ox];
+                    uint id = p.aOffset + (base + i) * (3 * taps) + tap;
+                    precise vec3 v = vec3(x[id], x[id + taps], x[id + 2 * taps]) * dy[p.bOffset + (batch * p.k + base + i) * area + oy * p.ow + ox];
                     sum += v;
                 }
             }

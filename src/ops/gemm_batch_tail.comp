@@ -1,0 +1,73 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint mode = 0;
+layout(binding = 0) readonly buffer A { float a[]; };
+layout(binding = 1) readonly buffer B { float b[]; };
+layout(binding = 2) buffer C { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+shared float left[16][32u + 1];
+shared float right[16][32u + 1];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n + 32u - 1) / 32u;
+    uint image = gl_WorkGroupID.y / tiles;
+    uint r = gl_WorkGroupID.x * 32u, s = gl_WorkGroupID.y % tiles * 32u;
+    uint startA = p.aOffset + image * p.strideA, startB = p.bOffset + image * p.strideB;
+    uint startC = p.cOffset + image * p.strideC;
+    float sums[32u / 8][32u / 8];
+    [[unroll]] for (uint j = 0; j < 32u / 8; j++)
+    {
+        [[unroll]] for (uint i = 0; i < 32u / 8; i++) { sums[j][i] = 0; }
+    }
+    for (uint base = 0; base < p.k; base += 16)
+    {
+        [[unroll]] for (uint t = 0; t < 32u / 4; t++)
+        {
+            uint i = mode == 1 ? lane / 16 + t * 4 : lane % 32u;
+            uint z = mode == 1 ? lane % 16 : lane / 32u + t * (64 / 32u);
+            uint row = r + i, k = base + z;
+            uint idx = mode == 1 ? row * p.lda + k : k * p.lda + row;
+            left[z][i] = row < p.m && k < p.k ? a[startA + idx] : 0;
+        }
+        [[unroll]] for (uint t = 0; t < 32u / 4; t++)
+        {
+            uint j = mode == 2 ? lane % 32u : lane / 16 + t * 4;
+            uint z = mode == 2 ? lane / 32u + t * (64 / 32u) : lane % 16;
+            uint col = s + j, k = base + z;
+            uint idx = mode == 2 ? k * p.ldb + col : col * p.ldb + k;
+            right[z][j] = col < p.n && k < p.k ? b[startB + idx] : 0;
+        }
+        barrier();
+        [[unroll]] for (uint z = 0; z < 16; z++)
+        {
+            [[unroll]] for (uint j = 0; j < 32u / 8; j++)
+            {
+                [[unroll]] for (uint i = 0; i < 32u / 8; i++)
+                {
+                    sums[j][i] = fma(left[z][lane % 8 + i * 8], right[z][lane / 8 + j * 8], sums[j][i]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 32u / 8; j++)
+    {
+        [[unroll]] for (uint i = 0; i < 32u / 8; i++)
+        {
+            uint row = r + lane % 8 + i * 8, col = s + lane / 8 + j * 8;
+            if (row < p.m && col < p.n)
+            {
+                c[startC + col * p.ldc + row] = sums[j][i];
+            }
+        }
+    }
+}

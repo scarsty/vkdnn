@@ -677,7 +677,7 @@ vkdnnStatus_t vkdnnSetActivationDescriptor(vkdnnActivationDescriptor_t t, vkdnnA
             {
                 return VKDNN_STATUS_BAD_PARAM;
             }
-            if (mode < VKDNN_ACTIVATION_SIGMOID || mode > VKDNN_ACTIVATION_SOFTPLUS || mode == VKDNN_ACTIVATION_IDENTITY)
+            if (mode < VKDNN_ACTIVATION_SIGMOID || mode > VKDNN_ACTIVATION_HARDSWISH || mode == VKDNN_ACTIVATION_IDENTITY)
             {
                 return VKDNN_STATUS_NOT_SUPPORTED;
             }
@@ -1007,6 +1007,39 @@ static uint32_t viewCount(vkdnnTensorView v)
     return n;
 }
 
+static vkdnnStatus_t concatChannels(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output, float beta, bool back)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (!inputs || count < 2 || count > 3 || !viewCount(output)) { return VKDNN_STATUS_BAD_PARAM; }
+            SpatialParams p{};
+            p.op = back ? 24 : 23;
+            p.beta = beta;
+            p.count = viewCount(output);
+            p.n = output.n;
+            p.position = p.count / p.n;
+            const void* addr[4] = { back ? output.gradient : output.data };
+            size_t sizes[4] = { p.count };
+            int64_t channels = 0;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& v = inputs[i];
+                if (!viewCount(v) || v.n != output.n || v.w != output.w || v.h != output.h) { return VKDNN_STATUS_BAD_PARAM; }
+                channels += v.c;
+                addr[i + 1] = back ? v.gradient : v.data;
+                sizes[i + 1] = viewCount(v);
+            }
+            if (channels != output.c) { return VKDNN_STATUS_BAD_PARAM; }
+            p.w = uint32_t(sizes[1] / p.n);
+            p.h = uint32_t(sizes[2] / p.n);
+            p.c = uint32_t(sizes[3] / p.n);
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+vkdnnStatus_t vkdnnConcatChannelsForwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output) { return concatChannels(handle, count, inputs, output, 0, false); }
+vkdnnStatus_t vkdnnConcatChannelsBackwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output, float beta) { return concatChannels(handle, count, inputs, output, beta, true); }
+
 static vkdnnStatus_t spatialPool(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView pooled, const float* phase, float beta, unsigned op)
 {
     return guarded([&]()
@@ -1088,6 +1121,117 @@ vkdnnStatus_t vkdnnPrependTokenForwardEx(vkdnnHandle_t h, vkdnnTensorView x, con
 vkdnnStatus_t vkdnnPrependTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, float* cls, vkdnnTensorView y, float beta, float betaCls) { return tokenLayout(h, x, y, cls, beta, betaCls, 8); }
 vkdnnStatus_t vkdnnFirstTokenForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y) { return tokenLayout(h, x, y, nullptr, 0, 0, 9); }
 vkdnnStatus_t vkdnnFirstTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float beta) { return tokenLayout(h, x, y, nullptr, beta, 0, 10); }
+
+vkdnnStatus_t vkdnnLinearForwardEx(vkdnnHandle_t handle, uint32_t rows, uint32_t depth, uint32_t cols, const float* input, const float* weight, const float* bias, float* output)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle))
+            {
+                return VKDNN_STATUS_NOT_INITIALIZED;
+            }
+            if (!rows || !depth || !cols)
+            {
+                return VKDNN_STATUS_BAD_PARAM;
+            }
+            if (depth > UINT32_MAX - 24 || rows > UINT32_MAX - 64 || cols > UINT32_MAX - 64 || uint64_t(rows) * depth > UINT32_MAX || uint64_t(rows) * cols > UINT32_MAX || uint64_t(cols) * depth > UINT32_MAX)
+            {
+                return VKDNN_STATUS_NOT_SUPPORTED;
+            }
+            SpatialParams p{};
+            p.op = 31;
+            p.count = rows * cols;
+            p.h = rows;
+            p.w = cols;
+            p.c = depth;
+            const void* addr[] = { weight, input, output, bias };
+            size_t sizes[] = { cols * depth, rows * depth, rows * cols, cols };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+vkdnnStatus_t vkdnnL1LossMeanForwardEx(vkdnnHandle_t handle, size_t count, const float* prediction, const float* target, float* loss)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle))
+            {
+                return VKDNN_STATUS_NOT_INITIALIZED;
+            }
+            if (!count || count > UINT32_MAX)
+            {
+                return VKDNN_STATUS_BAD_PARAM;
+            }
+            SpatialParams p{};
+            p.op = 28;
+            p.count = uint32_t(count);
+            const void* addr[] = { prediction, target, loss, nullptr };
+            size_t sizes[] = { count, count, 1, 0 };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+static vkdnnStatus_t indexedCrossEntropy(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, const float* state, float scale, float beta, bool back)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle))
+            {
+                return VKDNN_STATUS_NOT_INITIALIZED;
+            }
+            const auto size = viewCount(logits);
+            if (!size)
+            {
+                return VKDNN_STATUS_BAD_PARAM;
+            }
+            SpatialParams p{};
+            p.op = back ? 30 : 29;
+            p.count = size / logits.c;
+            p.w = uint32_t(logits.h) * logits.w;
+            p.c = logits.c;
+            p.position = uint32_t(ignoreIndex);
+            p.betaCls = scale;
+            p.beta = beta;
+            const void* addr[] = { logits.data, labels, back ? logits.gradient : state, back ? state : nullptr };
+            size_t sizes[] = { size, p.count, back ? size : size_t(2), back ? size_t(2) : size_t(0) };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+vkdnnStatus_t vkdnnIndexedCrossEntropyForwardEx(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, float* lossAndCount)
+{
+    return indexedCrossEntropy(handle, logits, labels, ignoreIndex, lossAndCount, 1, 0, false);
+}
+vkdnnStatus_t vkdnnIndexedCrossEntropyBackwardEx(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, const float* lossAndCount, float scale, float beta)
+{
+    return indexedCrossEntropy(handle, logits, labels, ignoreIndex, lossAndCount, scale, beta, true);
+}
+
+static vkdnnStatus_t reflectPad(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y, float beta, bool back)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle))
+            {
+                return VKDNN_STATUS_NOT_INITIALIZED;
+            }
+            auto small = viewCount(x), large = viewCount(y);
+            if (!small || !large || x.n != y.n || x.c != y.c || x.w > y.w || x.h > y.h || (y.w - x.w) % 2 || (y.h - x.h) % 2 || (y.w - x.w) / 2 >= x.w || (y.h - x.h) / 2 >= x.h)
+            {
+                return VKDNN_STATUS_BAD_PARAM;
+            }
+            SpatialParams p{};
+            p.op = back ? 26 : 25;
+            p.count = back ? small : large;
+            p.w = x.w;
+            p.h = x.h;
+            p.c = y.w;
+            p.n = y.h;
+            p.beta = beta;
+            const void* addr[] = { back ? y.gradient : x.data, back ? x.gradient : y.data, nullptr, nullptr };
+            size_t sizes[] = { back ? large : small, back ? small : large, 0, 0 };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+vkdnnStatus_t vkdnnReflectPadForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output) { return reflectPad(handle, input, output, 0, false); }
+vkdnnStatus_t vkdnnReflectPadBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta) { return reflectPad(handle, input, output, beta, true); }
 
 static vkdnnStatus_t bilinear(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y, float beta, bool back)
 {

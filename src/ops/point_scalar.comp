@@ -1,0 +1,214 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint variant = 1;
+// Forward, input gradient and weight gradient use modes 1, 2 and 3.
+// Variants 5 to 7 split the reduction. 9 and 11 assume full channel tiles.
+const uint mode = variant % 4;
+const bool partial = variant == 5 || variant == 6 || variant == 7;
+const bool aligned = variant == 9;
+shared vec4 aa[32][mode == 3 ? 16 : 17];
+shared vec4 bb[32][16];
+vec4 readX(uint i)
+{
+    return vec4(x[i], x[i + 1], x[i + 2], x[i + 3]);
+}
+vec4 readW(uint i)
+{
+    return vec4(w[i], w[i + 1], w[i + 2], w[i + 3]);
+}
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, area = p.h * p.w;
+    uint m = mode == 3 ? p.c : area, cols = mode == 2 ? p.c : p.k;
+    uint depth = mode == 1 ? p.c : p.k;
+    if (mode == 3)
+    {
+        depth = area;
+    }
+    uint batch = gl_WorkGroupID.y / ((cols + 63) / 64);
+    uint part = 0;
+    if (partial)
+    {
+        part = batch / p.n;
+        batch %= p.n;
+    }
+    uint first = gl_WorkGroupID.x * 64, second = gl_WorkGroupID.y % ((cols + 63) / 64) * 64;
+    uint r = lane % 16, c = lane / 16;
+    vec4 old[8];
+    if (!partial && mode != 3 && p.beta != 0)
+    {
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            uint col = second + c * 8 + j;
+            if (variant == 7)
+            {
+                col = second + c * 4 + j % 4 + (j / 4) * 32;
+            }
+            if (col >= cols)
+            {
+                continue;
+            }
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint row = first + r * 4 + i;
+                if (row < m)
+                {
+                    old[j][i] = y[p.cOffset + (batch * cols + col) * m + row];
+                }
+            }
+        }
+    }
+    vec4 sums[8];
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        sums[j] = vec4(0);
+    }
+    for (uint base = part * 32; base < depth; base += 32 * (partial ? p.groups : 1))
+    {
+        uint bk = lane % 8, group = lane / 8;
+        if (mode != 3)
+        {
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                uint k = c + j * 8;
+                uint pos = min(first + r * 4, area - 4);
+                uint idx = (batch * depth + base + k) * area + pos;
+                vec4 v = vec4(0);
+                if (aligned || base + k < depth)
+                {
+                    if (mode == 1)
+                    {
+                        v = readX(p.aOffset + idx);
+                    }
+                    else
+                    {
+                        v = readW(p.bOffset + idx);
+                    }
+                }
+                aa[k][r] = v;
+                if (mode == 2)
+                {
+                    uint offset = p.aOffset + (base + k) * cols + second + r * 4;
+                    bb[k][r] = base + k < depth && second + r * 4 < cols ? readX(offset) : vec4(0);
+                }
+            }
+        }
+        if (mode == 3 || mode == 1)
+        {
+            uint k = base + bk * 4;
+            uint slot = group ^ bk;
+            vec4 u[4], v[4];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                uint ch = group * 4 + j;
+                uint idx = p.bOffset + (second + ch) * depth + k;
+                uint i = p.aOffset + (batch * p.c + first + ch) * area + k;
+                if (mode == 3)
+                {
+                    idx += batch * p.k * area;
+                }
+                v[j] = vec4(0);
+                u[j] = vec4(0);
+                if (aligned || k + 3 < depth)
+                {
+                    if (aligned || variant == 11 || second + ch < cols)
+                    {
+                        v[j] = readW(idx);
+                    }
+                    if (variant == 11 || (mode == 3 && first + ch < p.c))
+                    {
+                        u[j] = readX(i);
+                    }
+                }
+                else
+                {
+                    [[unroll]] for (uint l = 0; l < 4; l++)
+                    {
+                        if (second + ch < cols && k + l < depth)
+                        {
+                            v[j][l] = w[idx + l];
+                        }
+                        if (mode == 3 && first + ch < p.c && k + l < depth)
+                        {
+                            u[j][l] = x[i + l];
+                        }
+                    }
+                }
+            }
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                if (mode == 3)
+                {
+                    aa[bk * 4 + j][slot] = vec4(u[0][j], u[1][j], u[2][j], u[3][j]);
+                }
+                bb[bk * 4 + j][slot] = vec4(v[0][j], v[1][j], v[2][j], v[3][j]);
+            }
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 32; k++)
+        {
+            vec4 a = aa[k][mode == 3 ? r ^ (k / 4) : r];
+            uint swizzle = mode == 2 ? 0 : k / 4;
+            vec4 lo = bb[k][(variant == 7 ? c : 2 * c) ^ swizzle], hi = bb[k][(variant == 7 ? c + 8 : 2 * c + 1) ^ swizzle];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                sums[j] = fma(a, vec4(lo[j]), sums[j]);
+                sums[j + 4] = fma(a, vec4(hi[j]), sums[j + 4]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        uint col = second + c * 8 + j;
+        if (variant == 7)
+        {
+            col = second + c * 4 + j % 4 + (j / 4) * 32;
+        }
+        if (col >= cols)
+        {
+            continue;
+        }
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint row = first + r * 4 + i;
+            if (row >= m)
+            {
+                continue;
+            }
+            uint idx = (batch * cols + col) * m + row;
+            if (mode == 3)
+            {
+                y[idx + part * p.count] = sums[j][i];
+            }
+            else if (partial)
+            {
+                uint comp = row - min(first + r * 4, area - 4);
+                y[idx + part * p.count] = sums[j][comp];
+            }
+            else
+            {
+                uint comp = row - min(first + r * 4, area - 4);
+                precise float v = p.alpha * sums[j][comp];
+                if (p.beta != 0)
+                {
+                    v += p.beta * old[j][i];
+                }
+                y[p.cOffset + idx] = v;
+            }
+        }
+    }
+}

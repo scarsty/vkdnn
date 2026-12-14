@@ -1,0 +1,175 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint mode = 1;
+shared float samples[1296];
+shared float values[32][37];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    if (mode == 5)
+    {
+        // Read consecutive coefficients together and reduce the partitions in a fixed order.
+        const uint width = 16;
+        uint part = lane / width, col = lane % width;
+        uint index = gl_WorkGroupID.x * width + col;
+        float sum = 0;
+        if (index < p.count)
+        {
+            for (uint i = part; i < p.nan; i += 8)
+            {
+                sum += x[i * p.count + index];
+            }
+        }
+        samples[lane] = sum;
+        barrier();
+        if (part == 0 && index < p.count)
+        {
+            [[unroll]] for (uint j = 1; j < 8; ++j)
+            {
+                sum += samples[col + j * width];
+            }
+            uint dst = p.cOffset + index;
+            precise float result = p.alpha * sum;
+            if (p.beta != 0)
+            {
+                result += p.beta * y[dst];
+            }
+            bool bad = (floatBitsToUint(result) & 0x7fffffff) > 0x7f800000u || (floatBitsToUint(p.alpha) & 0x7fffffff) > 0x7f800000u || (floatBitsToUint(p.beta) & 0x7fffffff) > 0x7f800000u;
+            y[dst] = bad ? uintBitsToFloat(0x7fc00000u) : result;
+        }
+        return;
+    }
+    uint tiles = p.ow / 16;
+    uint block = gl_WorkGroupID.x, group = gl_WorkGroupID.y;
+    uint left = block % tiles * 16;
+    uint col = left + lane % 16;
+    // Partial filter gradients use partition-major storage for the common merge.
+    if (mode == 3)
+    {
+        uint firstC = group % ((p.c + 3) / 4) * 4, firstK = group / ((p.c + 3) / 4) * 32;
+        uint c = lane / 32, k = lane % 32;
+        float sums[1][9];
+        [[unroll]] for (uint j = 0; j < 1; j++)
+        {
+            [[unroll]] for (uint i = 0; i < 9; i++)
+            {
+                sums[j][i] = 0;
+            }
+        }
+        for (uint tile = block; tile < tiles * p.oh * p.n; tile += p.nan)
+        {
+            uint row = tile / tiles % p.oh, start = tile % tiles * 16, n = tile / (tiles * p.oh);
+            for (uint i = lane; i < 432; i += 128)
+            {
+                uint xx = start * 2 + i % 36 - 1, yy = row * 2 + i % 108 / 36 - 1, ch = firstC + i / 108;
+                samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+            }
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint oc = lane / 16 + i * 8;
+                values[lane % 16][oc] = firstK + oc < p.k ? w[p.bOffset + ((n * p.k + firstK + oc) * p.oh + row) * p.ow + start + lane % 16] : 0;
+            }
+            barrier();
+            [[unroll]] for (uint j = 0; j < 16; j++)
+            {
+                float v = values[j][k];
+                [[unroll]] for (uint i = 0; i < 9; i++)
+                {
+                    [[unroll]] for (uint cc = 0; cc < 1; cc++)
+                    {
+                        sums[cc][i] = fma(v, samples[(c + cc * 4) * 108 + i / 3 * 36 + j * 2 + i % 3], sums[cc][i]);
+                    }
+                }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint cc = 0; cc < 1; cc++)
+        {
+            if (firstK + k < p.k && firstC + c + cc * 4 < p.c)
+            {
+                [[unroll]] for (uint i = 0; i < 9; i++)
+                {
+                    y[block * p.count + ((firstK + k) * p.c + firstC + c + cc * 4) * 9 + i] = sums[cc][i];
+                }
+            }
+        }
+        return;
+    }
+    uint top = block / tiles * 4, n = group / ((p.k + 31) / 32), first = group % ((p.k + 31) / 32) * 32;
+    uint k = lane / 16 * 4;
+    vec4 old[4];
+    if (p.beta != 0 && first + k < p.k)
+    {
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                if (top + j < p.oh)
+                {
+                    old[i][j] = y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col];
+                }
+            }
+        }
+    }
+    vec4 sums[4];
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        sums[i] = vec4(0);
+    }
+    for (uint base = 0; base < p.c; base += 4)
+    {
+        for (uint i = lane; i < 1296; i += 128)
+        {
+            uint xx = left * 2 + i % 36 - 1, yy = top * 2 + i % 324 / 36 - 1, ch = base + i / 324;
+            samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx] : 0;
+        }
+        for (uint i = lane; i < 1152; i += 128)
+        {
+            uint oc = first + i / 36, ch = base + i % 36 / 9;
+            values[i / 36][i % 36] = oc < p.k && ch < p.c ? w[p.bOffset + (oc * p.c + ch) * 9 + i % 9] : 0;
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 36; i++)
+        {
+            uint idx = i / 9 * 324 + i % 9 / 3 * 36 + lane % 16 * 2 + i % 3;
+            vec4 val = vec4(samples[idx], samples[idx + 72], samples[idx + 144], samples[idx + 216]);
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                sums[j] = fma(val, vec4(values[k + j][i]), sums[j]);
+            }
+        }
+        barrier();
+    }
+    if (first + k >= p.k)
+    {
+        return;
+    }
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            if (top + j < p.oh)
+            {
+                precise float v = p.alpha * sums[i][j];
+                if (p.beta != 0)
+                {
+                    v += p.beta * old[i][j];
+                }
+                y[p.cOffset + ((n * p.k + first + k + i) * p.oh + top + j) * p.ow + col] = v;
+            }
+        }
+    }
+}

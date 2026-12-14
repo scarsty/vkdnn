@@ -264,6 +264,22 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             };
             if (layer)
             {
+                if (p.width >= 256 && p.width <= 1024 && p.width % 64 == 0 && p.rows >= 128)
+                {
+                    LayerRowsParams lp{ p.rows, p.width, uint32_t(backward), {}, p.epsilon };
+                    vkdnnMemory_t buffers[7];
+                    for (int i = 0; i < 7; i++)
+                    {
+                        auto& entry = ptr[!backward && i == 5 ? 0 : i];
+                        buffers[i] = entry.allocation->memory;
+                        lp.offset[i] = uint32_t(entry.offset / 4);
+                    }
+                    auto status = layerRows(ptr[0].allocation->context, buffers, lp);
+                    if (status != vkdnnErrorNotSupported)
+                    {
+                        return status;
+                    }
+                }
                 if (!backward)
                 {
                     auto result = dispatch(4, p.rows, 0, 0, 3, 4);

@@ -1,0 +1,185 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+}
+p;
+layout(constant_id = 0) const uint path = 1;
+shared vec4 tileA[32][17], tileB[32][16];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, rowLane = lane % 16, colLane = lane / 16;
+    // Paths 1 and 2 pack or scatter disjoint 2 by 2 blocks. Path 3 includes a one-pixel halo.
+    const bool back = path == 2;
+    const bool halo = path == 3;
+    uint features = p.c * p.kh * p.kw;
+    uint cols = back ? features : p.k, depth = back ? p.k : features;
+    uint span = (cols + 63) / 64;
+    uint batch = gl_WorkGroupID.y / span, colGroup = gl_WorkGroupID.y % span * 64;
+    uint area = p.oh * p.ow, ldc = area / 4;
+    uint coord = gl_WorkGroupID.x * 16 + rowLane;
+    uint row = coord * 4 / p.ow * 2, col = coord * 4 % p.ow * 2;
+    uint ldb = features / 4;
+    uint bStart = p.bOffset / 4 + (colGroup + 4 * (lane / 8)) * ldb + lane % 8;
+    precise vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        sums[i] = vec4(0);
+    }
+    for (uint base = 0; base < depth; base += 32)
+    {
+        if (back)
+        {
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                uint k = colLane + 8 * j;
+                tileA[k][rowLane] = a[p.aOffset / 4 + (batch * p.k + base + k) * ldc + coord];
+                tileB[k][rowLane] = b[p.bOffset / 4 + (base + k) * ldb + colGroup / 4 + rowLane];
+            }
+        }
+        else
+        {
+            uint ic = base / 4 + colLane;
+            vec4 v0, v1, v2, v3;
+            if (halo)
+            {
+                uint yy = row + ic % 4 - 1;
+                uint idx = (p.aOffset + ((batch * p.c + ic / 4) * p.h + yy) * p.w + col) / 4;
+                vec4 x0 = vec4(0), x1 = vec4(0);
+                float left = 0, right = 0;
+                if (yy < p.h)
+                {
+                    x0 = a[idx];
+                    x1 = a[idx + 1];
+                    if (col > 0)
+                    {
+                        left = a[idx - 1].w;
+                    }
+                    if (col + 8 < p.w)
+                    {
+                        right = a[idx + 2].x;
+                    }
+                }
+                v0 = vec4(left, x0.yw, x1.y);
+                v1 = vec4(x0.xz, x1.xz);
+                v2 = vec4(x0.yw, x1.yw);
+                v3 = vec4(x0.z, x1.xz, right);
+            }
+            else
+            {
+                uint idx = (p.aOffset + ((batch * p.c + ic) * p.h + row) * p.w + col) / 4;
+                vec4 x0 = a[idx], x1 = a[idx + 1], x2 = a[idx + p.w / 4], x3 = a[idx + p.w / 4 + 1];
+                v0 = vec4(x0.xz, x1.xz);
+                v1 = vec4(x0.yw, x1.yw);
+                v2 = vec4(x2.xz, x3.xz);
+                v3 = vec4(x2.yw, x3.yw);
+            }
+            tileA[4 * colLane][rowLane] = v0;
+            tileA[4 * colLane + 1][rowLane] = v1;
+            tileA[4 * colLane + 2][rowLane] = v2;
+            tileA[4 * colLane + 3][rowLane] = v3;
+            uint bk = lane % 8;
+            uint group = lane / 8;
+            uint slot = group ^ bk;
+            uint offset = bStart + base / 4;
+            vec4 wv0 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset];
+            vec4 wv1 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset + ldb];
+            vec4 wv2 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset + 2 * ldb];
+            vec4 wv3 = colGroup + 4 * group >= p.k ? vec4(0) : b[offset + 3 * ldb];
+            tileB[4 * bk][slot] = vec4(wv0.x, wv1.x, wv2.x, wv3.x);
+            tileB[4 * bk + 1][slot] = vec4(wv0.y, wv1.y, wv2.y, wv3.y);
+            tileB[4 * bk + 2][slot] = vec4(wv0.z, wv1.z, wv2.z, wv3.z);
+            tileB[4 * bk + 3][slot] = vec4(wv0.w, wv1.w, wv2.w, wv3.w);
+        }
+        barrier();
+        [[unroll]] for (uint block = 0; block < 8; ++block)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint k = block * 4 + j;
+                vec4 av = tileA[k][rowLane];
+                vec4 lo = tileB[k][(2 * colLane) ^ (back ? 0 : block)];
+                vec4 hi = tileB[k][(2 * colLane + 1) ^ (back ? 0 : block)];
+                sums[0] = fma(av, vec4(lo.x), sums[0]);
+                sums[1] = fma(av, vec4(lo.y), sums[1]);
+                sums[2] = fma(av, vec4(lo.z), sums[2]);
+                sums[3] = fma(av, vec4(lo.w), sums[3]);
+                sums[4] = fma(av, vec4(hi.x), sums[4]);
+                sums[5] = fma(av, vec4(hi.y), sums[5]);
+                sums[6] = fma(av, vec4(hi.z), sums[6]);
+                sums[7] = fma(av, vec4(hi.w), sums[7]);
+            }
+        }
+        barrier();
+    }
+
+    if (back)
+    {
+        [[unroll]] for (uint j = 0; j < 2; j++)
+        {
+            uint channel = colGroup / 4 + 2 * colLane + j;
+            uint idx = (p.cOffset + ((batch * p.c + channel) * p.h + row) * p.w + col) / 4;
+            [[unroll]] for (uint i = 0; i < 2; i++)
+            {
+                vec4 u = sums[4 * j + 2 * i], v = sums[4 * j + 2 * i + 1];
+                uint at = idx + i * (p.w / 4);
+                precise vec4 l = p.alpha * vec4(u.x, v.x, u.y, v.y), r = p.alpha * vec4(u.z, v.z, u.w, v.w);
+                if (p.beta != 0)
+                {
+                    l += p.beta * c[at];
+                    r += p.beta * c[at + 1];
+                }
+                c[at] = l;
+                c[at + 1] = r;
+            }
+        }
+    }
+    else
+    {
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            uint ch = colGroup + colLane * 8 + j;
+            if (ch < p.k)
+            {
+                uint idx = p.cOffset / 4 + (batch * p.k + ch) * ldc + coord;
+                vec4 sum = sums[j];
+                if (halo && any(isnan(sum)))
+                {
+                    // Ignore padding taps even if the corresponding weight is nonfinite.
+                    for (uint component = 0; component < 4; component++)
+                    {
+                        if (!isnan(sum[component]))
+                        {
+                            continue;
+                        }
+                        float value = 0;
+                        for (uint f = 0; f < features; f++)
+                        {
+                            uint yy = row + f / 4 % 4 - 1, xx = col + component * 2 + f % 4 - 1;
+                            if (yy < p.h && xx < p.w)
+                            {
+                                uint ai = p.aOffset + ((batch * p.c + f / 16) * p.h + yy) * p.w + xx;
+                                uint bi = p.bOffset + ch * features + f;
+                                value += a[ai / 4][ai % 4] * b[bi / 4][bi % 4];
+                            }
+                        }
+                        sum[component] = value;
+                    }
+                }
+                precise vec4 v = p.alpha * sum;
+                if (p.beta != 0)
+                {
+                    v += p.beta * c[idx];
+                }
+                c[idx] = v;
+            }
+        }
+    }
+}

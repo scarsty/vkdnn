@@ -1,0 +1,85 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { vec4 weight4[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Four channel partitions share two adjacent rows of 2x2 RGB outputs.
+// The first partition merges the other three in fixed order.
+shared vec4 temp[32 * (3) * 6];
+void main()
+{
+    uint w = p.ow - 1, h = p.oh - 1, area = p.ow * p.oh;
+    uint tiles = (w * ((h + 1u) / 2u) + 31) / 32;
+    uint batch = gl_WorkGroupID.x / tiles;
+    uint i = (gl_WorkGroupID.x % tiles) * 32 + gl_LocalInvocationIndex % 32;
+    bool live = i < w * ((h + 1u) / 2u);
+    i = live ? i : 0;
+    uint r = (i / w) * 2u, c = i % w;
+    uint start = p.bOffset + batch * p.k * area + r * p.ow + c;
+
+    vec4 outp[6];
+    [[unroll]] for (uint v = 0; v < 6; v++) { outp[v] = vec4(0); }
+    for (uint k = gl_LocalInvocationIndex / 32; k < p.k; k += 4)
+    {
+        uint idx = start + k * area;
+        vec2 inputPair[3];
+        [[unroll]] for (uint v = 0; v <= 2u; v++)
+        {
+            uint pos = idx + min(v, h - r) * p.ow;
+            inputPair[v] = vec2(dy[pos + 1], dy[pos]);
+        }
+        [[unroll]] for (uint ch = 0; ch < 3; ch++)
+        {
+            uint base = p.aOffset + k * 48 + ch * 16;
+            [[unroll]] for (uint t = 0; t < 4; t++)
+            {
+                uint b = base + (t / 2) * 8 + (t % 2) * 2;
+                vec4 weight = t % 2 == 0 ? vec4(weight4[b / 4].xy, weight4[b / 4 + 1].xy) : vec4(weight4[b / 4].zw, weight4[b / 4 + 1].zw);
+                [[unroll]] for (uint v = 0; v < 2u; v++)
+                {
+                    outp[v * 3 + ch] = fma(weight, vec4(inputPair[v + 1 - t / 2][t % 2]), outp[v * 3 + ch]);
+                }
+            }
+        }
+    }
+    uint lane = gl_LocalInvocationIndex;
+    if (lane >= 32)
+    {
+        [[unroll]] for (uint a = 0; a < 6; a++) { temp[(lane - 32) + a * (3) * 32] = outp[a]; }
+    }
+    barrier();
+    if (lane >= 32 || !live) { return; }
+    [[unroll]] for (uint a = 0; a < 6; a++)
+    {
+        [[unroll]] for (uint b = 0; b < 3; b++) { outp[a] += temp[lane + (a * (3) + b) * 32]; }
+    }
+    [[unroll]] for (uint v = 0; v < 2u; v++)
+    {
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint row = (r + v) * 2 + j / 2 - 1, col = c * 2 + j % 2 - 1;
+            if (row < p.h && col < p.w)
+            {
+                [[unroll]] for (uint ch = 0; ch < 3; ch++)
+                {
+                    uint dst = p.cOffset + ((batch * 3 + ch) * p.h + row) * p.w + col;
+                    precise float value = p.alpha * outp[v * 3 + ch][j];
+                    if (p.beta != 0) { value += p.beta * dx[dst]; }
+                    dx[dst] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+                }
+            }
+        }
+    }
+}

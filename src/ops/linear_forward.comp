@@ -1,0 +1,110 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(binding = 3, std430) readonly buffer Bias { float bias[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(constant_id = 0) const uint kind = 1;
+const uint M = 64, K = 24;
+layout(binding = 1, std430) readonly buffer Features { vec4 feature[]; };
+shared vec4 aa[K][M / 4];
+shared vec4 bb[K][16];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, r = lane % (M / 4), c = lane / (M / 4);
+    uint first = gl_WorkGroupID.x * M, second = gl_WorkGroupID.y * 64;
+    uint depth = p.c, m = p.w, cols = p.k;
+    vec4 sums[8];
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        sums[j] = vec4(0);
+    }
+    for (uint base = 0; base < depth; base += K)
+    {
+        [[unroll]] for (uint i = 0; i < K / 8; i++)
+        {
+            uint k = c + 8 * i;
+            uint start = p.aOffset + (base + k) * m + first + r;
+            vec4 u = vec4(0);
+            {
+                [[unroll]] for (uint z = 0; z < 4; z++)
+                {
+                    if (kind != 1 || base + k < depth)
+                    {
+                        u[z] = first + r + z * (M / 4) < m ? x[start + z * (M / 4)] : 0;
+                    }
+                }
+            }
+            aa[k][r] = u;
+        }
+        [[unroll]] for (uint i = 0; i < (K * 16 + 2 * M - 1) / (2 * M); i++)
+        {
+            uint tid = lane + i * 2 * M;
+            if (tid < K * 16)
+            {
+                uint k = tid % (K / 4), col = tid / (K / 4);
+                vec4 v = vec4(0);
+                if (kind == 3 || second + col < cols)
+                {
+                    if (kind == 1)
+                    {
+                        [[unroll]] for (uint j = 0; j < 4; j++)
+                        {
+                            uint d = base + 4 * k + j;
+                            if (d < depth)
+                            {
+                                v[j] = w[p.bOffset + (second + col) * depth + d];
+                            }
+                        }
+                    }
+                    else
+                    {
+                        v = feature[(p.bOffset + (second + col) * depth + base) / 4 + k];
+                    }
+                }
+                [[unroll]] for (uint z = 0; z < 4; z++)
+                {
+                    bb[4 * k + z][(col / 4) ^ k][col % 4] = v[z];
+                }
+            }
+        }
+        barrier();
+        [[unroll]] for (uint j = 0; j < K; j++)
+        {
+            vec4 a = aa[j][r], lo = bb[j][(c * 2) ^ (j / 4)], hi = bb[j][(c * 2 + 1) ^ (j / 4)];
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                sums[i] = fma(a, vec4(lo[i]), sums[i]);
+                sums[i + 4] = fma(a, vec4(hi[i]), sums[i + 4]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint z = 0; z < 4; z++)
+    {
+        uint row = first + r + z * (M / 4);
+        if (row >= m)
+        {
+            continue;
+        }
+        float b = bias[p.fc + row];
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            uint col = second + c * 8 + i;
+            if (kind == 3 || col < cols)
+            {
+                y[p.cOffset + col * m + row] = sums[i][z] + b;
+            }
+        }
+    }
+}

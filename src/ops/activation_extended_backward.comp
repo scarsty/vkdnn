@@ -61,6 +61,16 @@ vec4 evaluate(vec4 v)
 #endif
     }
     else if (mode == 14) { result = sign(v); }
+    else if (mode == 16)
+    {
+        vec4 e = exp(-abs(v));
+        vec4 s = mix(e, one, greaterThanEqual(v, zero)) / (one + e);
+        result = mix(s * (one + v * (one - s)), mix(zero, one, greaterThan(v, zero)), isinf(v));
+    }
+    else if (mode == 17)
+    {
+        result = mix(mix(v / 3 + 0.5, zero, lessThanEqual(v, vec4(-3))), one, greaterThanEqual(v, vec4(3)));
+    }
     else if (mode == 15)
     {
         vec4 e = exp(-abs(v));

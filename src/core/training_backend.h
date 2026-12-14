@@ -304,6 +304,18 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                 &vector, sizeof(vector), x, y);
         }
     }
+    if (p.op == GroupBackward && p.spatial >= 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
+    {
+        const uint32_t x = std::min(p.owners, limits.maxComputeWorkGroupCount[0]);
+        const uint32_t y = (p.owners - 1) / x + 1;
+        if (y <= limits.maxComputeWorkGroupCount[1])
+        {
+            static const uint32_t code[] =
+#include "training_group_backward_vec4_spv.inc"
+                ;
+            return dispatchBuffers(context, memory, 8, code, sizeof(code), &p, sizeof(p), x, y);
+        }
+    }
     if (p.op == GroupForward && p.inner >= 512 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0
         && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
         && limits.maxComputeSharedMemorySize >= 128 * sizeof(float))

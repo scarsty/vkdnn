@@ -45,8 +45,171 @@ float tent(vec2 pixel)
     vec2 v = 1 - abs((2 * pixel + 1) / vec2(p.w, p.h) - 1);
     return max(0.001, v.x * v.y);
 }
+uint reflectIndex(uint i, uint pad, uint width)
+{
+    if (i < pad)
+    {
+        return pad - i;
+    }
+    i -= pad;
+    if (i >= width)
+    {
+        return width - 2 - (i - width);
+    }
+    return i;
+}
 void main()
 {
+    if (p.op == 27)
+    {
+        uint line = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        if (line >= p.count / p.c)
+        {
+            return;
+        }
+        uint lane = gl_LocalInvocationIndex;
+        uint pw = (p.c - p.w) / 2, ph = (p.n - p.h) / 2;
+        uint row = reflectIndex(line % p.n, ph, p.h);
+        uint base = p.offsets[0] + (line / p.n * p.h + row) * p.w;
+        uint dest = p.offsets[1] + line * p.c;
+        for (uint x = lane; x < p.c; x += 64)
+        {
+            dst[dest + x] = src[base + reflectIndex(x, pw, p.w)];
+        }
+        return;
+    }
+    if (p.op == 25 || p.op == 26)
+    {
+        uint idx = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
+        if (idx >= p.count)
+        {
+            return;
+        }
+        uint a = p.offsets[0], b = p.offsets[1], pw = (p.c - p.w) / 2, ph = (p.n - p.h) / 2;
+        if (p.op == 25)
+        {
+            uint col = reflectIndex(idx % p.c, pw, p.w), row = reflectIndex(idx / p.c % p.n, ph, p.h);
+            dst[b + idx] = src[a + (idx / (p.c * p.n) * p.h + row) * p.w + col];
+            return;
+        }
+        uint x = idx % p.w, y = idx / p.w % p.h;
+        uint center = a + (idx / (p.w * p.h) * p.n + y + ph) * p.c + x + pw;
+        float sum = src[center];
+        bool left = x > 0 && x <= pw, right = x + 1 < p.w && p.w - 1 - x <= pw;
+        if (left)
+        {
+            sum += src[center - 2 * x];
+        }
+        if (right)
+        {
+            sum += src[center + 2 * (p.w - 1 - x)];
+        }
+        for (uint side = 0; side < 2; side++)
+        {
+            uint delta = side == 0 ? y : p.h - 1 - y;
+            if (delta == 0 || delta > ph)
+            {
+                continue;
+            }
+            uint row = side == 0 ? center - 2 * delta * p.c : center + 2 * delta * p.c;
+            sum += src[row];
+            if (left)
+            {
+                sum += src[row - 2 * x];
+            }
+            if (right)
+            {
+                sum += src[row + 2 * (p.w - 1 - x)];
+            }
+        }
+        if (p.beta != 0)
+        {
+            sum += p.beta * dst[b + idx];
+        }
+        dst[b + idx] = sum;
+        return;
+    }
+    // Eightfold half-pixel interpolation. Sixteen lanes cover the support of each input gradient.
+    if ((p.op == 11 || p.op == 12) && p.c == 8 * p.w && p.n == 8 * p.h)
+    {
+        uint lane = gl_LocalInvocationIndex;
+        uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + lane;
+        uint a = p.offsets[0], b = p.offsets[1];
+        if (p.op == 11)
+        {
+            if (idx >= p.count / 8)
+            {
+                return;
+            }
+            uint row = idx / p.c, y = row % p.h, x = idx % p.c;
+            uint col = (x + 4) / 8;
+            uint lo = uint(max(int(col) - 1, 0)), hi = min(col, p.w - 1);
+            float u = (float((x + 4) % 8) + 0.5) * 0.125;
+            uint base = a + row * p.w;
+            float mid = mix(src[base + lo], src[base + hi], u);
+            uint prev = base - uint(y > 0) * p.w, next = base + uint(y + 1 < p.h) * p.w;
+            float left = mix(src[prev + lo], src[prev + hi], u);
+            float right = mix(src[next + lo], src[next + hi], u);
+            uint dest = b + row * 8 * p.c + x;
+            for (uint j = 0; j < 4; j++)
+            {
+                float v = (float(j) + 0.5) * 0.125;
+                dst[dest + j * p.c] = mix(left, mid, 0.5 + v);
+                dst[dest + (j + 4) * p.c] = mix(mid, right, v);
+            }
+            return;
+        }
+        uint i = idx / 16, part = lane % 16;
+        float sum = 0;
+        if (i < p.count)
+        {
+            uint col = i % p.w, row = i / p.w % p.h;
+            uint xx = col * 8 + part - 4;
+            if (xx < p.c)
+            {
+                float wx = 1.0 - abs(float(part) - 7.5) * 0.125;
+                if ((col == 0 && part < 8) || (col + 1 == p.w && part >= 8))
+                {
+                    wx = 1;
+                }
+                for (uint j = 0; j < 16; j++)
+                {
+                    uint yy = row * 8 + j - 4;
+                    if (yy >= p.n)
+                    {
+                        continue;
+                    }
+                    float wy = 1.0 - abs(float(j) - 7.5) * 0.125;
+                    if ((row == 0 && j < 8) || (row + 1 == p.h && j >= 8))
+                    {
+                        wy = 1;
+                    }
+                    sum += wy * src[a + (i / (p.w * p.h) * p.n + yy) * p.c + xx];
+                }
+                sum *= wx;
+            }
+        }
+        phaseSums[lane].x = sum;
+        barrier();
+        for (uint step = 8; step > 0; step /= 2)
+        {
+            if (part < step)
+            {
+                phaseSums[lane].x += phaseSums[lane + step].x;
+            }
+            barrier();
+        }
+        if (part == 0 && i < p.count)
+        {
+            float value = phaseSums[lane].x;
+            if (p.beta != 0)
+            {
+                value += p.beta * dst[b + i];
+            }
+            dst[b + i] = value;
+        }
+        return;
+    }
     if (p.op == 21 || p.op == 22)
     {
         uint group = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;

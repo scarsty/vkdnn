@@ -35,7 +35,17 @@ void processVector(uint i)
     uvec4 bits = floatBitsToUint(v);
     bvec4 bad = greaterThan(bits & 0x7fffffffu, uvec4(0x7f800000u));
     vec4 result;
-    if (elu) { result = evaluateElu(v, bits); }
+    if (variant == 6)
+    {
+        vec4 e = exp(-abs(v));
+        vec4 s = mix(e, vec4(1), greaterThanEqual(v, zero)) / (1 + e);
+        result = mix(v * s, max(v, zero), isinf(v));
+    }
+    else if (variant == 10)
+    {
+        result = mix(mix(v * (v + 3) / 6, zero, lessThanEqual(v, vec4(-3))), v, greaterThanEqual(v, vec4(3)));
+    }
+    else if (elu) { result = evaluateElu(v, bits); }
     else
     {
         result = uintBitsToFloat(min(mix(bits, uvec4(0u), greaterThanEqual(bits, uvec4(0x80000000u))), uvec4(floatBitsToUint(abs(p.coef)))));

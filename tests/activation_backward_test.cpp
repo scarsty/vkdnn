@@ -171,6 +171,49 @@ static void testExtendedActivations(vkdnnHandle_t handle)
     for (int i = 0; i < 2; ++i) { compare(actual[i] / std::exp(edges[i]), -1); }
     const float sigmoidValues[] = { 0.5f, 0.5f, 1, 0, 1, NAN };
     for (int i = 2; i < edgeCount; ++i) { compare(actual[i], -sigmoidValues[i - 2]); }
+    // Aligned vectors and scalar tails use the same endpoint derivatives.
+    const float points[] = { -INFINITY, -6, -3, -2, -1, 0, 1, 2, 3, 6, INFINITY, NAN };
+    std::copy_n(points, 12, source.begin());
+    RT(vkdnnMemcpy(data[0], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+    for (int length : { 12, 13 })
+    {
+        input.n = output.n = 1;
+        input.w = output.w = length;
+        for (auto kind : { VKDNN_HELPER_SILU, VKDNN_HELPER_HARDSWISH })
+        {
+            OK(vkdnnActivationForwardEx(handle, input, output, kind, 1, 0));
+            RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+            double deriv[12];
+            for (int i = 0; i < 12; ++i)
+            {
+                double v = points[i], value = v;
+                deriv[i] = v;
+                if (std::isinf(v))
+                {
+                    if (v < 0) { value = 0; }
+                    deriv[i] = double(v > 0);
+                }
+                else if (kind == VKDNN_HELPER_SILU)
+                {
+                    double sigmoid = 1 / (1 + std::exp(-v));
+                    value = v * sigmoid;
+                    deriv[i] = sigmoid * (1 + v * (1 - sigmoid));
+                }
+                else if (!std::isnan(v))
+                {
+                    value = v * std::clamp(v + 3.0, 0.0, 6.0) / 6;
+                    deriv[i] = v / 3 + 0.5;
+                    if (v <= -3) { deriv[i] = 0; }
+                    if (v >= 3) { deriv[i] = 1; }
+                }
+                compare(actual[i], value);
+            }
+            OK(vkdnnActivationBackwardEx(handle, input, output, kind, 1, 0));
+            OK(vkdnnActivationBackwardEx(handle, input, output, kind, 2, 1));
+            RT(vkdnnMemcpy(actual.data(), data[3], dataBytes, vkdnnMemcpyDeviceToHost));
+            for (int i = 0; i < 12; ++i) { compare(actual[i], -1.5 * deriv[i]); }
+        }
+    }
     OK(vkdnnDestroyActivationDescriptor(descriptor));
     OK(vkdnnDestroyTensorDescriptor(tensor));
     for (auto buffer : data) { RT(vkdnnFree(buffer)); }

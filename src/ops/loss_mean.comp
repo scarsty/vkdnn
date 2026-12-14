@@ -1,0 +1,172 @@
+#version 450
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Values { float x[]; };
+layout(binding = 1, std430) readonly buffer Targets { uint target[]; };
+layout(binding = 2, std430) buffer Output { float y[]; };
+layout(binding = 3, std430) buffer Workspace { float temp[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, w, h, c, n, position, interleaved, off[4];
+    float beta, scale, epsilon;
+}
+p;
+layout(constant_id = 0) const uint mode = 1;
+shared vec2 work[128];
+vec2 sumGroup(vec2 value, uint lane)
+{
+    work[lane] = value;
+    barrier();
+    for (uint step = 64; step > 0; step /= 2)
+    {
+        if (lane < step)
+        {
+            work[lane] += work[lane + step];
+        }
+        barrier();
+    }
+    vec2 result = work[0];
+    barrier();
+    return result;
+}
+void gradient(uint index, float value)
+{
+    if (p.beta != 0)
+    {
+        value += p.beta * y[p.off[2] + index];
+    }
+    y[p.off[2] + index] = value;
+}
+void main()
+{
+    uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    vec2 sum = vec2(0);
+    if (mode == 4)
+    {
+        for (uint i = lane; i < p.interleaved; i += 128)
+        {
+            sum += vec2(temp[2 * i], temp[2 * i + 1]);
+        }
+        sum = sumGroup(sum, lane);
+        if (lane == 0)
+        {
+            if (p.op == 28)
+            {
+                y[p.off[2]] = sum.x / p.count;
+            }
+            else
+            {
+                y[p.off[2]] = sum.y == 0 ? uintBitsToFloat(0x7fc00000u) : sum.x / sum.y;
+                y[p.off[2] + 1] = sum.y;
+            }
+        }
+        return;
+    }
+    if (mode == 1)
+    {
+        uint stride = gl_NumWorkGroups.x * 128;
+        for (uint i = group * 128 + lane; i < p.count;)
+        {
+            sum.x += abs(x[p.off[0] + i] - uintBitsToFloat(target[p.off[1] + i]));
+            if (stride >= p.count - i)
+            {
+                break;
+            }
+            i += stride;
+        }
+    }
+    else
+    {
+        bool back = p.op == 30;
+        float factor = 0;
+        if (back && temp[p.off[3] + 1] != 0)
+        {
+            factor = p.scale / temp[p.off[3] + 1];
+        }
+        // Spatial classification uses adjacent pixels. Long rows share a workgroup.
+        uint step = gl_NumWorkGroups.x;
+        uint token = group;
+        if (mode == 2)
+        {
+            step *= 128;
+            token = group * 128 + lane;
+        }
+        while (token < p.count)
+        {
+            uint pos = token % p.w, base = (token / p.w * p.c) * p.w + pos;
+            uint label = target[p.off[1] + token];
+            bool ignore = label == p.position;
+            uint first = 0, inc = 1;
+            if (mode == 3)
+            {
+                first = lane;
+                inc = 128;
+            }
+            float peak = uintBitsToFloat(0xff800000u);
+            for (uint j = first; j < p.c; j += inc)
+            {
+                peak = max(peak, x[p.off[0] + base + j * p.w]);
+            }
+            if (mode == 3)
+            {
+                work[lane].x = peak;
+                barrier();
+                for (uint d = 64; d > 0; d /= 2)
+                {
+                    if (lane < d)
+                    {
+                        work[lane].x = max(work[lane].x, work[lane + d].x);
+                    }
+                    barrier();
+                }
+                peak = work[0].x;
+                barrier();
+            }
+            float total = 0;
+            for (uint j = first; j < p.c; j += inc)
+            {
+                total += exp(x[p.off[0] + base + j * p.w] - peak);
+            }
+            if (mode == 3)
+            {
+                total = sumGroup(vec2(total, 0), lane).x;
+            }
+            if (back)
+            {
+                for (uint j = first; j < p.c; j += inc)
+                {
+                    uint i = base + j * p.w;
+                    float v = 0;
+                    if (!ignore)
+                    {
+                        v = label < p.c ? (exp(x[p.off[0] + i] - peak) / total - float(j == label)) * factor : uintBitsToFloat(0x7fc00000u);
+                    }
+                    gradient(i, v);
+                }
+            }
+            else if (!ignore && (mode == 2 || lane == 0))
+            {
+                float loss = uintBitsToFloat(0x7fc00000u);
+                if (label < p.c)
+                {
+                    loss = (peak - x[p.off[0] + base + label * p.w]) + log(total);
+                }
+                sum += vec2(loss, 1);
+            }
+            if (step >= p.count - token)
+            {
+                break;
+            }
+            token += step;
+        }
+        if (back)
+        {
+            return;
+        }
+    }
+    sum = sumGroup(sum, lane);
+    if (lane == 0)
+    {
+        temp[2 * group] = sum.x;
+        temp[2 * group + 1] = sum.y;
+    }
+}

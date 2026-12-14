@@ -1,0 +1,226 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+shared float patchValues[1760];
+shared float filterValues[64][49];
+layout(constant_id = 0) const uint direction = 1;
+shared float gradValues[16][64];
+// 1 forward, 2 input gradient (one 2x2 cell per lane), 3 partial filter gradients,
+// 4 reduction. Only the final store applies alpha and beta.
+void main()
+{
+    if (direction == 4)
+    {
+        uint lane = gl_LocalInvocationIndex;
+        uint i = gl_WorkGroupID.x * 16 + lane % 16;
+        float v = 0;
+        for (uint j = lane / 16; j < p.groups; j += 8)
+        {
+            v += x[j * p.count + i];
+        }
+        patchValues[lane] = v;
+        barrier();
+        if (lane < 16)
+        {
+            for (uint j = 1; j < 8; ++j)
+            {
+                v += patchValues[lane + 16 * j];
+            }
+            precise float z = v * p.alpha;
+            if (p.beta != 0)
+            {
+                z += p.beta * y[p.cOffset + i];
+            }
+            y[p.cOffset + i] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
+        }
+        return;
+    }
+    if (direction == 3)
+    {
+        uint lane = gl_LocalInvocationIndex;
+        uint ch = gl_WorkGroupID.y % 3, firstK = gl_WorkGroupID.y / 3 * 64, part = gl_WorkGroupID.x;
+        uint tiles = (p.ow + 15) / 16;
+        uint ky = lane / 16, outLane = lane % 16;
+        vec4 sums[7];
+        [[unroll]] for (uint i = 0; i < 7; ++i)
+        {
+            sums[i] = vec4(0);
+        }
+        for (uint tile = part; tile < tiles * p.oh * p.n; tile += p.groups)
+        {
+            uint col = tile % tiles * 16, row = tile / tiles % p.oh, batch = tile / (tiles * p.oh);
+            for (uint i = lane; i < 7 * 40; i += 128)
+            {
+                uint yy = row * 2 + i / 40 - 3, xx = col * 2 + i % 40 - 3;
+                patchValues[i] = yy < p.h && xx < p.w ? x[p.aOffset + ((batch * 3 + ch) * p.h + yy) * p.w + xx] : 0;
+            }
+            [[unroll]] for (uint j = 0; j < 8; j++)
+            {
+                uint channel = lane / 16 + j * 8;
+                uint offset = col + lane % 16;
+                gradValues[lane % 16][channel] = offset < p.ow ? w[p.bOffset + ((batch * p.k + firstK + channel) * p.oh + row) * p.ow + offset] : 0;
+            }
+            barrier();
+            [[unroll]] for (uint j = 0; j < 16; j++)
+            {
+                vec4 v = vec4(gradValues[j][outLane], gradValues[j][outLane + 16], gradValues[j][outLane + 32], gradValues[j][outLane + 48]);
+                [[unroll]] for (uint i = 0; i < 7; i++)
+                {
+                    sums[i] = fma(v, vec4(patchValues[ky * 40 + j * 2 + i]), sums[i]);
+                }
+            }
+            barrier();
+        }
+        if (ky < 7)
+        {
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                [[unroll]] for (uint i = 0; i < 7; i++)
+                {
+                    y[part * p.count + ((firstK + outLane + j * 16) * 3 + ch) * 49 + ky * 7 + i] = sums[i][j];
+                }
+            }
+        }
+        return;
+    }
+    if (direction == 2)
+    {
+        uint lane = gl_LocalInvocationIndex;
+        uint cols = (p.ow + 15) / 16;
+        uint left = gl_WorkGroupID.x % cols * 16, top = gl_WorkGroupID.x / cols * 8, n = gl_WorkGroupID.y;
+        uint col = left + lane % 16, row = top + lane / 16;
+        float sums[12];
+        [[unroll]] for (uint i = 0; i < 12; ++i)
+        {
+            sums[i] = 0;
+        }
+        for (uint base = 0; base < p.k; base += 8u)
+        {
+            for (uint i = lane; i < 8u * 220; i += 128)
+            {
+                uint yy = top + i % 220 / 20 - 1, xx = left + i % 20 - 1;
+                patchValues[i] = yy < p.oh && xx < p.ow ? w[p.bOffset + ((n * p.k + base + i / 220) * p.oh + yy) * p.ow + xx] : 0;
+            }
+            for (uint i = lane; i < 8u * 147; i += 128)
+            {
+                filterValues[i / 49][i % 49] = x[p.aOffset + base * 147 + i];
+            }
+            barrier();
+            [[unroll]] for (uint k = 0; k < 8u; k++)
+            {
+                uint idx = k * 220 + lane / 16 * 20 + lane % 16;
+                [[unroll]] for (uint a = 0; a < 7; ++a)
+                {
+                    [[unroll]] for (uint b = 0; b < 7; ++b)
+                    {
+                        float val = patchValues[idx + (3 - (a + 1) / 2) * 20 + 3 - (b + 1) / 2];
+                        [[unroll]] for (uint c = 0; c < 3; ++c)
+                        {
+                            uint z = c * 4 + 3 - a % 2 * 2 - b % 2;
+                            sums[z] = fma(val, filterValues[k * 3 + c][a * 7 + b], sums[z]);
+                        }
+                    }
+                }
+            }
+            barrier();
+        }
+        if (col >= p.ow || row >= p.oh)
+        {
+            return;
+        }
+        [[unroll]] for (uint i = 0; i < 12; ++i)
+        {
+            uint index = p.cOffset + ((n * 3 + i / 4) * p.h + row * 2 + i / 2 % 2) * p.w + col * 2 + i % 2;
+            precise float v = p.alpha * sums[i];
+            if (p.beta != 0)
+            {
+                v += p.beta * y[index];
+            }
+            y[index] = v;
+        }
+        return;
+    }
+
+    uint lane = gl_LocalInvocationIndex;
+    uint cols = (p.ow + 15) / 16;
+    uint left = gl_WorkGroupID.x % cols * 16, top = gl_WorkGroupID.x / cols * 4;
+    uint n = gl_WorkGroupID.y / (p.k / 64), firstK = gl_WorkGroupID.y % (p.k / 64) * 64;
+    uint xout = left + lane % 16, kout = firstK + (lane / 16) * 8;
+    vec4 prev[8];
+    if (p.beta != 0 && xout < p.ow)
+    {
+        [[unroll]] for (uint i = 0; i < 8; ++i)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                if (top + j < p.oh)
+                {
+                    prev[i][j] = y[p.cOffset + ((n * p.k + kout + i) * p.oh + top + j) * p.ow + xout];
+                }
+            }
+        }
+    }
+    vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; ++i)
+    {
+        sums[i] = vec4(0);
+    }
+    for (uint ch = 0; ch < 3; ++ch)
+    {
+        for (uint i = lane; i < 13 * 40; i += 128)
+        {
+            uint yy = top * 2 + i / 40 - 3, xx = left * 2 + i % 40 - 3;
+            patchValues[i] = yy < p.h && xx < p.w ? x[p.aOffset + ((n * 3 + ch) * p.h + yy) * p.w + xx] : 0;
+        }
+        for (uint i = lane; i < 64 * 49; i += 128)
+        {
+            filterValues[i / 49][i % 49] = w[p.bOffset + ((firstK + i / 49) * 3 + ch) * 49 + i % 49];
+        }
+        barrier();
+        [[unroll]] for (uint a = 0; a < 7; ++a)
+        {
+            [[unroll]] for (uint b = 0; b < 7; ++b)
+            {
+                uint idx = a * 40 + lane % 16 * 2 + b;
+                vec4 v = vec4(patchValues[idx], patchValues[idx + 80], patchValues[idx + 160], patchValues[idx + 240]);
+                [[unroll]] for (uint i = 0; i < 8; ++i)
+                {
+                    sums[i] = fma(v, vec4(filterValues[lane / 16 * 8 + i][a * 7 + b]), sums[i]);
+                }
+            }
+        }
+        barrier();
+    }
+    if (xout >= p.ow)
+    {
+        return;
+    }
+    [[unroll]] for (uint i = 0; i < 8; ++i)
+    {
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            if (top + j < p.oh)
+            {
+                uint index = p.cOffset + ((n * p.k + kout + i) * p.oh + top + j) * p.ow + xout;
+                precise float val = p.alpha * sums[i][j];
+                if (p.beta != 0)
+                {
+                    val += p.beta * prev[i][j];
+                }
+                y[index] = val;
+            }
+        }
+    }
+}

@@ -64,7 +64,10 @@ void main()
             if (mode == 4)
             {
                 for (uint j = lane; j < p.width; j += 64) { sum.x += a[p.offsets[0] + base + j]; }
-                mean = reducePair(sum, lane).x / p.width;
+                // Correct the division residual before scaling small centered values.
+                precise float total = reducePair(sum, lane).x;
+                precise float estimate = total / float(p.width);
+                mean = estimate + fma(-estimate, float(p.width), total) / float(p.width);
                 sum.x = 0;
             }
             for (uint j = lane; j < p.width; j += 64)

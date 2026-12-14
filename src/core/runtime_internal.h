@@ -26,6 +26,12 @@ vkdnnError_t setMemory(ContextHandle, vkdnnMemory_t, size_t, int, size_t);
 vkdnnError_t computeBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, const ComputeParams&);
 vkdnnError_t spatialBuffers(ContextHandle, vkdnnMemory_t*, const SpatialParams&);
 vkdnnError_t rmsBuffers(ContextHandle, vkdnnMemory_t*, const RmsParams&, uint32_t);
+struct LayerRowsParams
+{
+    uint32_t rows, width, backward, offset[7];
+    float epsilon;
+};
+vkdnnError_t layerRows(ContextHandle, vkdnnMemory_t*, const LayerRowsParams&);
 bool useRmsBackwardDx(ContextHandle, uint32_t rows, uint32_t width);
 vkdnnError_t rmsBackwardDxBuffers(ContextHandle, vkdnnMemory_t*, const RmsBackwardDxParams&, uint32_t rows);
 vkdnnError_t activationBackwardBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const ActivationBackwardParams&);

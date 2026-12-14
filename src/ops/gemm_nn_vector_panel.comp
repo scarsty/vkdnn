@@ -21,10 +21,24 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     uint rowGroup = gl_WorkGroupID.x * 16;
     uint colGroup = gl_WorkGroupID.y * 64;
+    // Specializations 3 and 4 use a separate spatial matrix per image. 6 and 7 also mask partial channel tiles.
+    uint image = 0;
+    if (betaZero >= 3)
+    {
+        image = gl_WorkGroupID.y / ((p.n + 63) / 64);
+        colGroup = gl_WorkGroupID.y % ((p.n + 63) / 64) * 64;
+    }
+    // Specialization 2 stores independent channel reductions for the convolution epilogue.
+    uint part = 0;
+    if (betaZero == 2)
+    {
+        part = colGroup / p.n;
+        colGroup %= p.n;
+    }
     uint rowLane = lane % 16, colLane = lane / 16;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
-    uint aStart = p.aOffset / 4 + rowGroup + rowLane;
-    uint bStart = p.bOffset / 4 + (colGroup + 4 * (lane / 8)) * ldb + lane % 8;
+    uint aStart = part * p.k * lda + p.aOffset / 4 + image * p.k * lda + (betaZero >= 3 ? min(rowGroup + rowLane, lda - 1) : rowGroup + rowLane);
+    uint bStart = part * (p.k / 4) + p.bOffset / 4 + (colGroup + 4 * (lane / 8)) * ldb + lane % 8;
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
@@ -33,16 +47,16 @@ void main()
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            tileA[ak][rowLane] = a[aStart + (base + ak) * lda];
+            tileA[ak][rowLane] = betaZero >= 6 && base + ak >= p.k ? vec4(0) : a[aStart + (base + ak) * lda];
         }
         uint bk = lane % 8;
         uint group = lane / 8;
         uint slot = group ^ bk;
         uint offset = bStart + base / 4;
-        vec4 v0 = b[offset];
-        vec4 v1 = b[offset + ldb];
-        vec4 v2 = b[offset + 2 * ldb];
-        vec4 v3 = b[offset + 3 * ldb];
+        vec4 v0 = betaZero >= 6 && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset];
+        vec4 v1 = betaZero >= 6 && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset + ldb];
+        vec4 v2 = betaZero >= 6 && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset + 2 * ldb];
+        vec4 v3 = betaZero >= 6 && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[offset + 3 * ldb];
         tileB[4 * bk][slot] = vec4(v0.x, v1.x, v2.x, v3.x);
         tileB[4 * bk + 1][slot] = vec4(v0.y, v1.y, v2.y, v3.y);
         tileB[4 * bk + 2][slot] = vec4(v0.z, v1.z, v2.z, v3.z);
@@ -69,12 +83,20 @@ void main()
         barrier();
     }
 
-    uint cStart = p.cOffset / 4 + rowGroup + rowLane + (colGroup + 8 * colLane) * ldc;
+    if (betaZero >= 3 && rowGroup + rowLane >= ldc)
+    {
+        return;
+    }
+    uint cStart = image * p.n * ldc + part * p.n * ldc + p.cOffset / 4 + rowGroup + rowLane + (colGroup + 8 * colLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
+        if (betaZero >= 6 && colGroup + 8 * colLane + i >= p.n)
+        {
+            continue;
+        }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[index]; }
+        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[index]; }
         c[index] = value;
     }
 }

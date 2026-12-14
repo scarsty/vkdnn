@@ -39,6 +39,34 @@ void storeY(uint i, float v)
     }
     y[p.yOffset + i] = r;
 }
+// Small channel reductions have independent, contiguous spatial lanes.
+void channelSoftmax()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (p.count - 1) / 64) { return; }
+    uint i = group * 64 + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    uint stride = p.h * p.w;
+    uint base = (i / stride) * p.c * stride + i % stride;
+    float m = uintBitsToFloat(0xff800000u);
+    bool bad = false;
+    for (uint j = 0; j < p.c; ++j)
+    {
+        float v = loadX(base + j * stride);
+        bad = bad || isNanBits(v);
+        m = max(m, v);
+    }
+    float sum = 0;
+    for (uint j = 0; j < p.c; ++j) { sum += exp(loadX(base + j * stride) - m); }
+    float logSum = log(sum);
+    for (uint j = 0; j < p.c; ++j)
+    {
+        uint idx = base + j * stride;
+        float z = loadX(idx) - m;
+        float result = p.op == 17 ? z - logSum : exp(z) / sum;
+        y[p.yOffset + idx] = bad || isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
+    }
+}
 void softmax()
 {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -129,6 +157,23 @@ float extendedActivation(float v)
         return p.mode == 4 ? value : 1.0507009873554805 * value;
     }
     if (p.mode == 14) { return uintBitsToFloat(floatBitsToUint(v) & 0x7fffffffu); }
+    if (p.mode == 16)
+    {
+        if (isinf(v))
+        {
+            if (v < 0) { return 0; }
+            return v;
+        }
+        float e = exp(-abs(v));
+        float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
+        return v * s;
+    }
+    if (p.mode == 17)
+    {
+        if (v <= -3) { return 0; }
+        if (v >= 3) { return v; }
+        return v * (v + 3.0) / 6.0;
+    }
     if (p.mode == 15)
     {
         if (isinf(v)) { return max(v, 0.0); }
@@ -297,6 +342,11 @@ void main()
         if (lane == 0) { storeY(plane, invalid[0] != 0 ? uintBitsToFloat(0x7fc00000u) : reduction[0] / float(area)); }
         return;
     }
+    if (p.op == 16 || p.op == 17)
+    {
+        channelSoftmax();
+        return;
+    }
     if (p.op == 2 || p.op == 3)
     {
         softmax();
@@ -444,6 +494,27 @@ void main()
             result /= area;
         }
         y[p.yOffset + i] = result;
+        return;
+    }
+    if (p.op == 23)
+    {
+        uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
+        for (uint j = 0; j < 8; ++j)
+        {
+            uint index = base + 64 * j;
+            storeY(index, loadX(index));
+        }
+        return;
+    }
+    if (p.op == 22)
+    {
+        uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
+        for (uint j = 0; j < 8; ++j)
+        {
+            uint index = base + 64 * j;
+            float value = loadX(index);
+            y[p.yOffset + index] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        }
         return;
     }
     if (p.op == 7)

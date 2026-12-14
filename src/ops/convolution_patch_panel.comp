@@ -1,0 +1,235 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint mode = 1;
+const uint side = (mode == 8 || mode == 9) ? 3u : 5u;
+const uint radius = side / 2;
+layout(binding = 0, std430) readonly buffer First { float a[]; };
+layout(binding = 1, std430) readonly buffer Second { float b[]; };
+layout(binding = 2, std430) buffer Result { float yout[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, matrixOffset, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, pitch, kind, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+}
+p;
+
+uint pixel(uint token, uint feature)
+{
+    uint area = p.ow * p.oh, local = token % area;
+    uint channel = feature / (p.kw * p.kh), tap = feature % (p.kw * p.kh);
+    return ((token / area * p.c + channel) * p.h + (local / p.ow) * p.kh + tap / p.kw) * p.w + (local % p.ow) * p.kw + tap % p.kw;
+}
+uint outputIndex(uint token, uint ch)
+{
+    uint area = p.ow * p.oh;
+    return (token / area * p.k + ch) * area + token % area;
+}
+
+// Modes 1 and 4 transpose patch features. Modes 2 and 3 move dense output planes.
+shared float tile[16][17];
+void main()
+{
+    if (mode == 1 || mode == 4)
+    {
+        uint lane = gl_LocalInvocationIndex;
+        uint x0 = gl_WorkGroupID.x * 16, y0 = gl_WorkGroupID.y * 16;
+        uint tokens = p.n * p.oh * p.ow;
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint x = lane % 16, y = lane / 16 + i * 4;
+            if (mode == 1) { tile[y][x] = x0 + y < tokens ? a[p.aOffset + pixel(x0 + y, y0 + x)] : 0; }
+            else
+            {
+                tile[x][y] = a[(y0 + y) * p.pitch + x0 + x];
+            }
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint x = lane % 16, y = lane / 16 + i * 4;
+            if (mode == 1) { yout[(y0 + y) * p.pitch + x0 + x] = tile[x][y]; }
+            else if (x0 + y < tokens)
+            {
+                uint idx = p.cOffset + pixel(x0 + y, y0 + x);
+                precise float v = p.alpha * tile[y][x];
+                if (p.beta != 0) { v += p.beta * yout[idx]; }
+                yout[idx] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
+            }
+        }
+        return;
+    }
+    uint token = gl_GlobalInvocationID.x, feature = gl_WorkGroupID.y;
+    uint stride = p.pitch;
+    if (mode < 11 && mode != 7 && token >= stride) { return; }
+    uint tokens = p.n * p.oh * p.ow;
+    // Horizontal convolution uses modes 11-13 to pack operands and 14-16 for the epilogue.
+    if (mode >= 11)
+    {
+        uint features = p.c * 3;
+        if (mode == 11 && p.op != 1)
+        {
+            uint i = p.aOffset + (token / (p.h * p.w) * p.c + feature) * p.h * p.w + token % (p.h * p.w);
+            for (uint tap = 0; tap < 3; ++tap)
+            {
+                float v = 0;
+                if (token < tokens && token % p.w + tap - 1 < p.w)
+                {
+                    v = a[i + tap - 1];
+                }
+                yout[(feature * 3 + tap) * stride + token] = v;
+            }
+            return;
+        }
+        if (mode == 11 || mode == 12)
+        {
+            float v = 0;
+            if (feature < p.k && token < tokens)
+            {
+                v = b[p.bOffset + outputIndex(token, feature)];
+            }
+            yout[p.matrixOffset + feature * stride + token] = v;
+            return;
+        }
+        if (mode == 13)
+        {
+            uint i = feature * features + token;
+            float v = 0;
+            if (feature < p.k)
+            {
+                v = p.op == 0 ? b[p.bOffset + i] : a[p.aOffset + i];
+            }
+            yout[p.nan + i] = v;
+            return;
+        }
+        float sum = 0;
+        uint outIdx;
+        if (mode == 16)
+        {
+            outIdx = feature * features + token;
+            for (uint z = 0; z < p.kind; ++z)
+            {
+                sum += a[p.matrixOffset + z * features * 64 + outIdx];
+            }
+        }
+        else
+        {
+            if (token >= tokens)
+            {
+                return;
+            }
+            if (mode == 15)
+            {
+                outIdx = (token / (p.h * p.w) * p.c + feature) * p.h * p.w + token % (p.h * p.w);
+                for (uint tap = 0; tap < 3; ++tap)
+                {
+                    if (token % p.w + 1 - tap < p.w)
+                    {
+                        sum += a[(feature * 3 + tap) * stride + token + 1 - tap];
+                    }
+                }
+            }
+            else
+            {
+                outIdx = outputIndex(token, feature);
+                for (uint z = 0; z < p.kind; ++z)
+                {
+                    sum += a[p.matrixOffset + (z * 64 + feature) * stride + token];
+                }
+            }
+        }
+        precise float result = p.alpha * sum;
+        if (p.beta != 0)
+        {
+            result += p.beta * yout[p.cOffset + outIdx];
+        }
+        yout[p.cOffset + outIdx] = result;
+        return;
+    }
+    // Load a horizontal strip once per token and pack consecutive filter taps.
+    if (mode == 5 || mode == 8)
+    {
+        uint area = p.h * p.w;
+        uint yy = token % area / p.w + feature % side - radius, xx = token % p.w;
+        uint base = p.aOffset + (token / area * p.c + feature / side) * area + yy * p.w + xx;
+        [[unroll]] for (uint tap = 0; tap < side; ++tap)
+        {
+            float val = 0;
+            if (token < tokens && yy < p.h && xx + tap - radius < p.w)
+            {
+                val = a[base + tap - radius];
+            }
+            yout[(feature * side + tap) * stride + token] = val;
+        }
+        return;
+    }
+    // Merge partial filter gradients before applying beta.
+    if (mode == 7)
+    {
+        uint idx = token;
+        if (idx >= p.count)
+        {
+            return;
+        }
+        float sum = 0;
+        for (uint z = 0; z < p.kind; ++z)
+        {
+            sum += a[p.matrixOffset + z * p.count + idx];
+        }
+        precise float v = p.alpha * sum;
+        if (p.beta != 0)
+        {
+            v += p.beta * yout[p.cOffset + idx];
+        }
+        yout[p.cOffset + idx] = v;
+        return;
+    }
+    // Gather every overlapping patch contribution for one input element.
+    if (mode == 6 || mode == 9)
+    {
+        if (token >= tokens)
+        {
+            return;
+        }
+        uint area = p.h * p.w;
+        uint yy = token % area / p.w, xx = token % p.w;
+        float sum = 0;
+        [[unroll]] for (uint j = 0; j < side; ++j)
+        {
+            [[unroll]] for (uint i = 0; i < side; ++i)
+            {
+                if (yy + radius - j < p.h && xx + radius - i < p.w)
+                {
+                    sum += a[(feature * side * side + j * side + i) * stride + token + (radius - j) * p.w + radius - i];
+                }
+            }
+        }
+        uint index = p.cOffset + (token / area * p.c + feature) * area + token % area;
+        precise float result = p.alpha * sum;
+        if (p.beta != 0)
+        {
+            result += p.beta * yout[index];
+        }
+        yout[index] = result;
+        return;
+    }
+    uint packed = feature * stride + token;
+    if (mode == 2) { yout[p.matrixOffset + packed] = token < tokens ? b[p.bOffset + outputIndex(token, feature)] : 0; }
+    if ((mode == 3 || mode == 10) && token < tokens)
+    {
+        uint i = p.cOffset + outputIndex(token, feature);
+        float sum = a[p.matrixOffset + packed];
+        if (mode == 10)
+        {
+            for (uint part = 1; part < p.kind; part++)
+            {
+                sum += a[p.matrixOffset + packed + part * stride * p.k];
+            }
+        }
+        precise float z = sum * p.alpha;
+        if (p.beta != 0) { z += p.beta * yout[i]; }
+        yout[i] = isnan(z) ? uintBitsToFloat(0x7fc00000u) : z;
+    }
+}

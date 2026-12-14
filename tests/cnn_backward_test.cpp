@@ -660,6 +660,177 @@ void checkProductPanels(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnT
         }
     }
 }
+void checkResidueTiles(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    // Dilation residues at the top left corner must not leak into adjacent tiles.
+    constexpr int c = 65, h = 23, w = 25, area = h * w;
+    set(xd, 1, c, h, w);
+    set(yd, 1, c, h, w);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, c, c, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 2, 2, 1, 1, 2, 2, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    Buffer x(c * area, 3), f(c * c * 9, 5), y(c * area, 7);
+    std::vector<float> input(x.size), weights(f.size);
+    for (int i = 0; i < x.size; ++i) { input[i] = float(i % 17 - 8) / 8; }
+    for (int j = 0; j < c; ++j) { weights[(j * c + j) * 9 + 4] = 1; }
+    input.front() = NAN;
+    x.put(input);
+    f.put(weights);
+    const float alpha = 1.25f, beta = -0.5f;
+    for (bool back : { false, true })
+    {
+        y.put(std::vector<float>(y.size, 2));
+        if (back) { OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, f.p, yd, x.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, y.p)); }
+        else
+        {
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, y.p));
+        }
+        auto result = y.get();
+        for (int i = 0; i < y.size; ++i)
+        {
+            int row = i % area / w, col = i % w;
+            if ((row == 0 || row == 2) && (col == 0 || col == 2)) { REQUIRE(std::isnan(result[i])); }
+            else
+            {
+                REQUIRE(std::abs(result[i] - (alpha * input[i] + 2 * beta)) < 0.0002f);
+            }
+        }
+    }
+}
+void checkNarrowTiles(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    // Check an unaligned channel count and a partial edge tile.
+    constexpr int c = 19, h = 23, w = 36, area = h * w;
+    set(xd, 1, c, h, w);
+    set(yd, 1, c, h, w);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, c, c, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    Buffer x(c * area, 4), f(c * c * 9, 5), y(c * area, 8);
+    std::vector<float> input(x.size), weights(f.size);
+    for (int i = 0; i < x.size; ++i) { input[i] = float(i % 17 - 8) / 8; }
+    for (int j = 0; j < c; ++j) { weights[(j * c + j) * 9 + 4] = 1; }
+    input.front() = NAN;
+    x.put(input);
+    f.put(weights);
+    const float alpha = 1.25f, beta = -0.5f;
+    for (bool back : { false, true })
+    {
+        y.put(std::vector<float>(y.size, 2));
+        if (back) { OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, f.p, yd, x.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, y.p)); }
+        else
+        {
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, yd, y.p));
+        }
+        auto result = y.get();
+        for (int i = 0; i < y.size; ++i)
+        {
+            int row = i % area / w, col = i % w;
+            if ((row == 0 || row == 1) && (col == 0 || col == 1)) { REQUIRE(std::isnan(result[i])); }
+            else
+            {
+                REQUIRE(std::abs(result[i] - (alpha * input[i] + 2 * beta)) < 0.0002f);
+            }
+        }
+    }
+}
+void checkStridePairs(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    // Ignore invalid taps along the top and left edges for both the image and filter.
+    constexpr int c = 20, k = 36, h = 32, w = 32, n = 4;
+    set(xd, n, c, h * 2, w * 2);
+    set(yd, n, k, h, w);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 4, 4));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    Buffer x(n * c * h * w * 4, 4), f(k * c * 16, 8), y(n * k * h * w, 12);
+    std::vector<float> input(x.size, 1), weights(f.size, 0), gradient(y.size, 1);
+    x.put(input);
+    weights.front() = NAN;
+    f.put(weights);
+    const float alpha = 1, beta = -0.5f;
+    y.put(std::vector<float>(y.size, 2));
+    OK(vkdnnConvolutionForward(handle, &alpha, xd, x.p, fd, f.p, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, y.p));
+    auto result = y.get();
+    for (int i = 0; i < y.size; i++)
+    {
+        if (i / (h * w) % k == 0 && i / w % h > 0 && i % w > 0) { REQUIRE(std::isnan(result[i])); }
+        else
+        {
+            REQUIRE(result[i] == -1);
+        }
+    }
+    gradient.front() = NAN;
+    y.put(gradient);
+    f.put(std::vector<float>(f.size, 2));
+    OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, y.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, f.p));
+    auto dw = f.get();
+    for (int i = 0; i < f.size; ++i)
+    {
+        int row = i / 4 % 4, col = i % 4;
+        if (i < c * 16 && row > 0 && col > 0) { REQUIRE(std::isnan(dw[i])); }
+        else
+        {
+            REQUIRE(dw[i] == n * (h - int(row == 0 || row == 3)) * (w - int(col == 0 || col == 3)) - 1);
+        }
+    }
+}
+void checkWideFilterPanels(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int c = 65, k = 71, h = 23, w = 25, area = h * w;
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, 3, 3));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    // Check single and multiple partitions, with NaN confined to one gradient channel.
+    for (int n : { 8, 24 })
+    {
+        set(xd, n, c, h, w);
+        set(yd, n, k, h, w);
+        Buffer x(n * c * area, 3), dy(n * k * area, 5), dw(k * c * 9, 7);
+        std::vector<float> input(x.size), grad(dy.size);
+        for (int i = 0; i < x.size; i++)
+        {
+            input[i] = float(i % 17 - 8) / 8;
+        }
+        for (int i = 0; i < dy.size; i++)
+        {
+            grad[i] = float(i % 13 - 6) / 8;
+        }
+        x.put(input);
+        const float alpha = 1.25f;
+        for (float beta : { 0.f, -0.5f })
+        {
+            if (beta != 0)
+            {
+                grad.back() = NAN;
+            }
+            dy.put(grad);
+            dw.put(std::vector<float>(dw.size, beta == 0 ? NAN : 2.f));
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, fd, dw.p));
+            auto result = dw.get();
+            // Sample the other filters and check every tap of the channel containing the NaN.
+            for (int i = 0; i < dw.size; i++)
+
+            {
+                if (i < (k - 1) * c * 9 && i % 127 != 0)
+                {
+                    continue;
+                }
+                int oc = i / 9 / c, ic = i / 9 % c, fy = i / 3 % 3 - 1, fx = i % 3 - 1;
+                double sum = 0;
+                for (int j = 0; j < n * area; j++)
+                {
+                    int row = j / w % h + fy, col = j % w + fx, b = j / area;
+                    if (row >= 0 && row < h && col >= 0 && col < w)
+                    {
+                        sum += input[(b * c + ic) * area + row * w + col] * grad[(b * k + oc) * area + j % area];
+                    }
+                }
+                if (std::isnan(sum)) { REQUIRE(std::isnan(result[i])); }
+                else
+                {
+                    REQUIRE(std::abs(result[i] - (alpha * sum + 2 * beta)) <= 0.0002 + 0.003 * std::abs(alpha * sum + 2 * beta));
+                }
+            }
+        }
+    }
+}
 void checkStrideDwCancellation(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr int n = 8, h = 64, c = 64, k = 128, oh = h / 2;
@@ -731,6 +902,10 @@ int main(int argc, char** argv)
     checkAlignedRgbFilter(handle, xd, yd, fd, cd);
     checkLocalDxWeights(handle, xd, yd, fd, cd);
     checkProductPanels(handle, xd, yd, fd, cd);
+    checkResidueTiles(handle, xd, yd, fd, cd);
+    checkNarrowTiles(handle, xd, yd, fd, cd);
+    checkStridePairs(handle, xd, yd, fd, cd);
+    checkWideFilterPanels(handle, xd, yd, fd, cd);
     checkComponentPanels(handle, xd, yd, fd, cd);
     checkStrideDwCancellation(handle, xd, yd, fd, cd);
     OK(vkdnnCreatePoolingDescriptor(&pd));
@@ -1944,6 +2119,28 @@ int main(int argc, char** argv)
             check(result.get(), reference, alpha, beta);
         }
     }
+    for (int channels : { 511, 513, 8193 })
+    {
+        constexpr int batch = 129, height = 1, width = 1;
+        set(yd, batch, channels, height, width);
+        set(bd, 1, channels, 1, 1);
+        std::vector<float> values(batch * channels * height * width);
+        std::vector<double> reference(channels);
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            values[i] = float(int(i % 29) - 11) / 32;
+            reference[i / (height * width) % channels] += values[i];
+        }
+        Buffer gradient(values.size()), result(channels);
+        gradient.put(values);
+        const float alpha = 1.f;
+        for (float beta : { 0.0f, 0.5f })
+        {
+            result.put(std::vector<float>(channels, 2));
+            OK(vkdnnConvolutionBackwardBias(handle, &alpha, yd, gradient.p, &beta, bd, result.p));
+            check(result.get(), reference, alpha, beta);
+        }
+    }
     std::puts("PASS: convolution dx/dw/db CPU reference, CPU/GPU finite differences, groups/depthwise/flip/stride/dilation/padding, scalars, overflow and ranges");
     for (int mode = 0; mode < 3; ++mode)
     {
@@ -2123,6 +2320,93 @@ int main(int argc, char** argv)
                 REQUIRE(std::isnan(v));
             }
         }
+    }
+    // Stride-two tiles with a partial edge and the odd-width fallback.
+    for (int width : { 32, 34, 63, 66 })
+    {
+        constexpr int height = 38;
+        const int ow = (width + 1) / 2, oh = height / 2, size = width * height;
+        set(xd, 1, 1, height, width);
+        set(yd, 1, 1, oh, ow);
+        OK(vkdnnSetPooling2dDescriptor(pd, vkdnnPoolingMode_t(0), vkdnnNanPropagation_t(0), 3, 3, 1, 1, 2, 2));
+        Buffer x(size), y(ow * oh), dy(ow * oh), dx(size);
+        std::vector<float> input(size), grad(ow * oh);
+        std::vector<double> expected(size);
+        for (int i = 0; i < size; ++i)
+        {
+            input[i] = i % 5 == 0 ? NAN : float(i % 3);
+        }
+        for (int i = 0; i < ow * oh; ++i)
+        {
+            grad[i] = float(i % 11 - 4);
+            int winner = -1;
+            for (int row = i / ow * 2 - 1; row <= i / ow * 2 + 1; row++)
+            {
+                for (int col = i % ow * 2 - 1; col <= i % ow * 2 + 1; col++)
+                {
+                    if (row < 0 || col < 0 || row >= height || col >= width)
+                    {
+                        continue;
+                    }
+                    int idx = row * width + col;
+                    if (!std::isnan(input[idx]) && (winner < 0 || input[idx] > input[winner]))
+                    {
+                        winner = idx;
+                    }
+                }
+            }
+            REQUIRE(winner >= 0);
+            expected[winner] += grad[i];
+        }
+        x.put(input);
+        dy.put(grad);
+        dx.put(std::vector<float>(size, NAN));
+        float one = 1, zero = 0;
+        OK(vkdnnPoolingForward(handle, pd, &one, xd, x.p, &zero, yd, y.p));
+        OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));
+        check(dx.get(), expected, 1, 0);
+    }
+    // Overlapping max windows, including the shared-memory boundary and fallback.
+    for (int width : { 17, 24, 25 })
+    {
+        constexpr int height = 23;
+        int size = width * height;
+        set(xd, 1, 1, height, width);
+        set(yd, 1, 1, height, width);
+        OK(vkdnnSetPooling2dDescriptor(pd, vkdnnPoolingMode_t(0), vkdnnNanPropagation_t(0), 5, 5, 2, 2, 1, 1));
+        Buffer x(size), y(size), dy(size), dx(size);
+        std::vector<float> input(size), grad(size);
+        std::vector<double> expected(size), back(size, 2);
+        for (int i = 0; i < size; ++i)
+        {
+            input[i] = i % 7 == 0 ? NAN : float(i % 5);
+            grad[i] = float(i % 11 - 5);
+        }
+        for (int i = 0; i < size; ++i)
+        {
+            int winner = -1;
+            for (int row = i / width - 2; row <= i / width + 2; ++row)
+            {
+                for (int col = i % width - 2; col <= i % width + 2; ++col)
+                {
+                    if (row < 0 || row >= height || col < 0 || col >= width) { continue; }
+                    int j = row * width + col;
+                    if (!std::isnan(input[j]) && (winner < 0 || input[j] > input[winner])) { winner = j; }
+                }
+            }
+            REQUIRE(winner >= 0);
+            expected[i] = input[winner] + 2;
+            back[winner] += grad[i];
+        }
+        x.put(input);
+        dy.put(grad);
+        y.put(std::vector<float>(size, 2));
+        dx.put(std::vector<float>(size, 2));
+        float one = 1;
+        OK(vkdnnPoolingForward(handle, pd, &one, xd, x.p, &one, yd, y.p));
+        check(y.get(), expected, 1, 0);
+        OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &one, xd, dx.p));
+        check(dx.get(), back, 1, 0);
     }
     // Non-differentiable ties and NaNs are contractual, not finite-difference cases.
     set(xd, 1, 1, 1, 3);

@@ -30,6 +30,23 @@ float extendedDerivative(float v)
         return (1.0507009873554805 * 1.6732632423543772) * exp(v);
     }
     if (p.mode == 14) { return sign(v); }
+    if (p.mode == 16)
+    {
+        if (isinf(v))
+        {
+            if (v < 0) { return 0; }
+            return 1.0;
+        }
+        float e = exp(-abs(v));
+        float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
+        return s * (1 + v * (1 - s));
+    }
+    if (p.mode == 17)
+    {
+        if (v <= -3) { return 0; }
+        if (v >= 3) { return 1.0; }
+        return v / 3.0 + 0.5;
+    }
     if (p.mode == 15)
     {
         if (isinf(v)) { return float(v > 0.0); }

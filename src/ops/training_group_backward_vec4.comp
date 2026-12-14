@@ -1,0 +1,88 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
+layout(binding = 1, std430) buffer B { vec4 b[]; };
+layout(binding = 2, std430) buffer C { vec4 c[]; };
+layout(binding = 3, std430) readonly buffer D { float d[]; };
+layout(binding = 4, std430) buffer E { float e[]; };
+layout(binding = 5, std430) buffer F { float f[]; };
+layout(binding = 6, std430) buffer G { float g[]; };
+layout(binding = 7, std430) buffer H { float h[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+shared vec2 partial[256u];
+void main()
+{
+    uint id = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (id >= p.owners)
+    {
+        return;
+    }
+    uint lane = gl_LocalInvocationIndex;
+    uint plane = p.spatial / 4;
+    uint inner = p.inner / 4;
+    vec4 prod = vec4(0), total = vec4(0);
+    if (id < p.channels)
+    {
+        uint groups = p.channels * plane / inner;
+        for (uint n = 0; n < p.count / p.channels / p.spatial; ++n)
+        {
+            uint base = (n * p.channels + id) * plane;
+            uint k = n * groups + id * plane / inner;
+            float mean = g[p.offset[6] + k], inv = h[p.offset[7] + k];
+            for (uint j = lane; j < plane; j += 256u)
+            {
+                vec4 dy = b[p.offset[1] / 4 + base + j];
+                prod += dy * ((a[p.offset[0] / 4 + base + j] - mean) * inv);
+                total += dy;
+            }
+        }
+    }
+    else
+    {
+        uint k = id - p.channels;
+        float mean = g[p.offset[6] + k], inv = h[p.offset[7] + k];
+        for (uint j = lane; j < inner; j += 256u)
+        {
+            uint i = k * inner + j;
+            vec4 grad = b[p.offset[1] / 4 + i] * d[p.offset[3] + i / plane % p.channels];
+            prod += grad * ((a[p.offset[0] / 4 + i] - mean) * inv);
+            total += grad;
+        }
+    }
+    partial[lane] = vec2(dot(prod, vec4(1)), dot(total, vec4(1)));
+    barrier();
+    for (uint step = 256u / 2; step > 0; step /= 2)
+    {
+        if (lane < step)
+        {
+            partial[lane] += partial[lane + step];
+        }
+        barrier();
+    }
+    if (id < p.channels)
+    {
+        if (lane == 0)
+        {
+            e[p.offset[4] + id] = partial[0].x;
+            f[p.offset[5] + id] = partial[0].y;
+        }
+        return;
+    }
+    uint k = id - p.channels;
+    vec2 avg = partial[0] / float(p.inner);
+    float mean = g[p.offset[6] + k], inv = h[p.offset[7] + k];
+    for (uint j = lane; j < inner; j += 256u)
+    {
+        uint i = k * inner + j;
+        vec4 grad = b[p.offset[1] / 4 + i] * d[p.offset[3] + i / plane % p.channels];
+        vec4 norm = (a[p.offset[0] / 4 + i] - mean) * inv;
+        c[p.offset[2] / 4 + i] = inv * (grad - avg.y - norm * avg.x);
+    }
+}

@@ -1,0 +1,98 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(binding = 0, std430) readonly buffer XA { vec4 vx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Reduce the batch dimension in slabs. Each workgroup writes a 64 by 128 tile.
+const uint K = 32, M = 64, stepK = 16;
+shared vec4 left[K][M / 4];
+shared vec4 right[K][32];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, r = lane % (M / 4), c = lane / (M / 4);
+    uint m = p.w, n = p.c, depth = p.k, first = gl_WorkGroupID.x * M, second = gl_WorkGroupID.y * 128;
+    vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        sums[i] = vec4(0);
+    }
+    // Prefetch the next slab before the inner product. Wrap the unused final read.
+    const uint countA = K / 16;
+    const uint countB = K * 32 / (M * 4);
+    vec4 va[countA], vb[countB];
+    [[unroll]] for (uint u = 0; u < countA; u++)
+    {
+        uint k = (c % 4) * 4 + c / 4 + 16 * u;
+
+        [[unroll]] for (uint z = 0; z < 4; z++)
+        {
+            va[u][z] = w[p.bOffset + k * m + min(first + r + z * (M / 4), m - 1)];
+        }
+    }
+    [[unroll]] for (uint u = 0; u < countB; u++)
+    {
+        uint tid = lane + u * M * 4, k = tid / 32, col = tid % 32;
+        vb[u] = vx[(p.aOffset + k * n + min(second + col * 4, n - 4)) / 4];
+    }
+    for (uint base = 0; base < depth; base += K)
+    {
+        uint nextK = base + K < depth ? base + K : 0;
+        [[unroll]] for (uint u = 0; u < countA; u++)
+        {
+            uint k = (c % 4) * 4 + c / 4 + 16 * u;
+
+            left[k][r] = va[u];
+            [[unroll]] for (uint z = 0; z < 4; z++)
+            {
+                va[u][z] = w[p.bOffset + (nextK + k) * m + min(first + r + z * (M / 4), m - 1)];
+            }
+        }
+        [[unroll]] for (uint u = 0; u < countB; u++)
+        {
+            uint tid = lane + u * M * 4, k = tid / 32, col = tid % 32;
+            right[k][col] = vb[u];
+            vb[u] = vx[(p.aOffset + (nextK + k) * n + min(second + col * 4, n - 4)) / 4];
+        }
+        barrier();
+        [[dont_unroll]] for (uint block = 0; block < K; block += stepK)
+        {
+            [[unroll]] for (uint q = 0; q < stepK; q++)
+            {
+                uint k = block + q;
+                vec4 v = left[k][r], lo = right[k][c], hi = right[k][c + 16];
+                [[unroll]] for (uint z = 0; z < 4; z++)
+                {
+                    sums[z] = fma(v, vec4(lo[z]), sums[z]);
+                    sums[z + 4] = fma(v, vec4(hi[z]), sums[z + 4]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        uint col = second + c * 4 + j % 4 + (j / 4) * 64;
+        if (col >= n)
+        {
+            continue;
+        }
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint row = first + r + i * (M / 4);
+            if (row < m)
+            {
+                y[p.cOffset + col * m + row] = sums[j][i];
+            }
+        }
+    }
+}
