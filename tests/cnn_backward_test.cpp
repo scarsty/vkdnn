@@ -2054,6 +2054,7 @@ int main(int argc, char** argv)
         OK(vkdnnSetConvolution2dDescriptor(cd, INT_MAX / 2, 0, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         REQUIRE(vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, fd, yd, cd, xd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_0, &bytes) == VKDNN_STATUS_NOT_SUPPORTED);
         REQUIRE(bytes == 123);
+        OK(vkdnnSetTensor4dDescriptor(wrong, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 128, 2048, 65, 65));
         REQUIRE(vkdnnSetTensor4dDescriptor(wrong, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, INT_MAX, INT_MAX, INT_MAX, INT_MAX) == VKDNN_STATUS_NOT_SUPPORTED);
     }
     {

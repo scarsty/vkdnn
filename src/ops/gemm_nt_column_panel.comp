@@ -51,18 +51,29 @@ void main()
             uint ping = u * 16, other = 16 - ping;
             uint nextK = min(start + ping + 16, specK - 16);
             barrier();
+            // Keep the next panel in registers for three reduction steps before writing shared memory.
+            vec4 nextA, nextB, nextUpperA, nextUpperB;
             [[unroll]] for (uint j = 0; j < 16; j++)
             {
-                // Overlap loading the next panel with the current panel's ascending K reduction.
                 if (j == 3)
                 {
-                    tileA[other + loadK + 8][q] = a[VKDNN_INDEX(aStart + (nextK + 8) * lda)];
-                    tileB[other + loadK + 8][q] = b[VKDNN_INDEX(bStart + (nextK + 8) * ldb)];
+                    nextUpperA = a[VKDNN_INDEX(aStart + (nextK + 8) * lda)];
+                    nextUpperB = b[VKDNN_INDEX(bStart + (nextK + 8) * ldb)];
                 }
                 if (j == 5)
                 {
-                    tileA[other + loadK][q] = a[VKDNN_INDEX(aStart + nextK * lda)];
-                    tileB[other + loadK][q] = b[VKDNN_INDEX(bStart + nextK * ldb)];
+                    nextA = a[VKDNN_INDEX(aStart + nextK * lda)];
+                    nextB = b[VKDNN_INDEX(bStart + nextK * ldb)];
+                }
+                if (j == 6)
+                {
+                    tileA[other + loadK + 8][q] = nextUpperA;
+                    tileB[other + loadK + 8][q] = nextUpperB;
+                }
+                if (j == 8)
+                {
+                    tileA[other + loadK][q] = nextA;
+                    tileB[other + loadK][q] = nextB;
                 }
                 uint k = ping + j;
                 vec4 av = tileA[k][rowLane];

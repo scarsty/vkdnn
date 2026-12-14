@@ -611,6 +611,12 @@ int main(int argc, char** argv)
     batchInferenceVector(handle, 512);
     batchInferenceVector(handle, 65);
     batchInferenceVector(handle, 129);
+    for (int n : { 16, 32, 64, 128 })
+    {
+        batch(handle, VKDNN_BATCHNORM_SPATIAL, n, 7, 7, 7);
+        batch(handle, VKDNN_BATCHNORM_SPATIAL, n, 5, 10, 10, 4);
+    }
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 31, 3, 8, 8);
     batch(handle, VKDNN_BATCHNORM_SPATIAL, 5, 3, 32, 32);
     batch(handle, VKDNN_BATCHNORM_SPATIAL, 9, 7, 16, 16, 4);
     batch(handle, VKDNN_BATCHNORM_SPATIAL_PERSISTENT, 13, 5, 12, 12, 4);

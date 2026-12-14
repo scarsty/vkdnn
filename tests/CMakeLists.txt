@@ -1,3 +1,13 @@
+option(VKDNN_TEST_LARGE_BUFFERS "Exercise 64-bit array indices with a single allocation over 8 GiB" OFF)
+if(VKDNN_TEST_LARGE_BUFFERS)
+    add_executable(vkdnn_large_buffer_test large_buffer_test.cpp)
+    target_compile_features(vkdnn_large_buffer_test PRIVATE cxx_std_17)
+    target_link_libraries(vkdnn_large_buffer_test PRIVATE vkdnn)
+    set_target_properties(vkdnn_large_buffer_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    add_test(NAME vkdnn.large_buffer COMMAND vkdnn_large_buffer_test)
+    set_tests_properties(vkdnn.large_buffer PROPERTIES RUN_SERIAL TRUE)
+endif()
+
 add_executable(vkdnn_memory_test runtime_memory_test.c)
 if(VKDNN_WINDOW_TIMING)
     add_executable(vkdnn_window_test window_test.cpp)

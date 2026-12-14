@@ -6,6 +6,9 @@ if(CMAKE_SCRIPT_MODE_FILE)
         endif()
     endforeach()
     set(flags --target-env=vulkan1.2 -O)
+    if(VKDNN_INDEX64)
+        list(APPEND flags -DVKDNN_INDEX64)
+    endif()
     if(POINT_FILTER)
         list(APPEND flags -DPOINT_FILTER=1)
     endif()
@@ -60,8 +63,7 @@ foreach(module basic_training basic_training_pair)
         list(APPEND flags -DBASIC_TRAINING_PAIR)
     endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
-    add_custom_command(OUTPUT "${output}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    vkdnn_shader("${output}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O ${flags} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/basic_training.comp" -o "${output}"
         DEPENDS src/ops/basic_training.comp VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
@@ -71,8 +73,7 @@ foreach(kind l1 kl reparam rmsprop)
     string(TOUPPER "${kind}" op)
     set(source src/ops/basic_training_vec4.comp)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/basic_training_${kind}_vec4_spv.inc")
-    add_custom_command(OUTPUT "${output}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    vkdnn_shader("${output}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DBASIC_TRAINING_${op} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -o "${output}"
         DEPENDS "${source}" VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
@@ -80,8 +81,7 @@ endforeach()
 
 # Absmax
 set(absmax_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/absmax_spv.inc")
-add_custom_command(OUTPUT "${absmax_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${absmax_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/absmax.comp" -o "${absmax_spv}"
     DEPENDS src/ops/absmax.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${absmax_spv}")
@@ -95,8 +95,7 @@ endif()
 
 # Local attention
 set(local_attention_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/local_attention_spv.inc")
-add_custom_command(OUTPUT "${local_attention_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${local_attention_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/local_attention.comp" -o "${local_attention_spv}"
     DEPENDS src/ops/local_attention.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${local_attention_spv}")
@@ -140,8 +139,7 @@ foreach(module training_normalization training_batch_inference_vec4 training_bat
         set(flags -DTRAINING_DROPOUT_BACKWARD -DTRAINING_DROPOUT_BACKWARD_128)
     endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
-    add_custom_command(OUTPUT "${output}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    vkdnn_shader("${output}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O ${flags} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -o "${output}"
         DEPENDS "${source}" VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
@@ -157,42 +155,35 @@ endif()
 
 # Indexing
 set(batch_train_plane_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/training_batch_train_plane_spv.inc")
-add_custom_command(OUTPUT "${batch_train_plane_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${batch_train_plane_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/training_batch_train_plane.comp" -o "${batch_train_plane_spv}"
     DEPENDS src/ops/training_batch_train_plane.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${batch_train_plane_spv}")
 
 set(indexing_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/indexing_spv.inc")
-add_custom_command(OUTPUT "${indexing_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${indexing_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/indexing.comp" -o "${indexing_spv}"
     DEPENDS src/ops/indexing.comp VERBATIM)
 set(embedding_row_forward_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/embedding_row_forward_spv.inc")
-add_custom_command(OUTPUT "${embedding_row_forward_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${embedding_row_forward_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/embedding_row_forward.comp" -o "${embedding_row_forward_spv}"
     DEPENDS src/ops/embedding_row_forward.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${embedding_row_forward_spv}")
 set(embedding_row_accumulate_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/embedding_row_accumulate_spv.inc")
-add_custom_command(OUTPUT "${embedding_row_accumulate_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${embedding_row_accumulate_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/embedding_row_accumulate.comp" -o "${embedding_row_accumulate_spv}"
     DEPENDS src/ops/embedding_row_accumulate.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${embedding_row_accumulate_spv}")
 set(embedding_backward_atomic_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/embedding_backward_atomic_spv.inc")
-add_custom_command(OUTPUT "${embedding_backward_atomic_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${embedding_backward_atomic_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/embedding_backward_atomic.comp" -o "${embedding_backward_atomic_spv}"
     DEPENDS src/ops/embedding_backward_atomic.comp VERBATIM)
 set(indexing_causal_row_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/indexing_causal_row_spv.inc")
-add_custom_command(OUTPUT "${indexing_causal_row_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${indexing_causal_row_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DINDEXING_CAUSAL_ROW -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/indexing.comp" -o "${indexing_causal_row_spv}"
     DEPENDS src/ops/indexing.comp VERBATIM)
 set(nearest_forward_pair_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/nearest_forward_pair_spv.inc")
-add_custom_command(OUTPUT "${nearest_forward_pair_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${nearest_forward_pair_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/nearest_forward_pair.comp" -o "${nearest_forward_pair_spv}"
     DEPENDS src/ops/nearest_forward_pair.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${indexing_spv}" "${embedding_backward_atomic_spv}" "${indexing_causal_row_spv}" "${nearest_forward_pair_spv}")
@@ -202,8 +193,7 @@ foreach(direction IN ITEMS forward backward)
     if(direction STREQUAL "backward")
         list(APPEND flags -DROUTE_PAIR_BACKWARD)
     endif()
-    add_custom_command(OUTPUT "${output}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    vkdnn_shader("${output}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O ${flags} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/route_pair.comp" -o "${output}"
         DEPENDS src/ops/route_pair.comp VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
@@ -224,8 +214,7 @@ endif()
 # Routing embedding
 foreach(shader IN ITEMS moe_global_group sin_time_embed)
     set(spv "${CMAKE_CURRENT_BINARY_DIR}/generated/${shader}_spv.inc")
-    add_custom_command(OUTPUT "${spv}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    vkdnn_shader("${spv}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/${shader}.comp" -o "${spv}"
         DEPENDS "src/ops/${shader}.comp" VERBATIM)
     target_sources(vkdnn PRIVATE "${spv}")
@@ -263,8 +252,7 @@ endif()
 
 # Matrix data loss
 set(conversion "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_data_spv.inc")
-add_custom_command(OUTPUT "${conversion}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${conversion}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_data.comp" -o "${conversion}"
     DEPENDS src/ops/convert_data.comp VERBATIM)
 foreach(module cross_entropy cross_entropy_aligned cross_entropy_binary_aligned)
@@ -276,8 +264,7 @@ foreach(module cross_entropy cross_entropy_aligned cross_entropy_binary_aligned)
     if(module STREQUAL "cross_entropy_binary_aligned")
         list(APPEND flags -DCROSS_ENTROPY_BINARY=ON)
     endif()
-    add_custom_command(OUTPUT "${output}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    vkdnn_shader("${output}"
         COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
             -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
             ${flags} -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/cross_entropy.comp -DOUTPUT=${output}
@@ -286,16 +273,14 @@ foreach(module cross_entropy cross_entropy_aligned cross_entropy_binary_aligned)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 set(convert_bf16_aligned "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_bf16_to_fp32_aligned_spv.inc")
-add_custom_command(OUTPUT "${convert_bf16_aligned}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${convert_bf16_aligned}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_bf16_to_fp32_aligned.comp" -o "${convert_bf16_aligned}"
     DEPENDS src/ops/convert_bf16_to_fp32_aligned.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${conversion}" "${convert_bf16_aligned}")
 foreach(format f32_bf16 f16_f32 f16_bf16 bf16_f16)
     string(TOUPPER "${format}" upper_format)
     set(quad "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_quad_${format}_spv.inc")
-    add_custom_command(OUTPUT "${quad}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    vkdnn_shader("${quad}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DCONVERT_${upper_format} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_data_quad.comp" -o "${quad}"
         DEPENDS src/ops/convert_data_quad.comp VERBATIM)
     target_sources(vkdnn PRIVATE "${quad}")
@@ -349,13 +334,11 @@ endif()
 
 # Roi align
 set(roi_align_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/roi_align_spv.inc")
-add_custom_command(OUTPUT "${roi_align_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${roi_align_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/roi_align.comp" -o "${roi_align_spv}"
     DEPENDS src/ops/roi_align.comp VERBATIM)
 set(roi_align_backward_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/roi_align_backward_atomic_spv.inc")
-add_custom_command(OUTPUT "${roi_align_backward_spv}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+vkdnn_shader("${roi_align_backward_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DROI_ALIGN_NATIVE_BACKWARD -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/roi_align.comp" -o "${roi_align_backward_spv}"
     DEPENDS src/ops/roi_align.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${roi_align_spv}" "${roi_align_backward_spv}")

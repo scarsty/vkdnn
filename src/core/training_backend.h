@@ -320,6 +320,21 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, &p, sizeof(p), x, y);
         }
     }
+    // A complete power-of-two batch can use a fixed register array without per-sample guards.
+    if (p.op == BatchTrain && p.activation == 0 && p.spatial >= 32 && p.spatial <= 128 && p.alpha == 1 && p.beta == 0
+        && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)
+    {
+        auto tiled = p;
+        tiled.counterLow = p.inner / p.spatial;
+        const uint32_t batches = tiled.counterLow;
+        if (batches >= 16 && batches <= 128 && (batches & (batches - 1)) == 0)
+        {
+            // Split the lanes across two images when a plane fits in half a workgroup.
+            uint32_t stage = p.spatial <= 64 ? 23 : 19;
+            for (uint32_t capacity = 16; capacity < batches; capacity *= 2) { ++stage; }
+            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &tiled, sizeof(tiled), p.channels, 1, stage);
+        }
+    }
     // A short plane fits one spatial position per lane. Keep the batch in registers.
     if (p.op == BatchTrain && p.activation == 0 && p.spatial >= 64 && p.spatial <= 128 && p.inner / p.spatial <= 8 && p.alpha == 1 && p.beta == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)
     {

@@ -183,31 +183,39 @@ vec2 combine(vec2 v)
 void registerChannel(uint k)
 {
     uint lane = gl_LocalInvocationIndex;
-    uint start = k * p.spatial + lane;
+    const uint samples = stage >= 23 ? 2 : 1;
+    // Stages 19-22 handle full batches with one plane per group of lanes.
+    // Stages 23-26 process two planes at once. Stage 18 retains its partial-batch guard.
+    const uint slots = stage == 18 ? 8 : (16u << ((stage - 19u) % 4u)) / samples;
+    uint spatial = lane % (128 / samples);
+    uint batch = lane / (128 / samples);
+    uint start = k * p.spatial + spatial;
     uint stride = p.channels * p.spatial;
-    float values[8];
+    // Retain bounds on the largest register tile to limit long-latency loads.
+    const bool guarded = stage == 18 || slots > 64;
+    float values[slots];
     float total = 0;
-    [[unroll]] for (uint n = 0; n < 8; n++)
+    [[unroll]] for (uint n = 0; n < slots; n++)
     {
-        values[n] = lane < p.spatial && n < p.counterLow ? inputData[VKDNN_INDEX(p.offset[0] + start + n * stride)] : 0;
+        values[n] = spatial < p.spatial && (!guarded || n < p.counterLow) ? inputData[VKDNN_INDEX(p.offset[0] + start + (batch + n * samples) * stride)] : 0;
         total += values[n];
     }
     float mean = combine(vec2(total, 0)).x / float(p.inner);
     precise float sum = 0;
-    [[unroll]] for (uint n = 0; n < 8; n++)
+    [[unroll]] for (uint n = 0; n < slots; n++)
     {
-        float d = lane < p.spatial && n < p.counterLow ? values[n] - mean : 0;
+        float d = spatial < p.spatial && (!guarded || n < p.counterLow) ? values[n] - mean : 0;
         values[n] = d;
         sum += d * d;
     }
     float squares = combine(vec2(sum, 0)).x;
     float inv = inversesqrt(squares / float(p.inner) + p.epsilon);
     if (lane == 0) { publish(k, mean, inv, squares); }
-    if (lane < p.spatial)
+    if (spatial < p.spatial)
     {
-        [[unroll]] for (uint n = 0; n < 8; n++)
+        [[unroll]] for (uint n = 0; n < slots; n++)
         {
-            if (n < p.counterLow) { second[VKDNN_INDEX(p.offset[1] + start + n * stride)] = scale[VKDNN_INDEX(p.offset[2] + k)] * (values[n] * inv) + bias[VKDNN_INDEX(p.offset[3] + k)]; }
+            if (!guarded || n < p.counterLow) { second[VKDNN_INDEX(p.offset[1] + start + (batch + n * samples) * stride)] = scale[VKDNN_INDEX(p.offset[2] + k)] * (values[n] * inv) + bias[VKDNN_INDEX(p.offset[3] + k)]; }
         }
     }
 }
@@ -454,7 +462,7 @@ void shortPlane(uint plane, uint lane, uint batches)
 }
 void main()
 {
-    if (stage == 18)
+    if (stage >= 18)
     {
         registerChannel(gl_WorkGroupID.x);
         return;

@@ -163,6 +163,27 @@ void verifyRandom()
             }
         }
     }
+    // Long linear gradients exercise both full tiles and partial row/channel tails.
+    for (int n : { 65536, 65537, 100352, 131075 })
+    {
+        const int c = n % 2 ? 67 : 96;
+        DNN(vkdnnSetTensor4dDescriptor(dyDesc, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, 1, 1));
+        DNN(vkdnnSetTensor4dDescriptor(dbDesc, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, c, 1, 1));
+        std::vector<float> values(size_t(n) * c);
+        std::vector<double> reference(c);
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            values[i] = std::generate_canonical<float, 24>(rng) * 2.0f - 1.0f;
+            reference[i % c] += values[i];
+        }
+        Buffer gradient(values.size(), 3), result(c, 1);
+        gradient.put(values);
+        result.put(std::vector<float>(c, NAN));
+        constexpr float one = 1, zero = 0;
+        DNN(vkdnnConvolutionBackwardBias(handle, &one, dyDesc, gradient.data, &zero, dbDesc, result.data));
+        auto output = result.get(c);
+        for (int j = 0; j < c; ++j) { REQUIRE(std::abs(output[j] - reference[j]) <= 0.0002 + 3e-6 * std::abs(reference[j])); }
+    }
     DNN(vkdnnDestroyTensorDescriptor(dbDesc));
     DNN(vkdnnDestroyTensorDescriptor(dyDesc));
     DNN(vkdnnDestroy(handle));

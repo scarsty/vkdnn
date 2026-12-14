@@ -498,6 +498,32 @@ static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transp
     RT(vkdnnFree(devA));
 }
 
+static void batchBoundary(vkblasHandle_t handle)
+{
+    constexpr int batches = 65537, width = 32;
+    std::vector<float> values(batches * width, 1.f), output(batches);
+    for (int i = 0; i < batches; ++i) { values[i * width] = float(i % 127); }
+    void* input = nullptr;
+    void* result = nullptr;
+    RT(vkdnnMalloc(&input, values.size() * sizeof(float)));
+    RT(vkdnnMalloc(&result, output.size() * sizeof(float)));
+    RT(vkdnnMemcpy(input, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    const float one = 1, zero = 0;
+    const auto* x = static_cast<float*>(input);
+    auto* y = static_cast<float*>(result);
+    for (int stride : { width, 0 })
+    {
+        OK(vkblasSgemmStridedBatched(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1, 1, width, &one, x, 1, width, x, width, stride, &zero, y, 1, 1, batches));
+        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < batches; ++i)
+        {
+            const auto v = values[i * width];
+            REQUIRE(output[i] == width - 1 + (stride ? v * v : 0));
+        }
+    }
+    RT(vkdnnFree(input));
+    RT(vkdnnFree(result));
+}
 int main()
 {
     int count = 0;
@@ -516,6 +542,7 @@ int main()
     REQUIRE(vkblasDestroy(nullptr) == VKBLAS_STATUS_NOT_INITIALIZED);
     REQUIRE(vkblasSetPointerMode(nullptr, VKBLAS_POINTER_MODE_HOST) == VKBLAS_STATUS_NOT_INITIALIZED);
     OK(vkblasCreate(&handle));
+    batchBoundary(handle);
     reductions(handle);
     REQUIRE(vkblasSscal(nullptr, 0, nullptr, nullptr, 1) == VKBLAS_STATUS_NOT_INITIALIZED);
     OK(vkblasSscal(handle, 0, nullptr, nullptr, 1));

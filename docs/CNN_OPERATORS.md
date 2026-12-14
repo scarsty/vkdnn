@@ -106,7 +106,7 @@ Debug卷积、C ABI查询、TensorView回归在Validation配置下通过，Relea
 
 ### 已实现的精确范围
 
-- `src/ops/forward.cpp` 与独立编写的 `forward.comp`：FP32 连续 NCHW、正 N/C/H/W，支持 batch。NHWC、HALF/DOUBLE 不支持；张量元素数上限为 `INT_MAX/4`，还受设备 storage-buffer/dispatch 限制。
+- `src/ops/forward.cpp` 与独立编写的 `forward.comp`：FP32 连续 NCHW、正 N/C/H/W，支持 batch。NHWC、HALF/DOUBLE 不支持；通用张量描述符按元素计数，上限为 `INT_MAX`。卷积输入、滤波器及输出各自仍限制为 `INT_MAX/4` 个元素。设备绑定与分派上限见[大张量寻址和批量分派](NOT_CONVOLUTION.md#addressing-858)。
 - 激活支持 `RELU`、`SIGMOID`、`TANH`、`GELU_TANH` 及下表中的模式；`IDENTITY` 仍返回 `NOT_SUPPORTED`。标准描述符接口的 alpha=0 不读取或校验输入地址，可传 NULL；beta=0 不读旧输出，二者均零写零。宿主 scalar 通过运行时桥接检查，设备 scalar 拒绝。NaN 选项仅用于 ReLU 和 Clipped ReLU：`NOT_PROPAGATE_NAN` 将输入 NaN 的前向值和局部导数视为 0，`PROPAGATE_NAN` 传播。其余模式遵循公式和下表的分支比较；Vulkan 超越函数不保证与 CUDA 位一致。
 
 | 激活模式 | 前向值 | 反向使用的局部导数 |

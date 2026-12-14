@@ -45,6 +45,25 @@ void main()
         if (lane == 0) { c[VKDNN_INDEX(p.co + block)] = partial[0]; }
         return;
     }
+    if (mode == 18)
+    {
+        // Full 64-row blocks with contiguous groups of 32 channels.
+        uint col = gl_WorkGroupID.x * 32 + lane % 32;
+        uint first = gl_WorkGroupID.y * 64 + lane / 32;
+        uint offset = p.ao + first * p.count + col;
+        vec4 sum = vec4(0);
+        [[unroll]] for (uint i = 0; i < 16; ++i)
+        {
+            sum[i % 4] += a[VKDNN_INDEX(offset + i * 4 * p.count)];
+        }
+        partial[lane] = (sum.x + sum.z) + (sum.y + sum.w);
+        barrier();
+        if (lane < 32)
+        {
+            c[VKDNN_INDEX(p.co + gl_WorkGroupID.y * p.count + col)] = (partial[lane] + partial[lane + 64]) + (partial[lane + 32] + partial[lane + 96]);
+        }
+        return;
+    }
     if (mode == 16 || mode == 17)
     {
         uint cols = mode == 16 ? 32 : 8;

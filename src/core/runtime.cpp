@@ -264,7 +264,7 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             };
             if (layer)
             {
-                if (p.width >= (backward ? 128u : 96u) && p.width <= 2048 && p.width % 32 == 0 && (!backward || p.rows >= 32))
+                if (p.width >= 96u && (!backward || p.width >= 128u || p.rows >= 32768u) && p.width <= 2048 && p.width % 32 == 0 && (!backward || p.rows >= 32))
                 {
                     LayerRowsParams lp{ p.rows, p.width, uint32_t(backward), {}, p.epsilon };
                     vkdnnMemory_t buffers[7];
