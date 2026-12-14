@@ -307,6 +307,10 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
         while (height < uint64_t(x->h) + outputHeight - 1) { height *= 2; }
         return p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1 && width * height <= 1024 && uint64_t(f->h) * f->w <= 1024;
     }
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED && p->groups > 1)
+    {
+        return p->mode == VKDNN_CROSS_CORRELATION && f->h == 3 && f->w == 3 && p->dh == 1 && p->dw == 1 && p->ph == 1 && p->pw == 1 && p->sh == 1 && p->sw == 1 && vkdnn::groupTransform(x->n, x->c, f->k, x->h, x->w, p->groups);
+    }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD) { return specializedConvolution(x, f, p, algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED ? 2 : 1); }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3) { return p->groups == 1; }
     if (algo == 8 || algo == 32 || algo == 64) { return groups <= 65535; }

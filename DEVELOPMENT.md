@@ -1,5 +1,7 @@
 # 开发标准
 
+历史实验的相对路径以实验数据归档为根目录。网络算子调研和性能验收见[汇总文档](docs/NETWORK_SHAPES.md)。
+
 ## API 风格
 
 本工程的公开 API 以 **CUDA Runtime、cuBLAS 和 cuDNN** 为形式参考。目标是让熟悉这些库的使用者能够直观迁移调用方式，而不是设计一套无关的新风格。
@@ -118,7 +120,7 @@ RTX 5090，严格 FP32 Release，取同场两对每调用 GPU 时间；正式采
 
 113 个旧模块字节未变。混合批次严格 FP32 TN 新旧均超过 1.10×，独立控制中新版为 322.020/322.542 对 298.982/298.148 µs（1.077/1.082×），未见可复现回退；保留两份数据，不把混合批次改判为通过。Debug GEMM 测试及数值专项通过同步验证，覆盖带填充 LD 和偏移、非零 β、β=−0、同步/异步及尾块回退；CMake 和原生 MSBuild 的 NN SPIR-V 一致。[TN 独立控制](build/perf32/fp32-nn-warp-r5/formal-tn-neighbors/summary.txt) · [Debug 日志](build/perf32/fp32-nn-warp-r5/formal/ctest-gemm.log)。
 
-BF16 正式 NN 2048³ 为 113.146/113.062 对 99.104/99.152 µs（1.142/1.140×），矩形 NN 为 113.152/113.288 对 99.354/99.536 µs（1.139/1.138×）；TN 保持 1.071×。隔离原 NV 布局双 K64 和转置累加器均退化，2048³ 分别约 2.50×、2.52×，不接入。采样中两候选 Tensor 活跃率从正式约 66% 降至约 27%，DRAM 读写带宽 P95 仅 1%，不支持该热窗口受显存带宽饱和限制，尚不能定位剩余差距或拆开组合改动的单项成本。正式累计严格 FP32 2/6、BF16 1/6；未替换训练 DLL，未测整网。[BF16 正式控制](build/perf32/fp32-nn-warp-r5/formal-bf16-control/summary.txt) · [BF16 隔离结果与采样](../will-extension2/experiments/bf16-nn-natural-view-20261212/report.md)。
+BF16 正式 NN 2048³ 为 113.146/113.062 对 99.104/99.152 µs（1.142/1.140×），矩形 NN 为 113.152/113.288 对 99.354/99.536 µs（1.139/1.138×）；TN 保持 1.071×。隔离原 NV 布局双 K64 和转置累加器均退化，2048³ 分别约 2.50×、2.52×，不接入。采样中两候选 Tensor 活跃率从正式约 66% 降至约 27%，DRAM 读写带宽 P95 仅 1%，不支持该热窗口受显存带宽饱和限制，尚不能定位剩余差距或拆开组合改动的单项成本。正式累计严格 FP32 2/6、BF16 1/6；未替换训练 DLL，未测整网。[BF16 正式控制](build/perf32/fp32-nn-warp-r5/formal-bf16-control/summary.txt) · BF16 隔离结果与采样（`bf16-nn-natural-view-20261212/report.md`）。
 
 #### 正式 TN 验收
 
@@ -486,7 +488,7 @@ shader 越界；未通过关闭候选、放宽断言或修改超时掩盖失败�
 
 ### 1310 非首层组合正式源码合入（2026-12-07，未部署）
 
-按用户授权将 `C:\project\will-extension2\experiments\hxgd-h32-dx-index-final-20261207-1310\B`
+按用户授权将 `hxgd-h32-dx-index-final-20261207-1310\B`
 的已验收非首层组合合入：H32 fwd/dx producer 分类 F、H16 fwd/dx 局部融合、
 H32/H16 dw paired、H16 原 50 片 fallback，以及 H32 dx F(4,3) 最终整数地址提取。
 用户接受历史 strict algo5 H32 dx 约 1.11–1.13；不将其写成已达到 ≤1.10。
@@ -518,7 +520,7 @@ Release API dump 核验实际新路由，非仅检查 DLL 中存在模块。
 复用 1310 固定 300 样本/初权/loss_weight，原 F23 参考与正式 Release 六步 trajectory、
 paired 共 84 项零超阈值/NaN/Inf；独立 replay 全 43 bin 哈希相同。
 首层不同明确限制为原阈值数值等价，不要求对隔离 1310 训练逐位相同。
-证据目录：`C:\project\will-extension2\experiments\hxgd-production-merge-20261207-1430`，
+证据目录：`hxgd-production-merge-20261207-1430`，
 包括 module-match.csv、route-*、两配置目标日志、fixed-training、格式及保护库身份。
 仅更新正式源码和诊断构建；两普通保护 40AF DLL 未替换，无部署、提交、提权、
 并发 GPU、整网吞吐测试或失败候选晋级。历史累计数学误差限制继续有效。
@@ -1211,7 +1213,7 @@ RTX 5090，Release，Vulkan 窗口和 CUDA Graph，16 次预热、每窗 64 次�
 
 ## 点卷积与 RGB 反向正式复验
 
-证据目录为 will-extension2/experiments/conv286-r2。RTX 5090（a177010000000000），N8，关闭 TF32，cuDNN FMA，GPU 窗口每次 16 调用、5 窗口。前向、dX、dW 各 β=0/1 两轮逐项不超过 1.10×。历史 271 加 stride=2 五项、点卷积一项、RGB 三项，合计 280/286。覆盖表按签名更新，含历史数据。
+证据目录为 conv286-r2。RTX 5090（a177010000000000），N8，关闭 TF32，cuDNN FMA，GPU 窗口每次 16 调用、5 窗口。前向、dX、dW 各 β=0/1 两轮逐项不超过 1.10×。历史 271 加 stride=2 五项、点卷积一项、RGB 三项，合计 280/286。覆盖表按签名更新，含历史数据。
 
 - ptwide-formal 的 H64 C200→50 前向 β0 从 36.748/36.708 降到 27.318/27.268 µs，完整最差 0.9773×。
 - rgb-formal 的 5×5 dX 在 H64 K64 从约 104 降到 19 µs，H128 K64 从约 180 降到 59 µs。
@@ -1222,7 +1224,7 @@ RTX 5090，Release，Vulkan 窗口和 CUDA Graph，16 次预热、每窗 64 次�
 
 ## 密集 3×3 权重梯度正式复验
 
-证据在 will-extension2/experiments/conv286-r2/block1 和 block-formal。RTX 5090，LUID a177010000000000，N8，严格 FP32，cuDNN FMA，5 个窗口各 16 次，β0、β1 双轮。基线为 both-formal，正式 Release DLL SHA256 为 21b6098eda68b264d2c06a84f42118ee340c1b8912bfcf018d1f4606609ef798。
+证据在 conv286-r2/block1 和 block-formal。RTX 5090，LUID a177010000000000，N8，严格 FP32，cuDNN FMA，5 个窗口各 16 次，β0、β1 双轮。基线为 both-formal，正式 Release DLL SHA256 为 21b6098eda68b264d2c06a84f42118ee340c1b8912bfcf018d1f4606609ef798。
 
 - 128 线程把一个完整 32 样本分块的 16 个 Winograd 分量读入共享内存，每个线程做 4×2 累加。要求 NVIDIA、至少 36 KiB 共享内存、完整 8 通道分块、每分区恰有 32 样本且分块数小于 32。部分块、尾通道和较大卷积沿用原选路。
 - H8 C384→384 的 dW β0 从 135.796/132.810 降至 96.630/93.228 µs，β1 从 138.706/135.040 降至 99.454/96.300 µs。H16 C256→256 β0 从 208.002/208.026 降至 156.662/158.578 µs，β1 从 208.656/208.454 降至 156.700/159.822 µs。dW 最差仍为 1.8477× 和 2.0033×，dX 也超线，完整计数不增加。
@@ -1232,7 +1234,7 @@ RTX 5090，Release，Vulkan 窗口和 CUDA Graph，16 次预热、每窗 64 次�
 
 ## 16 通道卷积正式复验
 
-证据在 will-extension2/experiments/conv286-r2/panelmore 和 panel-formal。RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA，5 个窗口各 16 调用，双 β 双轮。基线为 block-formal，正式 DLL SHA256 为 9aec3da6deb11c9ee272ad68ac1298ab46dd4155ad1bd9dcaeecf02e55f06051。
+证据在 conv286-r2/panelmore 和 panel-formal。RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA，5 个窗口各 16 调用，双 β 双轮。基线为 block-formal，正式 DLL SHA256 为 9aec3da6deb11c9ee272ad68ac1298ab46dd4155ad1bd9dcaeecf02e55f06051。
 
 NVIDIA 且共享内存至少 32,776 字节时，采用 16 通道输入分块减少同步。适用条件为两侧通道均至少 128 且可被 16 整除，或前向两侧通道均至少 48 且输出元素数乘输入通道数不小于 2²⁸。其余保持 8 通道。前向、输入梯度原始配对见 panel-formal 各子目录的 results.csv。
 
@@ -1245,7 +1247,7 @@ NVIDIA 且共享内存至少 32,776 字节时，采用 16 通道输入分块减�
 
 ## 步长 2 与密集权重梯度联合验收
 
-RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA，5 窗口各 16 调用，双 β 双轮。正式 Release DLL SHA256 为 983612e3d4a61c6ae87cc23b48c83995e21f3a89e5775ec02e49b4070a665ed2。Release 和 Debug 同步验证各三项通过，SPIR-V 已验证。实验根目录为 will-extension2/experiments/conv286-r2。
+RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA，5 窗口各 16 调用，双 β 双轮。正式 Release DLL SHA256 为 983612e3d4a61c6ae87cc23b48c83995e21f3a89e5775ec02e49b4070a665ed2。Release 和 Debug 同步验证各三项通过，SPIR-V 已验证。实验根目录为 conv286-r2。
 
 内置网络累计 280/286，其中步长 2 为 12/12。普通 72/72、严格 FP32 4/6、BF16 6/6 独立计数。沿用部分历史数据，未部署训练 DLL。
 
@@ -1253,20 +1255,20 @@ RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA，5 窗口各 16 调�
 
 | 输入及卷积 | 方向 | 旧库 | 新库 | 新/旧最差 | 新/cuDNN 最差 | 整项最差 |
 |---|---|---:|---:|---:|---:|---:|
-| [32² C32→64，3×3/s2](../will-extension2/experiments/conv286-r2/join-formal/phase/results.csv) | dX | 22.69–23.31 | 8.24–9.32 | 0.4027 | 0.3143 | 0.9599 |
-| [128² RGB→64，5×5/s2](../will-extension2/experiments/conv286-r2/join-formal/tap/results.csv) | dW | 29.84–30.61 | 19.69–20.46 | 0.6684 | 0.6453 | 0.9396 |
-| [128² RGB→50，5×5/s2](../will-extension2/experiments/conv286-r2/join-formal/tail50/results.csv) | dW | 24.03–24.35 | 21.24–21.51 | 0.8907 | 0.7133 | 0.8314 |
-| [32² C128→128，3×3/s1](../will-extension2/experiments/conv286-r2/join-formal/equal/results.csv) | dW | 83.35–84.54 | 72.21–73.23 | 0.8677 | 1.0946 | 1.1146 |
-| [32² C384→128，3×3/s1](../will-extension2/experiments/conv286-r2/join-formal/wide/results.csv) | dW | 216.74–218.34 | 199.34–200.00 | 0.9228 | 2.2568 | 2.2568 |
+| 32² C32→64，3×3/s2（`conv286-r2/join-formal/phase/results.csv`） | dX | 22.69–23.31 | 8.24–9.32 | 0.4027 | 0.3143 | 0.9599 |
+| 128² RGB→64，5×5/s2（`conv286-r2/join-formal/tap/results.csv`） | dW | 29.84–30.61 | 19.69–20.46 | 0.6684 | 0.6453 | 0.9396 |
+| 128² RGB→50，5×5/s2（`conv286-r2/join-formal/tail50/results.csv`） | dW | 24.03–24.35 | 21.24–21.51 | 0.8907 | 0.7133 | 0.8314 |
+| 32² C128→128，3×3/s1（`conv286-r2/join-formal/equal/results.csv`） | dW | 83.35–84.54 | 72.21–73.23 | 0.8677 | 1.0946 | 1.1146 |
+| 32² C384→128，3×3/s1（`conv286-r2/join-formal/wide/results.csv`） | dW | 216.74–218.34 | 199.34–200.00 | 0.9228 | 2.2568 | 2.2568 |
 
-五个目标的优化方向共 40 份新旧输出，40 份逐位相同。四个 dW 目标签名全量对 CPU 最大绝对误差分别为 Vulkan 7.5053e-06、cuDNN 0.00015277。五项对照全部满足项目公差。额外 1e-5 检查中，新库与 cuDNN 有 1,088,566/6,884,144 个差异，最大 0.00015545。详见 [逐份检查](../will-extension2/experiments/conv286-r2/join-formal/delta.csv)。
+五个目标的优化方向共 40 份新旧输出，40 份逐位相同。四个 dW 目标签名全量对 CPU 最大绝对误差分别为 Vulkan 7.5053e-06、cuDNN 0.00015277。五项对照全部满足项目公差。额外 1e-5 检查中，新库与 cuDNN 有 1,088,566/6,884,144 个差异，最大 0.00015545。详见 逐份检查（`conv286-r2/join-formal/delta.csv`）。
 
 隔离库 join1 跟踪 5 个目标、3 个邻形及 3 个回退。小尺寸 5×5 回退时旧库 β0 两轮结果不同，新库两轮逐位复现旧库第一轮，全部 4,800 个值的 CPU 最大误差小于 3e-6。正式回退逐位相同份数为 phaseOff 8/8、tapOff 6/8、padOff 8/8。
 
 ## 波动与进一步优化机会
 
 - 步长 2 的 12 项在 block-audit 和 panel-audit 两轮整组复核中分别为 11/12 和 9/12。最终用 join-formal 的 3 个目标和 join-audit 的其余 9 项，合计 12/12。前两次超线记录保留。
-- H32 BN 推理在 block-audit-ordinary 第二轮为 1.1204×，旧库和新库仅相差 0.001 µs。之后 panel-audit-ordinary 两轮为 1.0281/1.0204×。改变线程数、每线程读取量和网格次序没有稳定提速，见 [线程对照](../will-extension2/experiments/conv286-r2/bncomparison.csv) 和 [网格对照](../will-extension2/experiments/conv286-r2/morebn/results.csv)。
+- H32 BN 推理在 block-audit-ordinary 第二轮为 1.1204×，旧库和新库仅相差 0.001 µs。之后 panel-audit-ordinary 两轮为 1.0281/1.0204×。改变线程数、每线程读取量和网格次序没有稳定提速，见 线程对照（`conv286-r2/bncomparison.csv`） 和 网格对照（`conv286-r2/morebn/results.csv`）。
 - 优先处理 H32 C384→128 和 H16 C256→256 的 dW。改变分区覆盖的块数未明显改善 H32，256 线程方案减少了每个线程的累加量。下一步应分开测输入变换、分量乘积和部分和合并耗时。
 - H128 RGB 5×5/s1 的 dW 拆滤波器行、减半输出通道数均未胜过现有实现。步长 2 已验证的跨行复用依赖对齐读和不同的采样间隔，不宜直接推广。
 - 16² C256→384 的 3×3/s2 dX 在 panel-audit 为 1.1065×，另一轮为 1.0945×。5 种权重重排初筛 β1 为 38.95–39.07 µs，变化小于此前波动，未接入。
@@ -1275,13 +1277,13 @@ RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA，5 窗口各 16 调�
 
 ## 中等通道数小网格正式验收
 
-实验根目录为 will-extension2/experiments/conv286-r2。RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA。每窗口 16 调用，5 窗口，β0/1 两轮。正式 DLL SHA256 为 a66be5a2b2cb214e869a2ca960dcb2d7906ffb2fa1a3a76ecae099b0710f5c56。Release 和 Debug 同步验证各三项通过。着色器未改，沿用上一轮 SPIR-V。双轮正式结果如下。
+实验根目录为 conv286-r2。RTX 5090，a177010000000000，N8，严格 FP32，cuDNN FMA。每窗口 16 调用，5 窗口，β0/1 两轮。正式 DLL SHA256 为 a66be5a2b2cb214e869a2ca960dcb2d7906ffb2fa1a3a76ecae099b0710f5c56。Release 和 Debug 同步验证各三项通过。着色器未改，沿用上一轮 SPIR-V。双轮正式结果如下。
 
 在 join-formal 的 H32 C64→64 回退中，dW 较 panel-formal 慢 2%–3.7%。grid-formal 将 256 线程方案扩展到网格不超过 1,024 个工作组、两侧通道至少 64 的对齐块上。与 join-formal 的正式对照如下。
 
-- [32² C64→64](../will-extension2/experiments/conv286-r2/grid-formal/primary/results.csv) 从 26.79–27.57 降至 24.70–24.93 µs。
-- [16×32 C80→80](../will-extension2/experiments/conv286-r2/grid-formal/neighbor/results.csv) 从 25.70–26.39 降至 21.10–21.32 µs。
-- [32² C64→128](../will-extension2/experiments/conv286-r2/grid-formal/upper/results.csv) 从 49.65–50.26 降至 41.99–42.44 µs。
+- 32² C64→64（`conv286-r2/grid-formal/primary/results.csv`） 从 26.79–27.57 降至 24.70–24.93 µs。
+- 16×32 C80→80（`conv286-r2/grid-formal/neighbor/results.csv`） 从 25.70–26.39 降至 21.10–21.32 µs。
+- 32² C64→128（`conv286-r2/grid-formal/upper/results.csv`） 从 49.65–50.26 降至 41.99–42.44 µs。
 
 3 项命中和 2 项回退各有 8 份 dW 结果与上一版逐位一致。步长 2、普通算子、GEMM 的路径没有改变，使用此前正式复验记录。
 
@@ -1305,22 +1307,22 @@ H32 C128→128 的 dW 已通过，dX 仍差约 0.85 µs 才能在最慢一组配
 
 内置签名累计 282/286，本次复验原未达标六项，其余沿用既有正式证据。独立统计普通 72/72、严格 FP32 GEMM 4/6、BF16 GEMM 6/6。未部署训练 DLL，未测整网。
 
-RTX 5090，N8，严格 FP32，五个窗口，每窗 16 调用，前向与两个反向各测 β=0/1，双轮最差不超过 cuDNN 的 1.10 倍。目录 will-extension2/experiments/conv286-r2。six-formal 与 grid-formal 配对，dense-formal 与 six-formal 配对。最终 DLL SHA256 为 fcea91e854109ec9da7a7f31d60f95b69840ec910d2961eedb0437ec435f7a3b。
+RTX 5090，N8，严格 FP32，五个窗口，每窗 16 调用，前向与两个反向各测 β=0/1，双轮最差不超过 cuDNN 的 1.10 倍。目录 conv286-r2。six-formal 与 grid-formal 配对，dense-formal 与 six-formal 配对。最终 DLL SHA256 为 fcea91e854109ec9da7a7f31d60f95b69840ec910d2961eedb0437ec435f7a3b。
 
-[九个方向的预算](../will-extension2/experiments/conv286-r2/six-targets.md)按原始记录制定。验收使用同场 cuDNN 时间。以下为正式版与直接上一版的两轮 β0/1 范围，单位 µs。
+九个方向的预算（`conv286-r2/six-targets.md`）按原始记录制定。验收使用同场 cuDNN 时间。以下为正式版与直接上一版的两轮 β0/1 范围，单位 µs。
 
 | 签名 | 方向 | 旧版 | 新版 | 新版/cuDNN 最差 | 全签名最差 |
 |---|---|---:|---:|---:|---:|
-| [128x128x3x8;5x5x3x50;[1,1];[2,2]](../will-extension2/experiments/conv286-r2/six-formal/k50/results.csv) | dw | 82.74–85.44 | 31.04–31.71 | 0.5441 | 0.8852 |
-| [128x128x3x8;5x5x3x64;[1,1];[2,2]](../will-extension2/experiments/conv286-r2/six-formal/k64/results.csv) | dw | 92.99–94.52 | 35.13–36.20 | 0.5944 | 0.7849 |
-| [16x16x256x8;3x3x256x256;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/h16/results.csv) | dx | 78.01–78.25 | 54.66–55.09 | 0.8706 | 1.8358 |
-| [16x16x256x8;3x3x256x256;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/h16/results.csv) | dw | 159.79–169.40 | 144.90–145.65 | 1.8358 | 1.8358 |
-| [32x32x128x8;3x3x128x128;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/equal/results.csv) | dx | 64.46–64.74 | 47.03–47.64 | 0.8417 | 1.1038 |
-| [32x32x128x8;3x3x128x128;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/equal/results.csv) | dw | 72.23–73.20 | 73.05–73.58 | 1.1038 | 1.1038 |
-| [32x32x384x8;3x3x384x128;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/wide/results.csv) | dx | 165.60–167.12 | 125.27–126.68 | 1.0912 | 2.2312 |
-| [32x32x384x8;3x3x384x128;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/wide/results.csv) | dw | 199.32–206.71 | 199.47–200.04 | 2.2312 | 2.2312 |
-| [8x8x384x8;3x3x384x384;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/h8/results.csv) | dx | 67.55–67.66 | 42.89–43.35 | 1.1153 | 1.8782 |
-| [8x8x384x8;3x3x384x384;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/dense-formal/h8/results.csv) | dw | 93.77–99.17 | 86.08–97.08 | 1.8782 | 1.8782 |
+| [128x128x3x8;5x5x3x50;[1,1];[2,2]](../conv286-r2/six-formal/k50/results.csv) | dw | 82.74–85.44 | 31.04–31.71 | 0.5441 | 0.8852 |
+| [128x128x3x8;5x5x3x64;[1,1];[2,2]](../conv286-r2/six-formal/k64/results.csv) | dw | 92.99–94.52 | 35.13–36.20 | 0.5944 | 0.7849 |
+| [16x16x256x8;3x3x256x256;[1,1];[1,1]](../conv286-r2/dense-formal/h16/results.csv) | dx | 78.01–78.25 | 54.66–55.09 | 0.8706 | 1.8358 |
+| [16x16x256x8;3x3x256x256;[1,1];[1,1]](../conv286-r2/dense-formal/h16/results.csv) | dw | 159.79–169.40 | 144.90–145.65 | 1.8358 | 1.8358 |
+| [32x32x128x8;3x3x128x128;[1,1];[1,1]](../conv286-r2/dense-formal/equal/results.csv) | dx | 64.46–64.74 | 47.03–47.64 | 0.8417 | 1.1038 |
+| [32x32x128x8;3x3x128x128;[1,1];[1,1]](../conv286-r2/dense-formal/equal/results.csv) | dw | 72.23–73.20 | 73.05–73.58 | 1.1038 | 1.1038 |
+| [32x32x384x8;3x3x384x128;[1,1];[1,1]](../conv286-r2/dense-formal/wide/results.csv) | dx | 165.60–167.12 | 125.27–126.68 | 1.0912 | 2.2312 |
+| [32x32x384x8;3x3x384x128;[1,1];[1,1]](../conv286-r2/dense-formal/wide/results.csv) | dw | 199.32–206.71 | 199.47–200.04 | 2.2312 | 2.2312 |
+| [8x8x384x8;3x3x384x384;[1,1];[1,1]](../conv286-r2/dense-formal/h8/results.csv) | dx | 67.55–67.66 | 42.89–43.35 | 1.1153 | 1.8782 |
+| [8x8x384x8;3x3x384x384;[1,1];[1,1]](../conv286-r2/dense-formal/h8/results.csv) | dw | 93.77–99.17 | 86.08–97.08 | 1.8782 | 1.8782 |
 
 RGB 5×5 步长 1 的 dW 在 16 个分区内复用八个相邻位置与五行滤波器，保留 FP32。两种构建均通过 3 项测试，包括角点 NaN、非零偏移和非整通道数。诊断版本命中两个目标和两个邻形，三个回退场景未命中。改变求和顺序后，结果与旧版存在逐位差异。
 - k50 对 CPU 最大绝对误差 1.1383e-05，对 cuDNN 为 1.6868e-05。项目公差全部通过，额外 1e-5 检查有 1399/30000 个差异。
@@ -1347,10 +1349,10 @@ RGB 5×5 步长 1 的 dW 在 16 个分区内复用八个相邻位置与五行滤
 
 | 形状 | dW 旧 | dW 新 | dW 最小提速 | 前向比值 | dX 比值 | dW 比值 | 整体最差 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| [16x16x256x8;3x3x256x256;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/four-formal/pair-h16/results.csv) | 124.71–128.44 | 102.59–103.94 | 17.36% | 0.6520 | 0.8706 | 1.3077 | 1.3077 |
-| [32x32x128x8;3x3x128x128;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/four-formal/pair-equal/results.csv) | 72.31–73.23 | 69.09–69.89 | 3.95% | 0.7332 | 0.8476 | 1.0761 | 1.0761 |
-| [32x32x384x8;3x3x384x128;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/four-formal/pair-wide/results.csv) | 198.95–200.02 | 189.10–190.16 | 4.63% | 0.7178 | 1.0979 | 2.1346 | 2.1346 |
-| [8x8x384x8;3x3x384x384;[1,1];[1,1]](../will-extension2/experiments/conv286-r2/four-formal/pair-h8/results.csv) | 86.49–89.40 | 81.08–87.05 | 2.54% | 0.4865 | 1.1249 | 1.6675 | 1.6675 |
+| [16x16x256x8;3x3x256x256;[1,1];[1,1]](../conv286-r2/four-formal/pair-h16/results.csv) | 124.71–128.44 | 102.59–103.94 | 17.36% | 0.6520 | 0.8706 | 1.3077 | 1.3077 |
+| [32x32x128x8;3x3x128x128;[1,1];[1,1]](../conv286-r2/four-formal/pair-equal/results.csv) | 72.31–73.23 | 69.09–69.89 | 3.95% | 0.7332 | 0.8476 | 1.0761 | 1.0761 |
+| [32x32x384x8;3x3x384x128;[1,1];[1,1]](../conv286-r2/four-formal/pair-wide/results.csv) | 198.95–200.02 | 189.10–190.16 | 4.63% | 0.7178 | 1.0979 | 2.1346 | 2.1346 |
+| [8x8x384x8;3x3x384x384;[1,1];[1,1]](../conv286-r2/four-formal/pair-h8/results.csv) | 86.49–89.40 | 81.08–87.05 | 2.54% | 0.4865 | 1.1249 | 1.6675 | 1.6675 |
 
 ### 选路与回退
 
@@ -1360,16 +1362,16 @@ RGB 5×5 步长 1 的 dW 在 16 个分区内复用八个相邻位置与五行滤
 
 | 邻形或回退 | 形状 | dW 旧 | dW 新 | 新/旧最差 | 诊断路径 |
 |---|---|---:|---:|---:|---|
-| [short](../will-extension2/experiments/conv286-r2/four-formal/pair-short/results.csv) | 8×8 160→192 | 23.55–24.17 | 23.81–24.20 | 1.0118 | 小网格 |
-| [middle](../will-extension2/experiments/conv286-r2/four-formal/pair-middle/results.csv) | 8×16 160→192 | 33.56–39.33 | 29.46–30.01 | 0.8818 | 小网格 |
-| [large](../will-extension2/experiments/conv286-r2/four-formal/pair-large/results.csv) | 16×32 144→160 | 54.63–55.29 | 52.57–53.20 | 0.9627 | 配对 |
-| [grid](../will-extension2/experiments/conv286-r2/four-formal/pair-grid/results.csv) | 32×32 64→64 | 24.67–24.98 | 23.93–24.13 | 0.9703 | 配对 |
-| [fallback](../will-extension2/experiments/conv286-r2/four-formal/pair-fallback/results.csv) | 8×8 127→128 | 26.34–26.82 | 26.46–26.79 | 1.0054 | 回退 |
+| short（`conv286-r2/four-formal/pair-short/results.csv`） | 8×8 160→192 | 23.55–24.17 | 23.81–24.20 | 1.0118 | 小网格 |
+| middle（`conv286-r2/four-formal/pair-middle/results.csv`） | 8×16 160→192 | 33.56–39.33 | 29.46–30.01 | 0.8818 | 小网格 |
+| large（`conv286-r2/four-formal/pair-large/results.csv`） | 16×32 144→160 | 54.63–55.29 | 52.57–53.20 | 0.9627 | 配对 |
+| grid（`conv286-r2/four-formal/pair-grid/results.csv`） | 32×32 64→64 | 24.67–24.98 | 23.93–24.13 | 0.9703 | 配对 |
+| fallback（`conv286-r2/four-formal/pair-fallback/results.csv`） | 8×8 127→128 | 26.34–26.82 | 26.46–26.79 | 1.0054 | 回退 |
 
 ### 数值与覆盖
 
-- 四项 dW 全量检查 20,054,016 个值。Vulkan 对 CPU 最大绝对误差 7.50531e-06，对 cuDNN 最大绝对差 0.000155449。项目公差均通过，额外 1e-5 检查与 cuDNN 有 1,080,880 个差异。详见 [dW 数据](../will-extension2/experiments/conv286-r2/four-formal/dwcheck.csv)。
-- 前向和 dX 共 61,865,984 个值，Vulkan 对 FP64 CPU 最大绝对误差 1.50404e-06，项目公差失败 0 个。见 [参考结果](../will-extension2/experiments/conv286-r2/four-formal/oracle.csv)。
+- 四项 dW 全量检查 20,054,016 个值。Vulkan 对 CPU 最大绝对误差 7.50531e-06，对 cuDNN 最大绝对差 0.000155449。项目公差均通过，额外 1e-5 检查与 cuDNN 有 1,080,880 个差异。详见 dW 数据（`conv286-r2/four-formal/dwcheck.csv`）。
+- 前向和 dX 共 61,865,984 个值，Vulkan 对 FP64 CPU 最大绝对误差 1.50404e-06，项目公差失败 0 个。见 参考结果（`conv286-r2/four-formal/oracle.csv`）。
 - 隔离和正式 Release、Debug 同步验证各 3 项通过。新增 8×12、16→24、批量 4/8/16、偏移、非零 β 和 NaN 边界测试。两种编译入口 SPIR-V 一致，spirv-val 通过。诊断版四项目标和六个邻形命中，127→128 回退。
 - fourplan 中 H16 的初筛收益未通过配对。fourmatrix 的 16×16 通道块未带来收益。保留 fourclean 和 four-formal 的双轮配对。
 
@@ -1390,10 +1392,10 @@ RTX 5090，N8，严格 FP32，关闭 TF32。旧库 four-formal 与新库 cross-f
 
 | 签名 | 旧 dW | 新 dW | 最小耗时降幅 | 前向比值 | dX 比值 | dW 比值 | 最差比值 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| [wide](../will-extension2/experiments/conv286-r2/cross-formal/wide/results.csv) 32x32x384x8;3x3x384x128;[1,1];[1,1] | 189.23–195.40 | 122.10–123.47 | 34.99% | 0.6874 | 1.0496 | 1.3525 | 1.3525 |
-| [h8](../will-extension2/experiments/conv286-r2/cross-formal/h8/results.csv) 8x8x384x8;3x3x384x384;[1,1];[1,1] | 79.88–86.27 | 39.38–41.61 | 49.99% | 0.4865 | 1.0926 | 0.7545 | 1.0926 |
-| [h16](../will-extension2/experiments/conv286-r2/cross-formal/h16/results.csv) 16x16x256x8;3x3x256x256;[1,1];[1,1] | 97.35–109.88 | 49.46–56.72 | 42.49% | 0.6405 | 0.8386 | 0.7048 | 0.8386 |
-| [equal](../will-extension2/experiments/conv286-r2/cross-formal/equal/results.csv) 32x32x128x8;3x3x128x128;[1,1];[1,1] | 69.05–76.32 | 46.99–54.84 | 21.92% | 0.7200 | 0.7933 | 0.8233 | 0.8233 |
+| wide（`conv286-r2/cross-formal/wide/results.csv`） 32x32x384x8;3x3x384x128;[1,1];[1,1] | 189.23–195.40 | 122.10–123.47 | 34.99% | 0.6874 | 1.0496 | 1.3525 | 1.3525 |
+| h8（`conv286-r2/cross-formal/h8/results.csv`） 8x8x384x8;3x3x384x384;[1,1];[1,1] | 79.88–86.27 | 39.38–41.61 | 49.99% | 0.4865 | 1.0926 | 0.7545 | 1.0926 |
+| h16（`conv286-r2/cross-formal/h16/results.csv`） 16x16x256x8;3x3x256x256;[1,1];[1,1] | 97.35–109.88 | 49.46–56.72 | 42.49% | 0.6405 | 0.8386 | 0.7048 | 0.8386 |
+| equal（`conv286-r2/cross-formal/equal/results.csv`） 32x32x128x8;3x3x128x128;[1,1];[1,1] | 69.05–76.32 | 46.99–54.84 | 21.92% | 0.7200 | 0.7933 | 0.8233 | 0.8233 |
 
 ### 目标与差距
 
@@ -1414,18 +1416,18 @@ RTX 5090，N8，严格 FP32，关闭 TF32。旧库 four-formal 与新库 cross-f
 
 | 邻形或回退 | 形状 | 旧 dW | 新 dW | 新/旧最差 |
 |---|---|---:|---:|---:|
-| [rect](../will-extension2/experiments/conv286-r2/cross-formal/rect/results.csv) | 8×16 192→256 | 50.25–51.16 | 32.94–33.37 | 0.6585 |
-| [slim](../will-extension2/experiments/conv286-r2/cross-formal/slim/results.csv) | 8×8 192→256 | 32.90–33.94 | 20.36–20.54 | 0.6190 |
-| [tail](../will-extension2/experiments/conv286-r2/cross-formal/tail/results.csv) | 8×12 136→152 | 22.81–23.22 | 22.81–23.21 | 1.0001 |
-| [odd](../will-extension2/experiments/conv286-r2/cross-formal/odd/results.csv) | 8×8 127→128 | 26.27–26.64 | 26.22–26.69 | 1.0020 |
-| [grid](../will-extension2/experiments/conv286-r2/cross-formal/grid/results.csv) | 32×32 64→64 | 23.32–24.02 | 23.31–23.89 | 1.0039 |
-| [tiny](../will-extension2/experiments/conv286-r2/cross-formal/tiny/results.csv) | 8×8 64→64 | 8.85–8.97 | 8.85–8.97 | 1.0025 |
+| rect（`conv286-r2/cross-formal/rect/results.csv`） | 8×16 192→256 | 50.25–51.16 | 32.94–33.37 | 0.6585 |
+| slim（`conv286-r2/cross-formal/slim/results.csv`） | 8×8 192→256 | 32.90–33.94 | 20.36–20.54 | 0.6190 |
+| tail（`conv286-r2/cross-formal/tail/results.csv`） | 8×12 136→152 | 22.81–23.22 | 22.81–23.21 | 1.0001 |
+| odd（`conv286-r2/cross-formal/odd/results.csv`） | 8×8 127→128 | 26.27–26.64 | 26.22–26.69 | 1.0020 |
+| grid（`conv286-r2/cross-formal/grid/results.csv`） | 32×32 64→64 | 23.32–24.02 | 23.31–23.89 | 1.0039 |
+| tiny（`conv286-r2/cross-formal/tiny/results.csv`） | 8×8 64→64 | 8.85–8.97 | 8.85–8.97 | 1.0025 |
 
 ### 验证
 
 - 隔离和正式 Release、Debug 各 3 项 CTest 通过，启用同步验证。新增多批量、非零偏移、两种 β 和 NaN 测试。三份着色器的编译输出与 CMake 生成物比对一致，spirv-val 通过。
-- [dW](../will-extension2/experiments/conv286-r2/cross-formal/dwcheck.csv) 全量检查 20,054,016 个值。Vulkan 对 CPU 最大绝对误差 5.53051e-06，对 cuDNN 最大差 0.000154674。项目公差均通过，额外 1e-5 检查与 cuDNN 有 1,022,796 个差异。
-- [前向和 dX](../will-extension2/experiments/conv286-r2/cross-formal/oracle.csv) 共 61,865,984 个值，Vulkan 对 FP64 CPU 最大绝对误差 1.50404e-06，项目公差失败 0 个。额外 1e-5 检查与 cuDNN 有 796 个差异。
+- dW（`conv286-r2/cross-formal/dwcheck.csv`） 全量检查 20,054,016 个值。Vulkan 对 CPU 最大绝对误差 5.53051e-06，对 cuDNN 最大差 0.000154674。项目公差均通过，额外 1e-5 检查与 cuDNN 有 1,022,796 个差异。
+- 前向和 dX（`conv286-r2/cross-formal/oracle.csv`） 共 61,865,984 个值，Vulkan 对 FP64 CPU 最大绝对误差 1.50404e-06，项目公差失败 0 个。额外 1e-5 检查与 cuDNN 有 796 个差异。
 
 正式 DLL SHA256 为 236b0da43d8cc7546a5881bf1607d62c7145e3977f634b393741c0f608133758。
 
@@ -1435,10 +1437,10 @@ RTX 5090，N8，严格 FP32，关闭 TF32。旧库 four-formal 与新库 cross-f
 
 | 版本与轮次 | 窗口 1 | 2 | 3 | 4 | 5 | 全窗均值 |
 |---|---:|---:|---:|---:|---:|---:|
-| [旧版第一轮](../will-extension2/experiments/conv286-r2/cross-formal/wide/0/run/convolution-vulkan.csv) | 195.400 | 194.810 | 188.886 | 188.874 | 189.232 | 191.440 |
-| [新版第一轮](../will-extension2/experiments/conv286-r2/cross-formal/wide/1/run/convolution-vulkan.csv) | 3006.500 | 431.680 | 122.022 | 121.920 | 122.102 | 760.845 |
-| [新版第二轮](../will-extension2/experiments/conv286-r2/cross-formal/wide/4/run/convolution-vulkan.csv) | 2512.050 | 122.378 | 122.174 | 122.010 | 121.968 | 600.116 |
-| [旧版第二轮](../will-extension2/experiments/conv286-r2/cross-formal/wide/5/run/convolution-vulkan.csv) | 195.402 | 195.506 | 189.118 | 188.886 | 249.804 | 203.743 |
+| 旧版第一轮（`conv286-r2/cross-formal/wide/0/run/convolution-vulkan.csv`） | 195.400 | 194.810 | 188.886 | 188.874 | 189.232 | 191.440 |
+| 新版第一轮（`conv286-r2/cross-formal/wide/1/run/convolution-vulkan.csv`） | 3006.500 | 431.680 | 122.022 | 121.920 | 122.102 | 760.845 |
+| 新版第二轮（`conv286-r2/cross-formal/wide/4/run/convolution-vulkan.csv`） | 2512.050 | 122.378 | 122.174 | 122.010 | 121.968 | 600.116 |
+| 旧版第二轮（`conv286-r2/cross-formal/wide/5/run/convolution-vulkan.csv`） | 195.402 | 195.506 | 189.118 | 188.886 | 249.804 | 203.743 |
 
 两轮新版的全窗均值均慢于同场旧版，短任务有回退风险。延迟原因尚未确定。下一轮优先定位首窗，再将 β=0/1 中位数分别压到同场预算约 103.07 / 100.41 微秒。
 

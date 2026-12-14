@@ -1,6 +1,6 @@
 # vkdnn 开发计划
 
-[开源网络算子调研](docs/network-shapes/README.md) · [性能基线](docs/network-shapes/BASELINE.md) · [下轮优化队列](docs/network-shapes/next-round.csv) · [后续研究计划](docs/network-shapes/RESEARCH.md) · [第一轮优化结果](docs/network-shapes/ROUND1.md) · [自动选型复测](docs/network-shapes/SELECTION.md) · [卷积差距排序](docs/network-shapes/selection-priority.csv) · [分块卷积优化](docs/network-shapes/PANELS.md) · [池化与交叉熵](docs/network-shapes/AUXILIARY.md) · [长轴 Softmax](docs/network-shapes/LONG-ROW.md) · [剩余队列](docs/network-shapes/after-long-row.csv) · [87 项验收计划](docs/network-shapes/GOAL87.md)
+[网络算子调研、性能验收与研究计划](docs/NETWORK_SHAPES.md)
 
 ## 1. 总体目标
 

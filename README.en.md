@@ -10,7 +10,7 @@ The core compute functionality for common FP32 inference and training workloads 
 
 The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
 
-Across more than 200 FP32 operator benchmark cases, vkdnn was faster than the corresponding CUDA implementation in most cases. It also outperformed cuDNN in most measured convolution cases. These are operator-level results for the cases tested, not a general claim about end-to-end performance.
+All 12,000 numerical checks across 2,000 convolution shapes passed on an RTX 5090. With strict FP32, TF32 disabled and selection time excluded, vkdnn was faster than cuDNN in 89.62% of cases, tied or up to 10% slower in 1.55%, and more than 10% slower in 8.83%. The 110% runtime target was met in 98.42% of regular cases, 97.10% of boundary cases and 70.73% of special cases, or 91.17% overall.
 
 ## Development Roadmap
 

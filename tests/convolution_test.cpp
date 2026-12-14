@@ -40,15 +40,18 @@ int main()
     // Compare clipped tiles and channel padding against integer-valued CPU sums.
     // Each direction reads the same original tensors. Nonzero beta also checks
     // input sites skipped by the pointwise downsampling lattice.
-    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW)
+    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW, int groups = 1)
     {
         const int n = 2;
+        REQUIRE(c % groups == 0 && k % groups == 0);
+        const int width = c / groups;
         const int oh = (h + 2 * padH - r) / stride + 1, ow = (w + 2 * padW - s) / stride + 1;
         OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, h, w));
         OK(vkdnnSetTensor4dDescriptor(yd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, k, oh, ow));
-        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, r, s));
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, width, r, s));
         OK(vkdnnSetConvolution2dDescriptor(cd, padH, padW, stride, stride, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
-        std::vector<float> input(n * c * h * w), filter(k * c * r * s), grad(n * k * oh * ow);
+        OK(vkdnnSetConvolutionGroupCount(cd, groups));
+        std::vector<float> input(n * c * h * w), filter(k * width * r * s), grad(n * k * oh * ow);
         auto upload = [](std::vector<float>& values)
         {
             for (size_t i = 0; i < values.size(); ++i) { values[i] = float(int((i * 7 + i / 13) % 11) - 5); }
@@ -77,10 +80,10 @@ int main()
                             {
                                 int row = y * stride + i - padH, col = z * stride + j - padW;
                                 if (row < 0 || row >= h || col < 0 || col >= w) { continue; }
-                                for (int d = 0; d < c; ++d)
+                                for (int d = 0; d < width; ++d)
                                 {
-                                    int a = ((b * c + d) * h + row) * w + col;
-                                    int f = ((ch * c + d) * r + i) * s + j;
+                                    int a = ((b * c + ch / (k / groups) * width + d) * h + row) * w + col;
+                                    int f = ((ch * width + d) * r + i) * s + j;
                                     out[dest] += input[a] * filter[f];
                                     dx[a] += filter[f] * grad[dest];
                                     dw[f] += input[a] * grad[dest];
@@ -91,11 +94,19 @@ int main()
                 }
             }
         }
-        auto compare = [&](void* result, const std::vector<float>& expected)
+        auto compare = [&](void* result, const std::vector<float>& expected, bool transformed = false)
         {
             std::vector<float> host(expected.size());
             RT(vkdnnMemcpy(host.data(), result, host.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-            for (size_t i = 0; i < host.size(); ++i) { REQUIRE(host[i] == alpha * expected[i] + beta * 2); }
+            for (size_t i = 0; i < host.size(); ++i)
+            {
+                const float target = alpha * expected[i] + beta * 2;
+                if (transformed) { REQUIRE(std::abs(host[i] - target) <= 0.001f + 0.001f * std::abs(target)); }
+                else
+                {
+                    REQUIRE(host[i] == target);
+                }
+            }
             RT(vkdnnFree(result));
         };
         auto destination = [](size_t size)
@@ -112,11 +123,23 @@ int main()
         result = destination(dx.size());
         OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, result));
         compare(result, dx);
+        if (groups == 1 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && c >= 32 && k >= 64 && std::min(h, w) >= 8 && h * w >= 256)
+        {
+            result = destination(dx.size());
+            OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, result));
+            compare(result, dx, true);
+        }
         result = destination(dw.size());
         OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, result));
         compare(result, dw);
+        if (groups > 1 && width >= 32 && k / groups >= 32 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && n * h * w >= 4096)
+        {
+            result = destination(dw.size());
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, fd, result));
+            compare(result, dw, true);
+        }
         // The deterministic filter algorithm uses a separate tap-major reduction.
-        if (stride == 2 && (r == 1 || r == 3) && c % 32 == 0 && k % 64 == 0)
+        if (groups == 1 && stride == 2 && (r == 1 || r == 3) && c % 32 == 0 && k % 64 == 0)
         {
             result = destination(dw.size());
             OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1, nullptr, 0, &beta, fd, result));
@@ -126,6 +149,28 @@ int main()
         RT(vkdnnFree(weights));
         RT(vkdnnFree(dy));
     };
+    // Exercise local channel padding, independent batch pitches, and
+    // both the aligned and scalar partial filter reductions.
+    checkTiles(8, 12, 15, 21, 3, 3, 2, 1, 1, 2);
+    checkTiles(39, 77, 11, 27, 3, 3, 1, 1, 1);
+    checkTiles(66, 70, 43, 49, 3, 3, 1, 1, 1, 2);
+    checkTiles(32, 40, 14, 17, 3, 3, 1, 1, 1, 2);
+    checkTiles(19, 27, 7, 13, 1, 1, 1, 0, 0);
+    checkTiles(16, 20, 95, 91, 1, 1, 1, 0, 0);
+    checkTiles(24, 16, 17, 19, 3, 3, 1, 1, 1, 2);
+    checkTiles(19, 23, 15, 17, 1, 1, 1, 0, 0);
+    checkTiles(39, 15, 23, 25, 3, 3, 2, 1, 1, 3);
+    checkTiles(18, 18, 21, 26, 3, 3, 2, 1, 1, 18);
+    checkTiles(11, 11, 24, 17, 3, 3, 2, 1, 1, 11);
+    checkTiles(13, 13, 17, 19, 3, 3, 2, 1, 1, 13);
+    checkTiles(96, 126, 15, 17, 3, 3, 1, 1, 1, 3);
+    checkTiles(132, 134, 14, 17, 3, 3, 1, 1, 1, 2);
+    checkTiles(36, 54, 13, 17, 3, 3, 1, 1, 1, 3);
+    checkTiles(66, 78, 18, 21, 3, 3, 2, 1, 1, 2);
+    checkTiles(32, 96, 18, 20, 1, 1, 1, 0, 0);
+    checkTiles(41, 53, 17, 19, 1, 1, 1, 0, 0);
+    checkTiles(27, 39, 23, 26, 3, 3, 2, 1, 1);
+    checkTiles(67, 81, 37, 39, 1, 1, 2, 0, 0);
     // Even spatial dimensions allow direct sampled GEMM. The larger case
     // also exercises multiple input-gradient and filter-gradient tiles.
     checkTiles(64, 64, 18, 20, 1, 1, 2, 0, 0);

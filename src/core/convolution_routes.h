@@ -82,7 +82,10 @@ struct ConvolutionRoutes
         const bool compactFilter = dense() && unitStride() && p.op == 2 && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.c >= 32 && p.k >= 96 && p.h == p.oh && p.w == p.ow && uint64_t(p.h) * p.w <= 2048;
         if (!compactFilter && !groupPanel() && !strideMatrix()) { return false; }
         const uint64_t area = uint64_t(p.oh) * p.ow;
-        if (area > 8192 || area < 64) { return false; }
+        // Grouped forward writes directly for long spatial planes.
+        // The flattened address checks below still cover the entire tensor.
+        const uint64_t maxArea = p.groups > 1 && p.op == 0 ? 65536 : 8192;
+        if (area > maxArea || area < 64) { return false; }
         if (p.kh == 1)
         {
             if (area < 128 || (p.c >= 224 && p.k >= 224 && area <= 1024)) { return false; }
@@ -90,7 +93,10 @@ struct ConvolutionRoutes
         }
         else
         {
-            if (p.fc > 256 || p.c > 512 || p.k > 512) { return false; }
+            // Grouped forward tiles use local channels. Aggregate channel
+            // counts are already bounded by the index and grid checks.
+            const bool groupedForward = p.groups > 1 && p.op == 0 && p.k / p.groups <= 256;
+            if (p.fc > 256 || (!groupedForward && (p.c > 512 || p.k > 512))) { return false; }
             // Fully aligned wide kernels reuse the packed matrix across output tiles.
             if (p.groups == 1 && !compactFilter && p.c % 32 == 0 && p.k % 64 == 0 && p.c >= 64 && p.op == 2 && area <= 256) { return false; }
         }
@@ -109,11 +115,15 @@ struct ConvolutionRoutes
         if (!groupPanel() || !workgroup(16384)) { return false; }
         const auto filters = p.k / p.groups;
         if (p.op == 0) { return unitStride() && filters <= 32; }
+        // A partially occupied second tile can reuse the forward sampler.
+        if (p.fc > 32 && groupInputPanel()) { return false; }
         return p.op == 1 && p.fc <= 64 && filters < 64 && (unitStride() || (p.fc <= 16 && filters <= 16));
     }
     bool groupInputPanel() const
     {
-        return groupPanel() && p.op == 1 && unitStride() && p.fc >= 32 && p.k / p.groups >= 32 && p.n <= 16 && p.c <= 512 && p.k <= 512 && workgroup(16896);
+        // Preserve the tiled fallback outside the sampler's spatial limits.
+        const uint64_t area = uint64_t(p.oh) * p.ow;
+        return area >= 64 && area <= 8192 && groupPanel() && p.op == 1 && unitStride() && p.fc >= 32 && p.k / p.groups >= 32 && p.n <= 16 && p.c <= 1024 && p.k <= 1024 && p.fc <= 256 && p.k / p.groups <= 256 && workgroup(16896);
     }
     bool depthwiseStride() const
     {

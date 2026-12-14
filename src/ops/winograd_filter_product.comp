@@ -24,13 +24,13 @@ void main()
     uint lane = gl_LocalInvocationID.x;
     uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     const uint side = 64, vectors = side / 4;
-    uint part = groupIndex / (((p.c + 63) / side) * ((p.k + 63) / side) * 36);
-    if (part >= p.groups)
-    {
-        return;
-    }
-    uint comp = groupIndex % 36, ic = groupIndex / 36 % ((p.c + 63) / side) * side, oc = groupIndex / (36 * ((p.c + 63) / side)) % ((p.k + 63) / side) * side;
-
+    // mode carries the group count, groups carries the reduction partitions.
+    uint inputs = p.c / p.mode, outputs = p.k / p.mode;
+    uint rows = (inputs + 63) / side, cols = (outputs + 63) / side;
+    uint block = groupIndex / 36;
+    uint sliceIndex = block / (rows * cols), part = sliceIndex / p.mode, group = sliceIndex % p.mode;
+    if (part >= p.groups) { return; }
+    uint comp = groupIndex % 36, ic = block % rows * side, oc = block / rows % cols * side;
     // Each lane owns four input channels and two rows of four output channels.
     uint u = lane % vectors, v = lane / vectors;
     vec4 total[8], err[8];
@@ -43,13 +43,13 @@ void main()
     {
         uint base = ((part * passes + pass) * 36 + comp) * 8;
         uint kPart = lane % 8, ch = lane / 8;
-        uint ia = base * p.c + ic * 8 + ch * 32 + kPart;
-        uint ib = p.groups * passes * 288 * p.c + base * p.k + oc * 8 + ch * 32 + kPart;
+        uint ia = base * p.c + (group * inputs + ic) * 8 + ch * 32 + kPart;
+        uint ib = p.groups * passes * 288 * p.c + base * p.k + (group * outputs + oc) * 8 + ch * 32 + kPart;
         vec4 ax[4], bx[4];
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
-            ax[j] = ic + ch * 4 + j < p.c ? lookupData[ia + j * 8] : vec4(0);
-            bx[j] = oc + ch * 4 + j < p.k ? lookupData[ib + j * 8] : vec4(0);
+            ax[j] = ic + ch * 4 + j < inputs ? lookupData[ia + j * 8] : vec4(0);
+            bx[j] = oc + ch * 4 + j < outputs ? lookupData[ib + j * 8] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
@@ -88,12 +88,12 @@ void main()
     [[unroll]] for (uint j = 0; j < 8; ++j)
     {
         uint channel = oc + v * 4 + (j / 4) * 32 + j % 4;
-        uint addr = p.cOffset + (((part * 36 + comp) * p.k + channel) * p.c + ic + u * 4);
-        if (channel < p.k)
+        uint addr = p.cOffset + (((part * 36 + comp) * p.k + group * outputs + channel) * inputs + ic + u * 4);
+        if (channel < outputs)
         {
             [[unroll]] for (uint z = 0; z < 4; z++)
             {
-                if (ic + 4 * u + z < p.c)
+                if (ic + 4 * u + z < inputs)
                 {
                     outputData[addr + z] = total[j][z];
                 }

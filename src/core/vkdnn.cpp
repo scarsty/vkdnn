@@ -2650,12 +2650,12 @@ static ConvolutionParams winogradImageParams(const ConvolutionParams& params, vk
 }
 // Image and filter transforms share geometry and device requirements.
 // Channel thresholds, alias rules, and temporary sizes remain direction-specific.
-static bool supportsWinogradTransform(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& p)
+static bool supportsWinogradTransform(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& p, bool grouped = false)
 {
     const auto& limits = context->properties.limits;
-    return p.mode == 1 && p.groups == 1 && p.fc == p.c && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
+    return p.mode == 1 && (grouped || (p.groups == 1 && p.fc == p.c)) && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
         && p.dh >= 1 && p.dw >= 1 && p.dh <= 16 && p.dw <= 16 && p.ph <= p.dh && p.pw <= p.dw
-        && p.c <= 2048 && p.k <= 2048 && p.n <= 64 && p.h <= 2048 && p.w <= 2048 && p.oh <= 2048 && p.ow <= 2048 && p.oh >= 16 && p.ow >= 16
+        && p.c <= 2048 && p.k <= 2048 && p.n <= 64 && p.h <= 2048 && p.w <= 2048 && p.oh <= 2048 && p.ow <= 2048 && ((p.oh >= 16 && p.ow >= 16) || (p.op == 1 && p.dh == 1 && p.dw == 1 && p.oh >= 8 && p.ow >= 8 && p.oh * p.ow >= 256))
         && context->preserveFloat32 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128
         && x->size <= limits.maxStorageBufferRange && w->size <= limits.maxStorageBufferRange && y->size <= limits.maxStorageBufferRange;
 }
@@ -2664,15 +2664,18 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
 {
     const auto& limits = context->properties.limits;
     const uint64_t capacity = limits.maxStorageBufferRange / 4, gridLimit = uint64_t(limits.maxComputeWorkGroupCount[0]) * limits.maxComputeWorkGroupCount[1];
-    const bool wideGeometry = params.c >= 32 && params.k >= 32 && uint64_t(params.oh) * params.ow * params.n >= 4096 && supportsWinogradTransform(context, x, w, y, params);
-    const uint64_t wideTiles = wideGeometry ? uint64_t(winogradExtent(params.oh, params.dh)) * winogradExtent(params.ow, params.dw) * params.n : 0;
+    const bool grouped = params.groups > 1;
+    if (grouped && (params.op != 2 || params.nan != 305 || !vkdnn::groupTransform(params.n, params.c, params.k, params.h, params.w, params.groups) || params.fc != params.c / params.groups || params.dh != 1 || params.dw != 1 || params.ph != 1 || params.pw != 1)) { return vkdnnErrorNotSupported; }
+    const bool wideGeometry = params.c >= 32 && params.k >= 32 && (grouped || uint64_t(params.oh) * params.ow * params.n >= 4096) && supportsWinogradTransform(context, x, w, y, params, grouped);
+    if (!wideGeometry) { return vkdnnErrorNotSupported; }
+    const uint64_t wideTiles = uint64_t(winogradExtent(params.oh, params.dh)) * winogradExtent(params.ow, params.dw) * params.n;
     const uint32_t wideBlocks = uint32_t((wideTiles + 31) / 32);
     const uint32_t wideParts = std::max(1u, (wideBlocks + 23) / 24);
     const uint32_t widePasses = (wideBlocks + wideParts - 1) / wideParts;
     const uint64_t wideTransforms = uint64_t(wideParts) * widePasses * 32 * (params.c + params.k);
-    const uint64_t wideGrid = uint64_t(wideParts) * 36 * ((params.c + 63) / 64) * ((params.k + 63) / 64);
-    const uint64_t wideElements = wideTransforms * 36 + uint64_t(params.c) * params.k * 36 * wideParts;
-    const bool wideEligible = wideGeometry && wideElements <= capacity && wideGrid <= gridLimit && (wideTransforms + 63) / 64 <= gridLimit && (params.count / 9 + 63) / 64 <= gridLimit && (!context->convolutionPartial || context->convolutionPartial->size <= limits.maxStorageBufferRange);
+    const uint64_t wideGrid = uint64_t(wideParts) * 36 * params.groups * ((params.fc + 63) / 64) * ((params.k / params.groups + 63) / 64);
+    const uint64_t wideElements = wideTransforms * 36 + uint64_t(params.fc) * params.k * 36 * wideParts;
+    const bool wideEligible = wideElements <= capacity && wideGrid <= gridLimit && (wideTransforms + 63) / 64 <= gridLimit && (params.count / 9 + 63) / 64 <= gridLimit && (!context->convolutionPartial || context->convolutionPartial->size <= limits.maxStorageBufferRange);
     if (!wideEligible)
     {
         return vkdnnErrorNotSupported;
@@ -2706,6 +2709,9 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
     {
         return status;
     }
+    // The transform reads all channels. The product and inverse transform
+    // use mode for convolution groups and groups for reduction partitions.
+    stage.mode = params.groups;
     stage.groups = wideParts;
     stage.cOffset = uint32_t(wideTransforms * 36);
     status = runStage(product, sizeof(product), wideGrid, widePasses);
@@ -2723,7 +2729,7 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
 static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, bool query)
 {
     const auto& limits = context->properties.limits;
-    if (params.op > 1 || params.alpha == 0 || params.c < 64 || params.k < 64 || params.n < 1 || x == y || w == y || !supportsWinogradTransform(context, x, w, y, params)
+    if (params.op > 1 || params.alpha == 0 || params.c < (params.op == 1 && params.dh == 1 && params.dw == 1 ? 32u : 64u) || params.k < 64 || params.n < 1 || x == y || w == y || !supportsWinogradTransform(context, x, w, y, params)
         || (context->convolutionPartial && context->convolutionPartial->size > limits.maxStorageBufferRange))
     {
         return vkdnnErrorNotSupported;
@@ -2875,6 +2881,11 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     static const uint32_t groupPlaneSpirv[] =
 #include "group_plane_spv.inc"
         ;
+    // Grouped Winograd reads all channels but reduces only within each group.
+    if (params.groups > 1 && params.op == 2 && params.nan == 305 && params.alpha != 0)
+    {
+        return wideFilter(context, x, w, y, params, false);
+    }
     // Each block shares a row of three taps across two input and two output channels.
     if (routes.groupFilterPair())
     {
@@ -3024,7 +3035,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         stage.fc = stage.c / stage.groups;
         const uint64_t elements = uint64_t(stage.k) * stage.fc * 9;
         const size_t bytes = elements * 4;
-        if (uint64_t(stage.oh) * stage.ow <= 8192 && uint64_t(stage.oh) * stage.ow >= 64 && (elements + 63) / 64 <= routes.limits.maxComputeWorkGroupCount[0] && bytes <= routes.limits.maxStorageBufferRange && (UINT32_MAX - std::max({ stage.aOffset, stage.bOffset, stage.cOffset })) / stage.n / std::max(stage.c, stage.k) / stage.h >= stage.w && UINT32_MAX - stage.bOffset >= elements)
+        if ((elements + 63) / 64 <= routes.limits.maxComputeWorkGroupCount[0] && bytes <= routes.limits.maxStorageBufferRange && (UINT32_MAX - std::max({ stage.aOffset, stage.bOffset, stage.cOffset })) / stage.n / std::max(stage.c, stage.k) / stage.h >= stage.w && UINT32_MAX - stage.bOffset >= elements)
         {
             if (auto error = reservePartial(context, bytes, PartialPolicy::AllowEmpty); error != vkdnnSuccess) { return error; }
             auto scratch = context->convolutionPartial;
@@ -4789,6 +4800,12 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
             double fastest = std::numeric_limits<double>::max();
             std::vector<uint32_t> candidates{ 1, 8, 32, 64 };
             if (params.op == 1) { candidates = { 1 }; }
+            if (params.op == 2 && params.groups > 1)
+            {
+                auto transform = trial;
+                transform.nan = 305;
+                if (wideFilter(context, x, w, temporary, transform, true) == vkdnnSuccess) { candidates.push_back(305); }
+            }
             if (winogradBackward && (params.ph == 2 || params.pw == 2)) { candidates.push_back(params.op == 1 ? 5 : 305); }
             else if (winogradBackward && params.op == 1) { candidates = { 1, 102, 103, 4, 5 }; }
             if ((params.op == 1 || params.op == 2) && params.groups == 1)
@@ -5039,7 +5056,7 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
             // Recheck the transform on moderate 3x3 backward problems when the
             // first timing would otherwise eliminate it from a close comparison.
             const uint32_t transform = params.op == 1 ? 5 : 305;
-            const bool verifyTransform = fastFind && winogradBackward && params.n <= 16 && params.c <= 256 && params.k <= 256 && params.h <= 128 && params.w <= 128 && choice.microseconds.count(transform);
+            const bool verifyTransform = fastFind && (winogradBackward || (params.op == 2 && params.groups > 1)) && params.n <= 16 && params.c <= 256 && params.k <= 256 && params.h <= 128 && params.w <= 128 && choice.microseconds.count(transform);
             const bool verifyDirect = fastFind && (routes.depthwisePlane() || routes.depthwiseStride() || routes.pointMatrix() || routes.pointScalar() || routes.strideMatrix() || routes.groupPanel() || routes.implicitPanel());
             if (status == vkdnnSuccess && timedBatch && (fastest < shortTrialUs || verifyTransform || (verifyDirect && (fastest < 512 || splits != 1))))
             {
@@ -5053,7 +5070,10 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                 }
                 if (finalists.size() > 1)
                 {
-                    const int batch = fastest < shortTrialUs ? 16 : 4;
+                    // Keep three independent samples. For longer fast-Find trials,
+                    // target about half a millisecond per sample instead of 16 launches.
+                    int batch = fastest < shortTrialUs ? 16 : 4;
+                    if (fastFind && fastest >= 64.0) { batch = fastest >= 128.0 ? 4 : 8; }
                     for (const uint32_t candidate : finalists)
                     {
                         trial.nan = candidate;

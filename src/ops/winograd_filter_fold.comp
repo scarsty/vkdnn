@@ -96,7 +96,8 @@ void main()
         if (exceptional || isnan(sum) || isinf(sum))
         {
             sum = 0.0;
-            uint channel = index / 9 / p.c, inputChannel = index / 9 % p.c;
+            uint inputs = p.c / p.mode;
+            uint channel = pair / inputs, inputChannel = channel / (p.k / p.mode) * inputs + pair % inputs;
             for (uint sampleIndex = 0; sampleIndex < p.n * p.oh * p.ow; ++sampleIndex)
             {
                 uint offset = inputOffset(index % 9, sampleIndex % (p.oh * p.ow));

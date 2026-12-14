@@ -59,6 +59,19 @@ vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b
     void* c, size_t cBytes, GemmParams params);
 vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* c, size_t cBytes, GemmParams params, uint32_t strideA, uint32_t strideB, uint32_t strideC, int batches);
 
+namespace vkdnn
+{
+// Restrict transformed grouped filters to long reductions and bound scratch
+// for the 36 components, including padded transform tiles.
+inline bool groupTransform(uint32_t n, uint32_t c, uint32_t k, uint32_t h, uint32_t w, uint32_t groups)
+{
+    if (groups < 2 || groups > 16 || c > 2048 || k > 2048 || c % groups || k % groups || c / groups < 32 || k / groups < 32 || !n || n > 64 || h < 16 || w < 16 || h > 2048 || w > 2048 || uint64_t(n) * h * w < 2048) { return false; }
+    const uint64_t tiles = uint64_t(n) * ((h + 3) / 4) * ((w + 3) / 4);
+    const auto parts = (tiles + 767) / 768;
+    const auto padded = ((tiles + parts * 32 - 1) / (parts * 32)) * parts * 32;
+    return (padded * (c + k) + parts * (c / groups) * k) * 36 * sizeof(float) <= 256ull * 1024 * 1024;
+}
+}    //namespace vkdnn
 struct ConvolutionParams
 {
     uint32_t count, c, h, w, k, fc, kh, kw, oh, ow;

@@ -279,11 +279,11 @@ static void asynchronous(vkblasHandle_t handle)
 }
 
 static void numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperation_t tb,
-    int m, int n, int k, float alpha, float beta, bool aligned = false)
+    int m, int n, int k, float alpha, float beta, bool aligned = false, bool packed = false)
 {
     int ar = ta == VKBLAS_OP_N ? m : k, ac = ta == VKBLAS_OP_N ? k : m;
     int br = tb == VKBLAS_OP_N ? k : n, bc = tb == VKBLAS_OP_N ? n : k;
-    int lda = ar + 3, ldb = br + 5, ldc = m + 7;
+    int lda = packed ? ar : ar + 3, ldb = packed ? br : br + 5, ldc = packed ? m : m + 7;
     if (aligned)
     {
         lda = (lda + 3) / 4 * 4;
@@ -544,6 +544,7 @@ int main()
             }
         }
     }
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 68, 36, 4097, 1, 0, false, true);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 137, 1, 1);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 137, 0, -2);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 0, 1, 0);
