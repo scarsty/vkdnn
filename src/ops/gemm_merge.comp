@@ -14,6 +14,19 @@ void main()
     uint index = gl_GlobalInvocationID.x;
     uint count = p.m * p.n;
     if (index >= count) { return; }
+    if (p.transa == 8)
+    {
+        vec4 v = vec4(0);
+        uint j = 0;
+        for (; j + 3 < p.transb; j += 4)
+        {
+            uint first = index + count * j;
+            v += vec4(partial[first], partial[first + count], partial[first + 2 * count], partial[first + 3 * count]);
+        }
+        for (; j < p.transb; j++) { v.x += partial[index + count * j]; }
+        c[p.cOffset + index] = (v.x + v.y) + (v.z + v.w);
+        return;
+    }
     float sum = partial[index] + partial[count + index];
     sum += partial[2 * count + index];
     sum += partial[3 * count + index];

@@ -130,6 +130,19 @@ void main()
     storeStrip(c, lane, 1, y1 * (d1 - total));
 #else
     float minusInf = uintBitsToFloat(0xff800000u);
+#ifndef SOFTMAX_VECTOR
+    if (elements <= 64)
+    {
+        float u = inputValues[a + lane], v = loadInputElement(a, lane + lanes, minusInf);
+        float peak = subgroupMax(max(u, v));
+        float first = exp(u - peak), second = exp(v - peak);
+        float scale = 1.0 / subgroupAdd(first + second);
+        if (subgroupAny(nanBits(u) || nanBits(v)) || (floatBitsToUint(peak) & 0x7fffffffu) >= 0x7f800000u) { scale = canonicalNan(); }
+        store(c, lane, first * scale);
+        store(c, lane + lanes, second * scale);
+        return;
+    }
+#endif
     vec4 x0 = loadInput(a, lane, 0, minusInf), x1 = loadInput(a, lane, 1, minusInf);
     bool invalid = subgroupAny(nan4(x0) || nan4(x1));
     float m = subgroupMax(max(max4(x0), max4(x1)));

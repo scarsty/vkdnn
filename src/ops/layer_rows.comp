@@ -1,6 +1,6 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
-layout(local_size_x = 64) in;
+layout(local_size_x_id = 0) in;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
 layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
 layout(binding = 2, std430) writeonly buffer Y { float y[]; };
@@ -14,12 +14,12 @@ layout(push_constant) uniform Params
     float eps;
 }
 p;
-shared vec2 tmp[64];
+shared vec2 tmp[256];
 vec2 reduceRows(vec2 v, uint lane, uint cols)
 {
     tmp[lane] = v;
     barrier();
-    for (uint step = 32; step >= cols; step /= 2)
+    for (uint step = gl_WorkGroupSize.x / 2; step >= cols; step /= 2)
     {
         if (lane < step)
         {
@@ -34,13 +34,15 @@ vec2 reduceRows(vec2 v, uint lane, uint cols)
 void main()
 {
     uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
+    // Start the longer column reductions first to overlap them with row gradients.
+    if (p.backward != 0) { row = (row + p.rows) % (p.rows + p.width / 2); }
     vec2 sum = vec2(0);
     // Extra groups reduce two adjacent parameter gradients across rows.
     if (row >= p.rows)
     {
         const uint cols = 2;
         uint ch = (row - p.rows) * cols + lane % cols;
-        for (uint r = lane / cols; r < p.rows; r += 64 / cols)
+        for (uint r = lane / cols; r < p.rows; r += gl_WorkGroupSize.x / cols)
         {
             uint i = r * p.width + ch;
             float g = dy[p.off[5] + i];
@@ -57,7 +59,7 @@ void main()
     uint base = row * p.width;
     if (p.backward == 0)
     {
-        for (uint j = lane; j < p.width; j += 64)
+        for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
         {
             sum.x += x[p.off[0] + base + j];
         }
@@ -66,7 +68,7 @@ void main()
         precise float estimate = total / float(p.width);
         float mean = estimate + fma(-estimate, float(p.width), total) / float(p.width);
         sum.x = 0;
-        for (uint j = lane; j < p.width; j += 64)
+        for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
         {
             float v = x[p.off[0] + base + j] - mean;
             sum.x += v * v;
@@ -76,7 +78,7 @@ void main()
         {
             iv[p.off[4] + row] = inv;
         }
-        for (uint j = lane; j < p.width; j += 64)
+        for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
         {
             float norm = (x[p.off[0] + base + j] - mean) * inv;
             aux[p.off[3] + base + j] = norm;
@@ -85,13 +87,13 @@ void main()
         return;
     }
     float inv = iv[p.off[4] + row];
-    for (uint j = lane; j < p.width; j += 64)
+    for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
     {
         precise float v = dy[p.off[5] + base + j] * scale[p.off[1] + j];
         sum += vec2(v, v * x[p.off[0] + base + j]);
     }
     sum = reduceRows(sum, lane, 1) / p.width;
-    for (uint j = lane; j < p.width; j += 64)
+    for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
     {
         precise float v = dy[p.off[5] + base + j] * scale[p.off[1] + j];
         y[p.off[2] + base + j] = inv * ((v - sum.x) - x[p.off[0] + base + j] * sum.y);

@@ -10,6 +10,7 @@ layout(push_constant) uniform Params
     float beta, betaCls, epsilon;
 }
 p;
+layout(binding = 1) buffer PairDest { vec2 pairs[]; };
 shared vec4 phaseSums[64];
 vec2 coord(uint j) { return vec2(src[p.offsets[0] + 2 * j], src[p.offsets[0] + 2 * j + 1]); }
 vec2 center(uint n)
@@ -72,6 +73,14 @@ void main()
         uint row = reflectIndex(line % p.n, ph, p.h);
         uint base = p.offsets[0] + (line / p.n * p.h + row) * p.w;
         uint dest = p.offsets[1] + line * p.c;
+        if (((p.c | dest) & 1u) == 0)
+        {
+            for (uint x = lane * 2; x < p.c; x += 128)
+            {
+                pairs[(dest + x) / 2] = vec2(src[base + reflectIndex(x, pw, p.w)], src[base + reflectIndex(x + 1, pw, p.w)]);
+            }
+            return;
+        }
         for (uint x = lane; x < p.c; x += 64)
         {
             dst[dest + x] = src[base + reflectIndex(x, pw, p.w)];
@@ -127,6 +136,26 @@ void main()
             sum += p.beta * dst[b + idx];
         }
         dst[b + idx] = sum;
+        return;
+    }
+    // Fourfold half-pixel interpolation. Reuse each horizontal blend across four rows.
+    if (p.op == 11 && p.c == 4 * p.w && p.n == 4 * p.h)
+    {
+        uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationIndex;
+        if (idx >= p.count / 4) { return; }
+        uint row = idx / p.c, y = row % p.h, x = idx % p.c, col = (x + 2) / 4;
+        uint lo = uint(max(int(col) - 1, 0)), hi = min(col, p.w - 1);
+        float u = (float((x + 2) % 4) + 0.5) * 0.25;
+        uint base = p.offsets[0] + row * p.w;
+        uint prev = base - uint(y > 0) * p.w, next = base + uint(y + 1 < p.h) * p.w;
+        float mid = mix(src[base + lo], src[base + hi], u);
+        float left = mix(src[prev + lo], src[prev + hi], u);
+        float right = mix(src[next + lo], src[next + hi], u);
+        uint dest = p.offsets[1] + row * 4 * p.c + x;
+        dst[dest] = mix(left, mid, 0.625);
+        dst[dest + p.c] = mix(left, mid, 0.875);
+        dst[dest + 2 * p.c] = mix(mid, right, 0.125);
+        dst[dest + 3 * p.c] = mix(mid, right, 0.375);
         return;
     }
     // Eightfold half-pixel interpolation. Sixteen lanes cover the support of each input gradient.

@@ -84,7 +84,7 @@ static vkdnnError_t ensureBatchScratch(ContextHandle context, size_t bytes)
 
 static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t* memory, Params p, uint32_t partial, uint32_t apply)
 {
-    // Each reduction specialization is followed by its matching affine pass.
+    // Select the affine stage before substituting the register reduction.
     const bool aligned = ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0;
     uint32_t planeStats = 1;
     if (p.spatial > 12288 && aligned) { planeStats = 12; }
@@ -105,6 +105,13 @@ static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t
         p.counterHigh = count;
         return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &p, sizeof(p), std::min(count, maxX), (count - 1) / maxX + 1, phase);
     };
+    // Keep aligned planes in registers, using one subgroup up to 1024 elements and a full group above that through 2048.
+    if (planeStats == 3 && p.spatial <= 1024) { planeStats = 17; }
+    else if (planeStats == 3 && p.spatial <= 2048)
+    {
+        planeStats = 16;
+        partial = p.count / p.spatial;
+    }
     status = stage(planeStats, partial, 7);
     if (status != vkdnnSuccess) { return status; }
     return stage(mergeApply, apply, 2);
@@ -248,6 +255,13 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         {
             return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, sizeof(lrnBackwardTileSpirv), &p, sizeof(p), x, y);
         }
+    }
+    // A short plane fits one spatial position per lane. Keep the batch in registers.
+    if (p.op == BatchTrain && p.activation == 0 && p.spatial >= 64 && p.spatial <= 128 && p.inner / p.spatial <= 8 && p.alpha == 1 && p.beta == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)
+    {
+        auto tiled = p;
+        tiled.counterLow = p.inner / p.spatial;
+        return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, sizeof(batchTrainPlaneSpirv), &tiled, sizeof(tiled), p.channels, 1, 18);
     }
     // One workgroup owns the full channel, including saved and running statistics.
     if (p.activation == 0 && p.spatial >= 128 && p.spatial <= 1024 && p.inner <= 8192 && p.inner > 1024 && p.alpha == 1 && p.beta == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)

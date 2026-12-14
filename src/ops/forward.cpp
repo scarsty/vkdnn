@@ -1406,6 +1406,42 @@ static vkdnnStatus_t blockLayout(vkdnnHandle_t handle, vkdnnTensorView image, vk
 }
 vkdnnStatus_t vkdnnBlockLayoutForwardEx(vkdnnHandle_t h, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout) { return blockLayout(h, image, packed, block, layout, 0, false); }
 vkdnnStatus_t vkdnnBlockLayoutBackwardEx(vkdnnHandle_t h, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout, float beta) { return blockLayout(h, image, packed, block, layout, beta, true); }
+vkdnnStatus_t vkdnnPermuteNdEx(vkdnnHandle_t handle, int rank, const int* dimensions, const int* axes, const float* x, float* y, float beta)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (rank < 1 || rank > 6 || !dimensions || !axes || !x || !y) { return VKDNN_STATUS_BAD_PARAM; }
+            uint32_t strides[6]{}, count = 1, used = 0;
+            for (int i = rank - 1; i >= 0; --i)
+            {
+                if (dimensions[i] <= 0 || axes[i] < 0 || axes[i] >= rank || (used & (1u << axes[i]))) { return VKDNN_STATUS_BAD_PARAM; }
+                used |= 1u << axes[i];
+                if (count > INT_MAX / uint32_t(dimensions[i])) { return VKDNN_STATUS_NOT_SUPPORTED; }
+                strides[i] = count;
+                count *= uint32_t(dimensions[i]);
+            }
+            ComputeParams p{};
+            p.op = 24;
+            p.count = count;
+            p.beta = beta;
+            // Pack the six output extents and corresponding input strides, innermost first.
+            uint32_t* sizes[] = { &p.w, &p.h, &p.c, &p.n, &p.ow, &p.oh };
+            uint32_t* steps[] = { &p.kw, &p.kh, &p.sw, &p.sh, &p.pw, &p.ph };
+            for (int i = 0; i < 6; i++)
+            {
+                *sizes[i] = 1;
+                if (i < rank)
+                {
+                    int a = axes[rank - 1 - i];
+                    *sizes[i] = uint32_t(dimensions[a]);
+                    *steps[i] = strides[a];
+                }
+            }
+            p.mode = uint32_t(axes[rank - 1] == rank - 1);
+            return mapStatus(runtimeCompute(handle->device, x, size_t(count) * 4, y, size_t(count) * 4, p));
+        });
+}
 vkdnnStatus_t vkdnnPermute4dEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int wa, int ha, int ca, int na, float beta)
 {
     return guarded([&]()

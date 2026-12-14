@@ -37,6 +37,11 @@ vec4 evaluate(vec4 v)
     uvec4 bits = floatBitsToUint(v);
     bvec4 positiveInput = lessThan(bits - uvec4(1u), uvec4(0x7fffffffu));
 #endif
+    if (mode == 1)
+    {
+        vec4 derivative = mix(zero, one, greaterThan(v, zero));
+        return mix(derivative, propagateNan ? qnan : zero, bad);
+    }
     if (mode == 3)
     {
 #ifdef ACTIVATION_BACKWARD_PAIR

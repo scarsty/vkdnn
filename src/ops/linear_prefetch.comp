@@ -14,10 +14,14 @@ layout(push_constant) uniform Params
 p;
 
 layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
-const uint N = 128;
+layout(constant_id = 0) const uint panel = 128;
+const uint N = panel & 255;
+const uint channels = panel >> 8;
 // Each lane keeps two groups of four rows in registers. Stage the next
 // reduction slab while the current slab is consumed from shared memory.
 const uint M = 128, T = 256, K = 32, span = 16;
+// Swizzle the shared columns in groups of four on full panels.
+const uint bankMask = N == 128 ? 3u : 7u;
 shared vec4 A[K][M / 4];
 shared vec4 B[K][N / 4];
 void main()
@@ -29,7 +33,7 @@ void main()
     gy = id % gl_NumWorkGroups.y;
     uint r = lane % 2 + lane / 32 * 2, s = lane / 2 % 16;
     uint row = gx * M / 4, col = gy * N;
-    uint lda = p.w / 4, ldb = p.c / 4, ldc = lda, depth = p.c, cols = p.k;
+    uint lda = p.w / 4, ldb = channels / 4, ldc = lda, depth = channels, cols = p.k;
     precise vec4 sum[16];
     [[unroll]] for (uint j = 0; j < 16; j++)
     {
@@ -74,7 +78,7 @@ void main()
                 uint k = i % (K / 4), cc = i / (K / 4);
                 [[unroll]] for (uint z = 0; z < 4; z++)
                 {
-                    B[4 * k + z][cc ^ k] = vec4(vb[j * 4 + 0][z], vb[j * 4 + 1][z], vb[j * 4 + 2][z], vb[j * 4 + 3][z]);
+                    B[4 * k + z][cc ^ (k & bankMask)] = vec4(vb[j * 4 + 0][z], vb[j * 4 + 1][z], vb[j * 4 + 2][z], vb[j * 4 + 3][z]);
                 }
             }
         }
@@ -104,28 +108,51 @@ void main()
             {
                 uint k = block + j;
                 vec4 a0 = A[k][r], a1 = A[k][r + M / 8];
-                uint mask = k / 4;
-                vec4 b0 = B[k][s ^ mask], b1 = B[k][(s + 16) ^ mask];
-                [[unroll]] for (uint z = 0; z < 4; z++)
+                if (N == 96)
                 {
-                    sum[z] = fma(a0, vec4(b0[z]), sum[z]);
-                    sum[4 + z] = fma(a0, vec4(b1[z]), sum[4 + z]);
-                    sum[8 + z] = fma(a1, vec4(b0[z]), sum[8 + z]);
-                    sum[12 + z] = fma(a1, vec4(b1[z]), sum[12 + z]);
+                    // Six columns per lane. The last 32 columns share pairs of lanes.
+                    vec4 b0 = B[k][s ^ (k / 4)], b1 = B[k][(16 + s % 8) ^ (k / 4)];
+                    [[unroll]] for (uint z = 0; z < 4; z++)
+                    {
+                        sum[z] = fma(a0, vec4(b0[z]), sum[z]);
+                        sum[6 + z] = fma(a1, vec4(b0[z]), sum[6 + z]);
+                    }
+                    [[unroll]] for (uint z = 0; z < 2; z++)
+                    {
+                        sum[4 + z] = fma(a0, vec4(b1[z + 2 * (s / 8)]), sum[4 + z]);
+                        sum[10 + z] = fma(a1, vec4(b1[z + 2 * (s / 8)]), sum[10 + z]);
+                    }
+                }
+                else
+                {
+                    uint mask = (k / 4) & bankMask;
+                    vec4 b0 = B[k][s ^ mask], b1 = B[k][(s + 16) ^ mask];
+                    [[unroll]] for (uint z = 0; z < 4; z++)
+                    {
+                        sum[z] = fma(a0, vec4(b0[z]), sum[z]);
+                        sum[4 + z] = fma(a0, vec4(b1[z]), sum[4 + z]);
+                        sum[8 + z] = fma(a1, vec4(b0[z]), sum[8 + z]);
+                        sum[12 + z] = fma(a1, vec4(b1[z]), sum[12 + z]);
+                    }
                 }
             }
         }
         barrier();
     }
+    const uint columns = N / 16;
     [[unroll]] for (uint j = 0; j < 2; j++)
     {
-        uint rr = row + r + j * M / 8;
-        [[unroll]] for (uint z = 0; z < 8; z++)
+        uint rr = row + r + j * 16;
+        [[unroll]] for (uint z = 0; z < columns; z++)
         {
-            uint cc = col + (s * 4 + z % 4 + z / 4 * 64);
+            uint cc = col + s * 4 + z % 4 + z / 4 * 64;
+            if (N == 96 && z >= 4)
+            {
+                cc = col + 64 + s % 8 * 4 + 2 * (s / 8) + z - 4;
+            }
             if (cc < cols)
             {
-                c[p.cOffset / 4 + cc * ldc + rr] = sum[8 * j + z] + bias[p.fc / 4 + rr];
+                c[p.cOffset / 4 + cc * ldc + rr] = sum[j * columns + z] + bias[p.fc / 4 + rr];
             }
         }
     }

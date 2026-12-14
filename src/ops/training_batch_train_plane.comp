@@ -8,6 +8,7 @@ spirv_execution_mode(capabilities = [4466], 4461, 32);
 layout(local_size_x = 128) in;
 // Statistics / affine pairs: 1-2 small aligned planes, 3-4 medium aligned,
 // 8-9 scalar, 10-11 large, 12-13 large aligned, 14-15 short scalar.
+// Stage 16 keeps a medium plane in registers and reuses affine stage 4.
 // Stages 5-7 own a full channel and do not use scratch.
 layout(constant_id = 0) const uint stage = 1;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
@@ -38,7 +39,29 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
     uint channel = plane % p.channels, batch = plane / p.channels;
     uint base = p.offset[0] / 4 + plane * width;
     float total = 0, m2 = 0, residual = 0;
-    if (stage == 3)
+    if (stage == 17)
+    {
+        // Retain one plane per subgroup across both centered reductions.
+        vec4 values[8], sum = vec4(0);
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            uint idx = lane + j * Lanes;
+            values[j] = idx < width ? x[base + idx] : vec4(0);
+            sum += values[j];
+        }
+        total = subgroupAdd(sum4(sum));
+        float center = total / float(p.spatial);
+        vec4 dev = vec4(0), sq = vec4(0);
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            vec4 v = lane + j * Lanes < width ? values[j] - center : vec4(0);
+            dev += v;
+            sq += v * v;
+        }
+        m2 = subgroupAdd(sum4(sq));
+        residual = subgroupAdd(sum4(dev));
+    }
+    else if (stage == 3)
     {
         vec4 sums = vec4(0);
         for (uint i = lane; i < width; i += Lanes) { sums += x[base + i]; }
@@ -154,6 +177,37 @@ vec2 combine(vec2 v)
     vec2 result = sumsByWarp[0] + sumsByWarp[1] + sumsByWarp[2] + sumsByWarp[3];
     barrier();
     return result;
+}
+void registerChannel(uint k)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint start = k * p.spatial + lane;
+    uint stride = p.channels * p.spatial;
+    float values[8];
+    float total = 0;
+    [[unroll]] for (uint n = 0; n < 8; n++)
+    {
+        values[n] = lane < p.spatial && n < p.counterLow ? inputData[p.offset[0] + start + n * stride] : 0;
+        total += values[n];
+    }
+    float mean = combine(vec2(total, 0)).x / float(p.inner);
+    precise float sum = 0;
+    [[unroll]] for (uint n = 0; n < 8; n++)
+    {
+        float d = lane < p.spatial && n < p.counterLow ? values[n] - mean : 0;
+        values[n] = d;
+        sum += d * d;
+    }
+    float squares = combine(vec2(sum, 0)).x;
+    float inv = inversesqrt(squares / float(p.inner) + p.epsilon);
+    if (lane == 0) { publish(k, mean, inv, squares); }
+    if (lane < p.spatial)
+    {
+        [[unroll]] for (uint n = 0; n < 8; n++)
+        {
+            if (n < p.counterLow) { second[p.offset[1] + start + n * stride] = scale[p.offset[2] + k] * (values[n] * inv) + bias[p.offset[3] + k]; }
+        }
+    }
 }
 void channelPass(uint k)
 {
@@ -345,9 +399,10 @@ void registerPlane(uint plane, uint batches)
     uint lane = gl_LocalInvocationIndex;
     uint k = plane % p.channels, n = plane / p.channels;
     uint base = p.offset[0] / 4 + plane * (p.spatial / 4);
-    vec4 vals[40];
+    const uint steps = stage == 16 ? 4 : 40;
+    vec4 vals[steps];
     vec4 sum = vec4(0);
-    [[unroll]] for (uint j = 0; j < 40; j++)
+    [[unroll]] for (uint j = 0; j < steps; j++)
     {
         uint u = lane + 128 * j;
         vals[j] = u < p.spatial / 4 ? x[base + u] : vec4(0);
@@ -355,7 +410,7 @@ void registerPlane(uint plane, uint batches)
     }
     float total = combine(vec2(sum4(sum), 0)).x, center = total / float(p.spatial);
     vec4 dev = vec4(0), sq = vec4(0);
-    [[unroll]] for (uint j = 0; j < 40; j++)
+    [[unroll]] for (uint j = 0; j < steps; j++)
     {
         vec4 d = lane + 128 * j < p.spatial / 4 ? vals[j] - center : vec4(0);
         dev += d;
@@ -397,6 +452,11 @@ void shortPlane(uint plane, uint lane, uint batches)
 }
 void main()
 {
+    if (stage == 18)
+    {
+        registerChannel(gl_WorkGroupID.x);
+        return;
+    }
     if (stage == 7)
     {
         gradientPlane(gl_WorkGroupID.x);
@@ -411,7 +471,7 @@ void main()
     uint lane = gl_SubgroupInvocationID;
     uint batches = p.inner / p.spatial, width = p.spatial / 4;
     if (group >= p.counterHigh) { return; }
-    if (stage == 12)
+    if (stage == 12 || stage == 16)
     {
         registerPlane(group, batches);
         return;
@@ -438,7 +498,7 @@ void main()
         if (plane < p.count / p.spatial) { scalarPlane(plane, lane, batches); }
         return;
     }
-    if (stage == 1 || stage == 3)
+    if (stage == 1 || stage == 3 || stage == 17)
     {
         uint plane = group * Planes + gl_SubgroupID;
         if (plane < p.count / p.spatial) { reducePlane(plane, lane, batches, width); }

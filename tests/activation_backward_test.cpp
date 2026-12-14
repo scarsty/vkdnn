@@ -179,7 +179,7 @@ static void testExtendedActivations(vkdnnHandle_t handle)
     {
         input.n = output.n = 1;
         input.w = output.w = length;
-        for (auto kind : { VKDNN_HELPER_SILU, VKDNN_HELPER_HARDSWISH })
+        for (auto kind : { VKDNN_HELPER_SILU, VKDNN_HELPER_HARDSWISH, VKDNN_HELPER_HARDSIGMOID })
         {
             OK(vkdnnActivationForwardEx(handle, input, output, kind, 1, 0));
             RT(vkdnnMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
@@ -188,7 +188,12 @@ static void testExtendedActivations(vkdnnHandle_t handle)
             {
                 double v = points[i], value = v;
                 deriv[i] = v;
-                if (std::isinf(v))
+                if (kind == VKDNN_HELPER_HARDSIGMOID && !std::isnan(v))
+                {
+                    value = std::clamp(v + 3.0, 0.0, 6.0) / 6;
+                    deriv[i] = std::abs(v) < 3 ? 1.0 / 6 : 0;
+                }
+                else if (std::isinf(v))
                 {
                     if (v < 0) { value = 0; }
                     deriv[i] = double(v > 0);

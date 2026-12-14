@@ -15,11 +15,55 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-shared vec4 wide[16][16];
-shared float narrow[16][32];
+shared vec4 wide[16][mode >= 2 ? 8 : 16];
+shared float narrow[16][mode >= 2 ? 65 : 32];
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
+    // A packed 32-row slab paired with a masked panel of up to 64 columns.
+    if (mode >= 2)
+    {
+        uint tilesN = (p.n + 63) / 64;
+        uint image = gl_WorkGroupID.y / tilesN;
+        uint row = gl_WorkGroupID.x * 8, col = gl_WorkGroupID.y % tilesN * 64;
+        uint startA = (p.aOffset + image * p.strideA) / 4 + row;
+        uint startB = p.bOffset + image * p.strideB;
+        vec4 sums[8];
+        [[unroll]] for (uint j = 0; j < 8; j++) { sums[j] = vec4(0); }
+        for (uint base = 0; base < p.k; base += 16)
+        {
+            [[unroll]] for (uint j = 0; j < 2; j++)
+            {
+                uint k = lane / 8 + j * 8;
+                wide[k][lane % 8] = base + k < p.k ? b[startA + (base + k) * (p.lda / 4) + lane % 8] : vec4(0);
+            }
+            [[unroll]] for (uint j = 0; j < 16; j++)
+            {
+                if (mode == 3)
+                {
+                    uint k = lane % 16, offset = lane / 16 + j * 4;
+                    narrow[k][offset] = base + k < p.k && col + offset < p.n ? a[startB + (col + offset) * p.ldb + base + k] : 0;
+                }
+                else
+                {
+                    narrow[j][lane] = base + j < p.k && col + lane < p.n ? a[startB + (base + j) * p.ldb + col + lane] : 0;
+                }
+            }
+            barrier();
+            [[unroll]] for (uint z = 0; z < 16; z++)
+            {
+                vec4 v = wide[z][lane % 8];
+                [[unroll]] for (uint j = 0; j < 8; j++) { sums[j] = fma(v, vec4(narrow[z][lane / 8 + j * 8]), sums[j]); }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            uint dest = col + lane / 8 + j * 8;
+            if (dest < p.n) { cv[(p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % 8] = sums[j]; }
+        }
+        return;
+    }
     const uint height = wideA ? 64 : 32, width = wideA ? 32 : 64;
     uint tiles = (p.n + width - 1) / width;
     uint image = gl_WorkGroupID.y / tiles;
@@ -77,7 +121,7 @@ void main()
             narrow[z][l] = (first + l < size && base + z < p.k) ? a[idx] : 0;
         }
         barrier();
-        [[unroll]] for (uint z = 0; z < 16; z++)
+        for (uint z = 0; z < p.k - base; z++)
         {
             vec4 v = wide[z][lane % 16];
             [[unroll]] for (uint j = 0; j < 8; j++)

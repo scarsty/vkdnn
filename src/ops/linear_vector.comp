@@ -20,7 +20,25 @@ shared vec4 tileB[32][16];
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
+    // Split small grids along depth. The final pass may add a per-feature bias.
+    if (kind == 4 || kind == 5)
+    {
+        uint id = gl_WorkGroupID.x * 128 + lane;
+        if (id >= p.w / 4 * p.k) { return; }
+        vec4 total = vec4(0);
+        for (uint part = 0; part < p.groups; part++) { total += a[part * (p.w / 4 * p.k) + id]; }
+        if (kind == 4) { total += bias[p.fc / 4 + id % (p.w / 4)]; }
+        c[p.cOffset / 4 + id] = total;
+        return;
+    }
+    uint partIndex = 0;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 64;
+    if (kind == 3)
+    {
+        uint tiles = (p.k + 63) / 64;
+        partIndex = gl_WorkGroupID.y / tiles;
+        colGroup = gl_WorkGroupID.y % tiles * 64;
+    }
     if (kind == 2)
     {
         uint id = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
@@ -34,7 +52,8 @@ void main()
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
-    for (uint base = 0; base < p.c; base += 32)
+    uint depth = kind == 3 ? p.c / p.groups : p.c;
+    for (uint base = partIndex * depth; base < (partIndex + 1) * depth; base += 32)
     {
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
@@ -79,13 +98,13 @@ void main()
         barrier();
     }
 
-    vec4 bval = bias[p.fc / 4 + rowGroup + rowLane];
+    vec4 bval = kind == 3 ? vec4(0) : bias[p.fc / 4 + rowGroup + rowLane];
     [[unroll]] for (uint i = 0; i < 8; i++)
     {
         uint col = colGroup + (8 * colLane + i);
         if (col < p.k)
         {
-            c[p.cOffset / 4 + rowGroup + rowLane + col * ldc] = sums[i] + bval;
+            c[(kind == 3 ? partIndex * p.k * ldc : p.cOffset / 4) + rowGroup + rowLane + col * ldc] = sums[i] + bval;
         }
     }
 }

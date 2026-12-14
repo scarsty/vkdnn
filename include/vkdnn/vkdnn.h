@@ -660,6 +660,11 @@ VKDNN_API vkdnnStatus_t vkdnnBlockLayoutBackwardEx(vkdnnHandle_t handle, vkdnnTe
  * inverse permutation and swapped views to transform gradients. */
 VKDNN_API vkdnnStatus_t vkdnnPermute4dEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int wAxis, int hAxis, int cAxis, int nAxis, float beta);
 
+/* Dense row-major FP32, rank 1..6. Host dimensions and output-to-input
+ * axes are outermost first, with zero-based axes. Buffers cannot overlap.
+ * y = permute(x) + beta * y. Use inverse axes and output dimensions for dx. */
+VKDNN_API vkdnnStatus_t vkdnnPermuteNdEx(vkdnnHandle_t handle, int rank, const int* dimensions, const int* axes, const float* x, float* y, float beta);
+
 /* Dense FP32/FP16/BF16 conversion, rounding to nearest even when narrowing.
  * Conversion is device-to-device. Differently typed views may not share a storage word. */
 VKDNN_API vkdnnStatus_t vkdnnConvertDataEx(vkdnnHandle_t handle, size_t count, const void* source, vkdnnDataType_t sourceType, void* destination, vkdnnDataType_t destinationType);

@@ -29,6 +29,41 @@ shared vec4 tileB[32][16];
 
 void main()
 {
+    // Small weight gradients use 32 by 64 tiles. The original depth is in strideA.
+    if (betaZero == 13)
+    {
+        uint lane = gl_LocalInvocationIndex;
+        uint tiles = (p.n + 63) / 64, part = gl_WorkGroupID.y / tiles;
+        uint col = gl_WorkGroupID.y % tiles * 16, row = gl_WorkGroupID.x * 8;
+        precise vec4 acc[4];
+        for (uint i = 0; i < 4; ++i) { acc[i] = vec4(0); }
+        for (uint base = 0; base < p.k; base += 32)
+        {
+            for (uint j = 0; j < 2; ++j)
+            {
+                uint k = base + lane / 8 + j * 16, z = part * p.k + k;
+                tileA[k - base][lane % 8] = k < p.k && z < p.strideA ? a[p.aOffset / 4 + z * (p.m / 4) + row + lane % 8] : vec4(0);
+            }
+            for (uint j = 0; j < 4; ++j)
+            {
+                uint k = base + lane / 16 + j * 8, z = part * p.k + k;
+                tileB[k - base][lane % 16] = k < p.k && z < p.strideA && col + lane % 16 < p.n / 4 ? b[p.bOffset / 4 + z * (p.n / 4) + col + lane % 16] : vec4(0);
+            }
+            barrier();
+            [[unroll]] for (uint k = 0; k < 32; ++k)
+            {
+                vec4 av = tileA[k][lane % 8], bv = tileB[k][lane / 8];
+                [[unroll]] for (uint i = 0; i < 4; ++i) { acc[i] = fma(av, vec4(bv[i]), acc[i]); }
+            }
+            barrier();
+        }
+        if (col + lane / 8 < p.n / 4)
+        {
+            uint start = (part * p.n + 4 * (col + lane / 8)) * (p.m / 4) + row + lane % 8;
+            for (uint i = 0; i < 4; ++i) { c[start + i * (p.m / 4)] = acc[i]; }
+        }
+        return;
+    }
     // Mode 10 batches independent convolution groups in the Y grid.
     uint columnTile = gl_WorkGroupID.y, panel = 0;
     if (betaZero == 10)
@@ -51,7 +86,7 @@ void main()
     uint lda = ldaValue() / 4, ldb = ldbValue() / 4, ldc = ldcValue() / 4;
     uint aStart = panel + p.aOffset / 4 + image * depthValue() * lda + ((betaZero >= 3 && betaZero != 10) ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
     uint bStart = panel + p.bOffset / 4 + colGroup + quartet;
-    if (betaZero == 8)
+    if (betaZero == 8 || betaZero == 12)
     {
         bStart += image * depthValue() * ldb;
     }
@@ -81,9 +116,9 @@ void main()
             }
             else
             {
-                tileA[k][quartet] = (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && base + k >= depthValue() ? vec4(0) : a[aStart + (base + k) * lda];
+                tileA[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && base + k >= depthValue() ? vec4(0) : a[aStart + (base + k) * lda];
             }
-            tileB[k][quartet] = (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && (base + k >= depthValue() || colGroup + quartet >= p.n / 4) ? vec4(0) : b[bStart + (base + k) * ldb];
+            tileB[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA || colGroup + quartet >= p.n / 4)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && (base + k >= depthValue() || colGroup + quartet >= p.n / 4) ? vec4(0) : b[bStart + (base + k) * ldb];
         }
         barrier();
         [[unroll]] for (uint block = 0; block < 4; ++block)
@@ -138,7 +173,7 @@ void main()
     uint cStart = image * p.n * ldc + panel + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
-        if ((betaZero == 6 || betaZero == 7) && 4 * colGroup + 8 * kLane + i >= p.n)
+        if ((betaZero == 6 || betaZero == 7 || betaZero == 12) && 4 * colGroup + 8 * kLane + i >= p.n)
         {
             continue;
         }

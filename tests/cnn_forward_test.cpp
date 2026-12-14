@@ -149,16 +149,16 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
     }
 
     // Uneven channel spans, nonzero offsets and workgroups spanning batches.
-    for (int count : { 2, 3 })
+    for (int count : { 2, 3, 4, 5, 7, 31, 32 })
     {
         constexpr int n = 7, w = 17;
-        int channels = count == 2 ? 3 : 6;
+        int channels = count * (count + 1) / 2;
         int length = n * w * channels;
         void* raw = nullptr;
         RT(vkdnnMalloc(&raw, (2 * length + 3) * sizeof(float)));
         auto start = static_cast<float*>(raw) + 1;
         auto joined = start + length + 1;
-        vkdnnTensorView v[3]{};
+        vkdnnTensorView v[32]{};
         vkdnnTensorView out{ n, channels, 1, w, joined, joined };
         std::vector<float> data(length), expected(length), actual(length);
         int base = 0;
@@ -609,6 +609,19 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         RT(vkdnnMemcpy(actual.data(), a, count * 4, vkdnnMemcpyDeviceToHost));
         compare(actual, input);
         REQUIRE(vkdnnPermute4dEx(handle, image, permuted, 2, 0, 2, 1, 0) == VKDNN_STATUS_BAD_PARAM);
+        const int shape5[] = { 2, 3, 2, 1, 4 }, order5[] = { 2, 0, 3, 1, 4 }, out5[] = { 2, 2, 1, 3, 4 }, inverse5[] = { 1, 3, 0, 2, 4 };
+        auto* src5 = static_cast<float*>(a);
+        auto* dst5 = static_cast<float*>(b);
+        OK(vkdnnPermuteNdEx(handle, 5, shape5, order5, src5, dst5, 0));
+        RT(vkdnnMemcpy(actual.data(), b, count * 4, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < count; i++) { expected[i] = input[i / 12 % 2 * 24 + i / 4 % 3 * 8 + i / 24 * 4 + i % 4]; }
+        compare(actual, expected);
+        OK(vkdnnPermuteNdEx(handle, 5, out5, inverse5, dst5, src5, -0.25f));
+        RT(vkdnnMemcpy(actual.data(), a, count * 4, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < count; i++) { expected[i] = input[i] * 0.75f; }
+        compare(actual, expected);
+        REQUIRE(vkdnnPermuteNdEx(handle, 5, shape5, shape5, src5, dst5, 0) == VKDNN_STATUS_BAD_PARAM);
+        REQUIRE(vkdnnPermuteNdEx(handle, 7, shape5, order5, src5, dst5, 0) == VKDNN_STATUS_BAD_PARAM);
         RT(vkdnnFree(b));
         RT(vkdnnFree(a));
     }
