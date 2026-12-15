@@ -31,6 +31,7 @@ struct LayerRowsParams
 {
     uint32_t rows, width, backward, offset[7];
     float epsilon;
+    uint32_t stats;
 };
 vkdnnError_t layerRows(ContextHandle, vkdnnMemory_t*, const LayerRowsParams&);
 bool useRmsBackwardDx(ContextHandle, uint32_t rows, uint32_t width);

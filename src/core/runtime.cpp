@@ -218,7 +218,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
         });
 }
 
-vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra)
+vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra, bool stats)
 {
     return guarded([&](Runtime& state)
         {
@@ -230,9 +230,10 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             if (layer)
             {
                 slots = 7;
+                if (stats) { sizes[4] = 2 * size_t(p.rows); }
                 if (!backward)
                 {
-                    sizes[3] = total;
+                    sizes[3] = stats ? 0 : total;
                     sizes[5] = 0;
                 }
             }
@@ -264,18 +265,18 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             };
             if (layer)
             {
-                if (p.width >= 96u && (!backward || p.width >= 128u || p.rows >= 32768u) && p.width <= 2048 && p.width % 32 == 0 && (!backward || p.rows >= 32))
+                if (stats || (p.width >= 96u && (!backward || p.width >= 128u || p.rows >= 32768u) && p.width <= 2048 && p.width % 32 == 0 && (!backward || p.rows >= 32)))
                 {
-                    LayerRowsParams lp{ p.rows, p.width, uint32_t(backward), {}, p.epsilon };
+                    LayerRowsParams lp{ p.rows, p.width, uint32_t(backward), {}, p.epsilon, uint32_t(stats) };
                     vkdnnMemory_t buffers[7];
                     for (int i = 0; i < 7; i++)
                     {
-                        auto& entry = ptr[!backward && i == 5 ? 0 : i];
+                        auto& entry = ptr[!backward && (i == 5 || (stats && i == 3)) ? 0 : i];
                         buffers[i] = entry.allocation->memory;
                         lp.offset[i] = uint32_t(entry.offset / 4);
                     }
                     auto status = layerRows(ptr[0].allocation->context, buffers, lp);
-                    if (status != vkdnnErrorNotSupported)
+                    if (stats || status != vkdnnErrorNotSupported)
                     {
                         return status;
                     }

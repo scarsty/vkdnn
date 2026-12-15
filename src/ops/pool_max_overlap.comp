@@ -5,15 +5,116 @@ layout(local_size_x = 256) in;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
 layout(binding = 1, std430) readonly buffer D { float dy[]; };
 layout(binding = 2, std430) buffer Y { float dx[]; };
-layout(push_constant) uniform Params { uint width, height, xOffset, dOffset, yOffset, accumulate, backward; }
+layout(push_constant) uniform Params { uint width, height, xOffset, dOffset, yOffset, accumulate, backward, oh, ow, ph, pw; }
 p;
 // A two-pixel halo on all sides avoids bounds checks inside both scans.
 shared float values[784];
 shared uint winners[784];
 shared float grads[784];
+layout(constant_id = 0) const uint geometry = 0x01010101;
+const uint sh = geometry & 255, sw = (geometry >> 8) & 255, kh = (geometry >> 16) & 255, kw = geometry >> 24;
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
+    if (p.backward == 7)
+    {
+        // Average including padding. Only windows containing this pixel contribute.
+        uint tiles = (p.width + 15) / 16;
+        uint ix = gl_WorkGroupID.x % tiles * 16 + lane % 16, iy = gl_WorkGroupID.x / tiles * 16 + lane / 16;
+        if (ix >= p.width || iy >= p.height) { return; }
+        uint plane = gl_WorkGroupID.y;
+        uint index = (plane * p.height + iy) * p.width + ix;
+        float sum = 0;
+        if ((floatBitsToUint(x[VKDNN_INDEX(p.xOffset + index)]) & 0x7fffffffu) <= 0x7f800000u)
+        {
+            uint firstX = (ix + p.pw + sw - min(ix + p.pw + sw, kw)) / sw;
+            uint firstY = (iy + p.ph + sh - min(iy + p.ph + sh, kh)) / sh;
+            for (uint r = firstY; r < p.oh && r <= (iy + p.ph) / sh; ++r)
+            {
+                for (uint c = firstX; c < p.ow && c <= (ix + p.pw) / sw; ++c)
+                {
+                    sum += dy[VKDNN_INDEX(p.dOffset + (plane * p.oh + r) * p.ow + c)] / float(kh * kw);
+                }
+            }
+        }
+        if (p.accumulate != 0) { sum += dx[VKDNN_INDEX(p.yOffset + index)]; }
+        dx[VKDNN_INDEX(p.yOffset + index)] = sum;
+        return;
+    }
+    if (p.backward == 6)
+    {
+        uint tiles = (p.width + 15) / 16;
+        uint x0 = gl_WorkGroupID.x % tiles * 16, y0 = gl_WorkGroupID.x / tiles * 16;
+        uint plane = gl_WorkGroupID.y;
+        uint left = (x0 + p.pw + sw - min(x0 + p.pw + sw, kw)) / sw;
+        uint top = (y0 + p.ph + sh - min(y0 + p.ph + sh, kh)) / sh;
+        uint cols = (16 + kw + sw - 2) / sw, rows = (16 + kh + sh - 2) / sh;
+        // At most 18 by 7 intersecting windows. Split large windows across lanes.
+        uint parts = cols * rows <= 8 ? 32 : cols * rows <= 16 ? 16 :
+            cols * rows <= 32                                  ? 8 :
+            cols * rows <= 64                                  ? 4 :
+                                                                 2;
+        uint win = lane / parts, part = lane % parts;
+        uint ox = left + win % cols, oy = top + win / cols;
+        uint bestIndex = 0xffffffffu;
+        float best = uintBitsToFloat(0xff800000u);
+        bool valid = win < cols * rows && ox < p.ow && oy < p.oh;
+        if (valid)
+        {
+            for (uint tap = part; tap < kh * kw; tap += parts)
+            {
+                uint ix = ox * sw + tap % kw - p.pw, iy = oy * sh + tap / kw - p.ph;
+                if (ix < p.width && iy < p.height)
+                {
+                    uint index = (plane * p.height + iy) * p.width + ix;
+                    float v = x[VKDNN_INDEX(p.xOffset + index)];
+                    if ((floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u && (bestIndex == 0xffffffffu || v > best))
+                    {
+                        bestIndex = index;
+                        best = v;
+                    }
+                }
+            }
+        }
+        winners[lane] = bestIndex;
+        values[lane] = best;
+        barrier();
+        if (part == 0 && valid)
+        {
+            for (uint j = 1; j < parts; ++j)
+            {
+                float v = values[lane + j];
+                uint index = winners[lane + j];
+                if (v > best || (v == best && index < bestIndex))
+                {
+                    best = v;
+                    bestIndex = index;
+                }
+            }
+            winners[lane] = bestIndex;
+            grads[lane] = dy[VKDNN_INDEX(p.dOffset + (plane * p.oh + oy) * p.ow + ox)];
+        }
+        barrier();
+        uint ix = x0 + lane % 16, iy = y0 + lane / 16;
+        if (ix < p.width && iy < p.height)
+        {
+            uint index = (plane * p.height + iy) * p.width + ix;
+            float sum = 0;
+            uint firstX = max(left, (ix + p.pw + sw - min(ix + p.pw + sw, kw)) / sw);
+            uint firstY = max(top, (iy + p.ph + sh - min(iy + p.ph + sh, kh)) / sh);
+            for (uint r = firstY; r < p.oh && r <= (iy + p.ph) / sh; ++r)
+            {
+                for (uint c = firstX; c < p.ow && c <= (ix + p.pw) / sw; ++c)
+                {
+                    uint j = ((r - top) * cols + c - left) * parts;
+                    if (winners[j] == index) { sum += grads[j]; }
+                }
+            }
+            if (p.accumulate != 0) { sum += dx[VKDNN_INDEX(p.yOffset + index)]; }
+            dx[VKDNN_INDEX(p.yOffset + index)] = sum;
+        }
+        return;
+    }
     if (p.backward >= 4)
     {
         // For forward values the two gradient parameters carry the output dimensions.

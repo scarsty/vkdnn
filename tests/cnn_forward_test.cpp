@@ -528,6 +528,13 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         check(ds, { -4, 0, -1 });
         check(db, { 5, 3, 2 });
         check(dx, { root * (-2.f / 3), root * (-11.f / 3), root * (13.f / 3), 5.f / 3, -4.f / 3, -1.f / 3 });
+        OK(vkdnnLayerNormForwardStatsEx(handle, 2, 3, x, s, b, 1.f / 3, y, z));
+        check(z, { root, 1, 3, 2 });
+        check(y, { 1, 2, -1, 0, 2, 1 });
+        OK(vkdnnLayerNormBackwardStatsEx(handle, 2, 3, x, s, z, g, dx, ds, db));
+        check(ds, { -4, 0, -1 });
+        check(db, { 5, 3, 2 });
+        check(dx, { root * (-2.f / 3), root * (-11.f / 3), root * (13.f / 3), 5.f / 3, -4.f / 3, -1.f / 3 });
         RT(vkdnnFree(raw));
         // Aligned and fallback widths, with disjoint subranges of a single allocation.
         for (int width : { 255, 256, 320, 1024, 1025 })
@@ -557,6 +564,18 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
             check(dx, std::vector<float>(size, 0));
             check(ds, std::vector<float>(width, 0));
             check(db, std::vector<float>(width, rows));
+            put(x, std::vector<float>(size, 3));
+            // Use the former full-sized intermediate only as a source of disjoint storage.
+            OK(vkdnnLayerNormForwardStatsEx(handle, rows, width, x, s, b, 0.25f, y, z));
+            check(z, std::vector<float>(rows, 2));
+            check(z + rows, std::vector<float>(rows, 3));
+            OK(vkdnnLayerNormBackwardStatsEx(handle, rows, width, x, s, z, g, dx, ds, db));
+            check(y, std::vector<float>(size, 4));
+            check(dx, std::vector<float>(size, 0));
+            check(ds, std::vector<float>(width, 0));
+            check(db, std::vector<float>(width, rows));
+            REQUIRE(vkdnnLayerNormForwardStatsEx(handle, rows, width, x, s, b, 0.25f, y, y) == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(vkdnnLayerNormBackwardStatsEx(handle, rows, width, x, s, db + width - 1, g, dx, ds, db) == VKDNN_STATUS_BAD_PARAM);
             RT(vkdnnFree(raw));
         }
     }

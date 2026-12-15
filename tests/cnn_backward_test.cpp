@@ -2367,6 +2367,60 @@ int main(int argc, char** argv)
         OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));
         check(dx.get(), expected, 1, 0);
     }
+    for (int stride : { 3, 5, 16 })
+    {
+        constexpr int height = 38, width = 51;
+        const int sh = stride == 3 ? 1 : stride, kw = stride + 2, kh = sh + 2;
+        const int ow = width / stride, oh = height / sh, size = width * height;
+        set(xd, 1, 1, height, width);
+        set(yd, 1, 1, oh, ow);
+        OK(vkdnnSetPooling2dDescriptor(pd, vkdnnPoolingMode_t(0), vkdnnNanPropagation_t(0), kh, kw, 1, 1, sh, stride));
+        Buffer x(size), y(ow * oh), dy(ow * oh), dx(size);
+        std::vector<float> input(size), grad(ow * oh);
+        std::vector<double> expected(size), average(size);
+        for (int i = 0; i < size; ++i)
+        {
+            input[i] = i % 5 == 0 ? NAN : (i < width * 2 ? -INFINITY : float(i % 3));
+        }
+        for (int i = 0; i < ow * oh; ++i)
+        {
+            grad[i] = float(i % 11 - 4);
+            int winner = -1;
+            for (int row = i / ow * sh - 1; row < i / ow * sh + kh - 1; row++)
+            {
+                for (int col = i % ow * stride - 1; col < i % ow * stride + kw - 1; col++)
+                {
+                    if (row < 0 || col < 0 || row >= height || col >= width)
+                    {
+                        continue;
+                    }
+                    int idx = row * width + col;
+                    if (!std::isnan(input[idx])) { average[idx] += double(grad[i]) / (kh * kw); }
+                    if (!std::isnan(input[idx]) && (winner < 0 || input[idx] > input[winner]))
+                    {
+                        winner = idx;
+                    }
+                }
+            }
+            REQUIRE(winner >= 0);
+            expected[winner] += grad[i];
+        }
+        x.put(input);
+        dy.put(grad);
+        dx.put(std::vector<float>(size, NAN));
+        float one = 1, zero = 0;
+        OK(vkdnnPoolingForward(handle, pd, &one, xd, x.p, &zero, yd, y.p));
+        OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));
+        check(dx.get(), expected, 1, 0);
+        OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &one, xd, dx.p));
+        for (auto& value : expected) { value *= 2; }
+        check(dx.get(), expected, 1, 0);
+        OK(vkdnnSetPooling2dDescriptor(pd, VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, VKDNN_NOT_PROPAGATE_NAN, kh, kw, 1, 1, sh, stride));
+        dx.put(std::vector<float>(size, NAN));
+        OK(vkdnnPoolingForward(handle, pd, &one, xd, x.p, &zero, yd, y.p));
+        OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));
+        check(dx.get(), average, 1, 0);
+    }
     // Overlapping max windows, including the shared-memory boundary and fallback.
     for (int width : { 17, 24, 25 })
     {

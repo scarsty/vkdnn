@@ -109,6 +109,7 @@ int main()
                 if (transformed) { REQUIRE(std::abs(host[i] - target) <= 0.001f + 0.001f * std::abs(target)); }
                 else
                 {
+                    if (host[i] != target) { std::fprintf(stderr, "c=%d k=%d input=%dx%d kernel=%dx%d size=%zu index=%zu got=%g expected=%g\n", c, k, h, w, r, s, host.size(), i, host[i], target); }
                     REQUIRE(host[i] == target);
                 }
             }
@@ -155,6 +156,16 @@ int main()
         RT(vkdnnFree(dy));
     };
     // Complete spatial tiles with partial input and output channel tiles.
+    checkTiles(1, 67, 1, 809, 1, 10, 1, 0, 0, 1, 1, 5);
+    checkTiles(3, 35, 1, 1051, 1, 7, 1, 0, 3, 1, 1, 8);
+    checkTiles(8, 17, 31, 29, 4, 5, 3, 0, 1, 1, 1, 5);
+    checkTiles(16, 36, 31, 37, 3, 3, 2, 1, 1, 4, 1, 3);
+    checkTiles(16, 39, 27, 35, 5, 5, 4, 2, 2, 1, 1, 1);
+    checkTiles(14, 26, 27, 35, 3, 5, 3, 1, 0, 2, 1, 2);
+    checkTiles(4, 17, 17, 16, 3, 16, 3, 1, 0, 1, 1, 1);
+    // Short filter reductions and the adjacent packed route.
+    checkTiles(7, 16, 51, 73, 4, 3, 6, 0, 1, 1, 1, 7);
+    checkTiles(19, 17, 49, 47, 3, 3, 5, 1, 0, 1, 1, 4);
     checkTiles(67, 37, 16, 32, 3, 3, 2, 1, 1);
     checkTiles(96, 51, 32, 24, 3, 3, 2, 1, 1);
     // Asymmetric strides, dilated borders and tails in the reduction and output.

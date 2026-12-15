@@ -54,7 +54,7 @@ struct SpatialParams
     float beta, betaCls, epsilon;
 };
 vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams params);
-vkdnnError_t runtimeRms(int device, RmsParams params, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer = false, const void* extra = nullptr);
+vkdnnError_t runtimeRms(int device, RmsParams params, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer = false, const void* extra = nullptr, bool stats = false);
 struct GemmParams
 {
     uint32_t m, n, k, lda, ldb, ldc, transa, transb;

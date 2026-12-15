@@ -62,9 +62,9 @@ float sampleInput(uint feature, uint pos)
     uint row = pos / outputWidthValue(), col = pos % outputWidthValue();
     if (general)
     {
-        uint kh = fixedGroupDepth & 15, kw = (fixedGroupDepth >> 4) & 15, dh = (fixedGroupDepth >> 8) & 15, dw = (fixedGroupDepth >> 12) & 15, sw = fixedGroupDepth >> 16;
+        uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1, dh = (fixedGroupDepth >> 8) & 15, dw = (fixedGroupDepth >> 12) & 15, sw = fixedGroupDepth >> 16;
         uint tap = feature % (kh * kw);
-        uint ry = (tap / kw - kh / 2) * dh, rx = (tap % kw - kw / 2) * dw;
+        uint ry = tap / kw * dh - p.ph, rx = tap % kw * dw - p.pw;
 
         if (gradient)
         {
@@ -122,7 +122,7 @@ void main()
     {
         depth = area;
     }
-    uint groupCount = spatial && !general ? groupDepthValue() : 1, filters = cols / groupCount, tiles = (filters + 63) / 64;
+    uint groupCount = general ? p.fc : (spatial ? groupDepthValue() : 1), filters = cols / groupCount, tiles = (filters + 63) / 64;
     uint block = gl_WorkGroupID.y / tiles, groupIndex = block % groupCount;
     uint batch = block / groupCount;
     uint stop = (groupIndex + 1) * filters;

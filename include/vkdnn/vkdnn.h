@@ -770,6 +770,11 @@ VKDNN_API vkdnnStatus_t vkdnnPoolingBackwardEx(vkdnnHandle_t handle, vkdnnTensor
  * [rows]. Gradients overwrite dx, dscale and dbias. Buffers must be disjoint. */
 VKDNN_API vkdnnStatus_t vkdnnLayerNormForwardEx(vkdnnHandle_t, int rows, int width, const float* x, const float* scale, const float* bias, float epsilon, float* y, float* normalized, float* inverse);
 VKDNN_API vkdnnStatus_t vkdnnLayerNormBackwardEx(vkdnnHandle_t, int rows, int width, const float* normalized, const float* scale, const float* inverse, const float* dy, float* dx, float* dscale, float* dbias);
+/* Compact LayerNorm training. stats[2*rows] stores inverse standard deviations
+ * followed by means. Preserve x, scale and stats until backward. All ranges
+ * must be disjoint. Returns NOT_SUPPORTED if the row kernel cannot run. */
+VKDNN_API vkdnnStatus_t vkdnnLayerNormForwardStatsEx(vkdnnHandle_t, int rows, int width, const float* x, const float* scale, const float* bias, float epsilon, float* y, float* stats);
+VKDNN_API vkdnnStatus_t vkdnnLayerNormBackwardStatsEx(vkdnnHandle_t, int rows, int width, const float* x, const float* scale, const float* stats, const float* dy, float* dx, float* dscale, float* dbias);
 VKDNN_API vkdnnStatus_t vkdnnRmsNormForwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, float epsilon, float* y, float* inverse);
 VKDNN_API vkdnnStatus_t vkdnnRmsNormBackwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* inverse, const float* dy, float* dx, float* dscale);
 VKDNN_API vkdnnStatus_t vkdnnReversePoolingForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,

@@ -1655,6 +1655,31 @@ vkdnnStatus_t vkdnnLayerNormBackwardEx(vkdnnHandle_t handle, int rows, int width
             return mapStatus(runtimeRms(handle->device, p, normalized, scale, inverse, dy, dx, dscale, true, true, dbias));
         });
 }
+vkdnnStatus_t vkdnnLayerNormForwardStatsEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* bias, float epsilon, float* y, float* stats)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX || !(epsilon > 0 && std::isfinite(epsilon))) { return VKDNN_STATUS_BAD_PARAM; }
+            RmsParams p{};
+            p.rows = rows;
+            p.width = width;
+            p.epsilon = epsilon;
+            return mapStatus(runtimeRms(handle->device, p, x, scale, stats, nullptr, y, nullptr, false, true, bias, true));
+        });
+}
+vkdnnStatus_t vkdnnLayerNormBackwardStatsEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* stats, const float* dy, float* dx, float* dscale, float* dbias)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX) { return VKDNN_STATUS_BAD_PARAM; }
+            RmsParams p{};
+            p.rows = rows;
+            p.width = width;
+            return mapStatus(runtimeRms(handle->device, p, x, scale, stats, dy, dx, dscale, true, true, dbias, true));
+        });
+}
 vkdnnStatus_t vkdnnRmsNormForwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, float epsilon, float* y, float* inverse)
 {
     return guarded([&]()

@@ -14,6 +14,7 @@ layout(push_constant) uniform Params
 {
     uint rows, width, backward, off[7];
     float eps;
+    uint stats;
 }
 p;
 shared vec2 tmp[256];
@@ -33,25 +34,34 @@ vec2 reduceRows(vec2 v, uint lane, uint cols)
     barrier();
     return result;
 }
+// The compact path reads the original input and the two row statistics.
+float normalizedValue(uint i, uint r)
+{
+    float v = x[VKDNN_INDEX(p.off[0] + i)];
+    if (p.stats == 0) { return v; }
+    precise float centered = v - iv[VKDNN_INDEX(p.off[4] + p.rows + r)];
+    precise float norm = centered * iv[VKDNN_INDEX(p.off[4] + r)];
+    return norm;
+}
 void main()
 {
     uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
     // Start the longer column reductions first to overlap them with row gradients.
-    if (p.backward != 0) { row = (row + p.rows) % (p.rows + p.width / 2); }
+    if (p.backward != 0) { row = (row + p.rows) % (p.rows + (p.width + 1) / 2); }
     vec2 sum = vec2(0);
     // Extra groups reduce two adjacent parameter gradients across rows.
     if (row >= p.rows)
     {
         const uint cols = 2;
         uint ch = (row - p.rows) * cols + lane % cols;
-        for (uint r = lane / cols; r < p.rows; r += gl_WorkGroupSize.x / cols)
+        for (uint r = lane / cols; r < p.rows && ch < p.width; r += gl_WorkGroupSize.x / cols)
         {
             uint i = r * p.width + ch;
             float g = dy[VKDNN_INDEX(p.off[5] + i)];
-            sum += vec2(x[VKDNN_INDEX(p.off[0] + i)] * g, g);
+            sum += vec2(normalizedValue(i, r) * g, g);
         }
         sum = reduceRows(sum, lane, cols);
-        if (lane < cols)
+        if (lane < cols && ch < p.width)
         {
             aux[VKDNN_INDEX(p.off[3] + ch)] = sum.x;
             bias[VKDNN_INDEX(p.off[6] + ch)] = sum.y;
@@ -59,6 +69,69 @@ void main()
         return;
     }
     uint base = row * p.width;
+    // Retain a short row fragment while computing both reduction passes.
+    if (p.stats != 0 && p.width <= gl_WorkGroupSize.x * 6)
+    {
+        float vals[6], grads[6];
+        [[unroll]] for (uint i = 0; i < 6; ++i)
+        {
+            uint j = lane + i * gl_WorkGroupSize.x;
+            if (j < p.width)
+            {
+                if (p.backward == 0)
+                {
+                    vals[i] = x[VKDNN_INDEX(p.off[0] + base + j)];
+                    sum.x += vals[i];
+                }
+                else
+                {
+                    vals[i] = normalizedValue(base + j, row);
+                    precise float g = dy[VKDNN_INDEX(p.off[5] + base + j)] * scale[VKDNN_INDEX(p.off[1] + j)];
+                    grads[i] = g;
+                    sum += vec2(g, g * vals[i]);
+                }
+            }
+        }
+        vec2 total = reduceRows(sum, lane, 1);
+        if (p.backward != 0)
+        {
+            vec2 avg = total / p.width;
+            float inv = iv[VKDNN_INDEX(p.off[4] + row)];
+            [[unroll]] for (uint i = 0; i < 6; ++i)
+            {
+                uint j = lane + i * gl_WorkGroupSize.x;
+                if (j < p.width) { y[VKDNN_INDEX(p.off[2] + base + j)] = inv * ((grads[i] - avg.x) - vals[i] * avg.y); }
+            }
+            return;
+        }
+        precise float estimate = total.x / float(p.width);
+        float mean = estimate + fma(-estimate, float(p.width), total.x) / float(p.width);
+        sum.x = 0;
+        [[unroll]] for (uint i = 0; i < 6; ++i)
+        {
+            if (lane + i * gl_WorkGroupSize.x < p.width)
+            {
+                vals[i] -= mean;
+                sum.x += vals[i] * vals[i];
+            }
+        }
+        float inv = inversesqrt(reduceRows(sum, lane, 1).x / p.width + p.eps);
+        if (lane == 0)
+        {
+            iv[VKDNN_INDEX(p.off[4] + row)] = inv;
+            iv[VKDNN_INDEX(p.off[4] + p.rows + row)] = mean;
+        }
+        [[unroll]] for (uint i = 0; i < 6; ++i)
+        {
+            uint j = lane + i * gl_WorkGroupSize.x;
+            if (j < p.width)
+            {
+                float z = vals[i] * inv;
+                y[VKDNN_INDEX(p.off[2] + base + j)] = z * scale[VKDNN_INDEX(p.off[1] + j)] + bias[VKDNN_INDEX(p.off[6] + j)];
+            }
+        }
+        return;
+    }
     if (p.backward == 0)
     {
         for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
@@ -79,11 +152,12 @@ void main()
         if (lane == 0)
         {
             iv[VKDNN_INDEX(p.off[4] + row)] = inv;
+            if (p.stats != 0) { iv[VKDNN_INDEX(p.off[4] + p.rows + row)] = mean; }
         }
         for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
         {
             float norm = (x[VKDNN_INDEX(p.off[0] + base + j)] - mean) * inv;
-            aux[VKDNN_INDEX(p.off[3] + base + j)] = norm;
+            if (p.stats == 0) { aux[VKDNN_INDEX(p.off[3] + base + j)] = norm; }
             y[VKDNN_INDEX(p.off[2] + base + j)] = norm * scale[VKDNN_INDEX(p.off[1] + j)] + bias[VKDNN_INDEX(p.off[6] + j)];
         }
         return;
@@ -92,12 +166,12 @@ void main()
     for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
     {
         precise float v = dy[VKDNN_INDEX(p.off[5] + base + j)] * scale[VKDNN_INDEX(p.off[1] + j)];
-        sum += vec2(v, v * x[VKDNN_INDEX(p.off[0] + base + j)]);
+        sum += vec2(v, v * normalizedValue(base + j, row));
     }
     sum = reduceRows(sum, lane, 1) / p.width;
     for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
     {
         precise float v = dy[VKDNN_INDEX(p.off[5] + base + j)] * scale[VKDNN_INDEX(p.off[1] + j)];
-        y[VKDNN_INDEX(p.off[2] + base + j)] = inv * ((v - sum.x) - x[VKDNN_INDEX(p.off[0] + base + j)] * sum.y);
+        y[VKDNN_INDEX(p.off[2] + base + j)] = inv * ((v - sum.x) - normalizedValue(base + j, row) * sum.y);
     }
 }

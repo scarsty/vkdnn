@@ -26,6 +26,16 @@ struct ConvolutionRoutes
     {
         return limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeSharedMemorySize >= sharedBytes;
     }
+    // With at most two taps per stride phase, adjacent output gradients suffice.
+    bool lineGradient() const
+    {
+        if (!dense() || p.op == 0 || p.h != 1 || p.oh != 1 || p.kh != 1 || p.ph || p.sh != 1 || p.sw < 3 || p.sw > 8 || !p.kw || p.kw > 2 * p.sw || p.pw > p.kw / 2) { return false; }
+        if (!p.n || !p.c || p.c > 4 || p.k < 32 || p.ow < 128 || !workgroup((1296 + 32 * 37) * sizeof(float))) { return false; }
+        const uint32_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        if (room / p.n / p.c < p.w || room / p.n / p.k < p.ow || room / p.k / p.c < p.kw) { return false; }
+        if (p.op == 2) { return p.k * p.c * ((p.kw + 3) / 4) <= limits.maxComputeWorkGroupCount[0]; }
+        return p.n * p.c <= limits.maxComputeWorkGroupCount[1] && (uint64_t(p.w) + p.pw + 8 * p.sw - 1) / (8 * p.sw) <= limits.maxComputeWorkGroupCount[0];
+    }
     bool strideMatrix() const
     {
         if (!dense() || p.sh != 2 || p.sw != 2 || p.kh != p.kw || p.ph != p.pw || p.c > 4096 || p.k > 4096) { return false; }
@@ -84,20 +94,28 @@ struct ConvolutionRoutes
     }
     // A virtual patch matrix avoids the scratch traffic of materializing
     // every receptive field. Limit both the flattened index and external strides.
-    // Centered odd kernels, independent strides and dilation along each axis.
+    bool phaseGradient() const
+    {
+        if (!panel() || p.op != 1 || (p.sh <= 2 && p.sw <= 2) || p.sh > 16 || p.sw > 16 || p.kh > 16 || p.kw > 16 || p.ph >= p.kh || p.pw >= p.kw || p.dh != 1 || p.dw != 1 || !p.fc || !p.groups || p.k / p.groups > 256 || !workgroup((1296 + 32 * 37) * sizeof(float))) { return false; }
+        const uint32_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        return p.h <= 65535 && p.w <= 65535 && p.n && room / p.n / p.c / p.h >= p.w && room / p.n / p.k / p.oh >= p.ow && room / p.k / p.fc / p.kh >= p.kw
+            && (p.h * p.w - 1) / 128 < limits.maxComputeWorkGroupCount[0] && uint64_t(p.n) * p.c / (p.fc % 4 ? 1 : 4) <= limits.maxComputeWorkGroupCount[1];
+    }
     bool generalPatch() const
     {
-        if (!panel() || p.groups != 1 || p.fc != p.c || !workgroup(16896) || p.n > 16 || p.c > 256 || p.k > 256 || !p.c || !p.k || !p.n)
+        if (!panel() || !workgroup(16896) || p.n > 16 || p.c > 256 || p.k > 256 || !p.c || !p.k || !p.n || !p.groups || !p.sh || !p.sw) { return false; }
+        if (p.sh > 2 || p.sw > 2)
         {
-            return false;
+            // Small filters with a short reduction cost less without packing and merging partials.
+            if (p.op == 2 && p.groups == 1 && p.k <= 16 && p.count <= 3072 && uint64_t(p.n) * p.oh * p.ow <= 512 && uint64_t(p.count) * p.n * p.oh * p.ow <= 1048576) { return false; }
+            // Group-local patches carry the physical padding and may have even extents.
+            if (p.op == 1 && (p.groups != 1 || p.sh > 4 || p.sw > 4 || p.sh * p.sw > 4 || p.c < 16 || p.k < 16 || p.kh > 5 || p.kw > 5 || p.nan != 100)) { return false; }
+            if (p.h == 1 || p.sh > 16 || p.sw > 16 || p.kh > 16 || p.kw > 16 || p.dh != 1 || p.dw != 1 || p.ph >= p.kh || p.pw >= p.kw || p.groups > 16 || p.fc < 2) { return false; }
         }
-        if (p.kh == p.kw && !(p.kh == 3 && (p.dh > 1 || p.dw > 1)))
+        else
         {
-            return false;
-        }
-        if (p.kh > 7 || p.kw > 7 || !(p.kh & 1) || !(p.kw & 1) || p.kh * p.kw > 15 || !p.sh || !p.sw || p.sh > 2 || p.sw > 2 || !p.dh || !p.dw || p.dh > 8 || p.dw > 8 || p.ph != p.kh / 2 * p.dh || p.pw != p.kw / 2 * p.dw)
-        {
-            return false;
+            if (p.groups != 1 || p.fc != p.c || (p.kh == p.kw && !(p.kh == 3 && (p.dh > 1 || p.dw > 1)))) { return false; }
+            if (p.kh > 7 || p.kw > 7 || !(p.kh & 1) || !(p.kw & 1) || p.kh * p.kw > 15 || !p.dh || !p.dw || p.dh > 8 || p.dw > 8 || p.ph != p.kh / 2 * p.dh || p.pw != p.kw / 2 * p.dw) { return false; }
         }
         const auto area = uint64_t(p.oh) * p.ow;
         const auto input = uint64_t(p.h) * p.w;
