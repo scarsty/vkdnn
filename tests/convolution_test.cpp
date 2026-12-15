@@ -137,7 +137,7 @@ int main()
         result = destination(dw.size());
         OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, result));
         compare(result, dw);
-        if (groups > 1 && width >= 32 && k / groups >= 32 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && n * h * w >= 4096)
+        if ((groups > 1 || (std::min(h, w) >= 4 && std::min(h, w) < 16)) && width >= 32 && k / groups >= 32 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && n * h * w >= 4096)
         {
             result = destination(dw.size());
             OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, fd, result));
@@ -154,6 +154,9 @@ int main()
         RT(vkdnnFree(weights));
         RT(vkdnnFree(dy));
     };
+    // Complete spatial tiles with partial input and output channel tiles.
+    checkTiles(67, 37, 16, 32, 3, 3, 2, 1, 1);
+    checkTiles(96, 51, 32, 24, 3, 3, 2, 1, 1);
     // Asymmetric strides, dilated borders and tails in the reduction and output.
     checkTiles(23, 59, 16, 19, 3, 5, 1, 1, 2, 1, 1, 2);
     checkTiles(37, 41, 19, 23, 5, 3, 2, 2, 1, 1, 1, 1);
@@ -163,6 +166,15 @@ int main()
     // Exercise local channel padding, independent batch pitches, and
     // both the aligned and scalar partial filter reductions.
     // Group-local tails and aggregate channel counts beyond the dense panel limits.
+    checkTiles(12, 76, 22, 20, 1, 1, 1, 0, 0);
+    checkTiles(7, 81, 41, 43, 3, 3, 2, 1, 1);
+    checkTiles(45, 9, 32, 40, 3, 3, 2, 1, 1);
+    checkTiles(64, 71, 7, 63, 3, 3, 1, 1, 1);
+    checkTiles(35, 37, 5, 413, 3, 3, 1, 1, 1);
+    checkTiles(32, 35, 257, 8, 3, 3, 1, 1, 1);
+    checkTiles(17, 29, 9, 17, 3, 3, 1, 1, 1);
+    checkTiles(7, 37, 19, 27, 1, 1, 1, 0, 0);
+    checkTiles(39, 5, 11, 23, 1, 1, 1, 0, 0);
     checkTiles(12, 36, 31, 29, 3, 3, 1, 1, 1, 6);
     checkTiles(138, 156, 8, 15, 3, 3, 1, 1, 1, 2);
     checkTiles(32, 32, 13, 15, 3, 3, 1, 1, 1, 4);

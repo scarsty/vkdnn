@@ -28,9 +28,15 @@ struct ConvolutionRoutes
     }
     bool strideMatrix() const
     {
-        if (!dense() || p.sh != 2 || p.sw != 2 || p.kh != p.kw || p.ph != p.pw || p.c < 16 || p.k < 16 || p.c > 4096 || p.k > 4096) { return false; }
+        if (!dense() || p.sh != 2 || p.sw != 2 || p.kh != p.kw || p.ph != p.pw || p.c > 4096 || p.k > 4096) { return false; }
         const uint64_t area = uint64_t(p.oh) * p.ow;
         if (!p.n || !area || !p.h || !p.w || p.oh != (uint64_t(p.h) + 1) / 2 || p.ow != (uint64_t(p.w) + 1) / 2) { return false; }
+        const auto channels = std::min(p.c, p.k);
+        // The scalar and padded 3x3 panels mask incomplete channel blocks.
+        if (channels < 16)
+        {
+            return p.kh == 3 && p.ph == 1 && channels >= 4 && std::max(p.c, p.k) >= 32 && area >= 128;
+        }
         if (p.kh == 1 && !p.ph)
         {
             // Packing two nearly empty channel tiles costs more than the reduction.
@@ -38,7 +44,9 @@ struct ConvolutionRoutes
             if (p.op != 0 && p.c < 96 && p.k < 96 && area * p.n <= 256) { return false; }
             return true;
         }
-        return p.kh == 3 && p.ph == 1 && (area % 64 != 0 || p.h % 2 || p.w % 2);
+        // Even spatial dimensions can still leave channel tails outside the direct stride-two panel.
+        const bool channelTail = p.op != 1 && p.c >= 64 && p.k >= 32 && (p.c % 16 || p.k % 32);
+        return p.kh == 3 && p.ph == 1 && (channelTail || area % 64 != 0 || p.h % 2 || p.w % 2);
     }
     // The fused GEMM accesses complete channel tiles and expands each
     // gradient into a complete 2x2 cell. Odd edges use the packed route.
@@ -103,7 +111,7 @@ struct ConvolutionRoutes
     bool implicitPanel() const
     {
         if (p.op == 1 || p.n > 16 || (p.groups == 1 && (p.c > 1024 || p.k > 1024)) || !workgroup(16896)) { return false; }
-        const bool compactFilter = dense() && unitStride() && p.op == 2 && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.c >= 32 && p.k >= 96 && p.h == p.oh && p.w == p.ow && uint64_t(p.h) * p.w <= 2048;
+        const bool compactFilter = dense() && unitStride() && p.op == 2 && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.c >= 16 && p.k >= 16 && p.h == p.oh && p.w == p.ow && uint64_t(p.h) * p.w <= 2048;
         if (!compactFilter && !groupPanel() && !strideMatrix()) { return false; }
         const uint64_t area = uint64_t(p.oh) * p.ow;
         // Grouped forward writes directly for long spatial planes.
@@ -235,9 +243,8 @@ struct ConvolutionRoutes
             && unitStride()
             && p.ph == 0
             && p.pw == 0
-            && p.c >= 16
-            && p.k >= 16
-            && ((p.h * p.w | p.c | p.k) % 4 != 0 || (p.op == 2 && uint64_t(p.h) * p.w > 8192));
+            && p.c >= 4 && p.k >= 4
+            && (std::min(p.c, p.k) < 16 || (p.h * p.w | p.c | p.k) % 4 != 0 || (p.op == 2 && uint64_t(p.h) * p.w > 8192));
     }
     bool depthwisePlane() const
     {

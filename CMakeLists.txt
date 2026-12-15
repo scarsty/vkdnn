@@ -164,6 +164,11 @@ vkdnn_shader("${SPATIAL_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/spatial.comp" -o "${SPATIAL_SPV}"
     DEPENDS src/ops/spatial.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${SPATIAL_SPV}")
+set(CTC_LOSS_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/ctc_loss_spv.inc")
+vkdnn_shader("${CTC_LOSS_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/ctc_loss.comp" -o "${CTC_LOSS_SPV}"
+    DEPENDS src/ops/ctc_loss.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CTC_LOSS_SPV}")
 set(PRELU_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/prelu_spv.inc")
 vkdnn_shader("${PRELU_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/prelu.comp" -o "${PRELU_SPV}"

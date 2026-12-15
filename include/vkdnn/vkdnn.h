@@ -622,6 +622,22 @@ VKDNN_API vkdnnStatus_t vkdnnWarpForwardEx(vkdnnHandle_t, vkdnnTensorView x, vkd
 VKDNN_API vkdnnStatus_t vkdnnWarpBackwardDataEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta);
 VKDNN_API vkdnnStatus_t vkdnnWarpBackwardFlowEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta);
 VKDNN_API vkdnnStatus_t vkdnnWarpBackwardEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float betaData, float betaFlow);
+/* CTC on dense FP32 log-softmax [time,batch,classes]. All arrays are disjoint
+ * device buffers. Labels are padded int32 [batch,maxLabels] and may be NULL
+ * when maxLabels=0. Both int32 length arrays and costs have batch elements.
+ * Optional gradients are with respect to logits for the sum of the sample costs.
+ * An impossible alignment gives +Inf and NaN gradients on valid steps, or zeros
+ * when zeroInfinity=1. Invalid lengths or non-padding labels (including blank)
+ * outside the allowed set give NaN costs and gradients for that sample. */
+VKDNN_API vkdnnStatus_t vkdnnCTCLossEx(vkdnnHandle_t handle, int timeSteps, int batch, int classes, const float* logProbabilities,
+    const int* labels, int maxLabels, const int* labelLengths, const int* inputLengths, int blank, int zeroInfinity, float* costs, float* gradients);
+/* Bilinear sampling with zero padding. Dense FP32 NCHW input/output, interleaved
+ * grid and dGrid [N,output.h,output.w,2] in normalized (x,y) coordinates.
+ * alignCorners=1 maps -1 and +1 to corner centers, 0 maps them to outer edges.
+ * Nonfinite coordinates give zero samples and gradients. Buffers must be disjoint.
+ * Backward adds betaData*dx and betaGrid*dGrid. Accumulation order for dx can vary. */
+VKDNN_API vkdnnStatus_t vkdnnSpatialTfSamplerForwardEx(vkdnnHandle_t, vkdnnTensorView x, const float* grid, vkdnnTensorView y, int alignCorners);
+VKDNN_API vkdnnStatus_t vkdnnSpatialTfSamplerBackwardEx(vkdnnHandle_t, vkdnnTensorView x, const float* grid, vkdnnTensorView y, float* dGrid, int alignCorners, float betaData, float betaGrid);
 /* FP32 region labels [N,C,1,L] to [N,C,L,L]. Equal labels map to zero. */
 VKDNN_API vkdnnStatus_t vkdnnWindowMaskEx(vkdnnHandle_t handle, vkdnnTensorView labels, vkdnnTensorView mask, float maskedValue);
 /* Dense FP32 NCHW, disjoint storage. One slope per channel or one shared slope.

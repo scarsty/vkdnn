@@ -314,6 +314,36 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
         });
 }
 
+vkdnnError_t vkdnn::runtimeCtc(int device, const void* const* addresses, const size_t* elements, CtcParams p)
+{
+    return guarded([&](Runtime& state)
+        {
+            if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
+            Pointer ptr[6]{};
+            vkdnnMemory_t buffers[6]{};
+            for (int i = 0; i < 6; ++i)
+            {
+                if (!elements[i])
+                {
+                    buffers[i] = buffers[0];
+                    continue;
+                }
+                ptr[i] = locate(state, addresses[i]);
+                const size_t bytes = elements[i] * sizeof(float);
+                if (!fits(ptr[i], bytes) || ptr[i].offset % 4) { return vkdnnErrorInvalidValue; }
+                if (ptr[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
+                if ((ptr[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                for (int j = 0; j < i; ++j)
+                {
+                    if (elements[j] && ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + elements[j] * 4 && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
+                }
+                buffers[i] = ptr[i].allocation->memory;
+                p.offsets[i] = uint32_t(ptr[i].offset / 4);
+            }
+            return ctcBuffers(ptr[0].allocation->context, buffers, p);
+        });
+}
+
 vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams p)
 {
     return guarded([&](Runtime& state)
@@ -507,9 +537,9 @@ vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const 
                 dots.batches = batches;
                 return gemmBuffers(context, first, second, output, dots);
             }
-            const bool attention = slice.m <= 4096 && slice.n <= 4096 && slice.k <= 4096 && slice.k >= 32
-                && (slice.m | slice.n | slice.k) % 32 == 0 && std::min({ slice.m, slice.n, slice.k }) <= 64
-                && slice.transa + slice.transb <= 1 && slice.alpha == 1 && slice.beta == 0;
+            const bool attention = slice.m >= 32 && slice.n >= 32 && slice.k >= 32
+                && std::max({ slice.m, slice.n, slice.k }) <= 4096 && std::min({ slice.m, slice.n, slice.k }) <= 160
+                && slice.transa + slice.transb <= 1 && slice.alpha != 0 && slice.beta == 0;
             if (attention || (slice.m <= 256 && slice.n <= 256 && slice.k <= 256))
             {
                 slice.strideA = strideA;

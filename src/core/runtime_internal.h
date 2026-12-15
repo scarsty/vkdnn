@@ -24,6 +24,7 @@ vkdnnError_t copyDtoD(ContextHandle, vkdnnMemory_t, size_t, vkdnnMemory_t, size_
 vkdnnError_t copyDtoD2D(ContextHandle, vkdnnMemory_t, size_t, size_t, vkdnnMemory_t, size_t, size_t, size_t, size_t);
 vkdnnError_t setMemory(ContextHandle, vkdnnMemory_t, size_t, int, size_t);
 vkdnnError_t computeBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, const ComputeParams&);
+vkdnnError_t ctcBuffers(ContextHandle, vkdnnMemory_t*, const CtcParams&);
 vkdnnError_t spatialBuffers(ContextHandle, vkdnnMemory_t*, const SpatialParams&);
 vkdnnError_t rmsBuffers(ContextHandle, vkdnnMemory_t*, const RmsParams&, uint32_t);
 struct LayerRowsParams

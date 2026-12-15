@@ -1239,6 +1239,56 @@ static vkdnnStatus_t reflectPad(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTe
 vkdnnStatus_t vkdnnReflectPadForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output) { return reflectPad(handle, input, output, 0, false); }
 vkdnnStatus_t vkdnnReflectPadBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta) { return reflectPad(handle, input, output, beta, true); }
 
+vkdnnStatus_t vkdnnCTCLossEx(vkdnnHandle_t handle, int timeSteps, int batch, int classes, const float* logProbabilities,
+    const int* labels, int maxLabels, const int* labelLengths, const int* inputLengths, int blank, int zeroInfinity, float* costs, float* gradients)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (timeSteps <= 0 || batch <= 0 || classes <= 0 || maxLabels < 0 || blank < 0 || blank >= classes || (zeroInfinity != 0 && zeroInfinity != 1)) { return VKDNN_STATUS_BAD_PARAM; }
+            if (uint64_t(timeSteps) * batch > UINT32_MAX / uint32_t(classes) || uint64_t(batch) * maxLabels > UINT32_MAX) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            vkdnn::CtcParams p{ uint32_t(timeSteps), uint32_t(batch), uint32_t(classes), uint32_t(maxLabels), uint32_t(blank), uint32_t(zeroInfinity), uint32_t(gradients != nullptr), {} };
+            size_t count = size_t(timeSteps) * batch * classes;
+            const void* addr[] = { logProbabilities, labels, labelLengths, inputLengths, costs, gradients };
+            size_t sizes[] = { count, size_t(maxLabels) * batch, size_t(batch), size_t(batch), size_t(batch), gradients ? count : 0 };
+            return mapStatus(vkdnn::runtimeCtc(handle->device, addr, sizes, p));
+        });
+}
+
+static vkdnnStatus_t sampleGrid(vkdnnHandle_t handle, vkdnnTensorView x, const float* grid, vkdnnTensorView y, float* dGrid, int alignCorners, float betaData, float betaGrid, bool backward)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            const auto input = viewCount(x), output = viewCount(y);
+            if (!input || !output || x.n != y.n || x.c != y.c || (alignCorners != 0 && alignCorners != 1)
+                || !std::isfinite(betaData) || !std::isfinite(betaGrid)) { return VKDNN_STATUS_BAD_PARAM; }
+            if (x.w > 16777216 || x.h > 16777216) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            const size_t fields = size_t(output / y.c) * 2;
+            SpatialParams p{};
+            p.op = backward ? 47 : 43;
+            p.count = backward ? input : output;
+            p.w = x.w;
+            p.h = x.h;
+            p.c = x.c;
+            p.n = y.h * y.w;
+            p.interleaved = 1 + alignCorners;
+            p.beta = betaData;
+            p.betaCls = betaGrid;
+            const void* addr[] = { x.data, backward ? x.gradient : y.data, grid, y.gradient, dGrid };
+            size_t sizes[] = { input, p.count, fields, backward ? output : 0u, fields };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+vkdnnStatus_t vkdnnSpatialTfSamplerForwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* grid, vkdnnTensorView y, int alignCorners)
+{
+    return sampleGrid(h, x, grid, y, nullptr, alignCorners, 0, 0, false);
+}
+vkdnnStatus_t vkdnnSpatialTfSamplerBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* grid, vkdnnTensorView y, float* dGrid, int alignCorners, float betaData, float betaGrid)
+{
+    return sampleGrid(h, x, grid, y, dGrid, alignCorners, betaData, betaGrid, true);
+}
+
 static vkdnnStatus_t flowWarp(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta, uint32_t op, float betaFlow = 0)
 {
     return guarded([&]()

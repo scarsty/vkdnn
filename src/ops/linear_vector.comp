@@ -33,9 +33,11 @@ void main()
         c[VKDNN_INDEX(p.cOffset / 4 + id)] = total;
         return;
     }
+    // Variant 6 keeps the packed split-K layout and masks the last vector tile.
+    const bool split = kind == 3 || kind == 6;
     uint partIndex = 0;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 64;
-    if (kind == 3)
+    if (split)
     {
         uint tiles = (p.k + 63) / 64;
         partIndex = gl_WorkGroupID.y / tiles;
@@ -54,13 +56,13 @@ void main()
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
-    uint depth = kind == 3 ? p.c / p.groups : p.c;
+    uint depth = split ? p.c / p.groups : p.c;
     for (uint base = partIndex * depth; base < (partIndex + 1) * depth; base += 32)
     {
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            tileA[ak][rowLane] = a[VKDNN_INDEX(aStart + (base + ak) * lda)];
+            tileA[ak][rowLane] = (kind == 6 && rowGroup + rowLane >= lda) ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
         }
         uint bk = lane % 8;
         uint group = lane / 8;
@@ -100,13 +102,14 @@ void main()
         barrier();
     }
 
-    vec4 bval = kind == 3 ? vec4(0) : bias[VKDNN_INDEX(p.fc / 4 + rowGroup + rowLane)];
+    if (kind == 6 && rowGroup + rowLane >= ldc) { return; }
+    vec4 bval = split ? vec4(0) : bias[VKDNN_INDEX(p.fc / 4 + rowGroup + rowLane)];
     [[unroll]] for (uint i = 0; i < 8; i++)
     {
         uint col = colGroup + (8 * colLane + i);
         if (col < p.k)
         {
-            c[VKDNN_INDEX((kind == 3 ? partIndex * p.k * ldc : p.cOffset / 4) + rowGroup + rowLane + col * ldc)] = sums[i] + bval;
+            c[VKDNN_INDEX((split ? partIndex * p.k * ldc : p.cOffset / 4) + rowGroup + rowLane + col * ldc)] = sums[i] + bval;
         }
     }
 }

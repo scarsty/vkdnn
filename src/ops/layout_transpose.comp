@@ -55,6 +55,19 @@ void main()
         }
         return;
     }
+    if (p.op == 26)
+    {
+        uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+        if (row >= p.count / p.w) { return; }
+        uint plane = row / p.h;
+        uint src = row % p.h * p.kh + plane % p.c * p.sw + plane / p.c * p.sh;
+        for (uint j = gl_LocalInvocationIndex; j < p.w; j += 64)
+        {
+            float value = loadX(src + j);
+            y[VKDNN_INDEX(p.yOffset + row * p.w + j)] = isNanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        }
+        return;
+    }
     if (p.op == 23)
     {
         uint id = gl_GlobalInvocationID.x * 4;

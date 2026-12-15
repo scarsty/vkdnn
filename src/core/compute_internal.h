@@ -40,6 +40,14 @@ namespace vkdnn
 {
 constexpr int maxConcatInputs = 32;
 }
+namespace vkdnn
+{
+struct CtcParams
+{
+    uint32_t steps, batch, classes, capacity, blank, zeroInfinity, backward, offsets[6];
+};
+vkdnnError_t runtimeCtc(int device, const void* const* addresses, const size_t* elements, CtcParams params);
+}    //namespace vkdnn
 struct SpatialParams
 {
     uint32_t op, count, w, h, c, n, position, interleaved, offset[4];

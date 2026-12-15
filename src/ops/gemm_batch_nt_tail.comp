@@ -62,7 +62,7 @@ void main()
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
             uint dest = col + lane / 8 + j * 8;
-            if (dest < p.n) { cv[VKDNN_INDEX((p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % 8)] = sums[j]; }
+            if (dest < p.n) { cv[VKDNN_INDEX((p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % 8)] = p.alpha * sums[j]; }
         }
         return;
     }
@@ -140,13 +140,13 @@ void main()
         {
             if (wideA)
             {
-                cv[VKDNN_INDEX((startC + small * p.ldc + r) / 4 + lane % 16)] = sums[j];
+                cv[VKDNN_INDEX((startC + small * p.ldc + r) / 4 + lane % 16)] = p.alpha * sums[j];
                 continue;
             }
             [[unroll]] for (uint i = 0; i < 4; i++)
             {
                 uint big = s + lane % 16 * 4 + i;
-                c[VKDNN_INDEX(startC + big * p.ldc + small)] = sums[j][i];
+                c[VKDNN_INDEX(startC + big * p.ldc + small)] = p.alpha * sums[j][i];
             }
         }
     }

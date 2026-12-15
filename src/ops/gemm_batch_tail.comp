@@ -68,7 +68,7 @@ void main()
             uint row = r + lane % 8 + i * 8, col = s + lane / 8 + j * 8;
             if (row < p.m && col < p.n)
             {
-                c[VKDNN_INDEX(startC + col * p.ldc + row)] = sums[j][i];
+                c[VKDNN_INDEX(startC + col * p.ldc + row)] = p.alpha * sums[j][i];
             }
         }
     }

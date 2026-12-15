@@ -431,7 +431,7 @@ static void scaling(vkblasHandle_t handle)
     RT(vkdnnFree(device));
 }
 
-static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transposeA, vkblasOperation_t transposeB, float beta, int k = 129, int rows = 0, int batches = 64, bool alignedTn = false, bool unalignedOutput = false, int columns = 0)
+static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transposeA, vkblasOperation_t transposeB, float beta, int k = 129, int rows = 0, int batches = 64, bool alignedTn = false, bool unalignedOutput = false, int columns = 0, bool dense = false, float scale = 1.f)
 {
     const bool nt = transposeA == VKBLAS_OP_N && transposeB == VKBLAS_OP_T;
     const bool nn = transposeA == VKBLAS_OP_N && transposeB == VKBLAS_OP_N;
@@ -439,13 +439,17 @@ static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transp
     int m = 34;
     if (nn || nt) { m = 35; }
     if (rows != 0) { m = rows; }
-    const int ldc = m + 4;
+    const int ldc = m + (dense ? 0 : 4);
     const int n = columns ? columns : 131;
-    const int lda = (transposeA == VKBLAS_OP_N ? m : k) + (columns ? 4 : 2);
+    const int lda = (transposeA == VKBLAS_OP_N ? m : k) + (dense ? 0 : columns ? 4 :
+                                                                                 2);
     const int ldb = (transposeB == VKBLAS_OP_N ? k : n) + ((alignedTn || columns) ? 4 : 3);
-    const int strideA = lda * (transposeA == VKBLAS_OP_N ? k : m) + (columns ? 4 : 2);
-    const int strideB = ldb * (transposeB == VKBLAS_OP_N ? n : k) + (columns ? 4 : 1 + int(alignedTn)), strideC = ldc * n + 4;
-    const float alpha = columns ? 1.f : 0.75f, guard = -99.0f;
+    const int strideA = lda * (transposeA == VKBLAS_OP_N ? k : m) + (dense ? 0 : columns ? 4 :
+                                                                                           2);
+    const int strideB = ldb * (transposeB == VKBLAS_OP_N ? n : k) + (dense ? 0 : columns ? 4 :
+                                                                                           1 + int(alignedTn)),
+              strideC = ldc * n + (dense ? 0 : 4);
+    const float alpha = columns ? scale : 0.75f, guard = -99.0f;
     std::vector<float> a(strideA * batches), b(strideB * batches), c(strideC * batches, guard);
     for (size_t i = 0; i < a.size(); ++i) { a[i] = (int(i % 23) - 11) / 32.f; }
     for (size_t i = 0; i < b.size(); ++i) { b[i] = (int(i % 29) - 14) / 32.f; }
@@ -560,6 +564,12 @@ int main()
             numerical(handle, ta, tb, 3, 5, 7, 1.f, 0.f);
         }
     }
+    // Dense linear gradients, including partial output tiles and split reductions.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 132, 156, 16, 0.7f, -0.4f, true, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 516, 548, 21, 1, 0, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 36, 996, 1, 0, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 20, 2048, 1, 0, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 64, 2048, 1, 0, true, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 16, 32, 16, 1, 1);
     for (int m : { 127, 128, 129 })
     {
@@ -790,6 +800,12 @@ int main()
     asynchronous(handle);
     scaling(handle);
     // Odd reduction tails, both packed orientations and an unaligned output fallback.
+    // Scaled attention panels, ragged tails, and packed NT reductions with a nonzero output offset.
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 64, 96, 3, false, false, 320, false, 0.25f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 77, 40, 3, false, false, 321, false, -0.5f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 516, 32, 3, false, true, 129, true, 0.125f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 1024, 80, 3, false, false, 77, true, -0.25f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0.5f, 321, 32, 3, false, false, 77, true, 0.25f);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 320, 32, 3, false, false, 256);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 320, 32, 3, false, false, 256);
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 32, 320, 3, false, false, 256);

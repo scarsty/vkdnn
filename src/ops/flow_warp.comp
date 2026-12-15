@@ -50,7 +50,7 @@ void accumulate(uint index, float v)
 }
 void storeGradient(uint index, float value)
 {
-    if (mode == 4)
+    if (mode == 4 || mode == 6)
     {
         uint address = p.position + index;
         if (p.betaCls != 0) { value += p.betaCls * dflow[VKDNN_INDEX(address)]; }
@@ -61,10 +61,73 @@ void storeGradient(uint index, float value)
         storeValue(index, value);
     }
 }
+// One invocation per output element forward, or per grid point for the joint gradient.
+void sampleGrid(uint i)
+{
+    uint area = p.w * p.h;
+    uint plane = i / p.n;
+    uint batch = mode == 5 ? plane / p.c : plane;
+    uint pixel = i % p.n;
+    uint field = (batch * p.n + pixel) * 2;
+    uint f = p.offsets[2] + field;
+    vec2 uv = vec2(flow[VKDNN_INDEX(f)], flow[VKDNN_INDEX(f + 1)]);
+    vec2 dims = vec2(p.w, p.h);
+    bool align = p.interleaved == 2;
+    vec2 extent = align ? dims - 1 : dims;
+    precise vec2 scaled = (uv + 1) * extent;
+    vec2 pos = (scaled - (align ? 0.0 : 1.0)) * 0.5;
+    if (any(isnan(pos)) || any(isinf(pos)) || any(lessThan(pos, vec2(-1))) || any(greaterThanEqual(pos, dims)))
+    {
+        if (mode == 5) { storeValue(i, 0); }
+        else
+        {
+            storeGradient(field, 0);
+            storeGradient(field + 1, 0);
+        }
+        return;
+    }
+    ivec2 lo = ivec2(floor(pos));
+    vec2 t = fract(pos);
+    vec2 grad = vec2(0);
+    uint first = mode == 5 ? plane : batch * p.c;
+    uint channels = mode == 5 ? 1 : p.c;
+    for (uint channel = first; channel < first + channels; ++channel)
+    {
+        float g = mode == 6 ? dy[VKDNN_INDEX(p.offsets[3] + channel * p.n + pixel)] : 0;
+        vec4 v = vec4(0);
+        for (uint j = 0; j < 4; ++j)
+        {
+            ivec2 xy = lo + ivec2(j & 1u, j >> 1);
+            if (uint(xy.x) >= p.w || uint(xy.y) >= p.h) { continue; }
+            uint index = channel * area + uint(xy.y) * p.w + uint(xy.x);
+            v[j] = x[VKDNN_INDEX(p.offsets[0] + index)];
+            if (mode == 6)
+            {
+                float wx = (j & 1u) == 0 ? 1 - t.x : t.x;
+                float wy = j < 2 ? 1 - t.y : t.y;
+                accumulate(index, g * wx * wy);
+            }
+        }
+        if (mode == 5)
+        {
+            storeValue(i, mix(mix(v.x, v.y, t.x), mix(v.z, v.w, t.x), t.y));
+            return;
+        }
+        grad += g * vec2(mix(v.y - v.x, v.w - v.z, t.y), mix(v.z - v.x, v.w - v.y, t.x));
+    }
+    grad *= extent * 0.5;
+    storeGradient(field, grad.x);
+    storeGradient(field + 1, grad.y);
+}
 void main()
 {
     uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 128 + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
+    if (mode == 5 || mode == 6)
+    {
+        sampleGrid(i);
+        return;
+    }
     if (mode == 3)
     {
         storeValue(i, 0);

@@ -61,6 +61,14 @@ void main()
         return;
     }
     if (index >= count) { return; }
+    if (p.transa == 10)
+    {
+        uint start = index / p.m * (p.transb * p.m) + index % p.m;
+        float total = 0;
+        for (uint j = 0; j < p.transb; ++j) { total += partial[VKDNN_INDEX(start + j * p.m)]; }
+        c[VKDNN_INDEX(p.cOffset + index)] = p.alpha * total;
+        return;
+    }
     if (p.transa == 8)
     {
         vec4 v = vec4(0);

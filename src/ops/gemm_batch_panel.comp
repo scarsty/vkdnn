@@ -74,6 +74,6 @@ void main()
     }
     [[unroll]] for (uint j = 0; j < 4; ++j)
     {
-        c[VKDNN_INDEX(sc + (4 * (col + v) + j) * (p.ldc / 4) + row + u)] = sums[j];
+        c[VKDNN_INDEX(sc + (4 * (col + v) + j) * (p.ldc / 4) + row + u)] = p.alpha * sums[j];
     }
 }

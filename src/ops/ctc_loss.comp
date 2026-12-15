@@ -1,0 +1,166 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer Probabilities { float logp[]; };
+layout(binding = 1) readonly buffer Targets { int labels[]; };
+layout(binding = 2) readonly buffer LabelLengths { int sizes[]; };
+layout(binding = 3) readonly buffer InputLengths { int lengths[]; };
+layout(binding = 4) writeonly buffer Costs { float costs[]; };
+layout(binding = 5) writeonly buffer Gradients { float grad[]; };
+layout(binding = 6) coherent buffer Workspace { float work[]; };
+layout(push_constant) uniform CtcParams
+{
+    uint steps, batch, classes, capacity, blank, zeroInfinity, backward, offsets[6];
+}
+p;
+shared uint invalid;
+float logAdd(float a, float b)
+{
+    float m = max(a, b);
+    if (isinf(m))
+    {
+        return m;
+    }
+    return m + log(1 + exp(-abs(a - b)));
+}
+uint symbol(uint start, uint state)
+{
+    if ((state & 1u) == 0)
+    {
+        return p.blank;
+    }
+    return uint(labels[VKDNN_INDEX(start + state / 2)]);
+}
+void main()
+{
+    uint n = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (n >= p.batch)
+    {
+        return;
+    }
+    uint lane = gl_LocalInvocationIndex;
+    uint L = uint(sizes[VKDNN_INDEX(p.offsets[2] + n)]);
+    uint T = uint(lengths[VKDNN_INDEX(p.offsets[3] + n)]);
+    uint first = p.offsets[1] + n * p.capacity;
+    if (lane == 0)
+    {
+        invalid = uint(L > p.capacity || T > p.steps);
+    }
+    barrier();
+    for (uint i = lane; i < min(L, p.capacity); i += 128)
+    {
+        uint v = uint(labels[VKDNN_INDEX(first + i)]);
+        if (v >= p.classes || v == p.blank)
+        {
+            atomicOr(invalid, 1u);
+        }
+    }
+    barrier();
+    float inf = uintBitsToFloat(0x7f800000u), nanValue = uintBitsToFloat(0x7fc00000u);
+    bool bad = invalid != 0;
+    uint states = 2 * min(L, p.capacity) + 1;
+    uint pitch = 2 * p.capacity + 1;
+    uint base = n * pitch * (p.backward != 0 ? p.steps + 2 : 2);
+    uint prev = base;
+    float likelihood = L == 0 ? 0 : -inf;
+    // Alpha includes the emission at t. Collapse repeated symbols only across a blank.
+    if (!bad && L <= T)
+    {
+        for (uint t = 0; t < T; ++t)
+        {
+            uint row = base + (p.backward != 0 ? t : t % 2) * pitch;
+            uint inputBase = p.offsets[0] + (t * p.batch + n) * p.classes;
+            for (uint j = lane; j < states; j += 128)
+            {
+                uint label = symbol(first, j);
+                float a = j < 2 ? 0 : -inf;
+                if (t > 0)
+                {
+                    a = work[VKDNN_INDEX(prev + j)];
+                    if (j > 0)
+                    {
+                        a = logAdd(a, work[VKDNN_INDEX(prev + j - 1)]);
+                    }
+                    if (j >= 2 && label != p.blank && label != symbol(first, j - 2))
+                    {
+                        a = logAdd(a, work[VKDNN_INDEX(prev + j - 2)]);
+                    }
+                }
+                work[VKDNN_INDEX(row + j)] = a + logp[VKDNN_INDEX(inputBase + label)];
+            }
+            memoryBarrierBuffer();
+            barrier();
+            prev = row;
+        }
+        if (T != 0)
+        {
+            likelihood = work[VKDNN_INDEX(prev + states - 1)];
+            if (states > 1)
+            {
+                likelihood = logAdd(likelihood, work[VKDNN_INDEX(prev + states - 2)]);
+            }
+        }
+    }
+    bool impossible = likelihood == -inf;
+    if (lane == 0)
+    {
+        costs[VKDNN_INDEX(p.offsets[4] + n)] = bad ? nanValue : (impossible && p.zeroInfinity != 0 ? 0 : -likelihood);
+    }
+    if (p.backward == 0)
+    {
+        return;
+    }
+    // Beta excludes the current emission. Only the next row is needed.
+    for (uint end = p.steps; end > 0; --end)
+    {
+        uint t = end - 1;
+        uint dst = (t * p.batch + n) * p.classes;
+        if (bad || impossible || t >= T)
+        {
+            float v = bad || (t < T && p.zeroInfinity == 0) ? nanValue : 0;
+            for (uint c = lane; c < p.classes; c += 128)
+            {
+                grad[VKDNN_INDEX(p.offsets[5] + dst + c)] = v;
+            }
+            continue;
+        }
+        uint row = base + (p.steps + t % 2) * pitch;
+        uint nextRow = base + (p.steps + 1 - t % 2) * pitch;
+        uint nextInput = p.offsets[0] + dst + p.batch * p.classes;
+        for (uint j = lane; j < states; j += 128)
+        {
+            float b = j + 2 >= states ? 0 : -inf;
+            if (end < T)
+            {
+                uint current = symbol(first, j);
+                b = work[VKDNN_INDEX(nextRow + j)] + logp[VKDNN_INDEX(nextInput + current)];
+                if (j + 1 < states)
+                {
+                    b = logAdd(b, work[VKDNN_INDEX(nextRow + j + 1)] + logp[VKDNN_INDEX(nextInput + symbol(first, j + 1))]);
+                }
+                if (j + 2 < states && current != p.blank && current != symbol(first, j + 2))
+                {
+                    b = logAdd(b, work[VKDNN_INDEX(nextRow + j + 2)] + logp[VKDNN_INDEX(nextInput + symbol(first, j + 2))]);
+                }
+            }
+            work[VKDNN_INDEX(row + j)] = b;
+        }
+        memoryBarrierBuffer();
+        barrier();
+        for (uint c = lane; c < p.classes; c += 128)
+        {
+            float posterior = 0;
+            for (uint j = (c == p.blank ? 0 : 1); j < states; j += 2)
+            {
+                if (symbol(first, j) == c)
+                {
+                    posterior += exp(work[VKDNN_INDEX(base + t * pitch + j)] + work[VKDNN_INDEX(row + j)] - likelihood);
+                }
+            }
+            grad[VKDNN_INDEX(p.offsets[5] + dst + c)] = exp(logp[VKDNN_INDEX(p.offsets[0] + dst + c)]) - posterior;
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+}
