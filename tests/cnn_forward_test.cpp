@@ -300,6 +300,68 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         actual.resize(2);
         RT(vkdnnMemcpy(actual.data(), x, 8, vkdnnMemcpyDeviceToHost));
         compare(actual, { 3, 15 });
+        OK(vkdnnBilinearForwardEx(handle, expanded, image));
+        RT(vkdnnMemcpy(actual.data(), x, 8, vkdnnMemcpyDeviceToHost));
+        compare(actual, { 0.5f, 3.5f });
+        OK(vkdnnBilinearBackwardEx(handle, expanded, image, 0));
+        actual.resize(8);
+        RT(vkdnnMemcpy(actual.data(), y, 32, vkdnnMemcpyDeviceToHost));
+        compare(actual, { 0.125f, 0.125f, 0.875f, 0.875f, 0.125f, 0.125f, 0.875f, 0.875f });
+        const float data[] = { -2, 0, 2, -4, 1, -1, 0.25f, -0.5f, 1, 2, 3, 4, 5, 6 };
+        RT(vkdnnMemcpy(x, data, sizeof(data), vkdnnMemcpyHostToDevice));
+        vkdnnTensorView inputView{ 1, 2, 1, 3, x, x + 14 };
+        vkdnnTensorView slopes{ 1, 2, 1, 1, x + 6, x + 20 };
+        vkdnnTensorView outputView{ 1, 2, 1, 3, x + 14, x + 8 };
+        OK(vkdnnPReluForwardEx(handle, inputView, slopes, outputView));
+        actual.resize(6);
+        RT(vkdnnMemcpy(actual.data(), x + 14, 24, vkdnnMemcpyDeviceToHost));
+        compare(actual, { -0.5f, 0, 2, 2, 1, 0.5f });
+        OK(vkdnnPReluBackwardDataEx(handle, inputView, slopes, outputView, 1));
+        RT(vkdnnMemcpy(actual.data(), x + 14, 24, vkdnnMemcpyDeviceToHost));
+        compare(actual, { -0.25f, 0.5f, 5, 0, 6, -2.5f });
+        OK(vkdnnPReluBackwardSlopeEx(handle, inputView, slopes, outputView, 0));
+        actual.resize(2);
+        RT(vkdnnMemcpy(actual.data(), x + 20, 8, vkdnnMemcpyDeviceToHost));
+        compare(actual, { -2, -22 });
+        slopes.c = 1;
+        OK(vkdnnPReluBackwardSlopeEx(handle, inputView, slopes, outputView, 0.5f));
+        RT(vkdnnMemcpy(actual.data(), x + 20, 4, vkdnnMemcpyDeviceToHost));
+        compare(actual, { -25, -22 });
+        const float warpData[] = { 1, 3, 5, 7, 0.5f, 1, -1, -0.5f, 0.5f, -1, 1, -0.5f, 1, 1, 1, 1 };
+        RT(vkdnnMemcpy(x, warpData, sizeof(warpData), vkdnnMemcpyHostToDevice));
+        vkdnnTensorView pixels{ 1, 1, 2, 2, x, x + 16 }, flow{ 1, 2, 2, 2, x + 4, x + 16 }, warped{ 1, 1, 2, 2, x + 16, x + 12 };
+        auto readResult = [&](int n)
+        {
+            actual.resize(n);
+            RT(vkdnnMemcpy(actual.data(), x + 16, n * sizeof(float), vkdnnMemcpyDeviceToHost));
+        };
+        OK(vkdnnWarpForwardEx(handle, pixels, flow, warped));
+        readResult(4);
+        compare(actual, { 4, 3, 5, 4 });
+        OK(vkdnnWarpBackwardDataEx(handle, pixels, flow, warped, 0.5f));
+        readResult(4);
+        compare(actual, { 2.5f, 3, 4, 2.5f });
+        OK(vkdnnWarpBackwardFlowEx(handle, pixels, flow, warped, 0));
+        readResult(8);
+        compare(actual, { 2, 0, 0, 2, 4, 0, 0, 4 });
+        flow.gradient = x + 4;
+        REQUIRE(vkdnnWarpBackwardEx(handle, pixels, flow, warped, 0, 0) != VKDNN_STATUS_SUCCESS);
+        void* flowResult = nullptr;
+        RT(vkdnnMalloc(&flowResult, 8 * sizeof(float)));
+        flow.gradient = flowResult;
+        OK(vkdnnWarpBackwardEx(handle, pixels, flow, warped, 0, 0));
+        readResult(4);
+        compare(actual, { 0.5f, 1.5f, 1.5f, 0.5f });
+        OK(vkdnnWarpBackwardEx(handle, pixels, flow, warped, 0.5f, 1));
+        readResult(4);
+        compare(actual, { 0.75f, 2.25f, 2.25f, 0.75f });
+        actual.resize(8);
+        RT(vkdnnMemcpy(actual.data(), flowResult, 32, vkdnnMemcpyDeviceToHost));
+        compare(actual, { 4, 0, 0, 4, 8, 0, 0, 8 });
+        RT(vkdnnFree(flowResult));
+        OK(vkdnnWindowMaskEx(handle, { 1, 1, 1, 2, x, nullptr }, warped, -100));
+        readResult(4);
+        compare(actual, { 0, -100, -100, 0 });
         RT(vkdnnFree(raw));
         for (int width : { 1, 3, 9, 17 })
         {
@@ -1564,6 +1626,33 @@ int main()
     OK(vkdnnPoolingForward(handle, pool, &alpha, xd, xp, &beta, yd, yp));
     download(1);
     REQUIRE(actual[0] == alpha * -7);
+    // Aligned single-sample averages must not take the channel reduction path.
+    {
+        constexpr int elements = 516;
+        std::vector<float> host(elements + 1, -11), result(elements + 1);
+        for (int i = 0; i < elements; ++i) { host[i] = float(i % 31 - 15); }
+        host[3] = std::numeric_limits<float>::quiet_NaN();
+        void* in = nullptr;
+        void* out = nullptr;
+        size_t bytes = host.size() * sizeof(float);
+        RT(vkdnnMalloc(&in, bytes));
+        RT(vkdnnMalloc(&out, bytes));
+        RT(vkdnnMemcpy(in, host.data(), bytes, vkdnnMemcpyHostToDevice));
+        OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 3, 4, 43));
+        const float scale = 1, clear = 0;
+        for (auto mode : { VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, VKDNN_POOLING_AVERAGE_COUNT_EXCLUDE_PADDING })
+        {
+            RT(vkdnnMemset(out, 0, bytes));
+            OK(vkdnnSetPooling2dDescriptor(pool, mode, VKDNN_NOT_PROPAGATE_NAN, 1, 1, 0, 0, 1, 1));
+            OK(vkdnnPoolingForward(handle, pool, &scale, xd, in, &clear, xd, out));
+            RT(vkdnnMemcpy(result.data(), out, bytes, vkdnnMemcpyDeviceToHost));
+            for (int i = 0; i < elements; ++i) { REQUIRE(result[i] == (i == 3 ? 0 : host[i])); }
+            REQUIRE(result.back() == 0);
+        }
+        RT(vkdnnFree(out));
+        RT(vkdnnFree(in));
+        OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 1, 1));
+    }
     OK(vkdnnSetPooling2dDescriptor(pool, VKDNN_POOLING_MAX, VKDNN_PROPAGATE_NAN, 2, 2, 0, 0, 1, 1));
     int on = 11, oc = 12, oh = 13, ow = 14;
     REQUIRE(vkdnnGetPooling2dForwardOutputDim(pool, xd, &on, &oc, &oh, &ow) == VKDNN_STATUS_BAD_PARAM);

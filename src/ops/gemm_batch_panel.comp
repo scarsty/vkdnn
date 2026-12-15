@@ -1,0 +1,79 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+
+layout(constant_id = 0) const uint variant = 0;
+shared vec4 leftPanel[32][9];
+shared vec4 rightPanel[32][9];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, u = lane % 8, v = lane / 8;
+    uint tiles = p.n / 32;
+    uint batch = gl_WorkGroupID.y / tiles;
+    uint row = gl_WorkGroupID.x * 8, col = gl_WorkGroupID.y % tiles * 8;
+    uint sa = (p.aOffset + batch * p.strideA) / 4;
+    uint sb = (p.bOffset + batch * p.strideB) / 4;
+    uint sc = (p.cOffset + batch * p.strideC) / 4;
+    vec4 sums[4];
+    [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = vec4(0); }
+    for (uint base = 0; base < p.k / 4; base += 8)
+    {
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            uint index = 4 * v + j;
+            if (variant == 1)
+            {
+                leftPanel[index][u] = a[VKDNN_INDEX(sa + (4 * row + index) * (p.lda / 4) + base + u)];
+            }
+            else
+            {
+                leftPanel[index][u] = a[VKDNN_INDEX(sa + (4 * base + index) * (p.lda / 4) + row + u)];
+            }
+            if (variant == 2)
+            {
+                rightPanel[index][u] = b[VKDNN_INDEX(sb + (4 * base + index) * (p.ldb / 4) + col + u)];
+            }
+            else
+            {
+                rightPanel[index][u] = b[VKDNN_INDEX(sb + (4 * col + index) * (p.ldb / 4) + base + u)];
+            }
+        }
+        barrier();
+        [[unroll]] for (uint j = 0; j < 32; ++j)
+        {
+            vec4 left, right;
+            if (variant == 1)
+            {
+                [[unroll]] for (uint z = 0; z < 4; ++z) { left[z] = leftPanel[u * 4 + z][j / 4][j % 4]; }
+            }
+            else
+            {
+                left = leftPanel[j][u];
+            }
+            if (variant == 2) { right = rightPanel[j][v]; }
+            else
+            {
+                [[unroll]] for (uint z = 0; z < 4; ++z) { right[z] = rightPanel[v * 4 + z][j / 4][j % 4]; }
+            }
+            [[unroll]] for (uint z = 0; z < 4; ++z) { sums[z] = fma(left, vec4(right[z]), sums[z]); }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        c[VKDNN_INDEX(sc + (4 * (col + v) + j) * (p.ldc / 4) + row + u)] = sums[j];
+    }
+}

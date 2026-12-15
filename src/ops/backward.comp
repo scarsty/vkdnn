@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "gelu.glsl"
 #include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -43,6 +44,7 @@ float extendedDerivative(float v)
         float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
         return s * (1 + v * (1 - s));
     }
+    if (p.mode == 19) { return geluNormal(v, true); }
     if (p.mode == 18) { return abs(v) < 3 ? 1.0 / 6 : 0; }
     if (p.mode == 17)
     {

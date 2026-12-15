@@ -21,6 +21,7 @@ static double activate(int mode, double x)
 {
     if (mode == VKDNN_ACTIVATION_RELU) { return std::max(x, 0.0); }
     if (mode == VKDNN_ACTIVATION_SIGMOID) { return 1.0 / (1.0 + std::exp(-x)); }
+    if (mode == VKDNN_ACTIVATION_GELU_ERF) { return 0.5 * x * std::erfc(-x / std::sqrt(2.0)); }
     if (mode == VKDNN_ACTIVATION_GELU_TANH) { return 0.5 * x * (1.0 + std::tanh(0.7978845608 * (x + 0.044715 * x * x * x))); }
     return std::tanh(x);
 }
@@ -569,7 +570,7 @@ int main()
         }
         OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, batch, 1, 1, width));
         std::vector<float> x(size), y(size), dy(size), prior(size), actual(size);
-        for (int mode : { VKDNN_ACTIVATION_RELU, VKDNN_ACTIVATION_SIGMOID, VKDNN_ACTIVATION_TANH, VKDNN_ACTIVATION_GELU_TANH })
+        for (int mode : { VKDNN_ACTIVATION_RELU, VKDNN_ACTIVATION_SIGMOID, VKDNN_ACTIVATION_TANH, VKDNN_ACTIVATION_GELU_TANH, VKDNN_ACTIVATION_GELU_ERF })
         {
             for (int nan = 0; nan < 2; ++nan)
             {
@@ -615,6 +616,11 @@ int main()
                                 if (std::isnan(x[i]) && nan) { derivative = NAN; }
                             }
                             else if (mode == VKDNN_ACTIVATION_SIGMOID) { derivative = double(y[i]) * (1 - double(y[i])); }
+                            else if (mode == VKDNN_ACTIVATION_GELU_ERF)
+                            {
+                                const double value = x[i];
+                                derivative = 0.5 * std::erfc(-value / std::sqrt(2.0)) + value * std::exp(-0.5 * value * value) / std::sqrt(2.0 * std::acos(-1.0));
+                            }
                             else if (mode == VKDNN_ACTIVATION_GELU_TANH)
                             {
                                 double value = x[i];
@@ -646,7 +652,7 @@ int main()
     }
     alpha = 1;
     beta = 0;
-    for (int mode : { VKDNN_ACTIVATION_RELU, VKDNN_ACTIVATION_SIGMOID, VKDNN_ACTIVATION_TANH, VKDNN_ACTIVATION_GELU_TANH })
+    for (int mode : { VKDNN_ACTIVATION_RELU, VKDNN_ACTIVATION_SIGMOID, VKDNN_ACTIVATION_TANH, VKDNN_ACTIVATION_GELU_TANH, VKDNN_ACTIVATION_GELU_ERF })
     {
         OK(vkdnnSetActivationDescriptor(activation, vkdnnActivationMode_t(mode), VKDNN_PROPAGATE_NAN, 0));
         RT(vkdnnMemcpy(pointer[0], x.data(), size * 4, vkdnnMemcpyHostToDevice));

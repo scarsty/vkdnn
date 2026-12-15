@@ -682,7 +682,7 @@ vkdnnStatus_t vkdnnSetActivationDescriptor(vkdnnActivationDescriptor_t t, vkdnnA
             {
                 return VKDNN_STATUS_BAD_PARAM;
             }
-            if (mode < VKDNN_ACTIVATION_SIGMOID || mode > VKDNN_ACTIVATION_HARDSIGMOID || mode == VKDNN_ACTIVATION_IDENTITY)
+            if (mode < VKDNN_ACTIVATION_SIGMOID || mode > VKDNN_ACTIVATION_GELU_ERF || mode == VKDNN_ACTIVATION_IDENTITY)
             {
                 return VKDNN_STATUS_NOT_SUPPORTED;
             }
@@ -1239,13 +1239,84 @@ static vkdnnStatus_t reflectPad(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTe
 vkdnnStatus_t vkdnnReflectPadForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output) { return reflectPad(handle, input, output, 0, false); }
 vkdnnStatus_t vkdnnReflectPadBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta) { return reflectPad(handle, input, output, beta, true); }
 
+static vkdnnStatus_t flowWarp(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta, uint32_t op, float betaFlow = 0)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            const auto total = viewCount(x), fields = viewCount(flow);
+            if (!total || !fields || x.n != y.n || x.c != y.c || x.h != y.h || x.w != y.w || flow.n != x.n || flow.c != 2 || flow.h != x.h || flow.w != x.w || !std::isfinite(beta) || !std::isfinite(betaFlow)) { return VKDNN_STATUS_BAD_PARAM; }
+            if (x.h > 16777216 || x.w > 16777216) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            SpatialParams p{};
+            p.op = op;
+            p.w = x.w;
+            p.h = x.h;
+            p.c = x.c;
+            p.count = op == 45 ? fields / 2 : total;
+            p.beta = beta;
+            p.betaCls = betaFlow;
+            const void* result = op == 43 ? y.data : x.gradient;
+            const void* addr[] = { op == 44 ? y.gradient : x.data, op == 45 ? flow.gradient : result, flow.data, y.gradient, flow.gradient };
+            size_t sizes[] = { total, op == 45 ? fields : total, fields, (op == 45 || op == 47) ? total : 0u, fields };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+vkdnnStatus_t vkdnnWarpForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y) { return flowWarp(handle, x, flow, y, 0, 43); }
+vkdnnStatus_t vkdnnWarpBackwardDataEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta) { return flowWarp(handle, x, flow, y, beta, 44); }
+vkdnnStatus_t vkdnnWarpBackwardFlowEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta) { return flowWarp(handle, x, flow, y, beta, 45); }
+vkdnnStatus_t vkdnnWarpBackwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float betaData, float betaFlow)
+{
+    return flowWarp(handle, x, flow, y, betaData, 47, betaFlow);
+}
+vkdnnStatus_t vkdnnWindowMaskEx(vkdnnHandle_t handle, vkdnnTensorView labels, vkdnnTensorView mask, float maskedValue)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            const auto count = viewCount(mask), regions = viewCount(labels);
+            if (!count || !regions || labels.n != mask.n || labels.c != mask.c || labels.h != 1 || labels.w != mask.w || mask.w != mask.h || std::isnan(maskedValue)) { return VKDNN_STATUS_BAD_PARAM; }
+            SpatialParams p{};
+            p.op = 46;
+            p.w = labels.w;
+            p.count = count;
+            p.beta = maskedValue;
+            const void* addr[] = { labels.data, mask.data, nullptr, nullptr };
+            size_t sizes[] = { regions, count, 0, 0 };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+
+static vkdnnStatus_t prelu(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta, uint32_t op)
+{
+    return guarded([&]()
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            const auto total = viewCount(x), channels = viewCount(slope);
+            if (!total || x.n != y.n || x.c != y.c || x.h != y.h || x.w != y.w || (channels != 1 && channels != uint32_t(x.c)) || !std::isfinite(beta)) { return VKDNN_STATUS_BAD_PARAM; }
+            SpatialParams p{};
+            p.op = op;
+            p.w = x.w * x.h;
+            p.c = channels;
+            p.count = total;
+            p.beta = beta;
+            const bool dw = op == 42;
+            const void* result = op == 40 ? y.data : x.gradient;
+            const void* addr[] = { x.data, dw ? slope.gradient : result, dw ? nullptr : slope.data, y.gradient };
+            size_t sizes[] = { total, dw ? channels : total, dw ? 0u : channels, op == 40 ? 0u : total };
+            return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
+        });
+}
+vkdnnStatus_t vkdnnPReluForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y) { return prelu(handle, x, slope, y, 0, 40); }
+vkdnnStatus_t vkdnnPReluBackwardDataEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta) { return prelu(handle, x, slope, y, beta, 41); }
+vkdnnStatus_t vkdnnPReluBackwardSlopeEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta) { return prelu(handle, x, slope, y, beta, 42); }
+
 static vkdnnStatus_t bilinear(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y, float beta, bool back)
 {
     return guarded([&]()
         {
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             auto small = viewCount(x), large = viewCount(y);
-            if (!small || !large || x.n != y.n || x.c != y.c || x.h > y.h || x.w > y.w) { return VKDNN_STATUS_BAD_PARAM; }
+            if (!small || !large || x.n != y.n || x.c != y.c || !std::isfinite(beta)) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
             p.op = back ? 12 : 11;
             p.w = x.w;

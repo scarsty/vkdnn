@@ -1,0 +1,93 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint mode = 0;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) buffer Output { float y[]; };
+layout(binding = 0, std430) readonly buffer Input4 { vec4 x4[]; };
+layout(binding = 1, std430) buffer Output4 { vec4 y4[]; };
+layout(binding = 3, std430) readonly buffer Gradient4 { vec4 dy4[]; };
+layout(binding = 2, std430) buffer Slope { float slope[]; };
+layout(binding = 3, std430) readonly buffer Gradient { float dy[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, area, h, channels, n, position, interleaved, offsets[4];
+    float beta, betaCls, epsilon;
+}
+p;
+shared float partial[128];
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint lane = gl_LocalInvocationID.x;
+    if (mode == 5 || mode == 6)
+    {
+        uint j = group * 128 + lane;
+        if (j >= p.count / 4) { return; }
+        vec4 v = x4[VKDNN_INDEX(p.offsets[0] / 4 + j)];
+        float a = slope[VKDNN_INDEX(p.offsets[2] + j / (p.area / 4) % p.channels)];
+        vec4 r = mix(a * v, v, greaterThan(v, vec4(0)));
+        if (mode == 6) { r = dy4[VKDNN_INDEX(p.offsets[3] / 4 + j)] * mix(vec4(a), vec4(1), greaterThan(v, vec4(0))); }
+        uint dst = p.offsets[1] / 4 + j;
+        if (p.beta != 0) { r += p.beta * y4[VKDNN_INDEX(dst)]; }
+        y4[VKDNN_INDEX(dst)] = r;
+        return;
+    }
+    if (mode >= 2)
+    {
+        if (mode == 3 && group >= p.channels * p.position) { return; }
+        if (mode != 3 && group >= p.channels) { return; }
+        float sum = 0;
+        uint width = p.channels == 1 ? p.count : p.area;
+        if (mode == 4)
+        {
+            for (uint j = lane; j < p.position; j += 128) { sum += slope[VKDNN_INDEX(group * p.position + j)]; }
+        }
+        else
+        {
+            uint channel = group;
+            uint begin = 0;
+            uint end = p.count / p.channels;
+            if (mode == 3)
+            {
+                channel = group / p.position;
+                begin = (group % p.position) * 1024;
+                end = min(end, begin + 1024);
+            }
+            for (uint j = begin + lane; j < end; j += 128)
+            {
+                uint idx = j + (channel + j / width * (p.channels - 1)) * width;
+                float v = x[VKDNN_INDEX(p.offsets[0] + idx)];
+                if (v <= 0) { sum += v * dy[VKDNN_INDEX(p.offsets[3] + idx)]; }
+            }
+        }
+        partial[lane] = sum;
+        barrier();
+        for (uint step = 64; step != 0; step >>= 1)
+        {
+            if (lane < step) { partial[lane] += partial[lane + step]; }
+            barrier();
+        }
+        if (lane != 0) { return; }
+        if (mode == 3)
+        {
+            slope[VKDNN_INDEX(group)] = partial[0];
+            return;
+        }
+        uint dst = p.offsets[1] + group;
+        sum = partial[0];
+        if (p.beta != 0) { sum += p.beta * y[VKDNN_INDEX(dst)]; }
+        y[VKDNN_INDEX(dst)] = sum;
+        return;
+    }
+    uint i = group * 128 + lane;
+    if (i >= p.count) { return; }
+    float v = x[VKDNN_INDEX(p.offsets[0] + i)];
+    float a = slope[VKDNN_INDEX(p.offsets[2] + i / p.area % p.channels)];
+    float result = v > 0 ? v : a * v;
+    if (mode == 1) { result = dy[VKDNN_INDEX(p.offsets[3] + i)] * (v > 0 ? 1 : a); }
+    uint dst = p.offsets[1] + i;
+    if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(dst)]; }
+    y[VKDNN_INDEX(dst)] = result;
+}

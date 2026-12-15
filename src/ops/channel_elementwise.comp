@@ -94,7 +94,8 @@ void main()
         return;
     }
     // Single-sample average with NaNs ignored. Start the sum at positive zero.
-    if (mode == 18)
+    // Mode 18 reduces rows for bias gradients. Mode 19 copies single-sample averages.
+    if (mode == 19)
     {
         uint i = block * 128 + lane;
         if (i < p.count / 4)

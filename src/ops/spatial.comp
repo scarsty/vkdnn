@@ -295,6 +295,13 @@ void main()
     uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
     if (i >= p.count) { return; }
     uint a = p.offsets[0], b = p.offsets[1], t = p.offsets[2];
+    if (p.op == 46)
+    {
+        uint r = i / p.w;
+        uint base = r - r % p.w;
+        dst[VKDNN_INDEX(b + i)] = src[VKDNN_INDEX(a + r)] == src[VKDNN_INDEX(a + base + i % p.w)] ? 0 : p.beta;
+        return;
+    }
     if (p.op == 20)
     {
         uint base = b + i * p.w;
@@ -493,6 +500,27 @@ void main()
         uvec2 dims = back ? small : large;
         uint plane = i / (dims.x * dims.y);
         uvec2 xy = uvec2(i % dims.x, i / dims.x % dims.y);
+        // Even integer reductions sample the four central pixels of each cell.
+        if (all(equal(small % (2 * large), uvec2(0))))
+        {
+            uvec2 ratio = small / large;
+            uvec2 cell = ratio / 2 - 1;
+            if (back)
+            {
+                uvec2 delta = xy % ratio - cell;
+                uint j = (plane * large.y + xy.y / ratio.y) * large.x + xy.x / ratio.x;
+                float v = all(lessThan(delta, uvec2(2))) ? 0.25 * src[VKDNN_INDEX(a + j)] : 0;
+                if (p.beta != 0) { v += p.beta * dst[VKDNN_INDEX(b + i)]; }
+                dst[VKDNN_INDEX(b + i)] = v;
+            }
+            else
+            {
+                uvec2 start = xy * ratio + cell;
+                uint j = a + (plane * small.y + start.y) * small.x + start.x;
+                dst[VKDNN_INDEX(b + i)] = 0.25 * src[VKDNN_INDEX(j)] + 0.25 * src[VKDNN_INDEX(j + 1)] + 0.25 * src[VKDNN_INDEX(j + small.x)] + 0.25 * src[VKDNN_INDEX(j + small.x + 1)];
+            }
+            return;
+        }
         if (!back && all(equal(large, 2 * small)))
         {
             if (i >= p.count / 4) { return; }

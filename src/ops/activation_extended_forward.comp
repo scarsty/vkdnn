@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "gelu.glsl"
 #include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
@@ -34,6 +35,7 @@ vec4 evaluateElu(vec4 v, uvec4 bits)
 
 vec4 evaluateVector(vec4 v)
 {
+    if (variant == 38) { return vec4(geluNormal(v.x, false), geluNormal(v.y, false), geluNormal(v.z, false), geluNormal(v.w, false)); }
     uvec4 bits = floatBitsToUint(v);
     bvec4 bad = greaterThan(bits & 0x7fffffffu, uvec4(0x7f800000u));
     vec4 result;

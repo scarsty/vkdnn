@@ -265,7 +265,8 @@ typedef enum vkdnnActivationMode_t
     VKDNN_ACTIVATION_SOFTPLUS = 15,
     VKDNN_ACTIVATION_SILU = 16,
     VKDNN_ACTIVATION_HARDSWISH = 17,
-    VKDNN_ACTIVATION_HARDSIGMOID = 18
+    VKDNN_ACTIVATION_HARDSIGMOID = 18,
+    VKDNN_ACTIVATION_GELU_ERF = 19
 } vkdnnActivationMode_t;
 typedef enum vkdnnPoolingMode_t
 {
@@ -614,6 +615,21 @@ VKDNN_API vkdnnStatus_t vkdnnMaskedLossBackwardEx(vkdnnHandle_t, vkdnnTensorView
  * features are [N,T,K,2+4*bands]. All storage is dense FP32 and disjoint. */
 VKDNN_API vkdnnStatus_t vkdnnRelativeFourierForwardEx(vkdnnHandle_t, vkdnnTensorView xy, vkdnnTensorView edges, vkdnnTensorView features, int bands, float referenceSize);
 VKDNN_API vkdnnStatus_t vkdnnRelativeFourierBackwardEx(vkdnnHandle_t, vkdnnTensorView xy, vkdnnTensorView edges, vkdnnTensorView features, int bands, float referenceSize, float beta);
+/* FP32 dense disjoint NCHW. Finite [N,2,H,W] flow adds (dx,dy) in pixels.
+ * Bilinear sampling clamps to the border. Flow derivatives vanish at and beyond
+ * each clamped boundary. Data gradients accumulate in unspecified order. */
+VKDNN_API vkdnnStatus_t vkdnnWarpForwardEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y);
+VKDNN_API vkdnnStatus_t vkdnnWarpBackwardDataEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta);
+VKDNN_API vkdnnStatus_t vkdnnWarpBackwardFlowEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta);
+VKDNN_API vkdnnStatus_t vkdnnWarpBackwardEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float betaData, float betaFlow);
+/* FP32 region labels [N,C,1,L] to [N,C,L,L]. Equal labels map to zero. */
+VKDNN_API vkdnnStatus_t vkdnnWindowMaskEx(vkdnnHandle_t handle, vkdnnTensorView labels, vkdnnTensorView mask, float maskedValue);
+/* Dense FP32 NCHW, disjoint storage. One slope per channel or one shared slope.
+ * Backward uses the slope at zero and accumulates beta times the destination. */
+VKDNN_API vkdnnStatus_t vkdnnPReluForwardEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y);
+VKDNN_API vkdnnStatus_t vkdnnPReluBackwardDataEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta);
+VKDNN_API vkdnnStatus_t vkdnnPReluBackwardSlopeEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta);
+/* Bilinear resize uses half-pixel coordinates without antialiasing. */
 VKDNN_API vkdnnStatus_t vkdnnBilinearForwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded);
 VKDNN_API vkdnnStatus_t vkdnnBilinearBackwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded, float beta);
 /* FP32 dense [B,C,H,W], boxes [B,1,R,4] (x1,y1,x2,y2), output [B*R,C,K,K].

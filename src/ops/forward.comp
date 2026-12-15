@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "gelu.glsl"
 #include "indexing.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -170,6 +171,7 @@ float extendedActivation(float v)
         float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
         return v * s;
     }
+    if (p.mode == 19) { return geluNormal(v, false); }
     if (p.mode == 18) { return clamp(v + 3, 0, 6) / 6; }
     if (p.mode == 17)
     {

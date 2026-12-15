@@ -33,7 +33,7 @@ endfunction()
 set(FORWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/forward_spv.inc")
 vkdnn_shader("${FORWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/forward.comp" -o "${FORWARD_SPV}"
-    DEPENDS src/ops/forward.comp VERBATIM)
+    DEPENDS src/ops/forward.comp src/ops/gelu.glsl VERBATIM)
 
 set(GEMM_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_spv.inc")
 set(GEMM_TN_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_tn_spv.inc")
@@ -51,7 +51,7 @@ vkdnn_shader("${RMS_SPV}"
     DEPENDS src/ops/rms.comp VERBATIM)
 vkdnn_shader("${BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/backward.comp" -o "${BACKWARD_SPV}"
-    DEPENDS src/ops/backward.comp VERBATIM)
+    DEPENDS src/ops/backward.comp src/ops/gelu.glsl VERBATIM)
 vkdnn_shader("${GEMM_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm.comp" -o "${GEMM_SPV}"
     DEPENDS src/ops/gemm.comp VERBATIM)
@@ -90,22 +90,22 @@ target_sources(vkdnn PRIVATE "${RMS_SPV}" "${RMS_BACKWARD_DX_SPV}")
 set(ACTIVATION_EXTENDED_BACKWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_spv.inc")
 vkdnn_shader("${ACTIVATION_EXTENDED_BACKWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_SPV}"
-    DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
+    DEPENDS src/ops/activation_extended_backward.comp src/ops/gelu.glsl VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_SPV}")
 set(ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_pair_spv.inc")
 vkdnn_shader("${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DACTIVATION_BACKWARD_PAIR -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}"
-    DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
+    DEPENDS src/ops/activation_extended_backward.comp src/ops/gelu.glsl VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_PAIR_SPV}")
 set(ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_backward_wide_spv.inc")
 vkdnn_shader("${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DACTIVATION_BACKWARD_PAIR -DACTIVATION_BACKWARD_WIDE -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_backward.comp" -o "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}"
-    DEPENDS src/ops/activation_extended_backward.comp VERBATIM)
+    DEPENDS src/ops/activation_extended_backward.comp src/ops/gelu.glsl VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_BACKWARD_WIDE_SPV}")
 set(ACTIVATION_EXTENDED_FORWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/activation_extended_forward_spv.inc")
 vkdnn_shader("${ACTIVATION_EXTENDED_FORWARD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/activation_extended_forward.comp" -o "${ACTIVATION_EXTENDED_FORWARD_SPV}"
-    DEPENDS src/ops/activation_extended_forward.comp VERBATIM)
+    DEPENDS src/ops/activation_extended_forward.comp src/ops/gelu.glsl VERBATIM)
 target_sources(vkdnn PRIVATE "${ACTIVATION_EXTENDED_FORWARD_SPV}")
 set(POOL_PAIR_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/pool_pair_spv.inc")
 vkdnn_shader("${POOL_PAIR_SPV}"
@@ -164,6 +164,26 @@ vkdnn_shader("${SPATIAL_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/spatial.comp" -o "${SPATIAL_SPV}"
     DEPENDS src/ops/spatial.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${SPATIAL_SPV}")
+set(PRELU_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/prelu_spv.inc")
+vkdnn_shader("${PRELU_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/prelu.comp" -o "${PRELU_SPV}"
+    DEPENDS src/ops/prelu.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${PRELU_SPV}")
+set(GEMM_BATCH_PANEL_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_batch_panel_spv.inc")
+vkdnn_shader("${GEMM_BATCH_PANEL_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_batch_panel.comp" -o "${GEMM_BATCH_PANEL_SPV}"
+    DEPENDS src/ops/gemm_batch_panel.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${GEMM_BATCH_PANEL_SPV}")
+set(FLOW_WARP_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/flow_warp_spv.inc")
+vkdnn_shader("${FLOW_WARP_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/flow_warp.comp" -o "${FLOW_WARP_SPV}"
+    DEPENDS src/ops/flow_warp.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${FLOW_WARP_SPV}")
+set(FLOW_WARP_ATOMIC_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/flow_warp_atomic_spv.inc")
+vkdnn_shader("${FLOW_WARP_ATOMIC_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DWARP_NATIVE_ATOMIC -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/flow_warp.comp" -o "${FLOW_WARP_ATOMIC_SPV}"
+    DEPENDS src/ops/flow_warp.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${FLOW_WARP_ATOMIC_SPV}")
 target_include_directories(vkdnn PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
 target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}" "${GEMM_BATCH_SPV}")

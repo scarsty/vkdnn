@@ -790,6 +790,9 @@ int main()
     asynchronous(handle);
     scaling(handle);
     // Odd reduction tails, both packed orientations and an unaligned output fallback.
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 320, 32, 3, false, false, 256);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 320, 32, 3, false, false, 256);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 32, 320, 3, false, false, 256);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 133, 64, 3, false, false, 167);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 157, 163, 4, false, false, 64);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 157, 64, 4, false, true, 163);

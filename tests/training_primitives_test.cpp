@@ -356,6 +356,12 @@ void lrn(vkdnnHandle_t handle)
     DNN(vkdnnCreateLRNDescriptor(&desc));
     DNN(vkdnnSetLRNDescriptor(desc, width, alpha, beta, k));
     CHECK(vkdnnSetLRNDescriptor(desc, 17, alpha, beta, k) == VKDNN_STATUS_BAD_PARAM);
+    unsigned actualWidth = 0;
+    double actualAlpha = 0, actualBeta = 0, actualK = 0;
+    DNN(vkdnnGetLRNDescriptor(desc, &actualWidth, &actualAlpha, &actualBeta, &actualK));
+    CHECK(actualWidth == width && actualAlpha == alpha && actualBeta == beta && actualK == k);
+    CHECK(vkdnnGetLRNDescriptor(desc, nullptr, &actualAlpha, &actualBeta, &actualK) == VKDNN_STATUS_BAD_PARAM);
+
     DNN(vkdnnLRNCrossChannelForward(handle, desc, VKDNN_LRN_CROSS_CHANNEL_DIM1, &one, full.d, x.data(), &zero, full.d, y.data()));
     auto f = [&](const std::vector<float>& input, std::vector<double>* output)
     {
@@ -520,6 +526,37 @@ void lrnForwardVector(vkdnnHandle_t handle, int spatial, int inputOffset, int ou
     DNN(vkdnnDestroyLRNDescriptor(desc));
 }
 
+void adamSteps(vkdnnHandle_t handle)
+{
+    constexpr int count = 259;
+    constexpr float b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+    Device gradient(count), first(count), second(count), direction(count);
+    std::vector<float> input(count);
+    first.put(input);
+    second.put(input);
+    std::vector<double> m(count), v(count);
+    auto view = [](Device& buffer)
+    {
+        return vkdnnTensorView{ 1, 1, 1, buffer.size, buffer.data(), nullptr };
+    };
+    for (int step = 1; step <= 100; ++step)
+    {
+        for (int i = 0; i < count; ++i) { input[i] = float((i * 7 + step * 5) % 19 - 9) / 32; }
+        gradient.put(input);
+        DNN(vkdnnAdamUpdateEx(handle, view(gradient), view(first), view(second), view(direction), b1, b2, eps, float(step)));
+        const auto a = first.get(), b = second.get(), d = direction.get();
+        const double bias1 = 1 - std::pow(double(b1), step), bias2 = 1 - std::pow(double(b2), step);
+        for (int i = 0; i < count; ++i)
+        {
+            const double g = input[i];
+            m[i] = b1 * m[i] + (1.0 - b1) * g;
+            v[i] = b2 * v[i] + (1.0 - b2) * g * g;
+            const double expected = (m[i] / bias1) / (std::sqrt(v[i] / bias2) + eps);
+            CHECK(std::abs(a[i] - m[i]) < 1e-6 && std::abs(b[i] - v[i]) < 1e-6 && std::abs(d[i] - expected) < 2e-5);
+        }
+    }
+}
+
 void dropout(vkdnnHandle_t handle)
 {
     constexpr int count = 2053;
@@ -539,6 +576,13 @@ void dropout(vkdnnHandle_t handle)
     Device reserve(int(reserveBytes / sizeof(float)));
     constexpr unsigned long long seed = 0xa5c37d291dc7642full;
     DNN(vkdnnSetDropoutDescriptor(desc, handle, 0.5f, nullptr, 0, seed));
+    float probability = 0;
+    void* state = reserve.data();
+    unsigned long long actualSeed = 0;
+    DNN(vkdnnGetDropoutDescriptor(desc, handle, &probability, &state, &actualSeed));
+    CHECK(probability == 0.5f && state == nullptr && actualSeed == seed);
+    CHECK(vkdnnGetDropoutDescriptor(desc, handle, nullptr, &state, &actualSeed) == VKDNN_STATUS_BAD_PARAM);
+
     CHECK(vkdnnDropoutForward(handle, desc, full.d, x.data(), full.d, y.data(), reserve.data(), reserveBytes - 1) == VKDNN_STATUS_BAD_PARAM);
     DNN(vkdnnDropoutForward(handle, desc, full.d, x.data(), full.d, y.data(), reserve.data(), reserveBytes));
     DNN(vkdnnDropoutBackward(handle, desc, full.d, dy.data(), full.d, dx.data(), reserve.data(), reserveBytes));
@@ -647,6 +691,7 @@ int main(int argc, char** argv)
     batch(handle, VKDNN_BATCHNORM_SPATIAL_PERSISTENT, 9, 5, 11, 12, 4);
     lrnForwardVector(handle, 260, 4, 8, 5, true, 11);
     lrnBackwardTile(handle, 260, 5, true, 3, 13, true);
+    adamSteps(handle);
     dropout(handle);
     DNN(vkdnnDestroy(handle));
     RT(vkdnnDeviceReset());

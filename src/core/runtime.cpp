@@ -391,9 +391,10 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 return vkdnnSuccess;
             }
             if (p.op == 23 || p.op == 24) { p.interleaved = p.position; }
-            Pointer ptr[4]{};
-            vkdnnMemory_t buffers[4];
-            for (int i = 0; i < 4; ++i)
+            const int bindings = p.op == 47 ? 5 : 4;
+            Pointer ptr[5]{};
+            vkdnnMemory_t buffers[5];
+            for (int i = 0; i < bindings; ++i)
             {
                 if (!elements[i])
                 {
@@ -410,7 +411,11 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                     if (elements[j] && ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + elements[j] * 4 && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
                 }
                 buffers[i] = ptr[i].allocation->memory;
-                p.offset[i] = uint32_t(ptr[i].offset / 4);
+                if (i == 4) { p.position = uint32_t(ptr[i].offset / 4); }
+                else
+                {
+                    p.offset[i] = uint32_t(ptr[i].offset / 4);
+                }
             }
             auto ctx = ptr[0].allocation->context;
             if (p.op == 2)
@@ -502,7 +507,10 @@ vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const 
                 dots.batches = batches;
                 return gemmBuffers(context, first, second, output, dots);
             }
-            if (slice.m <= 256 && slice.n <= 256 && slice.k <= 256)
+            const bool attention = slice.m <= 4096 && slice.n <= 4096 && slice.k <= 4096 && slice.k >= 32
+                && (slice.m | slice.n | slice.k) % 32 == 0 && std::min({ slice.m, slice.n, slice.k }) <= 64
+                && slice.transa + slice.transb <= 1 && slice.alpha == 1 && slice.beta == 0;
+            if (attention || (slice.m <= 256 && slice.n <= 256 && slice.k <= 256))
             {
                 slice.strideA = strideA;
                 slice.strideB = strideB;

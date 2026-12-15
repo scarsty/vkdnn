@@ -1,0 +1,122 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#ifdef WARP_NATIVE_ATOMIC
+#extension GL_EXT_shader_atomic_float : require
+#endif
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint mode = 0;
+layout(binding = 0, std430) readonly buffer Images { float x[]; };
+#ifdef WARP_NATIVE_ATOMIC
+layout(binding = 1, std430) buffer Result { float result[]; };
+#else
+layout(binding = 1, std430) buffer Result { uint result[]; };
+#endif
+layout(binding = 2, std430) readonly buffer Flows { float flow[]; };
+layout(binding = 3, std430) readonly buffer Derivative { float dy[]; };
+layout(binding = 4, std430) buffer FlowGradient { float dflow[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, w, h, c, n, position, interleaved, offsets[4];
+    float beta, betaCls, epsilon;
+}
+p;
+void storeValue(uint index, float v)
+{
+    uint address = p.offsets[1] + index;
+#ifdef WARP_NATIVE_ATOMIC
+    if (p.beta != 0) { v += p.beta * result[VKDNN_INDEX(address)]; }
+    result[VKDNN_INDEX(address)] = v;
+#else
+    if (p.beta != 0) { v += p.beta * uintBitsToFloat(result[VKDNN_INDEX(address)]); }
+    result[VKDNN_INDEX(address)] = floatBitsToUint(v);
+#endif
+}
+void accumulate(uint index, float v)
+{
+    if (v == 0) { return; }
+    uint address = p.offsets[1] + index;
+#ifdef WARP_NATIVE_ATOMIC
+    atomicAdd(result[VKDNN_INDEX(address)], v);
+#else
+    uint old = atomicAdd(result[VKDNN_INDEX(address)], 0u);
+    for (;;)
+    {
+        uint seen = atomicCompSwap(result[VKDNN_INDEX(address)], old, floatBitsToUint(uintBitsToFloat(old) + v));
+        if (seen == old) { return; }
+        old = seen;
+    }
+#endif
+}
+void storeGradient(uint index, float value)
+{
+    if (mode == 4)
+    {
+        uint address = p.position + index;
+        if (p.betaCls != 0) { value += p.betaCls * dflow[VKDNN_INDEX(address)]; }
+        dflow[VKDNN_INDEX(address)] = value;
+    }
+    else
+    {
+        storeValue(index, value);
+    }
+}
+void main()
+{
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 128 + gl_LocalInvocationID.x;
+    if (i >= p.count) { return; }
+    if (mode == 3)
+    {
+        storeValue(i, 0);
+        return;
+    }
+    uint area = p.w * p.h;
+    uint pixel = i % area;
+    uint batch = i / area;
+    if (mode != 2 && mode != 4) { batch /= p.c; }
+    uint field = batch * 2 * area + pixel;
+    uint f = p.offsets[2] + field;
+    vec2 coord = vec2(pixel % p.w, pixel / p.w) + vec2(flow[VKDNN_INDEX(f)], flow[VKDNN_INDEX(f + area)]);
+    vec2 edge = vec2(p.w - 1, p.h - 1);
+    vec2 pos = clamp(mix(coord, vec2(0), isnan(coord)), vec2(0), edge);
+    uvec2 lo = min(uvec2(pos), uvec2(p.w - 1, p.h - 1));
+    uint col = uint(lo.x + 1 < p.w);
+    uint row = lo.y + 1 < p.h ? p.w : 0;
+    vec2 t = fract(pos);
+    uint start = i - pixel;
+    if (mode == 2 || mode == 4) { start = batch * p.c * area; }
+    uint base = start + lo.y * p.w + lo.x;
+    if (mode == 1)
+    {
+        float g = x[VKDNN_INDEX(p.offsets[0] + i)];
+        accumulate(base, g * (1 - t.x) * (1 - t.y));
+        accumulate(base + col, g * t.x * (1 - t.y));
+        accumulate(base + row, g * (1 - t.x) * t.y);
+        accumulate(base + row + col, g * t.x * t.y);
+        return;
+    }
+    vec2 grad = vec2(0);
+    uint channels = mode == 2 || mode == 4 ? p.c : 1;
+    for (uint k = 0; k < channels; ++k)
+    {
+        uint j = p.offsets[0] + base + k * area;
+        float a = x[VKDNN_INDEX(j)], b = x[VKDNN_INDEX(j + col)], c = x[VKDNN_INDEX(j + row)], d = x[VKDNN_INDEX(j + row + col)];
+        if (mode == 0)
+        {
+            storeValue(i, mix(mix(a, b, t.x), mix(c, d, t.x), t.y));
+            return;
+        }
+        float g = dy[VKDNN_INDEX(p.offsets[3] + start + k * area + pixel)];
+        if (mode == 4)
+        {
+            uint address = base + k * area;
+            accumulate(address, g * (1 - t.x) * (1 - t.y));
+            accumulate(address + col, g * t.x * (1 - t.y));
+            accumulate(address + row, g * (1 - t.x) * t.y);
+            accumulate(address + row + col, g * t.x * t.y);
+        }
+        grad += g * vec2(mix(b - a, d - c, t.y), mix(c - a, d - b, t.x));
+    }
+    storeGradient(field, coord.x > 0 && coord.x < edge.x ? grad.x : 0);
+    storeGradient(field + area, coord.y > 0 && coord.y < edge.y ? grad.y : 0);
+}

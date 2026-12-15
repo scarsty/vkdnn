@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "gelu.glsl"
 #include "indexing.glsl"
 #ifdef ACTIVATION_BACKWARD_WIDE
 layout(local_size_x = 512) in;
@@ -33,6 +34,7 @@ bvec4 either(bvec4 a, bvec4 b) { return mix(a, bvec4(true), b); }
 
 vec4 evaluate(vec4 v)
 {
+    if (mode == 19) { return vec4(geluNormal(v.x, true), geluNormal(v.y, true), geluNormal(v.z, true), geluNormal(v.w, true)); }
     bvec4 bad = nanBits(v);
 #ifdef ACTIVATION_BACKWARD_PAIR
     // Compare positive FP32 encodings so subnormal inputs and clipping limits do not depend on FTZ.
