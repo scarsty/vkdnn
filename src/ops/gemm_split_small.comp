@@ -1,0 +1,71 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) writeonly buffer Partial { float partial[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint transposeA = 0;
+shared float largeA[32][17];
+shared float largeB[16][32];
+void main()
+{
+    uint tilesN = (p.n + 15) / 16;
+    uint split = gl_WorkGroupID.y / tilesN;
+    uint tileN = gl_WorkGroupID.y % tilesN;
+    uint parts = gl_NumWorkGroups.y / tilesN;
+    // Divide whole 32-element slabs so only the final slab needs zero padding.
+    uint tilesK = (p.k + 31) / 32;
+    uint begin = (tilesK * split / parts) * 32;
+    uint end = min((tilesK * (split + 1) / parts) * 32, p.k);
+    uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
+    uint r = gl_WorkGroupID.x * 16 + x;
+    uint c0 = tileN * 16 + y;
+    vec4 sums = vec4(0.0), odd = vec4(0.0);
+    for (uint base = begin; base < end; base += 32)
+    {
+        for (uint part = 0; part < 8; ++part)
+        {
+            uint slot = gl_LocalInvocationIndex + part * 64;
+            uint contiguous = slot % 32, major = slot / 32;
+            uint row = transposeA != 0 ? major : slot % 16;
+            uint depth = transposeA != 0 ? contiguous : slot / 16;
+            uint rr = gl_WorkGroupID.x * 16 + row;
+            float av = 0;
+            if (rr < p.m && base + depth < end)
+            {
+                uint idx = transposeA != 0 ? base + depth + rr * p.lda : rr + (base + depth) * p.lda;
+                av = a[VKDNN_INDEX(p.aOffset + idx)];
+            }
+            largeA[depth][row] = av;
+            uint cc = tileN * 16 + major;
+            float bv = 0.0;
+            if (cc < p.n && base + contiguous < end) { bv = b[VKDNN_INDEX(p.bOffset + base + contiguous + cc * p.ldb)]; }
+            largeB[major][contiguous] = bv;
+        }
+        barrier();
+        for (uint j = 0; j < 32; j += 2)
+        {
+            vec2 av = vec2(largeA[j][x], largeA[j][x + 8]);
+            vec2 bv = vec2(largeB[y][j], largeB[y + 8][j]);
+            sums += av.xyxy * bv.xxyy;
+            av = vec2(largeA[j + 1][x], largeA[j + 1][x + 8]);
+            bv = vec2(largeB[y][j + 1], largeB[y + 8][j + 1]);
+            odd += av.xyxy * bv.xxyy;
+        }
+        barrier();
+    }
+    sums += odd;
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint rr = r + (i % 2) * 8, cc = c0 + (i / 2) * 8;
+        if (rr < p.m && cc < p.n) { partial[VKDNN_INDEX(split * p.m * p.n + rr + cc * p.m)] = sums[i]; }
+    }
+}

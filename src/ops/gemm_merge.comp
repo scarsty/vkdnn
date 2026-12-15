@@ -11,10 +11,55 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
+shared float sums[256];
 void main()
 {
     uint index = gl_GlobalInvocationID.x;
     uint count = p.m * p.n;
+    // Eight sets of lanes reduce disjoint K partitions for each 32-element strip.
+    if (p.transa == 9)
+    {
+        // lda is the partial pitch. Discard padding before touching the user's C.
+        count = p.lda * p.n;
+        uint lane = gl_LocalInvocationIndex;
+        uint pos = gl_WorkGroupID.x * 32 + lane % 32;
+        vec4 acc = vec4(0);
+        if (pos < count)
+        {
+            uint j = lane / 32;
+            for (; j + 24 < p.transb; j += 32)
+            {
+                uint first = pos + j * count;
+                acc += vec4(partial[VKDNN_INDEX(first)], partial[VKDNN_INDEX(first + 8 * count)], partial[VKDNN_INDEX(first + 16 * count)], partial[VKDNN_INDEX(first + 24 * count)]);
+            }
+            if (j < p.transb)
+            {
+                acc.x += partial[VKDNN_INDEX(pos + j * count)];
+            }
+            if (j + 8 < p.transb)
+            {
+                acc.y += partial[VKDNN_INDEX(pos + (j + 8) * count)];
+            }
+            if (j + 16 < p.transb)
+            {
+                acc.z += partial[VKDNN_INDEX(pos + (j + 16) * count)];
+            }
+        }
+        sums[lane] = (acc.x + acc.y) + (acc.z + acc.w);
+        barrier();
+        if (lane < 32 && pos < count)
+        {
+            vec4 a = vec4(sums[lane], sums[lane + 32], sums[lane + 64], sums[lane + 96]);
+            vec4 b = vec4(sums[lane + 128], sums[lane + 160], sums[lane + 192], sums[lane + 224]);
+            uint row = pos % p.lda;
+            if (row >= p.m) { return; }
+            uint dst = p.cOffset + row + pos / p.lda * p.ldc;
+            float result = p.alpha * dot(a + b, vec4(1));
+            if (p.beta != 0) { result += p.beta * c[VKDNN_INDEX(dst)]; }
+            c[VKDNN_INDEX(dst)] = result;
+        }
+        return;
+    }
     if (index >= count) { return; }
     if (p.transa == 8)
     {

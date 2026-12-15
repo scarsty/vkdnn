@@ -78,7 +78,7 @@ struct ConvolutionRoutes
     // every receptive field. Limit both the flattened index and external strides.
     bool implicitPanel() const
     {
-        if (p.op == 1 || p.n > 16 || p.c > 1024 || p.k > 1024 || !workgroup(16896)) { return false; }
+        if (p.op == 1 || p.n > 16 || (p.groups == 1 && (p.c > 1024 || p.k > 1024)) || !workgroup(16896)) { return false; }
         const bool compactFilter = dense() && unitStride() && p.op == 2 && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.c >= 32 && p.k >= 96 && p.h == p.oh && p.w == p.ow && uint64_t(p.h) * p.w <= 2048;
         if (!compactFilter && !groupPanel() && !strideMatrix()) { return false; }
         const uint64_t area = uint64_t(p.oh) * p.ow;
@@ -93,10 +93,10 @@ struct ConvolutionRoutes
         }
         else
         {
-            // Grouped forward tiles use local channels. Aggregate channel
+            // Grouped forward and filter tiles use local channels. Aggregate channel
             // counts are already bounded by the index and grid checks.
-            const bool groupedForward = p.groups > 1 && p.op == 0 && p.k / p.groups <= 256;
-            if (p.fc > 256 || (!groupedForward && (p.c > 512 || p.k > 512))) { return false; }
+            const bool groupedPanel = p.groups > 1 && p.k / p.groups <= 256;
+            if (p.fc > 256 || (!groupedPanel && (p.c > 512 || p.k > 512))) { return false; }
             // Fully aligned wide kernels reuse the packed matrix across output tiles.
             if (p.groups == 1 && !compactFilter && p.c % 32 == 0 && p.k % 64 == 0 && p.c >= 64 && p.op == 2 && area <= 256) { return false; }
         }
@@ -114,16 +114,27 @@ struct ConvolutionRoutes
     {
         if (!groupPanel() || !workgroup(16384)) { return false; }
         const auto filters = p.k / p.groups;
-        if (p.op == 0) { return unitStride() && filters <= 32; }
+        if (p.op == 0)
+        {
+            // Small grids need the additional parallelism from splitting the patch reduction.
+            const uint64_t tiles = uint64_t(p.n) * p.groups * ((uint64_t(p.h) * p.w + 63) / 64);
+            if (unitStride() && filters <= 32 && ((p.fc >= 32 && tiles < 320) || (filters > 24 && (p.fc <= 16 || p.fc >= 64))) && implicitPanel()) { return false; }
+            return unitStride() && filters <= 32;
+        }
         // A partially occupied second tile can reuse the forward sampler.
-        if (p.fc > 32 && groupInputPanel()) { return false; }
+        if (p.fc >= 32 && groupInputPanel()) { return false; }
         return p.op == 1 && p.fc <= 64 && filters < 64 && (unitStride() || (p.fc <= 16 && filters <= 16));
     }
     bool groupInputPanel() const
     {
         // Preserve the tiled fallback outside the sampler's spatial limits.
         const uint64_t area = uint64_t(p.oh) * p.ow;
-        return area >= 64 && area <= 8192 && groupPanel() && p.op == 1 && unitStride() && p.fc >= 32 && p.k / p.groups >= 32 && p.n <= 16 && p.c <= 1024 && p.k <= 1024 && p.fc <= 256 && p.k / p.groups <= 256 && workgroup(16896);
+        if (area < 64 || area > 65536 || !groupPanel() || p.op != 1 || !unitStride() || p.n > 16 || !workgroup(16896)) { return false; }
+        const auto filters = p.k / p.groups;
+        const bool wideReduction = filters >= 64 && uint64_t(p.n) * p.groups * ((area + 63) / 64) >= 320;
+        const auto room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        return p.fc >= (wideReduction ? 24u : 32u) && p.fc <= 256 && filters >= 16 && filters <= 256
+            && std::max({ area * p.n * std::max(p.c, p.k), uint64_t(p.fc) * p.k * 9 }) <= room;
     }
     bool depthwiseStride() const
     {

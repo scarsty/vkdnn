@@ -137,10 +137,15 @@ void merge(uint channel, uint planeBatch, uint lane, uint batches)
     vec3 m0 = vec3(0.0), m1 = vec3(0.0);
     if (lane < batches) { m0 = moments[VKDNN_INDEX(index)].xyz; }
     if (lane + Lanes < batches) { m1 = moments[VKDNN_INDEX(index + Lanes)].xyz; }
-    float mean = subgroupAdd(m0.x + m1.x) / float(p.inner);
+    vec3 m2a = vec3(0), m3 = vec3(0);
+    if (lane + 2 * Lanes < batches) { m2a = moments[VKDNN_INDEX(index + 2 * Lanes)].xyz; }
+    if (lane + 3 * Lanes < batches) { m3 = moments[VKDNN_INDEX(index + 3 * Lanes)].xyz; }
+    float mean = subgroupAdd((m0.x + m1.x) + (m2a.x + m3.x)) / float(p.inner);
     float m2 = 0.0;
     if (lane < batches) { m2 += translate(m0, mean); }
     if (lane + Lanes < batches) { m2 += translate(m1, mean); }
+    if (lane + 2 * Lanes < batches) { m2 += translate(m2a, mean); }
+    if (lane + 3 * Lanes < batches) { m2 += translate(m3, mean); }
     float squares = subgroupAdd(m2);
     if (subgroupElect())
     {
@@ -191,8 +196,7 @@ void registerChannel(uint k)
     uint batch = lane / (128 / samples);
     uint start = k * p.spatial + spatial;
     uint stride = p.channels * p.spatial;
-    // Retain bounds on the largest register tile to limit long-latency loads.
-    const bool guarded = stage == 18 || slots > 64;
+    const bool guarded = stage == 18;
     float values[slots];
     float total = 0;
     [[unroll]] for (uint n = 0; n < slots; n++)
@@ -216,6 +220,45 @@ void registerChannel(uint k)
         [[unroll]] for (uint n = 0; n < slots; n++)
         {
             if (!guarded || n < p.counterLow) { second[VKDNN_INDEX(p.offset[1] + start + (batch + n * samples) * stride)] = scale[VKDNN_INDEX(p.offset[2] + k)] * (values[n] * inv) + bias[VKDNN_INDEX(p.offset[3] + k)]; }
+        }
+    }
+}
+// Stages 27-29 process one image per tile, 30-32 process two.
+void backwardChannel(uint k)
+{
+    const uint samples = stage >= 30 ? 2 : 1;
+    const uint slots = (16u << ((stage - 27u) % 3u)) / samples;
+    uint lane = gl_LocalInvocationIndex;
+    uint j = lane % (128 / samples);
+    uint batch = lane / (128 / samples);
+    float mean = mu[VKDNN_INDEX(p.offset[6] + k)];
+    float inv = inverseStd[VKDNN_INDEX(p.offset[7] + k)];
+    float norm[slots], grad[slots];
+    precise vec2 sum = vec2(0);
+    if (j < p.spatial)
+    {
+        [[unroll]] for (uint n = 0; n < slots; ++n)
+        {
+            uint i = ((batch + n * samples) * p.channels + k) * p.spatial + j;
+            norm[n] = (inputData[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
+            grad[n] = second[VKDNN_INDEX(p.offset[1] + i)];
+            sum += vec2(grad[n] * norm[n], grad[n]);
+        }
+    }
+    sum = combine(sum);
+    if (lane == 0)
+    {
+        ds[VKDNN_INDEX(p.offset[4] + k)] = sum.x;
+        db[VKDNN_INDEX(p.offset[5] + k)] = sum.y;
+    }
+    sum /= float(p.inner);
+    if (j < p.spatial)
+    {
+        float factor = bias[VKDNN_INDEX(p.offset[3] + k)] * inv;
+        [[unroll]] for (uint n = 0; n < slots; ++n)
+        {
+            uint i = ((batch + n * samples) * p.channels + k) * p.spatial + j;
+            dx[VKDNN_INDEX(p.offset[2] + i)] = factor * (grad[n] - sum.y - norm[n] * sum.x);
         }
     }
 }
@@ -462,6 +505,11 @@ void shortPlane(uint plane, uint lane, uint batches)
 }
 void main()
 {
+    if (stage >= 27)
+    {
+        backwardChannel(gl_WorkGroupID.x);
+        return;
+    }
     if (stage >= 18)
     {
         registerChannel(gl_WorkGroupID.x);
@@ -514,13 +562,34 @@ void main()
         if (plane < p.count / p.spatial) { reducePlane(plane, lane, batches, width); }
         return;
     }
-    uint channel = group / p.counterLow;
-    uint firstBatch = (group % p.counterLow) * (stage == 2 ? Planes : 1);
+    // Visit recent planes first and keep adjacent channels together on medium planes.
+    if (batches >= 32 && p.spatial <= 1024)
+    {
+        group = p.counterHigh - 1 - group;
+    }
+    bool contiguous = stage != 2 && batches >= 32 && p.spatial <= 1024;
+    uint channel = contiguous ? group % p.channels : group / p.counterLow;
+    uint firstBatch = contiguous ? group / p.channels : (group % p.counterLow) * (stage == 2 ? Planes : 1);
     if (gl_SubgroupID == 0) { merge(channel, firstBatch, lane, batches); }
     barrier();
     if (stage == 9 || stage == 15)
     {
         vec2 affine = moments[VKDNN_INDEX(p.channels * batches + channel)].xy;
+        if (stage == 15 && ((p.offset[0] | p.offset[1]) & 3u) == 0 && p.alpha == 1 && p.beta == 0)
+        {
+            uint start = (firstBatch * p.channels + channel) * p.spatial;
+            uint head = (4 - (start & 3u)) & 3u;
+            uint end = head + ((p.spatial - head) & ~3u);
+            uint j = gl_LocalInvocationIndex;
+            if (head + 4 * j < end) { apply((start + head) / 4 + j, affine); }
+            uint scalar = j < head ? j : end + (j - head);
+            if (scalar < p.spatial)
+            {
+                uint idx = start + scalar;
+                second[VKDNN_INDEX(p.offset[1] + idx)] = affine.x * ((inputData[VKDNN_INDEX(p.offset[0] + idx)] - stats.x) * stats.y) + affine.y;
+            }
+            return;
+        }
         for (uint j = gl_LocalInvocationIndex; j < p.spatial; j += 128)
         {
             uint idx = (firstBatch * p.channels + channel) * p.spatial + j;

@@ -17,7 +17,8 @@ p;
 
 layout(constant_id = 0) const uint spec = 16;
 // 128 and 129 are unit-stride tiles. 133 expands dY and 138 reduces paired filters.
-// 141 expands dY for groups of up to eight input channels. 144 computes 24 filters.
+// 141 and 145 handle up to eight input gradients per group at strides two and one.
+// 144, 148 and 152 compute 24, 16 and 8 forward filters.
 const uint width = spec / 4;
 const uint direction = spec % 4;
 shared float tile[spec >= 128 ? 1 : 4 * 324];
@@ -32,10 +33,13 @@ void store(uint i, float v)
     }
     y[VKDNN_INDEX(p.cOffset + i)] = val;
 }
-const uint tileWidth = 16, tileHeight = 4;
-const uint forwardSpan = spec == 144 ? 24 : 32;
-const uint outputChannels = spec == 141 ? 8 : forwardSpan;
-// A 16x4 spatial block shares a one-pixel halo and up to 32 output filters.
+// Two-channel input gradients cover a taller spatial tile.
+const uint laneChannels = spec == 153 ? 2 : 8;
+const uint lanePositions = 128 / laneChannels;
+const uint tileWidth = 16, tileHeight = lanePositions / 4;
+const uint forwardSpan = spec == 148 ? 16 : (spec == 144 ? 24 : 32);
+const uint outputChannels = (spec == 141 || spec == 145 || spec == 152 || spec == 153) ? laneChannels : forwardSpan;
+// Each spatial block shares a one-pixel halo and up to 32 output filters.
 const uint rowPitch = tileWidth + 2;
 const uint plane = rowPitch * (tileHeight + 2);
 shared float pixels[spec >= 128 && spec != 138 ? 4 * plane : 1];
@@ -51,10 +55,10 @@ void tiled()
     uint imageGroup = gl_WorkGroupID.y / blocks;
     uint channel = gl_WorkGroupID.y % blocks * outputChannels;
     uint group = imageGroup % p.groups;
-    const uint vectors = outputChannels / 8;
+    const uint vectors = outputChannels / laneChannels;
     vec4 sums[vectors];
     [[unroll]] for (uint j = 0; j < vectors; ++j) { sums[j] = vec4(0); }
-    uint pos = lane % 16, oc = lane / 16;
+    uint pos = lane % lanePositions, oc = lane / lanePositions;
     for (uint base = 0; base < depth; base += 4)
     {
         [[unroll]] for (uint idx = lane; idx < 4 * plane; idx += 128)
@@ -98,21 +102,21 @@ void tiled()
             vec4 value;
             [[unroll]] for (uint l = 0; l < 4; ++l)
             {
-                uint r = pos + 16 * l;
+                uint r = pos + lanePositions * l;
                 value[l] = pixels[origin + (r / tileWidth * rowPitch + r % tileWidth)];
             }
-            [[unroll]] for (uint j = 0; j < vectors; ++j) { sums[j] = fma(value, vec4(coeff[k * (outputChannels + 1) + oc + j * 8]), sums[j]); }
+            [[unroll]] for (uint j = 0; j < vectors; ++j) { sums[j] = fma(value, vec4(coeff[k * (outputChannels + 1) + oc + j * laneChannels]), sums[j]); }
         }
         barrier();
     }
     [[unroll]] for (uint j = 0; j < vectors; ++j)
     {
-        uint dst = channel + oc + j * 8;
+        uint dst = channel + oc + j * laneChannels;
         if (dst < outputs)
         {
             [[unroll]] for (uint l = 0; l < 4; ++l)
             {
-                uint r = pos + 16 * l, y0 = top + r / tileWidth, x0 = left + r % tileWidth;
+                uint r = pos + lanePositions * l, y0 = top + r / tileWidth, x0 = left + r % tileWidth;
                 if (y0 < p.h && x0 < p.w) { store(((imageGroup * outputs + dst) * p.h + y0) * p.w + x0, sums[j][l]); }
             }
         }

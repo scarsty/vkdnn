@@ -167,7 +167,14 @@ target_sources(vkdnn PRIVATE "${SPATIAL_SPV}")
 target_include_directories(vkdnn PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(vkdnn PRIVATE src/ops/convolution_query.cpp)
 target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}" "${GEMM_BATCH_SPV}")
-foreach(STAGE split merge split_nn)
+foreach(rows 32 64)
+    set(panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_panel_${rows}_spv.inc")
+    vkdnn_shader("${panel}"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DTILE_ROWS=${rows} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_panel.comp" -o "${panel}"
+        DEPENDS src/ops/gemm_split_panel.comp VERBATIM)
+    target_sources(vkdnn PRIVATE "${panel}")
+endforeach()
+foreach(STAGE split merge split_nn split_small split_rect)
     set(SPLIT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_${STAGE}_spv.inc")
     vkdnn_shader("${SPLIT_SPV}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_${STAGE}.comp" -o "${SPLIT_SPV}"
@@ -193,6 +200,18 @@ find_program(VKDNN_SPIRV_VAL NAMES spirv-val HINTS "${VKDNN_VULKAN_BIN}" REQUIRE
 if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
+# Keep the unmasked tile free of tail checks even before driver specialization.
+foreach(variant tail k16 plain)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_nn_${variant}_spv.inc")
+    vkdnn_shader("${output}"
+        COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC} -DNN_TILE=${variant}
+            -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_nn_register_tile.comp -DOUTPUT=${output}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+        DEPENDS src/ops/gemm_nn_register_tile.comp cmake/vkdnn.cmake VERBATIM)
+    target_sources(vkdnn PRIVATE "${output}")
+endforeach()
+
 foreach(module loss_mean stride_pair_image stride_pair_filter stride_pair_tail narrow_image narrow_filter winograd_image winograd_filter_transform winograd_filter_product winograd_filter_fold linear_row_tail linear_prefetch gemm_nt_prefetch linear_vector linear_forward linear_weight point_scalar stride3_rows stride3_small_input group_plane depthwise_plane layer_rows convolution_rgb_seven convolution_stride_forward_panel convolution_stride_forward_block convolution_stride_forward_packed convolution_stride_forward_rgb convolution_crop_rgb convolution_dx_crop_rgb convolution_dx_stride_ordered_phase convolution_dx_stride_compact_phase convolution_dx_stride_weight_panel convolution_dx_stride_packed_phase convolution_dx_rgb_window convolution_spatial_panel convolution_patch_panel convolution_dw_patch_small convolution_patch_small convolution_bias_rows convolution_dx_stride_rgb convolution_bias_chunk convolution_bias_merge pool_backward_wide pool_max_overlap layout_transpose concat_channels concat_many channel_elementwise softmax_long_row reverse_pool_backward_pair convolution_dw_stride_direct_wide convolution_dw_stride_slim convolution_dw_stride_rgb_panel convolution_dw_stride_packed_merge convolution_dw_row_aligned convolution_dw_stride_channel_vector convolution_dw_stride_vector_partial convolution_dw_stride_tap_merge convolution_dw_stride_transpose_merge gemm_batch_tail gemm_batch_nt_tail gemm_tn_register_tile gemm_tn_square_panel gemm_nn_register_tile gemm_nn_vector_panel gemm_nn_square_panel gemm_nn_row_panel gemm_nn_short_row_panel gemm_nn_column_panel gemm_nn_tall_column_panel gemm_nt_register_tile gemm_nt_wide_panel gemm_nt_square_panel gemm_nt_column_panel)
     set(merge_input "")
     if(module STREQUAL "convolution_dw_stride_packed_merge" OR module STREQUAL "convolution_dw_stride_tap_merge")
@@ -388,7 +407,17 @@ endif()
 
 include(CTest)
 include(cmake/vkdnn.cmake)
-include(moe.cmake)
+set(moe_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/moe_spv.inc")
+vkdnn_shader("${moe_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/moe.comp" -o "${moe_spv}"
+    DEPENDS src/ops/moe.comp src/ops/moe_layout.inc VERBATIM)
+target_sources(vkdnn PRIVATE "${moe_spv}")
+if(BUILD_TESTING)
+    add_executable(vkdnn_moe_test tests/moe_test.cpp)
+    target_link_libraries(vkdnn_moe_test PRIVATE vkdnn)
+    add_test(NAME vkdnn_moe COMMAND vkdnn_moe_test)
+    set_tests_properties(vkdnn_moe PROPERTIES RUN_SERIAL TRUE)
+endif()
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

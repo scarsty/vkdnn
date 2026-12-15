@@ -58,7 +58,7 @@ void main()
         if (i >= p.k * inputs * 9) { return; }
         uint tap = i % 9, oc = i / 9 % filters, ic = i / 9 / filters;
         uint g = ic / inputs;
-        yout[VKDNN_INDEX(i)] = a[VKDNN_INDEX(p.aOffset + ((g * filters + oc) * inputs + ic % inputs) * 9 + 8 - tap)];
+        yout[VKDNN_INDEX(p.cOffset + i)] = a[VKDNN_INDEX(p.aOffset + ((g * filters + oc) * inputs + ic % inputs) * 9 + 8 - tap)];
         return;
     }
 

@@ -571,6 +571,17 @@ int main()
             }
         }
     }
+    // Small output tiles, partial K slabs, strided output and gradient accumulation.
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 27, 16, 102400, 1, 0, false, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 25, 50, 4097, 1, 1);
+    for (auto op : { VKBLAS_OP_N, VKBLAS_OP_T })
+    {
+        numerical(handle, op, VKBLAS_OP_N, 67, 35, 12291, -0.75f, 0.25f);
+        numerical(handle, op, VKBLAS_OP_N, 99, 39, 12305, 0.5f, -0.0f);
+        numerical(handle, op, VKBLAS_OP_N, 1024, 1024, 144, -0.75f, -0.0f, true, true);
+    }
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 17, 9, 65535, 0.7f, -0.4f);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 31, 15, 2048, 1, 0);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 68, 36, 4097, 1, 0, false, true);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 137, 1, 1);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 129, 51, 137, 0, -2);

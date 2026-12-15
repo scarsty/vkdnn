@@ -285,9 +285,9 @@ void batchNonfinite(vkdnnHandle_t handle, int n = 2, int spatial = 1024, int ali
     compare(db, { 0, 0 });
 }
 
-void group(vkdnnHandle_t handle, int width = 7, int height = 5)
+void group(vkdnnHandle_t handle, int width = 7, int height = 5, int n = 3, int groups = 2)
 {
-    constexpr int n = 3, channels = 6, groups = 2;
+    constexpr int channels = 6;
     const int spatial = width * height, inner = channels / groups * spatial, count = n * channels * spatial;
     Device x(count), y(count), dy(count), dx(count), scale(channels), bias(channels), mean(n * groups), inv(n * groups), ds(channels), db(channels);
     auto hx = signal(count, 13), hd = signal(count, 5), hs = signal(channels, 23), hb = signal(channels, 17);
@@ -627,6 +627,12 @@ int main(int argc, char** argv)
     group(handle, 32, 16);
     group(handle, 57, 9);
     group(handle, 68, 39);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 32, 5, 17, 19, 4);
+    group(handle, 12, 20, 17);
+    group(handle, 32, 24, 17, 6);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 65, 5, 14, 14, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 99, 3, 19, 19);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 128, 5, 28, 28, 4);
     lrn(handle);
     lrnBackwardTile(handle, 252, 5, true);
     lrnBackwardTile(handle, 256, 5, true);

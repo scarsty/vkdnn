@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 layout(local_size_x = 128) in;
@@ -16,6 +17,7 @@ layout(push_constant) uniform Params
 }
 p;
 
+layout(constant_id = 0) const uint retain = 0;
 shared float sums[128];
 
 float reduceSum(vec4 sum, uint lane)
@@ -41,6 +43,39 @@ void main()
     uint base = owner * inner;
     uint xd = p.offset[0] / 4 + base;
     uint yd = p.offset[1] / 4 + base;
+    if (retain != 0)
+    {
+        vec4 values[32], acc = vec4(0);
+        [[unroll]] for (uint q = 0; q < 32; ++q)
+        {
+            uint j = lane + q * 128;
+            values[q] = j < inner ? x[VKDNN_INDEX(xd + j)] : vec4(0);
+            acc += values[q];
+        }
+        float center = reduceSum(acc, lane) / float(p.inner);
+        acc = vec4(0);
+        [[unroll]] for (uint q = 0; q < 32; ++q)
+        {
+            values[q] = lane + q * 128 < inner ? values[q] - center : vec4(0);
+            acc += values[q] * values[q];
+        }
+        float factor = inversesqrt(reduceSum(acc, lane) / float(p.inner) + p.epsilon);
+        if (lane == 0)
+        {
+            mean[VKDNN_INDEX(p.offset[4] + owner)] = center;
+            invStd[VKDNN_INDEX(p.offset[5] + owner)] = factor;
+        }
+        [[unroll]] for (uint q = 0; q < 32; ++q)
+        {
+            uint j = lane + q * 128;
+            if (j < inner)
+            {
+                uint ch = ((base + j) / (p.spatial / 4)) % p.channels;
+                y[VKDNN_INDEX(yd + j)] = scale[VKDNN_INDEX(p.offset[2] + ch)] * (values[q] * factor) + bias[VKDNN_INDEX(p.offset[3] + ch)];
+            }
+        }
+        return;
+    }
     vec4 sum = vec4(0.0);
     for (uint j = lane; j < inner; j += 128) { sum += x[VKDNN_INDEX(xd + j)]; }
     float m = reduceSum(sum, lane) / float(p.inner);

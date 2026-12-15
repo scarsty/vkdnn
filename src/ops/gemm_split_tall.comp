@@ -1,0 +1,138 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#ifdef VECTOR_A
+#ifndef COLUMNS
+#define COLUMNS 48
+#endif
+#define STEP 16
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+#else
+#define COLUMNS 64
+#ifdef TRANSPOSE_A
+#define STEP 32
+#else
+#define STEP 16
+#endif
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+#endif
+layout(local_size_x = COLUMNS * 4) in;
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) writeonly buffer Partial { vec4 partial[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+
+// A 128-row panel splits K along workgroup Y. Each lane accumulates
+// two groups of four rows and four columns, then writes aligned partials.
+#if defined(TRANSPOSE_A) || defined(VECTOR_A)
+shared vec4 tileA[32][33], tileB[32][COLUMNS / 4 + 1];
+#else
+shared vec4 tileA[32][32], tileB[32][COLUMNS / 4];
+#endif
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tilesN = (p.n + COLUMNS - 1) / COLUMNS;
+    uint split = gl_WorkGroupID.y / tilesN, parts = gl_NumWorkGroups.y / tilesN;
+    uint col = gl_WorkGroupID.y % tilesN * COLUMNS;
+    uint chunks = (p.k + 31) / 32;
+    uint first = chunks * split / parts * 32, end = min(p.k, chunks * (split + 1) / parts * 32);
+#ifdef TRANSPOSE_A
+    uint x = lane % 8 + lane / 128 * 8, y = lane / 8 % 16;
+#else
+    uint x = lane % 16, y = lane / 16;
+#endif
+    vec4 total[8];
+    [[unroll]] for (uint t = 0; t < 8; t++)
+    {
+        total[t] = vec4(0);
+    }
+    for (uint base = first; base < end; base += 32)
+    {
+        uint k = base + lane % 32;
+        [[unroll]] for (uint j = 0; j < 2; j++)
+        {
+            uint bc = lane / 32 + j * (COLUMNS / 8);
+            vec4 br;
+            [[unroll]] for (uint l = 0; l < 4; l++)
+            {
+                uint cc = col + bc * 4 + l;
+                br[l] = cc < p.n && k < end ? b[VKDNN_INDEX(p.bOffset + cc * p.ldb + k)] : 0;
+            }
+            tileB[lane % 32][bc] = br;
+        }
+#ifdef TRANSPOSE_A
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint ar = lane / 32 + j * 8;
+            vec4 av;
+            [[unroll]] for (uint l = 0; l < 4; l++)
+            {
+                uint rr = ar * 4 + l;
+                av[l] = rr < p.m && k < end ? a[VKDNN_INDEX(p.aOffset + rr * p.lda + k)] : 0;
+            }
+            tileA[lane % 32][ar] = av;
+        }
+#elif defined(VECTOR_A)
+        [[unroll]] for (uint j = 0; j < 6; j++)
+        {
+            uint slot = lane + j * COLUMNS * 4, ar = slot % 32, ak = slot / 32, rr = ar * 4;
+            if (ak < 32)
+            {
+                tileA[ak][ar] = rr < p.m && base + ak < end ? a[VKDNN_INDEX((p.aOffset + rr + (base + ak) * p.lda) / 4)] : vec4(0);
+            }
+        }
+#else
+        [[unroll]] for (uint j = 0; j < 16; j++)
+        {
+            uint ar = lane % 128, ak = lane / 128 + j * 2;
+            tileA[ak][ar / 4][ar % 4] = ar < p.m && base + ak < end ? a[VKDNN_INDEX(p.aOffset + ar + (base + ak) * p.lda)] : 0;
+        }
+#endif
+        barrier();
+        // Limit the product chain to one K32 slab before adding to the totals.
+        vec4 sums[8];
+        [[unroll]] for (uint t = 0; t < 8; t++)
+        {
+            sums[t] = vec4(0);
+        }
+        for (uint off = 0; off < 32; off += STEP)
+        {
+            [[unroll]] for (uint t = 0; t < STEP; t++)
+            {
+                vec4 bv = tileB[off + t][y];
+                [[unroll]] for (uint r = 0; r < 2; r++)
+                {
+                    vec4 av = tileA[off + t][x + r * 16];
+                    [[unroll]] for (uint q = 0; q < 4; q++)
+                    {
+                        sums[r * 4 + q] += av * bv[q];
+                    }
+                }
+            }
+        }
+        barrier();
+        [[unroll]] for (uint t = 0; t < 8; t++)
+        {
+            total[t] += sums[t];
+        }
+    }
+    [[unroll]] for (uint r = 0; r < 2; r++)
+    {
+        [[unroll]] for (uint q = 0; q < 4; q++)
+        {
+            uint cc = col + 4 * y + q;
+            uint rr = 4 * (x + r * 16);
+            if (rr < p.m && cc < p.n)
+            {
+                partial[VKDNN_INDEX(((split * p.n + cc) * p.ldc + rr) / 4)] = total[r * 4 + q];
+            }
+        }
+    }
+}

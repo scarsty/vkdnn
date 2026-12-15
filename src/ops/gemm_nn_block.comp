@@ -1,0 +1,186 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#if defined(NN_REUSE) || defined(NN_DIRECT)
+layout(local_size_x = 64) in;
+#else
+layout(local_size_x = 128) in;
+#endif
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint splitK = 0;
+// Both layouts compute full 64 by 64 output tiles with beta zero.
+// A split dispatch stacks the partial outputs along the Y axis.
+void selectTile(out uint col, out uint firstK, out uint lengthK, out uint outputBase)
+{
+    col = gl_WorkGroupID.y * 64;
+    firstK = 0;
+    lengthK = p.k;
+    outputBase = p.cOffset / 4;
+#ifndef NN_DIRECT
+    if (splitK != 0)
+    {
+        uint part = col / p.n;
+        col %= p.n;
+        // Split whole K16 slabs, including the remainder in the final parts.
+        firstK = part * (p.k / 16) / p.batches * 16;
+        lengthK = (part + 1) * (p.k / 16) / p.batches * 16 - firstK;
+        outputBase = part * (p.m / 4) * p.n;
+    }
+#endif
+}
+#if defined(NN_REUSE) || defined(NN_DIRECT)
+// Eight rows and eight columns per lane reuse the full K16 panel.
+#ifdef NN_DIRECT
+shared vec4 tileA[16][17];
+#else
+shared vec4 tileA[16][16];
+#endif
+shared vec4 tileB[16][16];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint x = lane % 8, y = lane / 8;
+    uint row = gl_WorkGroupID.x * 16;
+    uint col, firstK, lengthK, outputBase;
+    selectTile(col, firstK, lengthK, outputBase);
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
+    precise vec4 sums[16];
+    [[unroll]] for (uint j = 0; j < 16; j++)
+    {
+        sums[j] = vec4(0);
+    }
+    for (uint base = 0; base < lengthK; base += 16)
+    {
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint slot = lane + i * 64;
+            uint ar = slot % 16, ak = slot / 16;
+            // Explicit tile bounds improve code generation for the unrolled loads.
+            if (ak < 16)
+            {
+                tileA[ak][ar] = a[VKDNN_INDEX(p.aOffset / 4 + firstK * lda + row + ar + (base + ak) * lda)];
+            }
+        }
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint slot = lane + i * 64, bk = slot % 4, bc = slot / 4;
+            if (bc < 64)
+            {
+                vec4 bv = b[VKDNN_INDEX(p.bOffset / 4 + firstK / 4 + (col + bc) * ldb + base / 4 + bk)];
+                [[unroll]] for (uint j = 0; j < 4; j++)
+                {
+                    tileB[bk * 4 + j][(bc / 4) ^ bk][bc % 4] = bv[j];
+                }
+            }
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 16; k++)
+        {
+            [[unroll]] for (uint i = 0; i < 2; i++)
+            {
+                vec4 av = tileA[k][x + i * 8];
+                [[unroll]] for (uint j = 0; j < 2; j++)
+                {
+                    vec4 bv = tileB[k][(y + j * 8) ^ (k / 4)];
+                    [[unroll]] for (uint q = 0; q < 4; q++)
+                    {
+                        uint idx = (i * 2 + j) * 4 + q;
+                        sums[idx] = fma(av, vec4(bv[q]), sums[idx]);
+                    }
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint i = 0; i < 2; i++)
+    {
+        [[unroll]] for (uint j = 0; j < 2; j++)
+        {
+            [[unroll]] for (uint q = 0; q < 4; q++)
+            {
+                uint idx = (i * 2 + j) * 4 + q;
+                uint pos = outputBase + row + x + i * 8 + (col + (y + j * 8) * 4 + q) * ldc;
+                c[VKDNN_INDEX(pos)] = p.alpha * sums[idx];
+            }
+        }
+    }
+}
+
+#else
+shared vec4 tileA[32][17], tileB[32][16];
+void accumulate(uint depth, uint base, uint lane, uint lda, uint ldb, uint aStart, uint bStart, inout vec4 sums[8])
+{
+    uint bk = lane % 8, group = lane / 8;
+    [[unroll]] for (uint i = 0; i < depth / 8; i++)
+    {
+        uint ak = lane / 16 + 8 * i;
+        tileA[ak][lane % 16] = a[VKDNN_INDEX(aStart + (base + ak) * lda)];
+    }
+    if (bk < depth / 4)
+    {
+        uint offset = bStart + base / 4;
+        vec4 v0 = b[VKDNN_INDEX(offset)], v1 = b[VKDNN_INDEX(offset + ldb)], v2 = b[VKDNN_INDEX(offset + 2 * ldb)], v3 = b[VKDNN_INDEX(offset + 3 * ldb)];
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            tileB[bk * 4 + i][group ^ bk] = vec4(v0[i], v1[i], v2[i], v3[i]);
+        }
+    }
+    barrier();
+    [[unroll]] for (uint k = 0; k < depth; k++)
+    {
+        vec4 av = tileA[k][lane % 16];
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            vec4 bv = tileB[k][(2 * (lane / 16) + i) ^ (k / 4)];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                sums[i * 4 + j] = fma(av, vec4(bv[j]), sums[i * 4 + j]);
+            }
+        }
+    }
+    barrier();
+}
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint row = gl_WorkGroupID.x * 16 + lane % 16;
+    uint col, firstK, lengthK, outputBase;
+    selectTile(col, firstK, lengthK, outputBase);
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
+    uint bk = lane % 8, group = lane / 8;
+    uint aStart = p.aOffset / 4 + firstK * lda + row;
+    uint bStart = p.bOffset / 4 + firstK / 4 + (col + group * 4) * ldb + bk;
+    precise vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        sums[i] = vec4(0);
+    }
+    // Consume a half panel first so the steady loop needs no bounds checks.
+    uint first = lengthK % 32;
+    if (first != 0)
+    {
+        uint base = 0;
+        accumulate(16, base, lane, lda, ldb, aStart, bStart, sums);
+    }
+    for (uint base = first; base < lengthK; base += 32)
+    {
+        accumulate(32, base, lane, lda, ldb, aStart, bStart, sums);
+    }
+    uint dst = outputBase + row + (col + 8 * (lane / 16)) * ldc;
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        c[VKDNN_INDEX(dst + i * ldc)] = p.alpha * sums[i];
+    }
+}
+#endif

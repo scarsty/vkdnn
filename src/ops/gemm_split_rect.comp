@@ -1,0 +1,76 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) writeonly buffer Partial { float partial[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint transposeA = 0;
+// Each workgroup accumulates a 64 by 32 output tile from 16-element K slabs.
+shared vec4 leftTile[16][17], rightTile[16][9];
+void main()
+{
+    uint tilesN = (p.n + 31) / 32;
+    uint split = gl_WorkGroupID.y / tilesN, tileN = gl_WorkGroupID.y % tilesN;
+    uint parts = gl_NumWorkGroups.y / tilesN;
+    uint tilesK = (p.k + 15) / 16;
+    uint first = tilesK * split / parts * 16, end = tilesK * (split + 1) / parts * 16;
+    uint lane = gl_LocalInvocationIndex, x = lane % 16, y = lane / 16;
+    uint row = gl_WorkGroupID.x * 64, col = tileN * 32;
+    // Keep separate even and odd sums to shorten each accumulation chain.
+    vec4 acc[4], odd[4];
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        acc[i] = vec4(0);
+        odd[i] = vec4(0);
+    }
+    for (uint base = first; base < end; base += 16)
+    {
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            uint slot = lane + i * 128;
+            uint u = slot / 16, v = slot % 16;
+            uint ar = transposeA != 0 ? u : slot % 64, ak = transposeA != 0 ? v : slot / 64;
+            uint ai = transposeA != 0 ? (row + ar) * p.lda + base + ak : row + ar + (base + ak) * p.lda;
+            // All lanes reach both barriers, including padded rows, columns and K values.
+            float av = row + ar < p.m && base + ak < p.k ? a[VKDNN_INDEX(p.aOffset + ai)] : 0;
+            float bv = u < 32 && col + u < p.n && base + v < p.k ? b[VKDNN_INDEX(p.bOffset + (col + u) * p.ldb + base + v)] : 0;
+            leftTile[ak][ar / 4][ar % 4] = av;
+            if (u < 32) { rightTile[v][u / 4][u % 4] = bv; }
+        }
+        barrier();
+        [[unroll]] for (uint j = 0; j < 16; j++)
+        {
+            vec4 av = leftTile[j][x], lo = rightTile[j][y];
+            [[unroll]] for (uint q = 0; q < 4; q++)
+            {
+                if ((j & 1) == 0) { acc[q] += av * lo[q]; }
+                else
+                {
+                    odd[q] += av * lo[q];
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        uint cc = col + y * 4 + j;
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint rr = row + x * 4 + i;
+            if (rr < p.m && cc < p.n)
+            {
+                partial[VKDNN_INDEX((split * p.n + cc) * p.m + rr)] = acc[j][i] + odd[j][i];
+            }
+        }
+    }
+}

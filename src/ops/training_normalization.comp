@@ -249,13 +249,26 @@ void batchStatsMerge(uint k, uint lane)
 
 void batchGradPartial(uint shard, uint lane, uint k, uint first, uint size, uint base, bool contiguous, vec2 stats)
 {
-    vec2 sum = vec2(0.0);
+    precise vec2 sum = vec2(0.0);
+    precise float correction = 0;
     for (uint j = lane; j < size; j += 64)
     {
         uint i = shardElement(k, first, base, contiguous, j);
         float dy = b[VKDNN_INDEX(p.offset[1] + i)];
         float xhat = (a[VKDNN_INDEX(p.offset[0] + i)] - stats.x) * stats.y;
-        sum += vec2(dy * xhat, dy);
+        sum.x += dy * xhat;
+        // Long channels can lose small bias gradients to cancellation within each shard.
+        if (p.inner >= 65536)
+        {
+            precise float adjusted = dy - correction;
+            precise float next = sum.y + adjusted;
+            correction = isinf(next) ? 0.0 : (next - sum.y) - adjusted;
+            sum.y = next;
+        }
+        else
+        {
+            sum.y += dy;
+        }
     }
     sum = reducePair(sum, lane);
     if (lane == 0)

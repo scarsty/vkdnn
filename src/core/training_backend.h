@@ -321,7 +321,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         }
     }
     // A complete power-of-two batch can use a fixed register array without per-sample guards.
-    if (p.op == BatchTrain && p.activation == 0 && p.spatial >= 32 && p.spatial <= 128 && p.alpha == 1 && p.beta == 0
+    if ((p.op == BatchTrain || (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0 && p.inner / p.spatial <= 64)) && p.activation == 0 && p.spatial >= 32 && p.spatial <= 128 && p.alpha == 1 && p.beta == 0
         && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)
     {
         auto tiled = p;
@@ -331,6 +331,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         {
             // Split the lanes across two images when a plane fits in half a workgroup.
             uint32_t stage = p.spatial <= 64 ? 23 : 19;
+            if (p.op == BatchBackward) { stage = p.spatial <= 64 ? 30 : 27; }
             for (uint32_t capacity = 16; capacity < batches; capacity *= 2) { ++stage; }
             return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &tiled, sizeof(tiled), p.channels, 1, stage);
         }
@@ -355,7 +356,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         }
     }
     // Reduce each spatial plane independently, then merge the batch while applying the affine transform.
-    if (p.op == BatchTrain && p.activation == 0 && p.spatial > 256 && p.spatial <= 20480 && p.inner / p.spatial <= 32 && limits.maxComputeSharedMemorySize >= 64 && (p.spatial <= 4096 || (p.alpha == 1 && p.beta == 0 && (p.offset[0] & 3u) == (p.offset[1] & 3u))) && context->batchTrainPlaneSupported)
+    if (p.op == BatchTrain && p.activation == 0 && p.spatial > 256 && p.spatial <= 20480 && (p.inner / p.spatial <= 32 || (p.spatial <= 1024 && p.inner / p.spatial <= 128)) && limits.maxComputeSharedMemorySize >= 64 && (p.spatial <= 4096 || (p.alpha == 1 && p.beta == 0 && (p.offset[0] & 3u) == (p.offset[1] & 3u))) && context->batchTrainPlaneSupported)
     {
         const uint32_t planes = p.count / p.spatial;
         auto tiled = p;
@@ -384,7 +385,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, &p, sizeof(p), (p.spatial - 1) / 256 + 1, p.count / p.spatial, 1);
     }
     if (p.op == BatchTrain && p.activation == 0 && p.inner > batchShard
-        && p.spatial >= 32 * 4 && p.spatial <= 2 * 32 * 4 && p.inner / p.spatial <= 2 * 32
+        && p.spatial >= 32 * 4 && p.spatial <= 2 * 32 * 4 && p.inner / p.spatial <= 128
         && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0 && context->batchTrainPlaneSupported)
     {
         const uint32_t planes = p.count / p.spatial;
@@ -443,7 +444,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                 &vector, sizeof(vector), x, y);
         }
     }
-    if (p.op == GroupBackward && p.spatial >= 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
+    if (p.op == GroupBackward && (p.spatial >= 512 || (p.spatial >= 128 && p.count / p.channels / p.spatial >= 16)) && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
     {
         const uint32_t x = std::min(p.owners, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (p.owners - 1) / x + 1;
@@ -456,6 +457,30 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
 #include "training_group_backward_vec4_index64_spv.inc"
                 ;
             static constexpr vkdnn::ShaderBinary code[] = { code32, code64 };
+            // With one channel per group, the data pass can also produce per-image parameter gradients.
+            const uint32_t samples = p.count / p.spatial;
+            const uint32_t batch = samples / p.channels;
+            if (p.inner == p.spatial && batch >= 16 && batch <= 256 && samples <= limits.maxComputeWorkGroupCount[0] && p.spatial >= 512)
+            {
+                size_t bytes = size_t(samples) * 2 * sizeof(float);
+                if (bytes <= limits.maxStorageBufferRange)
+                {
+                    auto status = ensureBatchScratch(context, bytes);
+                    if (status != vkdnnSuccess) { return status; }
+                    auto split = p;
+                    split.counterLow = 1;
+                    vkdnnMemory_t io[8];
+                    std::copy_n(memory, 8, io);
+                    io[4] = io[5] = context->batchNormPartial;
+                    status = dispatchBuffers(context, io, 8, code, &split, sizeof(split), samples, 1);
+                    if (status != vkdnnSuccess) { return status; }
+                    split.counterLow = 2;
+                    io[0] = context->batchNormPartial;
+                    io[4] = memory[4];
+                    io[5] = memory[5];
+                    return dispatchBuffers(context, io, 8, code, &split, sizeof(split), p.channels, 1);
+                }
+            }
             return dispatchBuffers(context, memory, 8, code, &p, sizeof(p), x, y);
         }
     }
@@ -467,7 +492,9 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (p.owners - 1) / x + 1;
         if (y <= limits.maxComputeWorkGroupCount[1])
         {
-            return dispatchBuffers(context, memory, 6, groupForwardVec4Spirv, &p, sizeof(p), x, y);
+            // Retain centered values only when the second input pass would exceed cache.
+            const bool retain = p.inner > 8192 && p.inner <= 16384 && p.count >= 24u * 1024u * 1024u;
+            return dispatchBuffers(context, memory, 6, groupForwardVec4Spirv, &p, sizeof(p), x, y, uint32_t(retain));
         }
     }
     if (dropout)

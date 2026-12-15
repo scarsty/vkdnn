@@ -1,0 +1,146 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#ifndef TILE_COLS
+#define TILE_COLS 32
+#endif
+layout(local_size_x = TILE_ROWS * TILE_COLS / 16) in;
+#ifdef VECTOR_A
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+#else
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+#endif
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) writeonly buffer Partial { vec4 partial[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint transposeA = 0;
+// Each workgroup accumulates a panel of 4 by 4 register tiles in 32-element K steps.
+shared vec4 leftTile[32][TILE_ROWS / 4 + 1], rightTile[32][TILE_COLS / 4 + 1];
+void main()
+{
+    uint tilesN = (p.n + TILE_COLS - 1) / TILE_COLS;
+    uint split = gl_WorkGroupID.y / tilesN, tileN = gl_WorkGroupID.y % tilesN;
+    uint parts = gl_NumWorkGroups.y / tilesN;
+    // Keep long reductions on their original K16 boundaries to preserve accumulation order.
+    uint slab = p.k < 12288 ? 32 : 16;
+    uint tilesK = (p.k + slab - 1) / slab;
+    uint first = tilesK * split / parts * slab, end = tilesK * (split + 1) / parts * slab;
+    end = min(end, p.k);
+    uint lane = gl_LocalInvocationIndex, x = lane % (TILE_ROWS / 4), y = lane / (TILE_ROWS / 4);
+    uint row = gl_WorkGroupID.x * TILE_ROWS, col = tileN * TILE_COLS;
+    // Keep separate even and odd sums to shorten each accumulation chain.
+    vec4 acc[4], odd[4];
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        acc[i] = vec4(0);
+        odd[i] = vec4(0);
+    }
+#if TILE_COLS > 32
+    // Wide panels cover more K per workgroup. Reduce every K32 slab separately
+    // to limit roundoff on long dot products.
+    vec4 total[4];
+    [[unroll]] for (uint i = 0; i < 4; i++) { total[i] = vec4(0); }
+#endif
+    // TN loads consecutive K values. NN reads consecutive rows of A.
+    for (uint base = first; base < end; base += 32)
+    {
+        uint kk = lane % 32, group = lane / 32;
+        uint k = base + kk;
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            vec4 al, br;
+            const uint warps = TILE_ROWS * TILE_COLS / 512;
+            uint at = group + j * warps;
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint ar = row + 4 * at + i, bc = col + 4 * at + i;
+#ifndef VECTOR_A
+                uint idx = ar * p.lda + k;
+                if (transposeA != 0 && j < 128 / TILE_COLS)
+                {
+                    al[i] = ar < p.m && k < end ? a[VKDNN_INDEX(p.aOffset + idx)] : 0;
+                }
+#endif
+                if (j < 128 / TILE_ROWS)
+                {
+                    br[i] = bc < p.n && k < end ? b[VKDNN_INDEX(p.bOffset + bc * p.ldb + k)] : 0;
+                }
+            }
+#ifdef VECTOR_A
+            // A workgroup reads eight K positions per iteration with aligned row vectors.
+            uint ri = lane % (TILE_ROWS / 4), ak = lane / (TILE_ROWS / 4) + 8 * j;
+            uint rr = row + 4 * ri;
+            leftTile[ak][ri] = rr < p.m && base + ak < end ? a[VKDNN_INDEX((p.aOffset + rr + (base + ak) * p.lda) / 4)] : vec4(0);
+#else
+            if (transposeA != 0)
+            {
+                if (j < 128 / TILE_COLS) { leftTile[kk][at] = al; }
+            }
+            else
+            {
+                [[unroll]] for (uint i = 0; i < 128 / TILE_COLS; i++)
+                {
+                    uint rr = row + lane % TILE_ROWS, ak = lane / TILE_ROWS + 8 * j + (TILE_COLS / 16) * i;
+                    leftTile[ak][lane % TILE_ROWS / 4][lane % 4] = rr < p.m && base + ak < end ? a[VKDNN_INDEX(p.aOffset + rr + (base + ak) * p.lda)] : 0;
+                }
+            }
+#endif
+            if (j < 128 / TILE_ROWS)
+            {
+                rightTile[kk][at] = br;
+            }
+        }
+        barrier();
+#ifdef VECTOR_A
+        const uint step = 8;
+#else
+        const uint step = 32;
+#endif
+        for (uint off = 0; off < 32; off += step)
+        {
+            [[unroll]] for (uint jj = 0; jj < step; jj++)
+            {
+                uint j = off + jj;
+                vec4 av = leftTile[j][x], lo = rightTile[j][y];
+                [[unroll]] for (uint q = 0; q < 4; q++)
+                {
+                    if ((j & 1) == 0) { acc[q] += av * lo[q]; }
+                    else
+                    {
+                        odd[q] += av * lo[q];
+                    }
+                }
+            }
+        }
+        barrier();
+#if TILE_COLS > 32
+        [[unroll]] for (uint q = 0; q < 4; q++)
+        {
+            total[q] += acc[q] + odd[q];
+            acc[q] = vec4(0);
+            odd[q] = vec4(0);
+        }
+#endif
+    }
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        uint cc = col + y * 4 + j;
+#if TILE_COLS > 32
+        vec4 result = total[j];
+#else
+        vec4 result = acc[j] + odd[j];
+#endif
+        uint rr = row + x * 4;
+        if (rr < p.m && cc < p.n)
+        {
+            partial[VKDNN_INDEX(((split * p.n + cc) * p.ldc + rr) / 4)] = result;
+        }
+    }
+}

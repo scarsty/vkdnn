@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer PairValues { vec2 pairs[]; };
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) buffer B { vec4 b[]; };
 layout(binding = 2, std430) buffer C { vec4 c[]; };
@@ -30,19 +31,59 @@ void main()
     uint plane = p.spatial / 4;
     uint inner = p.inner / 4;
     vec4 prod = vec4(0), total = vec4(0);
-    if (id < p.channels)
+    if (p.counterLow == 2)
+    {
+        uint j = lane * p.channels + id;
+        if (lane < p.count / p.channels / p.spatial)
+        {
+            vec2 pair = pairs[VKDNN_INDEX(j)];
+            prod.x = pair.x;
+            total.x = pair.y;
+        }
+    }
+    else if (p.counterLow == 1)
+    {
+        float mean = g[VKDNN_INDEX(p.offset[6] + id)], inv = h[VKDNN_INDEX(p.offset[7] + id)];
+        for (uint j = lane; j < inner; j += 256u)
+        {
+            uint i = id * inner + j;
+            vec4 dy = b[VKDNN_INDEX(p.offset[1] / 4 + i)];
+            prod += dy * ((a[VKDNN_INDEX(p.offset[0] / 4 + i)] - mean) * inv);
+            total += dy;
+        }
+    }
+    else if (id < p.channels)
     {
         uint groups = p.channels * plane / inner;
-        for (uint n = 0; n < p.count / p.channels / p.spatial; ++n)
+        uint batch = p.count / p.channels / p.spatial;
+        uint row = id * plane / inner;
+        // Distribute the full channel across lanes so short planes use all warps.
+        if (batch >= 16 && plane <= 256)
         {
-            uint base = (n * p.channels + id) * plane;
-            uint k = n * groups + id * plane / inner;
-            float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
-            for (uint j = lane; j < plane; j += 256u)
+            for (uint j = lane; j < batch * plane; j += 256u)
             {
-                vec4 dy = b[VKDNN_INDEX(p.offset[1] / 4 + base + j)];
-                prod += dy * ((a[VKDNN_INDEX(p.offset[0] / 4 + base + j)] - mean) * inv);
+                uint n = j / plane;
+                uint i = (n * p.channels + id) * plane + j % plane;
+                uint k = n * groups + row;
+                float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
+                vec4 dy = b[VKDNN_INDEX(p.offset[1] / 4 + i)];
+                prod += dy * ((a[VKDNN_INDEX(p.offset[0] / 4 + i)] - mean) * inv);
                 total += dy;
+            }
+        }
+        else
+        {
+            for (uint n = 0; n < p.count / p.channels / p.spatial; ++n)
+            {
+                uint base = (n * p.channels + id) * plane;
+                uint k = n * groups + id * plane / inner;
+                float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
+                for (uint j = lane; j < plane; j += 256u)
+                {
+                    vec4 dy = b[VKDNN_INDEX(p.offset[1] / 4 + base + j)];
+                    prod += dy * ((a[VKDNN_INDEX(p.offset[0] / 4 + base + j)] - mean) * inv);
+                    total += dy;
+                }
             }
         }
     }
@@ -68,7 +109,15 @@ void main()
         }
         barrier();
     }
-    if (id < p.channels)
+    if (p.counterLow == 1)
+    {
+        if (lane == 0)
+        {
+            e[VKDNN_INDEX(id * 2)] = partial[0].x;
+            e[VKDNN_INDEX(id * 2 + 1)] = partial[0].y;
+        }
+    }
+    else if (id < p.channels)
     {
         if (lane == 0)
         {
@@ -77,8 +126,9 @@ void main()
         }
         return;
     }
-    uint k = id - p.channels;
+    uint k = p.counterLow == 1 ? id : id - p.channels;
     vec2 avg = partial[0] / float(p.inner);
+    if (p.counterLow == 1) { avg *= d[VKDNN_INDEX(p.offset[3] + id % p.channels)]; }
     float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
     for (uint j = lane; j < inner; j += 256u)
     {

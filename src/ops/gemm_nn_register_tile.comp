@@ -15,8 +15,26 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint betaZero = 0;
-shared vec4 tileA[32][17];
-shared vec4 tileB[32][16];
+#ifdef NN_K16
+const uint depth = 16;
+#else
+const uint depth = 32;
+#endif
+#ifdef NN_PLAIN
+shared vec4 tileA[depth][16];
+#else
+shared vec4 tileA[depth][17];
+#endif
+shared vec4 tileB[depth][16];
+
+uint bankGroup(uint column, uint block)
+{
+#ifdef NN_PLAIN
+    return column;
+#else
+    return column ^ block;
+#endif
+}
 
 void main()
 {
@@ -26,34 +44,40 @@ void main()
     uint rowLane = lane % 16, colLane = lane / 16;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
     uint aStart = p.aOffset / 4 + rowGroup + rowLane;
-    uint bStart = p.bOffset / 4 + (colGroup + lane / 8) * ldb + lane % 8;
+    uint bStart = p.bOffset / 4 + (colGroup + lane / (depth / 4)) * ldb + lane % (depth / 4);
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
-    for (uint base = 0; base < p.k; base += 32)
+    for (uint base = 0; base < p.k; base += depth)
     {
-        [[unroll]] for (uint part = 0; part < 4; ++part)
+        [[unroll]] for (uint part = 0; part < depth / 8; ++part)
         {
             uint ak = colLane + 8 * part;
+            const uint columns = 512 / depth;
+            uint bk = lane % (depth / 4), bc = lane / (depth / 4) + columns * part;
+#ifdef NN_TAIL
+            tileA[ak][rowLane] = base + ak >= p.k ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
+            vec4 bv = base + 4 * bk >= p.k ? vec4(0) : b[VKDNN_INDEX(bStart + base / 4 + columns * part * ldb)];
+#else
             tileA[ak][rowLane] = a[VKDNN_INDEX(aStart + (base + ak) * lda)];
-            uint bk = lane % 8, bc = lane / 8 + 16 * part;
-            vec4 bv = b[VKDNN_INDEX(bStart + base / 4 + (16 * part) * ldb)];
+            vec4 bv = b[VKDNN_INDEX(bStart + base / 4 + columns * part * ldb)];
+#endif
             // XOR changes the shared bank quartet for each four-element K vector.
-            uint bcGroup = bc / 4 ^ bk, bcComponent = bc % 4;
+            uint bcGroup = bankGroup(bc / 4, bk), bcComponent = bc % 4;
             tileB[4 * bk][bcGroup][bcComponent] = bv.x;
             tileB[4 * bk + 1][bcGroup][bcComponent] = bv.y;
             tileB[4 * bk + 2][bcGroup][bcComponent] = bv.z;
             tileB[4 * bk + 3][bcGroup][bcComponent] = bv.w;
         }
         barrier();
-        [[unroll]] for (uint block = 0; block < 8; ++block)
+        [[unroll]] for (uint block = 0; block < depth / 4; ++block)
         {
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 uint k = block * 4 + j;
                 vec4 av = tileA[k][rowLane];
-                vec4 lo = tileB[k][(2 * colLane) ^ block];
-                vec4 hi = tileB[k][(2 * colLane + 1) ^ block];
+                vec4 lo = tileB[k][bankGroup(2 * colLane, block)];
+                vec4 hi = tileB[k][bankGroup(2 * colLane + 1, block)];
                 sums[0] = fma(av, vec4(lo.x), sums[0]);
                 sums[1] = fma(av, vec4(lo.y), sums[1]);
                 sums[2] = fma(av, vec4(lo.z), sums[2]);
