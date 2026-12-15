@@ -54,11 +54,12 @@ void main()
     if (mode == 29)
     {
         uint i = gl_GlobalInvocationID.x;
+        uint taps = p.kh * p.kw;
         uint inputs = p.matrixOffset, filters = p.k / p.pitch;
-        if (i >= p.k * inputs * 9) { return; }
-        uint tap = i % 9, oc = i / 9 % filters, ic = i / 9 / filters;
+        if (i >= p.k * inputs * taps) { return; }
+        uint tap = i % taps, oc = i / taps % filters, ic = i / taps / filters;
         uint g = ic / inputs;
-        yout[VKDNN_INDEX(p.cOffset + i)] = a[VKDNN_INDEX(p.aOffset + ((g * filters + oc) * inputs + ic % inputs) * 9 + 8 - tap)];
+        yout[VKDNN_INDEX(p.cOffset + i)] = a[VKDNN_INDEX(p.aOffset + ((g * filters + oc) * inputs + ic % inputs) * taps + taps - 1 - tap)];
         return;
     }
 

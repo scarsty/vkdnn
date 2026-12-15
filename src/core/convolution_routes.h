@@ -76,6 +76,30 @@ struct ConvolutionRoutes
     }
     // A virtual patch matrix avoids the scratch traffic of materializing
     // every receptive field. Limit both the flattened index and external strides.
+    // Centered odd kernels, independent strides and dilation along each axis.
+    bool generalPatch() const
+    {
+        if (!panel() || p.groups != 1 || p.fc != p.c || !workgroup(16896) || p.n > 16 || p.c > 256 || p.k > 256 || !p.c || !p.k || !p.n)
+        {
+            return false;
+        }
+        if (p.kh == p.kw && !(p.kh == 3 && (p.dh > 1 || p.dw > 1)))
+        {
+            return false;
+        }
+        if (p.kh > 7 || p.kw > 7 || !(p.kh & 1) || !(p.kw & 1) || p.kh * p.kw > 15 || !p.sh || !p.sw || p.sh > 2 || p.sw > 2 || !p.dh || !p.dw || p.dh > 8 || p.dw > 8 || p.ph != p.kh / 2 * p.dh || p.pw != p.kw / 2 * p.dw)
+        {
+            return false;
+        }
+        const auto area = uint64_t(p.oh) * p.ow;
+        const auto input = uint64_t(p.h) * p.w;
+        if (area < 4 || area > 16384 || input < 4 || input > 65536)
+        {
+            return false;
+        }
+        const uint64_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
+        return std::max({ input * p.n * p.c, area * p.n * p.k, uint64_t(p.c) * p.k * p.kh * p.kw }) <= room;
+    }
     bool implicitPanel() const
     {
         if (p.op == 1 || p.n > 16 || (p.groups == 1 && (p.c > 1024 || p.k > 1024)) || !workgroup(16896)) { return false; }

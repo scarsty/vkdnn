@@ -40,16 +40,21 @@ int main()
     // Compare clipped tiles and channel padding against integer-valued CPU sums.
     // Each direction reads the same original tensors. Nonzero beta also checks
     // input sites skipped by the pointwise downsampling lattice.
-    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW, int groups = 1)
+    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW, int groups = 1, int dilation = 1, int strideW = 0, int dilationW = 0)
     {
         const int n = 2;
+        if (!dilationW) { dilationW = dilation; }
+        if (!strideW)
+        {
+            strideW = stride;
+        }
         REQUIRE(c % groups == 0 && k % groups == 0);
         const int width = c / groups;
-        const int oh = (h + 2 * padH - r) / stride + 1, ow = (w + 2 * padW - s) / stride + 1;
+        const int oh = (h + 2 * padH - (r - 1) * dilation - 1) / stride + 1, ow = (w + 2 * padW - (s - 1) * dilationW - 1) / strideW + 1;
         OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, h, w));
         OK(vkdnnSetTensor4dDescriptor(yd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, k, oh, ow));
         OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, width, r, s));
-        OK(vkdnnSetConvolution2dDescriptor(cd, padH, padW, stride, stride, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        OK(vkdnnSetConvolution2dDescriptor(cd, padH, padW, stride, strideW, dilation, dilationW, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         OK(vkdnnSetConvolutionGroupCount(cd, groups));
         std::vector<float> input(n * c * h * w), filter(k * width * r * s), grad(n * k * oh * ow);
         auto upload = [](std::vector<float>& values)
@@ -78,7 +83,7 @@ int main()
                         {
                             for (int j = 0; j < s; ++j)
                             {
-                                int row = y * stride + i - padH, col = z * stride + j - padW;
+                                int row = y * stride + i * dilation - padH, col = z * strideW + j * dilationW - padW;
                                 if (row < 0 || row >= h || col < 0 || col >= w) { continue; }
                                 for (int d = 0; d < width; ++d)
                                 {
@@ -139,7 +144,7 @@ int main()
             compare(result, dw, true);
         }
         // The deterministic filter algorithm uses a separate tap-major reduction.
-        if (groups == 1 && stride == 2 && (r == 1 || r == 3) && c % 32 == 0 && k % 64 == 0)
+        if (groups == 1 && r == s && stride == 2 && (r == 1 || r == 3) && c % 32 == 0 && k % 64 == 0)
         {
             result = destination(dw.size());
             OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1, nullptr, 0, &beta, fd, result));
@@ -149,8 +154,22 @@ int main()
         RT(vkdnnFree(weights));
         RT(vkdnnFree(dy));
     };
+    // Asymmetric strides, dilated borders and tails in the reduction and output.
+    checkTiles(23, 59, 16, 19, 3, 5, 1, 1, 2, 1, 1, 2);
+    checkTiles(37, 41, 19, 23, 5, 3, 2, 2, 1, 1, 1, 1);
+    checkTiles(11, 13, 11, 15, 1, 7, 1, 0, 3);
+    checkTiles(41, 47, 13, 17, 3, 3, 1, 4, 4, 1, 4);
+    checkTiles(17, 53, 17, 13, 3, 5, 2, 3, 4, 1, 3, 1, 2);
     // Exercise local channel padding, independent batch pitches, and
     // both the aligned and scalar partial filter reductions.
+    // Group-local tails and aggregate channel counts beyond the dense panel limits.
+    checkTiles(12, 36, 31, 29, 3, 3, 1, 1, 1, 6);
+    checkTiles(138, 156, 8, 15, 3, 3, 1, 1, 1, 2);
+    checkTiles(32, 32, 13, 15, 3, 3, 1, 1, 1, 4);
+    checkTiles(1040, 1008, 8, 9, 3, 3, 1, 1, 1, 16);
+    checkTiles(496, 1040, 9, 8, 3, 3, 1, 1, 1, 16);
+    checkTiles(48, 516, 8, 11, 3, 3, 1, 1, 1, 12);
+    checkTiles(160, 64, 9, 13, 3, 3, 1, 1, 1, 2);
     checkTiles(8, 12, 15, 21, 3, 3, 2, 1, 1, 2);
     checkTiles(39, 77, 11, 27, 3, 3, 1, 1, 1);
     checkTiles(66, 70, 43, 49, 3, 3, 1, 1, 1, 2);

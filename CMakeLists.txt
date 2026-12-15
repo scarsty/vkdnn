@@ -170,10 +170,42 @@ target_sources(vkdnn PRIVATE "${GEMM_TN_SPV}" "${GEMM_BATCH_SPV}")
 foreach(rows 32 64)
     set(panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_panel_${rows}_spv.inc")
     vkdnn_shader("${panel}"
-        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DTILE_ROWS=${rows} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_panel.comp" -o "${panel}"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DTILE_ROWS=${rows} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_panel.comp" -o "${panel}"
         DEPENDS src/ops/gemm_split_panel.comp VERBATIM)
     target_sources(vkdnn PRIVATE "${panel}")
 endforeach()
+foreach(rows 32 64)
+    set(panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_vector_${rows}_spv.inc")
+    vkdnn_shader("${panel}"
+        COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVECTOR_A -DTILE_ROWS=${rows} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_panel.comp" -o "${panel}"
+        DEPENDS src/ops/gemm_split_panel.comp VERBATIM)
+    target_sources(vkdnn PRIVATE "${panel}")
+endforeach()
+set(wide_panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_wide_spv.inc")
+vkdnn_shader("${wide_panel}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DTILE_ROWS=32 -DTILE_COLS=128 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_panel.comp" -o "${wide_panel}"
+    DEPENDS src/ops/gemm_split_panel.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${wide_panel}")
+set(tall_panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_tall_spv.inc")
+vkdnn_shader("${tall_panel}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_tall.comp" -o "${tall_panel}"
+    DEPENDS src/ops/gemm_split_tall.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${tall_panel}")
+set(tall_tn_panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_tall_tn_spv.inc")
+vkdnn_shader("${tall_tn_panel}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DTRANSPOSE_A -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_tall.comp" -o "${tall_tn_panel}"
+    DEPENDS src/ops/gemm_split_tall.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${tall_tn_panel}")
+set(tall_vector_panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_tall_vector_spv.inc")
+vkdnn_shader("${tall_vector_panel}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVECTOR_A -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_tall.comp" -o "${tall_vector_panel}"
+    DEPENDS src/ops/gemm_split_tall.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${tall_vector_panel}")
+set(tall_tail_panel "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_split_tall_tail_spv.inc")
+vkdnn_shader("${tall_tail_panel}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVECTOR_A -DCOLUMNS=56 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_split_tall.comp" -o "${tall_tail_panel}"
+    DEPENDS src/ops/gemm_split_tall.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${tall_tail_panel}")
 foreach(STAGE split merge split_nn split_small split_rect)
     set(SPLIT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_${STAGE}_spv.inc")
     vkdnn_shader("${SPLIT_SPV}"
@@ -201,14 +233,18 @@ if(VKDNN_HXGD_F43)
     target_compile_definitions(vkdnn PRIVATE VKDNN_HXGD_F43)
 endif()
 # Keep the unmasked tile free of tail checks even before driver specialization.
-foreach(variant tail k16 plain)
+foreach(variant tail k16 plain reuse packed direct)
+    set(tile_source src/ops/gemm_nn_register_tile.comp)
+    if(variant STREQUAL "reuse" OR variant STREQUAL "packed" OR variant STREQUAL "direct")
+        set(tile_source src/ops/gemm_nn_block.comp)
+    endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_nn_${variant}_spv.inc")
     vkdnn_shader("${output}"
         COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC} -DNN_TILE=${variant}
             -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_nn_register_tile.comp -DOUTPUT=${output}
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/${tile_source} -DOUTPUT=${output}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
-        DEPENDS src/ops/gemm_nn_register_tile.comp cmake/vkdnn.cmake VERBATIM)
+        DEPENDS "${tile_source}" cmake/vkdnn.cmake VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 

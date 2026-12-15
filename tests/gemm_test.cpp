@@ -571,11 +571,27 @@ int main()
             }
         }
     }
+    // Packed NN tiles with two and three partial outputs and a direct K16 grid.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 2048, 1024, 1008, 1.0f, -0.0f, true, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1536, 1024, 976, 1.0f, -0.0f, true, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 16384, 144, -0.75f, -0.0f, true, true);
+    // A wide output panel uses a partial final row group and nonzero offsets.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 131, 107, 12345, 0.75f, 1);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 85, 103, 12345, 1, 0);
+    // Aligned vector loads with a partial row tile, and a scalar misaligned view.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 84, 105, 12291, 0.75f, 1, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 52, 73, 9526, 1, 0, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 52, 73, 9526, 1, 0);
+    // Four-row partials must not spill into the next column of a tightly packed C.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 75, 79, 4095, -0.5f, 0.25f, false, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 101, 47, 6145, 1, 0, false, true);
     // Small output tiles, partial K slabs, strided output and gradient accumulation.
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 27, 16, 102400, 1, 0, false, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 25, 50, 4097, 1, 1);
     for (auto op : { VKBLAS_OP_N, VKBLAS_OP_T })
     {
+        numerical(handle, op, VKBLAS_OP_N, 83, 77, 4133, 0.75f, -0.25f);
+        numerical(handle, op, VKBLAS_OP_N, 23, 91, 16391, -0.75f, 0.0f);
         numerical(handle, op, VKBLAS_OP_N, 67, 35, 12291, -0.75f, 0.25f);
         numerical(handle, op, VKBLAS_OP_N, 99, 39, 12305, 0.5f, -0.0f);
         numerical(handle, op, VKBLAS_OP_N, 1024, 1024, 144, -0.75f, -0.0f, true, true);
@@ -655,6 +671,10 @@ int main()
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 160, -0.75f, -0.5f, true);
     // Complete TN panels with alternating K buffers and padded leading dimensions.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
+    rowPanelTail<104, 151, 52267>(handle);
+    rowPanelTail<116, 129, 52109>(handle);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 101, 107, 41991, -0.5f, 0.25f);
+    rowPanelTail<105, 117, 65791>(handle);
     rowPanelTail<4224, 3968, 512>(handle);
     rowPanelTail<4224, 3968, 3072>(handle);
     rowPanelTail<4096, 4096, 4096>(handle);
