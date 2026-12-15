@@ -443,6 +443,95 @@ layout(std430, binding = 0) readonly buffer Routes { int routes[]; };
 layout(std430, binding = 2) buffer Packed { int packedIds[]; };
 layout(std430, binding = 3) buffer Slots { int slotIds[]; };
 const uint planCountOp = 28, planPrefixOp = 29, planFillOp = 30, reorderOp = 31, dispatchGradOp = 32, balanceOp = 33, unscaleOp = 34, accumulateOp = 35;
+
+#ifdef SELECT_SUBGROUP
+// One subgroup owns an expert. Prefix sums order matching lanes without atomics.
+void parallelPlan(uint block, uint lane)
+{
+    if (op == planPrefixOp)
+    {
+        uint cursor = 0;
+        for (uint first = 0; first < p.width; first += 32)
+        {
+            uint e = first + lane;
+            uint count = 0;
+            if (e < p.width)
+            {
+                count = uint(ids[VKDNN_INDEX(p.bo + e)]);
+            }
+            uint offset = cursor + subgroupExclusiveAdd(count);
+            cursor += subgroupAdd(count);
+            if (e < p.width)
+            {
+                ids[VKDNN_INDEX(p.bo + e)] = int(offset);
+            }
+        }
+        if (lane == 0)
+        {
+            ids[VKDNN_INDEX(p.bo + p.width)] = int(cursor);
+        }
+        return;
+    }
+    if (op == planCountOp)
+    {
+        uint slot = block * 32 + lane;
+        if (slot < p.rows)
+        {
+            packedIds[VKDNN_INDEX(p.co + slot)] = -1;
+            slotIds[VKDNN_INDEX(p.od + slot)] = -1;
+        }
+    }
+    if (block >= p.width)
+    {
+        return;
+    }
+    uint cursor = 0;
+    if (op == planFillOp)
+    {
+        cursor = uint(ids[VKDNN_INDEX(p.bo + block)]);
+    }
+    uint count = 0;
+    for (uint first = 0; first < p.rows; first += 128)
+    {
+        uint match[4];
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            uint slot = first + lane + 32 * j;
+            match[j] = 0;
+            if (slot < p.rows)
+            {
+                match[j] = uint(routes[VKDNN_INDEX(p.ao + slot)] == int(block));
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            if (op == planCountOp)
+            {
+                count += match[j];
+            }
+            else
+            {
+                uint pos = cursor + subgroupExclusiveAdd(match[j]);
+                cursor += subgroupAdd(match[j]);
+                if (match[j] != 0)
+                {
+                    uint slot = first + lane + 32 * j;
+                    packedIds[VKDNN_INDEX(p.co + pos)] = int(slot);
+                    slotIds[VKDNN_INDEX(p.od + slot)] = int(pos);
+                }
+            }
+        }
+    }
+    if (op == planCountOp)
+    {
+        count = subgroupAdd(count);
+        if (lane == 0)
+        {
+            ids[VKDNN_INDEX(p.bo + block)] = int(count);
+        }
+    }
+}
+#endif
 void trainingUtility(uint block, uint lane)
 {
     uint i = block * 64 + lane;
@@ -575,7 +664,11 @@ void main()
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
     if (op >= planCountOp)
     {
+#ifdef SELECT_SUBGROUP
+        parallelPlan(block, gl_SubgroupInvocationID);
+#else
         trainingUtility(block, l);
+#endif
         return;
     }
     if (op >= gateOp)

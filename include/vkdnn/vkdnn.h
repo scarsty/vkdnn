@@ -847,6 +847,32 @@ typedef struct vkdnnSdpaOptions
     float dropout;
     uint64_t seed;
 } vkdnnSdpaOptions;
+/* Dense FP32 tensors, disjoint device ranges. SwiGLU consumes pairs
+ * [count,2] in gate,up order and produces [count]. Gradients overwrite. */
+VKDNN_API vkdnnStatus_t vkdnnSwiGLUForwardEx(vkdnnHandle_t h, int count, const float* pairs, float* output);
+VKDNN_API vkdnnStatus_t vkdnnSwiGLUBackwardEx(vkdnnHandle_t h, int count, const float* pairs, const float* dy, float* dPairs);
+/* Packed expert linear layer. Positive rows, experts, inputs, outputs.
+ * offsets is the device int32 prefix sum [experts+1] from MoePlanEx,
+ * starting at zero, nondecreasing and ending at most at rows.
+ * Null offsets are allowed for a single dense expert. x [rows,inputs],
+ * y [rows,outputs]. Unassigned trailing rows produce zero, including dx.
+ * gated=0 uses weights [experts,outputs,inputs], saved and scratch null.
+ * gated=1 fuses gate/up projections and SwiGLU. Weights are contiguous
+ * [experts,outputs,2,inputs]. Forward writes saved [rows,outputs,2].
+ * Backward reads saved and needs scratch of the same size for dPairs.
+ * All FP32 buffers must be disjoint. Gradients overwrite, including empty experts. */
+VKDNN_API vkdnnStatus_t vkdnnExpertLinearForwardEx(vkdnnHandle_t h, int rows, int experts, int inputs, int outputs, int gated, const int32_t* offsets, const float* x, const float* weights, float* saved, float* y);
+VKDNN_API vkdnnStatus_t vkdnnExpertLinearBackwardEx(vkdnnHandle_t h, int rows, int experts, int inputs, int outputs, int gated, const int32_t* offsets, const float* x, const float* weights, const float* saved, const float* dy, float* scratch, float* dx, float* dw);
+/* Streaming SDPA with int32 device bounds [B,Q,2] shared by heads.
+ * Each query sees [first,end), clipped to [0,K) and intersected with the
+ * causal restriction. Empty intervals give zero. Set mask to NONE.
+ * Forward windowHint is an estimated number of visible keys per query.
+ * Pass 0 when unknown. It affects scheduling only and never clips bounds.
+ * Stats, seed, dropout, layout and disjointness follow streaming SDPA.
+ * Supply the same bounds in backward. There is no gradient for bounds. */
+VKDNN_API vkdnnStatus_t vkdnnSdpaRangeForwardEx(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const float* q, const float* k, const float* v, const int32_t* bounds, uint32_t windowHint, float* stats, float* y);
+VKDNN_API vkdnnStatus_t vkdnnSdpaRangeBackwardEx(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const float* q, const float* k, const float* v, const int32_t* bounds, float* stats, const float* y, const float* dy, float* dq, float* dk, float* dv);
+
 /* Same dense FP32 Q/K/V layout and causal convention as SdpaForwardEx.
  * Optional additive FP32 mask (finite or -inf) in the specified layout.
  * Fully masked rows give zero. Dropout in [0,1) after softmax. Supply a fresh

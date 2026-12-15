@@ -1,0 +1,594 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint mode = 47;
+const uint segments = (mode & 256) != 0 ? 8 : 4;
+const bool scalarDepth = (mode & 128) != 0;
+const bool padded = (mode & 64) != 0;
+const uint op = mode % 64;
+const bool masked = (mode & 512) != 0;
+layout(std430, binding = 0) readonly buffer Q { float q[]; };
+layout(std430, binding = 1) readonly buffer K { float k[]; };
+layout(std430, binding = 2) readonly buffer V { float v[]; };
+
+layout(std430, binding = 4) buffer Stats { float stats[]; };
+layout(std430, binding = 5) readonly buffer RowBounds { int bounds[]; };
+layout(std430, binding = 5) buffer OutputValues { float y[]; };
+layout(std430, binding = 6) readonly buffer OutputGrad { float dy[]; };
+layout(std430, binding = 7) writeonly buffer Result { float result[]; };
+
+layout(std430, binding = 0) readonly buffer Q4 { vec4 q4[]; };
+layout(std430, binding = 1) readonly buffer K4 { vec4 k4[]; };
+layout(std430, binding = 2) readonly buffer V4 { vec4 v4[]; };
+layout(std430, binding = 6) readonly buffer Grad4 { vec4 dy4[]; };
+layout(push_constant) uniform Params
+{
+    uint operation, rows, keys, depth, groupSize, queries, causal, qo, ko, vo, mo;
+    float scale, b1, b2, eps, decay, invFirst, invSecond;
+    uint so, yo, go, doff, mask, heads, seedLow, seedHigh;
+    float dropout;
+    uint parts, first, batchRows;
+}
+p;
+#define STAT(r, j) stats[VKDNN_INDEX(p.so + 3 * (r) + (j))]
+// Normalization reuses the first panel for the row reduction.
+shared vec4 leftA[32][8], rightA[32][8], leftB[32][8], rightB[32][8];
+#define ROW_VALUE(i) leftA[(i) / 32][((i) / 4) % 8][(i) % 4]
+float reduceRow(float x, bool peak)
+{
+    uint l = gl_LocalInvocationID.x;
+    barrier();
+    ROW_VALUE(l) = x;
+    for (uint s = 32; s > 0; s /= 2)
+    {
+        barrier();
+        if (l < s)
+        {
+            ROW_VALUE(l) = peak ? max(ROW_VALUE(l), ROW_VALUE(l + s)) : ROW_VALUE(l) + ROW_VALUE(l + s);
+        }
+    }
+    barrier();
+    return ROW_VALUE(0);
+}
+// The tiled path reuses binding 3 for bounded score and reduction storage.
+layout(std430, binding = 3) buffer Temporary4 { vec4 work4[]; };
+layout(std430, binding = 5) buffer GradV4 { vec4 gradV[]; };
+layout(std430, binding = 7) buffer GradK4 { vec4 gradK[]; };
+const uint scoresOp = 47, scoreGradOp = 48, normalizeOp = 49, productOp = 50, productDQOp = 51, productDKVOp = 52, mergeKVOp = 53;
+const uint splitOutputOp = 57, splitDQOp = 58, mergeProductOp = 59;
+
+vec4 load_q(uint row, uint col)
+{
+    vec4 t = vec4(0);
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        if (col + i < p.depth)
+        {
+            t[i] = q[VKDNN_INDEX(p.qo + row * p.depth + col + i)];
+        }
+    }
+    return t;
+}
+vec4 load_dy(uint row, uint col)
+{
+    vec4 t = vec4(0);
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        if (col + i < p.depth)
+        {
+            t[i] = dy[VKDNN_INDEX(p.go + row * p.depth + col + i)];
+        }
+    }
+    return t;
+}
+vec4 load_k(uint row, uint col)
+{
+    vec4 t = vec4(0);
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        if (col + i < p.depth)
+        {
+            t[i] = k[VKDNN_INDEX(p.ko + row * p.depth + col + i)];
+        }
+    }
+    return t;
+}
+vec4 load_v(uint row, uint col)
+{
+    vec4 t = vec4(0);
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        if (col + i < p.depth)
+        {
+            t[i] = v[VKDNN_INDEX(p.vo + row * p.depth + col + i)];
+        }
+    }
+    return t;
+}
+#include "attention_options.glsl"
+const bool useDropout = (mode & 1024) != 0;
+vec4 dropScale(uint row, uint col)
+{
+    if (!useDropout)
+    {
+        return vec4(1);
+    }
+    return vec4(keepScale(row, col), keepScale(row, col + 1), keepScale(row, col + 2), keepScale(row, col + 3));
+}
+// Each of 64 lanes owns a 4 x 4 fragment of a 32 x 32 output tile.
+// Fuse QK with dY V^T, then dS^T Q with P^T dY. The XOR permutation
+// distributes the transposed fragments across shared-memory banks.
+void tiledAttention(uint block, uint lane)
+{
+    uint fullSpan = p.groupSize * p.queries;
+    uint span = min(p.batchRows, fullSpan);
+    uint qBase = p.first % fullSpan;
+    uint width = padded ? ((p.keys + 31) / 32) * 32 : p.keys;
+    uint pitch = padded ? ((span + 31) / 32) * 32 : span;
+    // pitch includes padding between KV groups. Only live rows have statistics.
+    uint stride = p.batchRows / span * pitch * width / 4;
+    uint extent = p.batchRows / span * p.keys * (p.depth / 4);
+    const bool splitProduct = op == splitOutputOp || op == splitDQOp;
+    if (op == mergeProductOp)
+    {
+        uint i = block * 64 + lane, n = p.batchRows * (p.depth / 4);
+        if (i >= n)
+        {
+            return;
+        }
+        vec4 sum = vec4(0);
+        for (uint u = 0; u < p.parts; ++u)
+        {
+            sum += work4[VKDNN_INDEX(stride * p.mo + u * n + i)];
+        }
+        gradK[VKDNN_INDEX(p.doff / 4 + p.first * (p.depth / 4) + i)] = sum;
+        return;
+    }
+    if (op == mergeKVOp)
+    {
+        uint i = block * 64 + lane;
+        if (i >= extent)
+        {
+            return;
+        }
+        vec4 dk = vec4(0), dv = vec4(0);
+        for (uint u = 0; u < p.parts; ++u)
+        {
+            uint offset = 2 * stride + 2 * u * extent + i;
+            dk += work4[VKDNN_INDEX(offset)];
+            dv += work4[VKDNN_INDEX(offset + extent)];
+        }
+        uint outIndex = p.first / fullSpan * p.keys * (p.depth / 4) + i;
+        if (qBase != 0)
+        {
+            dk += gradK[VKDNN_INDEX(p.doff / 4 + outIndex)];
+            dv += gradV[VKDNN_INDEX(p.yo / 4 + outIndex)];
+        }
+        gradK[VKDNN_INDEX(p.doff / 4 + outIndex)] = dk;
+        gradV[VKDNN_INDEX(p.yo / 4 + outIndex)] = dv;
+        return;
+    }
+    if (op == normalizeOp)
+    {
+        if (block >= p.batchRows)
+        {
+            return;
+        }
+        float peak = -uintBitsToFloat(0x7f800000u);
+        uint off = (block / span * pitch + block % span) * width / 4;
+        vec4 z[segments];
+        [[unroll]] for (uint j = 0; j < segments; ++j)
+        {
+            vec4 v = vec4(-uintBitsToFloat(0x7f800000u));
+            if (lane + 64 * j < width / 4)
+            {
+                v = work4[VKDNN_INDEX(off + lane + 64 * j)];
+            }
+            peak = max(peak, max(max(v.x, v.y), max(v.z, v.w)));
+            z[j] = v;
+        }
+        peak = reduceRow(peak, true);
+        if (masked && isinf(peak))
+        {
+            if (lane == 0)
+            {
+                STAT(p.first + block, 0) = peak;
+                STAT(p.first + block, 1) = 0;
+                STAT(p.first + block, 2) = 0;
+            }
+            for (uint j = lane; j < width / 4; j += 64)
+            {
+                work4[VKDNN_INDEX(off + j)] = vec4(0);
+            }
+            return;
+        }
+        vec4 sum = vec4(0);
+        [[unroll]] for (uint j = 0; j < segments; ++j)
+        {
+            z[j] = exp(z[j] - peak);
+            sum += z[j];
+        }
+        float inv = 1 / reduceRow(sum.x + sum.y + sum.z + sum.w, false);
+        if (lane == 0)
+        {
+            STAT(p.first + block, 0) = peak;
+            STAT(p.first + block, 1) = inv;
+            STAT(p.first + block, 2) = 0;
+        }
+        [[unroll]] for (uint j = 0; j < segments; ++j)
+        {
+            if (lane + 64 * j < width / 4)
+            {
+                work4[VKDNN_INDEX(off + lane + 64 * j)] = z[j] * inv * dropScale(p.first + block, 4 * (lane + 64 * j));
+            }
+        }
+        return;
+    }
+    bool scorePass = op == scoresOp || op == scoreGradOp;
+    bool kv = op == productDKVOp;
+    bool pair = op == scoreGradOp || kv;
+    uint depthPitch = scalarDepth ? (p.depth + 31) / 32 * 32 : p.depth;
+    uint rows = kv ? width : pitch;
+    uint cols = scorePass ? width : depthPitch;
+    uint columns = cols / 32, lines = rows / 32;
+    uint part = 0;
+    if ((kv || splitProduct) && p.parts != 0)
+    {
+        part = block % p.parts;
+        block /= p.parts;
+    }
+    uint group = block / columns / lines;
+    if (group >= p.batchRows / span)
+    {
+        return;
+    }
+    uint first = (block / columns % lines) * 32, col = block % columns * 32;
+    uint qStart = p.first + group * span, kStart = (p.first / fullSpan + group) * p.keys;
+    uint reduction = scorePass ? depthPitch : width;
+    if (kv)
+    {
+        reduction = pitch / max(1u, p.parts);
+    }
+    if (splitProduct)
+    {
+        reduction = width / p.parts;
+    }
+    uint begin = (kv || splitProduct) ? part * reduction : 0;
+    uint end = begin + reduction;
+    // A whole score tile may be skipped only if no row intersects its key span.
+    if ((mode & 2048) != 0 && scorePass && p.keys >= 512)
+    {
+        // Reuse the first 32 floats before the score pass loads its input tile.
+        bool hit = false;
+        if (lane < 32 && first + lane < span)
+        {
+            uint qr = qStart + first + lane;
+            uint id = p.mo + 2 * ((qr / p.queries / p.heads) * p.queries + qr % p.queries);
+            int lo = bounds[VKDNN_INDEX(id)], hi = bounds[VKDNN_INDEX(id + 1)];
+            hit = lo < int(col + 32) && hi > int(col) && lo < hi;
+        }
+        if (lane < 32)
+        {
+            leftA[0][lane / 4][lane % 4] = hit ? 1 : 0;
+        }
+        barrier();
+        vec4 hits = vec4(0);
+        for (int j = 0; j < 8; ++j)
+        {
+            hits += leftA[0][j];
+        }
+        if (all(equal(hits, vec4(0))))
+        {
+            for (uint j = 0; j < 4; ++j)
+            {
+                uint idx = (group * pitch + first + lane / 8 * 4 + j) * (width / 4) + col / 4 + lane % 8;
+                work4[VKDNN_INDEX(idx)] = pair ? vec4(0) : vec4(-uintBitsToFloat(0x7f800000u));
+                if (pair)
+                {
+                    work4[VKDNN_INDEX(idx + stride)] = vec4(0);
+                }
+            }
+            return;
+        }
+    }
+    if (p.causal != 0)
+    {
+        // A tile crossing query heads must include the last query of the first head.
+        uint visibleEnd = min(p.queries, (first + qBase) % p.queries + 32);
+        if (scorePass && col >= visibleEnd)
+        {
+            // Both reductions omit fully masked tiles if every split stays within one head.
+            if (pair && p.queries % (pitch / max(1u, p.parts)) == 0)
+            {
+                return;
+            }
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint idx = (group * pitch + first + lane / 8 * 4 + j) * (width / 4) + col / 4 + lane % 8;
+                work4[VKDNN_INDEX(idx)] = pair ? vec4(0) : vec4(-uintBitsToFloat(0x7f800000u));
+                if (pair)
+                {
+                    work4[VKDNN_INDEX(idx + stride)] = vec4(0);
+                }
+            }
+            return;
+        }
+        if (!kv && !scorePass)
+        {
+            end = min(end, visibleEnd);
+        }
+        if (kv && first >= p.queries)
+        {
+            begin = end;
+        }
+        else if (kv && p.queries % reduction == 0)
+        {
+            begin += min(reduction, first - min(first, (begin + qBase) % p.queries));
+        }
+    }
+    vec4 acc[4], other[4];
+    [[unroll]] for (uint a = 0; a < 4; ++a)
+    {
+        acc[a] = vec4(0);
+        other[a] = vec4(0);
+    }
+    uint rowLane = lane / 8, colLane = lane % 8;
+    for (uint start = begin; start < end; start += 32)
+    {
+        barrier();
+        if (kv)
+        {
+            [[unroll]] for (uint i = 0; i < 4; ++i)
+            {
+                uint j = lane / 8 + i * 8, idx = ((group * pitch + start + j) * width + first) / 4 + colLane;
+                leftA[j][colLane] = work4[VKDNN_INDEX(idx)];
+                leftB[j][colLane] = work4[VKDNN_INDEX(idx + stride)];
+            }
+        }
+        else
+        {
+            mat4 x, z;
+            [[unroll]] for (uint i = 0; i < 4; ++i)
+            {
+                uint j = rowLane * 4 + i, l = colLane;
+                if (scorePass)
+                {
+                    uint idx = ((qStart + first + j) * p.depth + start) / 4 + l;
+                    if (padded && first + j >= span)
+                    {
+                        x[i] = vec4(0);
+                        z[i] = vec4(0);
+                        continue;
+                    }
+                    x[i] = scalarDepth ? load_q((qStart + first + j), start + 4 * l) : q4[VKDNN_INDEX(p.qo / 4 + idx)];
+                    if (pair)
+                    {
+                        z[i] = scalarDepth ? load_dy((qStart + first + j), start + 4 * l) : dy4[VKDNN_INDEX(p.go / 4 + idx)];
+                    }
+                }
+                else
+                {
+                    x[i] = work4[VKDNN_INDEX(((group * pitch + first + j) * width + start) / 4 + l)];
+                }
+            }
+            x = transpose(x);
+            if (pair)
+            {
+                z = transpose(z);
+            }
+            [[unroll]] for (uint t = 0; t < 4; ++t)
+            {
+                leftA[4 * colLane + t][rowLane ^ colLane] = x[t];
+                if (pair)
+                {
+                    leftB[4 * colLane + t][rowLane ^ colLane] = z[t];
+                }
+            }
+        }
+        if (scorePass)
+        {
+            mat4 x, z;
+            [[unroll]] for (uint i = 0; i < 4; ++i)
+            {
+                uint j = rowLane * 4 + i, l = colLane;
+                uint idx = ((kStart + col + j) * p.depth + start) / 4 + l;
+                if (padded && col + j >= p.keys)
+                {
+                    x[i] = vec4(0);
+                    z[i] = vec4(0);
+                    continue;
+                }
+                x[i] = scalarDepth ? load_k((kStart + col + j), start + 4 * l) : k4[VKDNN_INDEX(p.ko / 4 + idx)];
+                if (pair)
+                {
+                    z[i] = scalarDepth ? load_v((kStart + col + j), start + 4 * l) : v4[VKDNN_INDEX(p.vo / 4 + idx)];
+                }
+            }
+            x = transpose(x);
+            if (pair)
+            {
+                z = transpose(z);
+            }
+            [[unroll]] for (uint t = 0; t < 4; ++t)
+            {
+                rightA[4 * colLane + t][rowLane ^ colLane] = x[t];
+                if (pair)
+                {
+                    rightB[4 * colLane + t][rowLane ^ colLane] = z[t];
+                }
+            }
+        }
+        else
+        {
+            [[unroll]] for (uint i = 0; i < 4; ++i)
+            {
+                uint j = lane / 8 + i * 8;
+                uint idx = (((kv ? qStart : kStart) + start + j) * p.depth + col) / 4 + colLane;
+                if (padded && start + j >= (kv ? span : p.keys))
+                {
+                    rightA[j][colLane] = vec4(0);
+                    rightB[j][colLane] = vec4(0);
+                    continue;
+                }
+                if (kv)
+                {
+                    rightA[j][colLane] = scalarDepth ? load_q(qStart + start + j, col + 4 * colLane) : q4[VKDNN_INDEX(p.qo / 4 + idx)];
+                    rightB[j][colLane] = scalarDepth ? load_dy(qStart + start + j, col + 4 * colLane) : dy4[VKDNN_INDEX(p.go / 4 + idx)];
+                }
+                else if (op == productOp || op == splitOutputOp)
+                {
+                    rightA[j][colLane] = scalarDepth ? load_v(kStart + start + j, col + 4 * colLane) : v4[VKDNN_INDEX(p.vo / 4 + idx)];
+                }
+                else
+                {
+                    rightA[j][colLane] = scalarDepth ? load_k(kStart + start + j, col + 4 * colLane) : k4[VKDNN_INDEX(p.ko / 4 + idx)];
+                }
+            }
+        }
+        barrier();
+        [[unroll]] for (uint u = 0; u < 32; ++u)
+        {
+            uint l = kv ? rowLane : (rowLane ^ (u / 4)), r = scorePass ? (colLane ^ (u / 4)) : colLane;
+            vec4 a = leftA[u][l], b = rightA[u][r], c, d;
+            if (pair)
+            {
+                c = leftB[u][l];
+                d = rightB[u][r];
+            }
+            [[unroll]] for (uint i = 0; i < 4; ++i)
+            {
+                acc[i] = fma(vec4(a[i]), b, acc[i]);
+                if (pair)
+                {
+                    other[i] = fma(vec4(c[i]), d, other[i]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        uint r = first + rowLane * 4 + i, c = col / 4 + colLane;
+        if (scorePass)
+        {
+            uint idx = (group * pitch + r) * (width / 4) + c;
+            if (padded && r >= span)
+            {
+                work4[VKDNN_INDEX(idx)] = vec4(0);
+                if (pair)
+                {
+                    work4[VKDNN_INDEX(idx + stride)] = vec4(0);
+                }
+                continue;
+            }
+            vec4 z = acc[i] * p.scale;
+            if ((mode & 2048) != 0)
+            {
+                uint qr = qStart + r;
+                uint id = p.mo + 2 * ((qr / p.queries / p.heads) * p.queries + qr % p.queries);
+                int lo = bounds[VKDNN_INDEX(id)], hi = bounds[VKDNN_INDEX(id + 1)];
+                for (int j = 0; j < 4; ++j)
+                {
+                    int key = int(4 * c) + j;
+                    if (key < lo || key >= hi)
+                    {
+                        z[j] = -uintBitsToFloat(0x7f800000u);
+                    }
+                }
+            }
+            else if (masked)
+            {
+                uint m = maskRow(qStart + r);
+                [[unroll]] for (uint j = 0; j < 4; ++j)
+                {
+                    if (4 * c + j < p.keys)
+                    {
+                        z[j] += y[VKDNN_INDEX(p.mo + m * p.keys + 4 * c + j)];
+                    }
+                }
+            }
+            if (padded)
+            {
+                z = mix(z, vec4(-uintBitsToFloat(0x7f800000u)), greaterThanEqual(uvec4(4 * c) + uvec4(0, 1, 2, 3), uvec4(p.keys)));
+            }
+            if (p.causal != 0)
+            {
+                z = mix(z, vec4(-uintBitsToFloat(0x7f800000u)), greaterThan(uvec4(4 * c) + uvec4(0, 1, 2, 3), uvec4((r + qBase) % p.queries)));
+            }
+            if (pair)
+            {
+                uint qr = qStart + r;
+                vec4 prob = exp(z - STAT(qr, 0)) * STAT(qr, 1);
+                if (masked && STAT(qr, 1) == 0)
+                {
+                    prob = vec4(0);
+                }
+                work4[VKDNN_INDEX(idx)] = prob * p.scale * (dropScale(qr, 4 * c) * other[i] - STAT(qr, 2));
+                work4[VKDNN_INDEX(idx + stride)] = prob * dropScale(qr, 4 * c);
+            }
+            else
+            {
+                work4[VKDNN_INDEX(idx)] = z;
+            }
+        }
+        else if (scalarDepth)
+        {
+            if (r < (kv ? p.keys : span))
+            {
+                uint row = kv ? kStart + r : qStart + r;
+                [[unroll]] for (uint j = 0; j < 4; ++j)
+                {
+                    if (4 * c + j < p.depth)
+                    {
+                        uint offset = row * p.depth + 4 * c + j;
+                        result[VKDNN_INDEX(p.doff + offset)] = acc[i][j];
+                        if (kv)
+                        {
+                            y[VKDNN_INDEX(p.yo + offset)] = other[i][j];
+                        }
+                    }
+                }
+            }
+        }
+        else if (kv)
+        {
+            if (padded && r >= p.keys)
+            {
+                continue;
+            }
+            uint idx = (kStart + r) * (p.depth / 4) + c;
+            if (p.parts != 0)
+            {
+                uint tmp = 2 * stride + 2 * part * extent + (group * p.keys + r) * (p.depth / 4) + c;
+                work4[VKDNN_INDEX(tmp)] = acc[i];
+                work4[VKDNN_INDEX(tmp + extent)] = other[i];
+            }
+            else
+            {
+                if (qBase != 0)
+                {
+                    acc[i] += gradK[VKDNN_INDEX(p.doff / 4 + idx)];
+                    other[i] += gradV[VKDNN_INDEX(p.yo / 4 + idx)];
+                }
+                gradK[VKDNN_INDEX(p.doff / 4 + idx)] = acc[i];
+                gradV[VKDNN_INDEX(p.yo / 4 + idx)] = other[i];
+            }
+        }
+        else if (splitProduct)
+        {
+            uint idx = (part * p.batchRows + group * span + r) * (p.depth / 4) + c;
+            work4[VKDNN_INDEX((op == splitDQOp ? 2 : 1) * stride + idx)] = acc[i];
+        }
+        else if (!padded || r < span)
+        {
+            gradK[VKDNN_INDEX(p.doff / 4 + (qStart + r) * (p.depth / 4) + c)] = acc[i];
+        }
+    }
+}
+
+void main()
+{
+    uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
+    tiledAttention(block, l);
+}

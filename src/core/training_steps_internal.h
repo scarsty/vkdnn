@@ -40,9 +40,37 @@ enum class TrainingStep : uint32_t
     streamOutput,
     streamDelta,
     streamDQ,
-    streamDK,
-    streamDV
+    streamDKV,
+    streamMergeStats,
+    streamMergeVector,
+    streamOnline,
+    streamOnlinePair,
+    streamDQPair,
+    streamDKVPair,
+    streamTiled = 47,
+    streamTiledGrad,
+    streamNormalize,
+    streamProduct,
+    streamProductDQ,
+    streamProductDKV,
+    streamMergeKV,
+    streamMergeOnline,
+    streamDenseGrad,
+    streamDenseDQ,
+    streamSplitProduct,
+    streamSplitDQ,
+    streamMergeProduct,
+    swiglu = 61,
+    swigluGrad,
+    expertLinear,
+    expertDX,
+    expertDW,
+    expertNarrow,
+    expertNarrowDX,
+    expertNarrowDW,
+    expertWideDX
 };
+static constexpr uint32_t intervalMask = 6;
 struct StepParams
 {
     TrainingStep op;
@@ -50,13 +78,15 @@ struct StepParams
     float scale, b1, b2, eps, decay, invFirst, invSecond;
     uint32_t extra[4], mask, heads, seedLow, seedHigh;
     float dropout;
+    uint32_t parts, first, batchRows;
 };
-static_assert(sizeof(StepParams) == 108);
+static_assert(sizeof(StepParams) == 120);
 struct StepBuffers
 {
     const void* address[10];
     uint32_t count[10];
+    uint32_t windowHint = 0;
 };
 vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data);
-vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups);
+vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles = nullptr);
 }    //namespace vkdnn

@@ -2401,7 +2401,7 @@ static constexpr uint32_t scalarSoftmaxBackwardSpirv64[] =
     ;
 static constexpr vkdnn::ShaderBinary scalarSoftmaxBackwardSpirv[] = { scalarSoftmaxBackwardSpirv32, scalarSoftmaxBackwardSpirv64 };
 
-static constexpr uint32_t softmaxLanes = 32, softmaxRowsPerGroup = 4, softmaxRegistersPerLane = 8;
+static constexpr uint32_t softmaxLanes = 32, softmaxRowsPerGroup = 8, softmaxRegistersPerLane = 8;
 static constexpr uint32_t softmaxVectorWidth = 4;
 
 static bool useSoftmaxSubgroup(ContextHandle context, uint32_t rows, uint32_t width, uint32_t offsets)
@@ -2409,7 +2409,7 @@ static bool useSoftmaxSubgroup(ContextHandle context, uint32_t rows, uint32_t wi
     // Amortize a full subgroup over enough columns and dispatch enough groups to fill a large GPU.
     return context->softmaxSubgroupSupported && width >= softmaxLanes
         && width <= softmaxLanes * softmaxRegistersPerLane
-        && ((width | offsets) % softmaxVectorWidth == 0 || width % softmaxVectorWidth != 0) && rows >= 128 * softmaxRowsPerGroup;
+        && ((width | offsets) % softmaxVectorWidth == 0 || width % softmaxVectorWidth != 0) && rows >= 512;
 }
 
 static vkdnnError_t dispatchSoftmaxSubgroup(ContextHandle context, vkdnnMemory_t* buffers, bool backward,
@@ -2511,12 +2511,12 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
         && (params.kw == 3 || (params.kw == 2 && params.w % 4 == 2 && params.h % 2 == 0 && params.xOffset % 2 == 0)))
     {
         const auto& limits = context->properties.limits;
-        const uint32_t groups = (params.count - 1) / 64 + 1;
+        const uint32_t groups = (params.count - 1) / (params.kw == 2 ? 256 : 64) + 1;
         if (groups <= limits.maxComputeWorkGroupCount[0])
         {
             uint32_t push[] = { params.count, params.w, params.xOffset, params.ow, params.yOffset, params.oh, params.h };
             vkdnnMemory_t io[] = { x, x, y };
-            return dispatchBuffers(context, io, 3, poolPairSpirv, push, sizeof(push), groups, 1, params.kw);
+            return dispatchBuffers(context, io, 3, poolPairSpirv, push, sizeof(push), groups, 1, params.kw == 2 ? 16 + params.ow : params.kw);
         }
     }
     if (params.op == 1 && params.mode == 0 && params.nan == 0 && params.alpha == 1 && params.beta == 0 && params.kw == 3 && params.kh == 3 && params.sw == 2 && params.sh == 2 && params.pw == params.ph && params.pw <= 1 && context->preserveFloat32)
@@ -2645,13 +2645,13 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
             }
         }
         // Map one workgroup to a contiguous row when the row has a scalar tail.
-        // Transpose a pair of contiguous channel planes in one pass.
-        if (p.op == 12 && p.kw == 1 && p.w >= 32 && p.w < 64 && p.sh != 0 && p.w % 4 != 0 && (p.h == 2 || p.c == 2) && p.kh == p.w * p.c && p.sw == p.w && p.sh == plane * p.c)
+        // Process two strips of a channel pair. Specialize the contiguous span for indexing.
+        if (p.op == 12 && p.kw == 1 && p.w >= 32 && p.w <= 256 && p.sh != 0 && p.w % 4 != 0 && (p.h == 2 || p.c == 2) && p.kh == p.w * p.c && p.sw == p.w && p.sh == plane * p.c)
         {
-            const uint32_t gx = (p.sh / 2 - 1) / 64 + 1, gy = p.count / p.sh;
+            const uint32_t gx = (p.sh / 2 - 1) / 128 + 1, gy = p.count / p.sh;
             if (gx <= limits.maxComputeWorkGroupCount[0] && gy <= limits.maxComputeWorkGroupCount[1])
             {
-                return dispatchBuffers(context, buffers, 2, layoutSpirv, &p, sizeof(p), gx, gy, 27);
+                return dispatchBuffers(context, buffers, 2, layoutSpirv, &p, sizeof(p), gx, gy, 64 + p.w);
             }
         }
         if (p.op == 12 && p.kw == 1 && p.w >= 64 && p.w <= 512 && p.w % 4 != 0 && p.count % p.w == 0)
@@ -5672,7 +5672,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             return dispatchBuffers(context, buffers, 3, poolMaxOverlapSpirv, push, sizeof(push), tiles, planes, params.sh | (params.sw << 8) | (params.kh << 16) | (params.kw << 24));
         }
     }
-    if (params.op == 4 && params.mode == 0 && params.nan == 0 && params.alpha == 1 && params.beta == 0 && params.kw == 3 && params.kh == 3 && params.sw == 2 && params.sh == 2 && ((params.pw == 1 && params.ph == 1 && params.w == params.ow * 2 && params.h == params.oh * 2 && params.ow >= 16 && params.oh >= 16) || (params.pw == 0 && params.ph == 0 && (params.w - 1) / 2 == params.ow && (params.h - 1) / 2 == params.oh)) && context->preserveFloat32)
+    if (params.op == 4 && params.mode == 0 && params.nan == 0 && params.alpha == 1 && params.beta == 0 && params.kw == 3 && params.kh == 3 && params.sw == 2 && params.sh == 2 && ((params.pw == 1 && params.ph == 1 && (params.w + 1) / 2 == params.ow && (params.h + 1) / 2 == params.oh) || (params.pw == 0 && params.ph == 0 && (params.w - 1) / 2 == params.ow && (params.h - 1) / 2 == params.oh)) && context->preserveFloat32)
     {
         const auto& limits = context->properties.limits;
         const uint32_t planes = params.count / (params.h * params.w);

@@ -22,10 +22,10 @@ struct Buffer
     void* base = nullptr;
     float* data;
     size_t n;
-    explicit Buffer(const Values& v) : n(v.size())
+    explicit Buffer(const Values& v, size_t offset = 1) : n(v.size())
     {
-        REQUIRE(vkdnnMalloc(&base, (n + 1) * 4) == vkdnnSuccess);
-        data = static_cast<float*>(base) + 1;
+        REQUIRE(vkdnnMalloc(&base, (n + offset) * 4) == vkdnnSuccess);
+        data = static_cast<float*>(base) + offset;
         REQUIRE(vkdnnMemcpy(data, v.data(), n * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
     }
     Buffer(const Buffer&) = delete;
@@ -47,6 +47,61 @@ struct Buffer
         }
     }
 };
+static void packedProjection(vkdnnHandle_t h)
+{
+    int32_t cuts[] = { 0, 1, 1, 2 };
+    Buffer offsets(Values(4)), x({ 1, 2, 3 }), weights({ 0, 2, 7, 9, 0, 3 }), saved(Values(6, NAN)), dy({ 1, 2, 3 }), y(Values(3, NAN)), tmp(Values(6, NAN)), dx(Values(3, NAN)), dw(Values(6, NAN));
+    auto edges = reinterpret_cast<int32_t*>(offsets.data);
+    REQUIRE(vkdnnMemcpy(edges, cuts, sizeof(cuts), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    REQUIRE(vkdnnExpertLinearForwardEx(h, 3, 3, 1, 1, 1, nullptr, x.data, weights.data, saved.data, y.data) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnExpertLinearForwardEx(h, 3, 3, 1, 1, 1, edges, x.data, weights.data, saved.data, y.data) == VKDNN_STATUS_SUCCESS);
+    saved.expect({ 0, 2, 0, 6, 0, 0 });
+    y.expect({ 0, 0, 0 });
+    REQUIRE(vkdnnExpertLinearBackwardEx(h, 3, 3, 1, 1, 1, edges, x.data, weights.data, saved.data, dy.data, tmp.data, dx.data, dw.data) == VKDNN_STATUS_SUCCESS);
+    tmp.expect({ 1, 0, 6, 0, 0, 0 });
+    dx.expect({ 0, 0, 0 });
+    dw.expect({ 1, 0, 0, 0, 12, 0 });
+    REQUIRE(vkdnnSwiGLUForwardEx(h, 3, saved.data, y.data) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnSwiGLUBackwardEx(h, 3, saved.data, dy.data, tmp.data) == VKDNN_STATUS_SUCCESS);
+    tmp.expect({ 1, 0, 6, 0, 0, 0 });
+    Buffer plain({ 2, 3, 4 }), grad(Values(3, NAN));
+    REQUIRE(vkdnnExpertLinearForwardEx(h, 3, 3, 1, 1, 0, edges, x.data, plain.data, nullptr, y.data) == VKDNN_STATUS_SUCCESS);
+    y.expect({ 2, 8, 0 });
+    REQUIRE(vkdnnExpertLinearBackwardEx(h, 3, 3, 1, 1, 0, edges, x.data, plain.data, nullptr, dy.data, nullptr, dx.data, grad.data) == VKDNN_STATUS_SUCCESS);
+    dx.expect({ 2, 8, 0 });
+    grad.expect({ 1, 0, 4 });
+}
+static void rangeAttention(vkdnnHandle_t h)
+{
+    for (int n : { 3, 128 })
+    {
+        vkdnnSdpaOptions options{ { 1, 1, 1, n, n, 32, 0, 1 }, VKDNN_SDPA_MASK_NONE, 0, 0 };
+        std::vector<int32_t> limits(2 * n);
+        Values expected(n * 32, 0);
+        for (int i = 0; i < n; ++i)
+        {
+            limits[2 * i] = i;
+            limits[2 * i + 1] = i + (i % 2);
+            if (i % 2)
+            {
+                std::fill_n(expected.begin() + i * 32, 32, 1.f);
+            }
+        }
+        Buffer bounds(Values(2 * n)), q(Values(n * 32, 0), 4), k(Values(n * 32, 0), 4), v(Values(n * 32, 1), 4), dy(Values(n * 32, 1), 4), y(Values(n * 32, NAN), 4), stats(Values(n * 3, NAN), 4), dq(Values(n * 32, NAN), 4), dk(Values(n * 32, NAN), 4), dv(Values(n * 32, NAN), 4);
+        auto edges = reinterpret_cast<int32_t*>(bounds.data);
+        REQUIRE(vkdnnMemcpy(edges, limits.data(), limits.size() * sizeof(int32_t), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        REQUIRE(vkdnnSdpaRangeForwardEx(h, &options, q.data, k.data, v.data, edges, 0, stats.data, y.data) == VKDNN_STATUS_SUCCESS);
+        REQUIRE(vkdnnSdpaRangeBackwardEx(h, &options, q.data, k.data, v.data, edges, stats.data, y.data, dy.data, dq.data, dk.data, dv.data) == VKDNN_STATUS_SUCCESS);
+        y.expect(expected);
+        dv.expect(expected);
+        dq.expect(Values(n * 32));
+        dk.expect(Values(n * 32));
+        REQUIRE(vkdnnSdpaRangeForwardEx(h, &options, q.data, k.data, v.data, edges, 1, stats.data, y.data) == VKDNN_STATUS_SUCCESS);
+        y.expect(expected);
+        options.mask = VKDNN_SDPA_MASK_QK;
+        REQUIRE(vkdnnSdpaRangeForwardEx(h, &options, q.data, k.data, v.data, edges, 0, stats.data, y.data) == VKDNN_STATUS_BAD_PARAM);
+    }
+}
 static void blocks(vkdnnHandle_t h, int width, int k)
 {
     Values scores(3 * width);
@@ -92,12 +147,12 @@ static Values sequence(int n, int stride)
     }
     return x;
 }
-static void attention(vkdnnHandle_t h, vkdnnSdpaShape s)
+static void attention(vkdnnHandle_t h, vkdnnSdpaShape s, size_t offset = 1)
 {
     int rows = s.batch * s.heads * s.queries, D = s.depth, K = s.keys, G = s.heads / s.kvHeads;
     auto q = sequence(rows * D, 7), k = sequence(s.batch * s.kvHeads * K * D, 3), v = sequence(int(k.size()), 11), dy = sequence(rows * D, 17);
     Values y(q.size()), prob(rows * K), dq(q.size()), dk(k.size()), dv(v.size());
-    Buffer Q(q), Keys(k), V(v), P(prob), Y(y), DY(dy), S(prob), DQ(dq), DK(dk), DV(dv);
+    Buffer Q(q, offset), Keys(k, offset), V(v, offset), P(prob), Y(y), DY(dy, offset), S(prob), DQ(dq), DK(dk), DV(dv);
     REQUIRE(vkdnnSdpaForwardEx(h, s, Q.data, Keys.data, V.data, P.data, Y.data) == VKDNN_STATUS_SUCCESS);
     REQUIRE(vkdnnSdpaBackwardEx(h, s, Q.data, Keys.data, V.data, P.data, DY.data, S.data, DQ.data, DK.data, DV.data) == VKDNN_STATUS_SUCCESS);
     for (int r = 0; r < rows; r++)
@@ -142,7 +197,7 @@ static void attention(vkdnnHandle_t h, vkdnnSdpaShape s)
     DV.expect(dv);
     REQUIRE(vkdnnSdpaForwardEx(h, s, Q.data, Keys.data, V.data, P.data, Q.data) != VKDNN_STATUS_SUCCESS);
     vkdnnSdpaOptions options{ s, VKDNN_SDPA_MASK_NONE, 0, 0 };
-    Buffer stats(Values(3 * rows, NAN)), streamY(Values(y.size(), NAN)), streamQ(Values(q.size(), NAN)), streamK(Values(k.size(), NAN)), streamV(Values(v.size(), NAN));
+    Buffer stats(Values(3 * rows, NAN), offset), streamY(Values(y.size(), NAN), offset), streamQ(Values(q.size(), NAN), offset), streamK(Values(k.size(), NAN), offset), streamV(Values(v.size(), NAN), offset);
     REQUIRE(vkdnnSdpaStreamingForwardEx(h, &options, Q.data, Keys.data, V.data, nullptr, stats.data, streamY.data) == VKDNN_STATUS_SUCCESS);
     REQUIRE(vkdnnSdpaStreamingBackwardEx(h, &options, Q.data, Keys.data, V.data, nullptr, stats.data, streamY.data, DY.data, streamQ.data, streamK.data, streamV.data) == VKDNN_STATUS_SUCCESS);
     streamY.expect(y);
@@ -151,6 +206,35 @@ static void attention(vkdnnHandle_t h, vkdnnSdpaShape s)
     streamV.expect(dv);
 }
 
+// Cross-check tiled mask and dropout against unaligned streaming execution.
+static void maskedTiles(vkdnnHandle_t h)
+{
+    constexpr int q = 97, k = 129, w = 32;
+    vkdnnSdpaOptions o{ { 1, 4, 2, q, k, w, 1, .125f }, VKDNN_SDPA_MASK_QK, .25f, 12345678912345ull };
+    Values bias = sequence(q * k, 5);
+    std::fill_n(bias.begin() + k, k, -INFINITY);
+    Buffer mask(bias, 3);
+    auto run = [&](size_t offset)
+    {
+        Buffer Q(sequence(4 * q * w, 7), offset), K(sequence(2 * k * w, 3), offset), V(sequence(2 * k * w, 11), offset), DY(sequence(4 * q * w, 17), offset);
+        Buffer stats(Values(12 * q, NAN), offset), Y(Values(Q.n, NAN), offset), DQ(Values(Q.n, NAN), offset), DK(Values(K.n, NAN), offset), DV(Values(V.n, NAN), offset);
+        REQUIRE(vkdnnSdpaStreamingForwardEx(h, &o, Q.data, K.data, V.data, mask.data, stats.data, Y.data) == VKDNN_STATUS_SUCCESS);
+        REQUIRE(vkdnnSdpaStreamingBackwardEx(h, &o, Q.data, K.data, V.data, mask.data, stats.data, Y.data, DY.data, DQ.data, DK.data, DV.data) == VKDNN_STATUS_SUCCESS);
+        Values result;
+        for (const Buffer* buf : { &Y, &DQ, &DK, &DV })
+        {
+            auto start = result.size();
+            result.resize(start + buf->n);
+            REQUIRE(vkdnnMemcpy(result.data() + start, buf->data, buf->n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+        }
+        return result;
+    };
+    auto expected = run(1), actual = run(4);
+    for (size_t i = 0; i < actual.size(); ++i)
+    {
+        REQUIRE(std::abs(expected[i] - actual[i]) <= 3e-5f * (1 + std::abs(expected[i])));
+    }
+}
 static void sparseExperts(vkdnnHandle_t h, int tokens, int experts, int k, int width, bool shared, float beta)
 {
     const int slots = tokens * k, n = tokens * width;
@@ -385,16 +469,35 @@ int main()
         blocks(h, 64, 64);
         blocks(h, 257, 65);
         blocks(h, 4097, 256);
+        maskedTiles(h);
+        // Output and dQ split over keys, including a partial last batch of KV heads.
+        attention(h, { 1, 3, 3, 512, 1024, 32, 0, .125f }, 4);
+        attention(h, { 1, 4, 1, 16, 1024, 64, 0, .125f }, 4);
+        // Split online softmax, dense gradients and wide forward normalization.
+        attention(h, { 1, 4, 1, 3, 1031, 64, 0, .125f }, 4);
+        attention(h, { 2, 4, 2, 16, 77, 40, 0, .125f }, 4);
+        attention(h, { 1, 2, 2, 31, 55, 32, 1, .125f }, 4);
+        attention(h, { 1, 1, 1, 1056, 2048, 32, 1, .125f }, 4);
+        // Aligned GQA, partial tiles, scalar depth, and long single-head splits.
+        attention(h, { 1, 4, 1, 128, 128, 64, 1, .125f }, 4);
+        attention(h, { 2, 6, 2, 75, 99, 32, 0, .125f }, 4);
+        attention(h, { 2, 4, 2, 65, 129, 67, 1, .125f }, 4);
+        attention(h, { 1, 1, 1, 576, 2048, 32, 1, .125f }, 4);
         attention(h, { 2, 3, 3, 7, 5, 11, 0, .25f });
         attention(h, { 2, 8, 2, 11, 129, 67, 0, .125f });
         attention(h, { 1, 8, 2, 128, 65, 16, 1, .125f });
         attention(h, { 1, 3, 3, 2, 513, 33, 0, .25f });
         attention(h, { 1, 8, 1, 9, 64, 32, 1, .5f });
         attention(h, { 1, 4, 1, 1, 8192, 64, 0, .125f });
+        attention(h, { 1, 2, 1, 65, 513, 68, 0, .125f }, 4);
+        attention(h, { 1, 2, 1, 2, 515, 128, 0, .125f }, 4);
+        attention(h, { 1, 2, 1, 65, 513, 32, 1, .125f }, 4);
         sparseExperts(h, 1, 8, 1, 1, false, 0);
         sparseExperts(h, 7, 17, 4, 129, true, 0);
         sparseExperts(h, 3, 131, 65, 67, true, -0.5f);
         maskedExperts(h);
+        packedProjection(h);
+        rangeAttention(h);
         expertDispatch(h);
         gradientUtilities(h);
         maskedAttention(h);

@@ -103,10 +103,20 @@ vkdnn_shader("${block_selection_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DSELECT_SUBGROUP -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/training_steps.comp" -o "${block_selection_spv}"
     DEPENDS src/ops/training_steps.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${block_selection_spv}")
+set(expert_linear_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/expert_linear_spv.inc")
+vkdnn_shader("${expert_linear_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/expert_linear.comp" -o "${expert_linear_spv}"
+    DEPENDS src/ops/expert_linear.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${expert_linear_spv}")
+set(tiled_attention_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/tiled_attention_spv.inc")
+vkdnn_shader("${tiled_attention_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/tiled_attention.comp" -o "${tiled_attention_spv}"
+    DEPENDS src/ops/tiled_attention.comp src/ops/attention_options.glsl VERBATIM)
+target_sources(vkdnn PRIVATE "${tiled_attention_spv}")
 set(streaming_attention_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/streaming_attention_spv.inc")
 vkdnn_shader("${streaming_attention_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/streaming_attention.comp" -o "${streaming_attention_spv}"
-    DEPENDS src/ops/streaming_attention.comp VERBATIM)
+    DEPENDS src/ops/streaming_attention.comp src/ops/attention_options.glsl VERBATIM)
 target_sources(vkdnn PRIVATE "${streaming_attention_spv}")
 set(training_steps_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/training_steps_spv.inc")
 vkdnn_shader("${training_steps_spv}"

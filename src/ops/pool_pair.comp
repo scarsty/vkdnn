@@ -20,14 +20,28 @@ void main()
     if (window != 0)
     {
         float best = uintBitsToFloat(0xff800000u);
-        if (window == 2)
+        // Encode the output row width above 16 for the four-strip 2x2 path.
+        if (window > 16)
         {
-            uint index = p.a / 2 + i + (i / p.b) * p.b;
-            vec2 u = pairX[VKDNN_INDEX(index)], v = pairX[VKDNN_INDEX(index + p.b)];
-            if (!bad(u.x) && u.x > best) { best = u.x; }
-            if (!bad(u.y) && u.y > best) { best = u.y; }
-            if (!bad(v.x) && v.x > best) { best = v.x; }
-            if (!bad(v.y) && v.y > best) { best = v.y; }
+            const uint width = window - 16;
+            for (uint step = 0; step < 4; step++)
+            {
+                i = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x + 64 * step;
+                if (i >= p.pairs)
+                {
+                    return;
+                }
+                best = uintBitsToFloat(0xff800000u);
+                uint index = p.a / 2 + i + (i / width) * width;
+                vec2 u = pairX[VKDNN_INDEX(index)], v = pairX[VKDNN_INDEX(index + width)];
+                if (!bad(u.x) && u.x > best) { best = u.x; }
+                if (!bad(u.y) && u.y > best) { best = u.y; }
+                if (!bad(v.x) && v.x > best) { best = v.x; }
+                if (!bad(v.y) && v.y > best) { best = v.y; }
+
+                dst[VKDNN_INDEX(p.c + i)] = best;
+            }
+            return;
         }
         else
         {

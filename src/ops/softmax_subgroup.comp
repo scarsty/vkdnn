@@ -5,12 +5,12 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_vote : require
 
-layout(local_size_x = 128) in;
+layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint rowSpec = 512;
 const uint width = rowSpec >> 1;
 const bool accumulate = (rowSpec & 1) != 0;
 const uint lanes = 32;
-const uint rowsPerGroup = 4;
+const uint rowsPerGroup = 8;
 #ifdef SOFTMAX_VECTOR
 #define Element vec4
 const uint elements = width / 4;
@@ -142,6 +142,20 @@ void main()
         if (subgroupAny(nanBits(u) || nanBits(v)) || (floatBitsToUint(peak) & 0x7fffffffu) >= 0x7f800000u) { scale = canonicalNan(); }
         store(c, lane, first * scale);
         store(c, lane + lanes, second * scale);
+        return;
+    }
+    // Three scalar strips avoid the wide-row reduction for a short tail.
+    if (elements <= 3 * lanes)
+    {
+        float u = inputValues[VKDNN_INDEX(a + lane)], v = inputValues[VKDNN_INDEX(a + lane + lanes)];
+        float w = loadInputElement(a, lane + 2 * lanes, minusInf);
+        float peak = subgroupMax(max(max(u, v), w));
+        float first = exp(u - peak), second = exp(v - peak), third = exp(w - peak);
+        float scale = 1.0 / subgroupAdd(first + second + third);
+        if (subgroupAny(nanBits(u) || nanBits(v) || nanBits(w)) || (floatBitsToUint(peak) & 0x7fffffffu) >= 0x7f800000u) { scale = canonicalNan(); }
+        store(c, lane, first * scale);
+        store(c, lane + lanes, second * scale);
+        store(c, lane + 2 * lanes, third * scale);
         return;
     }
 #endif

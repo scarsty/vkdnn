@@ -63,6 +63,81 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 return dispatchStep(ptr[0].allocation->context, buffers, params, groups);
             };
             using S = TrainingStep;
+            if (p.op >= S::swiglu)
+            {
+                auto launch = [&](S op, uint32_t rows, uint64_t groups, unsigned a, unsigned b, unsigned c, unsigned out, unsigned saved)
+                {
+                    if (!groups || groups > UINT32_MAX)
+                    {
+                        return vkdnnErrorNotSupported;
+                    }
+                    unsigned slots[] = { a, b, c, out, saved };
+                    StepParams stage = p;
+                    stage.op = op;
+                    stage.rows = rows;
+                    vkdnnMemory_t buffers[5];
+                    for (unsigned i = 0; i < 5; ++i)
+                    {
+                        auto& t = ptr[slots[i]];
+                        buffers[i] = t.allocation->memory;
+                        if (i < 4)
+                        {
+                            stage.offset[i] = uint32_t(t.offset / 4);
+                        }
+                        else
+                        {
+                            stage.extra[0] = uint32_t(t.offset / 4);
+                        }
+                    }
+                    return dispatchStep(ptr[0].allocation->context, buffers, stage, uint32_t(groups));
+                };
+                if (p.op == S::swiglu || p.op == S::swigluGrad)
+                {
+                    return launch(p.op, p.rows, (p.rows + 63) / 64, 0, 1, 0, p.op == S::swiglu ? 1 : 2, 0);
+                }
+                const unsigned offsets = data.count[2] ? 2 : 0;
+                const uint64_t blocks = p.rows / 16 + p.groupSize;
+                if (p.op == S::expertLinear)
+                {
+                    bool small = p.rows <= uint64_t(p.groupSize) * 4 && p.inner >= 64;
+                    return launch(small ? S::expertNarrow : S::expertLinear, p.rows, small ? uint64_t(p.rows) * p.width : blocks * ((p.width + 15) / 16), 0, 1, offsets, 3, p.queries ? 4 : 0);
+                }
+                unsigned delta = 3;
+                if (p.queries)
+                {
+                    const uint32_t count = p.rows * p.width;
+                    auto status = launch(S::swigluGrad, count, (count + 63) / 64, 4, 3, 0, 5, 0);
+                    if (status != vkdnnSuccess)
+                    {
+                        return status;
+                    }
+                    delta = 5;
+                }
+                const uint64_t columns = (p.inner + 15) / 16;
+                const uint64_t channels = p.width * (1 + p.queries);
+                bool shortRows = p.rows <= uint64_t(p.groupSize) * 4;
+                bool thin = shortRows && channels >= 64;
+                // A few input gradients need more lanes along the reduction axis.
+                S dx = S::expertDX;
+                uint64_t dxGroups = blocks * columns;
+                if (thin)
+                {
+                    const bool wide = uint64_t(p.rows) * p.inner >= 2048 && channels <= 1024 && p.groupSize > 1;
+                    const unsigned span = wide ? 8 : 2;
+                    dx = wide ? S::expertWideDX : S::expertNarrowDX;
+                    dxGroups = uint64_t(p.rows) * ((p.inner + span - 1) / span);
+                }
+                auto status = launch(dx, p.rows, dxGroups, delta, 1, offsets, 6, 0);
+                if (status != vkdnnSuccess)
+                {
+                    return status;
+                }
+                if (shortRows)
+                {
+                    return launch(S::expertNarrowDW, p.rows, (channels * p.inner * p.groupSize + 63) / 64, 0, delta, offsets, 7, 0);
+                }
+                return launch(S::expertDW, p.rows, columns * ((p.width * (1 + p.queries) + 15) / 16) * p.groupSize, 0, delta, offsets, 7, 0);
+            }
             if (p.op == S::planCount)
             {
                 uint32_t n = p.rows > p.width ? p.rows : p.width;
@@ -100,10 +175,11 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
             }
             if (p.op == S::streamStats || p.op == S::streamDelta)
             {
+                bool usedTiles = false;
                 auto stream = [&](S op, uint32_t groups, unsigned dst)
                 {
-                    unsigned slot[] = { 0, 1, 2, p.mask ? 9u : 0u, 3, 4, data.count[5] ? 5u : 0u, dst };
-                    vkdnnMemory_t buffers[8];
+                    unsigned slot[] = { 0, 1, 2, p.mask ? 9u : 0u, 3, (op == S::streamDKV || op == S::streamDKVPair || op == S::streamTiledGrad) ? 8u : 4u, data.count[5] ? 5u : 0u, dst };
+                    vkdnnMemory_t buffers[9];
                     for (unsigned i = 0; i < 8; ++i)
                     {
                         const auto& t = ptr[slot[i]];
@@ -117,12 +193,47 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                             p.extra[i - 4] = uint32_t(t.offset / 4);
                         }
                     }
+                    if (op == S::streamTiledGrad)
+                    {
+                        buffers[8] = ptr[7].allocation->memory;
+                        // Pass dK separately so offset[3] remains the mask offset.
+                        p.first = uint32_t(ptr[7].offset / 4);
+                    }
                     p.op = op;
-                    return dispatchStep(ptr[0].allocation->context, buffers, p, groups);
+                    return dispatchStep(ptr[0].allocation->context, buffers, p, groups, &usedTiles);
                 };
+
+                // Forward normalization keeps up to 2048 logits per row in registers.
+                // Backward can reuse statistics from an online forward pass.
+                const bool grad = p.op == S::streamDelta;
+                const bool vectorDepth = p.inner % 32 == 0;
+                // Few rows and long keys favor split online softmax in forward.
+                // The row bounds stay on the device. An optional width estimate can
+                // favor direct online reduction without changing the actual key limits.
+                const bool localWindow = !grad && p.mask == intervalMask && data.windowHint > 0 && data.windowHint <= 64 && data.windowHint <= p.width / 2;
+                bool tiled = !localWindow && p.width >= 64 && p.rows >= 64 && (grad || p.rows > 128 || p.width < 512) && p.inner <= 128 && ((vectorDepth && p.width <= (grad ? 4096u : 2048u)) || (grad && p.inner > 64 && p.width <= 1024));
+                for (unsigned j = 0; j < 9; ++j)
+                {
+                    if (data.count[j] && ptr[j].offset % 16)
+                    {
+                        tiled = false;
+                    }
+                }
                 const uint32_t tiles = (p.inner - 1) / 64 + 1;
                 if (p.op == S::streamStats)
                 {
+                    if (tiled)
+                    {
+                        auto status = stream(S::streamTiled, 1, 4);
+                        if (status != vkdnnSuccess || usedTiles)
+                        {
+                            return status;
+                        }
+                    }
+                    if (p.inner <= 64 || (p.inner <= 128 && p.rows > 128))
+                    {
+                        return stream(p.inner <= 64 ? S::streamOnline : S::streamOnlinePair, p.rows, 4);
+                    }
                     auto status = stream(S::streamStats, p.rows, 4);
                     if (status != vkdnnSuccess)
                     {
@@ -135,18 +246,31 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 {
                     return status;
                 }
+                if (tiled)
+                {
+                    status = stream(S::streamTiledGrad, 1, 6);
+                    if (status != vkdnnSuccess || usedTiles)
+                    {
+                        return status;
+                    }
+                }
+                if (tiles == 2 && p.rows > 128)
+                {
+                    status = stream(S::streamDQPair, p.rows, 6);
+                    if (status != vkdnnSuccess)
+                    {
+                        return status;
+                    }
+                    return stream(S::streamDKVPair, data.count[1] / p.inner, 7);
+                }
                 status = stream(S::streamDQ, p.rows * tiles, 6);
                 if (status != vkdnnSuccess)
                 {
                     return status;
                 }
                 uint32_t keyTiles = data.count[1] / p.inner * tiles;
-                status = stream(S::streamDK, keyTiles, 7);
-                if (status != vkdnnSuccess)
-                {
-                    return status;
-                }
-                return stream(S::streamDV, keyTiles, 8);
+                // dK and dV reuse one probability tile. Binding 5 now holds dV.
+                return stream(S::streamDKV, keyTiles, 7);
             }
 
             if (p.op == S::gate)

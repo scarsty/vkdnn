@@ -264,7 +264,7 @@ void main()
         uint plane = gl_WorkGroupID.y;
         // Without padding, the first cell starts one pixel before the image.
         uint shift = p.backward - 2;
-        uint width = (p.width - shift) / 2, height = (p.height - shift) / 2;
+        uint width = (p.width + 1 - 2 * shift) / 2, height = (p.height + 1 - 2 * shift) / 2;
         uint tiles = (width + shift + 15) / 16;
         uint x0 = gl_WorkGroupID.x % tiles * 16, y0 = gl_WorkGroupID.x / tiles * 16;
         // The right and bottom neighbors can also select an odd input coordinate.
@@ -306,6 +306,7 @@ void main()
         for (uint j = 0; j < 4; j++)
         {
             if (shift != 0 && ((row == 0 && j < 2) || (col == 0 && j % 2 == 0))) { continue; }
+            if (shift == 0 && (2 * col + j % 2 >= p.width || 2 * row + j / 2 >= p.height)) { continue; }
             uint i = base + j / 2 * p.width + j % 2;
             float v = winners[start] == i ? grads[start] : 0;
             if (winners[start + 1] == i)

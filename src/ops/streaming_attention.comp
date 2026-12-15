@@ -1,27 +1,44 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint op = 36;
-const uint statsOp = 36, outputOp = 37, deltaOp = 38, dqOp = 39, dkOp = 40, dvOp = 41;
+layout(constant_id = 0) const uint mode = 36;
+const uint variant = mode % 64;
+const bool ranged = (mode & 2048) != 0;
+layout(binding = 3, std430) readonly buffer Bounds { int bounds[]; };
+// Match TrainingStep specialization values. Paired variants consume a
+// second depth column per lane, sharing the dot products and normalization.
+const uint statsOp = 36, outputOp = 37, deltaOp = 38, dqOp = 39, dkvOp = 40, mergeStatsOp = 41, mergeVectorOp = 42;
+const uint onlineOp = 43, onlinePairOp = 44, dqPairOp = 45, dkvPairOp = 46;
+const uint mergeOnlineOp = 54, denseGradOp = 55, denseDQOp = 56;
+const uint op = variant == dqPairOp ? dqOp : variant;
+const bool pairDepth = variant == dqPairOp || variant == dkvPairOp;
 layout(std430, binding = 0) readonly buffer Q { float q[]; };
 layout(std430, binding = 1) readonly buffer K { float k[]; };
 layout(std430, binding = 2) readonly buffer V { float v[]; };
 layout(std430, binding = 3) readonly buffer Mask { float maskValues[]; };
 layout(std430, binding = 4) buffer Stats { float stats[]; };
-layout(std430, binding = 5) readonly buffer OutputValues { float y[]; };
+layout(std430, binding = 5) buffer OutputValues { float y[]; };
 layout(std430, binding = 6) readonly buffer OutputGrad { float dy[]; };
 layout(std430, binding = 7) writeonly buffer Result { float result[]; };
+
+layout(std430, binding = 0) readonly buffer Q4 { vec4 q4[]; };
+layout(std430, binding = 1) readonly buffer K4 { vec4 k4[]; };
+layout(std430, binding = 2) readonly buffer V4 { vec4 v4[]; };
+layout(std430, binding = 6) readonly buffer Grad4 { vec4 dy4[]; };
 layout(push_constant) uniform Params
 {
     uint operation, rows, keys, depth, groupSize, queries, causal, qo, ko, vo, mo;
     float scale, b1, b2, eps, decay, invFirst, invSecond;
     uint so, yo, go, doff, mask, heads, seedLow, seedHigh;
     float dropout;
+    uint parts, first, batchRows;
 }
 p;
 #define STAT(r, j) stats[VKDNN_INDEX(p.so + 3 * (r) + (j))]
-shared float tile[64];
+shared float tile[64], probabilities[64];
+shared float cachedScores[512];
 float reduceRow(float x, bool peak)
 {
     uint l = gl_LocalInvocationID.x;
@@ -38,23 +55,20 @@ float reduceRow(float x, bool peak)
     barrier();
     return tile[0];
 }
-// Integer mixing gives each (row,key) a reproducible draw without a mask buffer.
-uint mixBits(uint x)
+#include "attention_options.glsl"
+uvec2 visible(uint r)
 {
-    x ^= x >> 16;
-    x *= 0x7feb352du;
-    x ^= x >> 15;
-    x *= 0x846ca68bu;
-    return x ^ (x >> 16);
+    uint i = p.mo + 2 * (r / p.queries / p.heads * p.queries + r % p.queries);
+    return uvec2(clamp(ivec2(bounds[VKDNN_INDEX(i)], bounds[VKDNN_INDEX(i + 1)]), ivec2(0), ivec2(p.keys)));
 }
-float keepScale(uint r, uint j)
+void restrictRow(uint r, inout uint begin, inout uint end)
 {
-    if (p.dropout == 0)
+    if (ranged)
     {
-        return 1;
+        uvec2 span = visible(r);
+        begin = max(begin, span.x);
+        end = min(end, span.y);
     }
-    uint bits = mixBits(mixBits(r + p.seedLow) ^ mixBits(j + p.seedHigh + 0x9e3779b9u));
-    return float(bits >> 8) * (1.0 / 16777216.0) < p.dropout ? 0 : 1 / (1 - p.dropout);
 }
 float score(uint r, uint j, uint key)
 {
@@ -64,25 +78,20 @@ float score(uint r, uint j, uint key)
         return neg;
     }
     float bias = 0;
-    if (p.mask != 0)
+    if (ranged)
     {
-        uint m = 0;
-        if (p.mask == 2)
+        if (op == dkvOp || variant == dkvPairOp)
         {
-            m = r % p.queries;
+            uvec2 span = visible(r);
+            if (j < span.x || j >= span.y)
+            {
+                return neg;
+            }
         }
-        if (p.mask == 3)
-        {
-            m = r / p.queries / p.heads * p.queries + r % p.queries;
-        }
-        if (p.mask == 4)
-        {
-            m = r;
-        }
-        if (p.mask == 5)
-        {
-            m = r / p.queries / p.heads;
-        }
+    }
+    else if (p.mask != 0)
+    {
+        uint m = maskRow(r);
         bias = maskValues[VKDNN_INDEX(p.mo + m * p.keys + j)];
         if (bias == neg)
         {
@@ -90,14 +99,50 @@ float score(uint r, uint j, uint key)
         }
     }
     float sum = 0;
-    for (uint i = 0; i < p.depth; ++i)
+    if (((p.depth | p.qo | p.ko) & 3) == 0)
     {
-        sum += q[VKDNN_INDEX(p.qo + r * p.depth + i)] * k[VKDNN_INDEX(p.ko + key * p.depth + i)];
+        uint left = (p.qo + r * p.depth) / 4, right = (p.ko + key * p.depth) / 4;
+        for (uint i = 0; i < p.depth / 4; ++i)
+        {
+            vec4 u = q4[VKDNN_INDEX(left + i)], t = k4[VKDNN_INDEX(right + i)];
+            sum += u.x * t.x;
+            sum += u.y * t.y;
+            sum += u.z * t.z;
+            sum += u.w * t.w;
+        }
+    }
+    else
+    {
+        uint i = 0;
+        for (; i + 7 < p.depth; i += 8)
+        {
+            [[unroll]] for (uint a = 0; a < 8; ++a) { sum += q[VKDNN_INDEX(p.qo + r * p.depth + i + a)] * k[VKDNN_INDEX(p.ko + key * p.depth + i + a)]; }
+        }
+        for (; i < p.depth; ++i) { sum += q[VKDNN_INDEX(p.qo + r * p.depth + i)] * k[VKDNN_INDEX(p.ko + key * p.depth + i)]; }
     }
     return sum * p.scale + bias;
 }
-float coefficient(uint r, uint j, uint key)
+// Dense short queries reuse both products in one vectorized loop.
+float denseGradient(uint row, uint key, out float weight)
 {
+    if (p.causal != 0 && key % p.keys > row % p.queries)
+    {
+        weight = 0;
+        return 0;
+    }
+    uint a = row * (p.depth / 4), b = key * (p.depth / 4);
+    float z = 0, d = 0;
+    for (uint i = 0; i < p.depth / 4; ++i)
+    {
+        z += dot(q4[VKDNN_INDEX(p.qo / 4 + a + i)], k4[VKDNN_INDEX(p.ko / 4 + b + i)]);
+        d += dot(dy4[VKDNN_INDEX(p.go / 4 + a + i)], v4[VKDNN_INDEX(p.vo / 4 + b + i)]);
+    }
+    weight = exp(z * p.scale - STAT(row, 0)) * STAT(row, 1);
+    return p.scale * weight * (d - STAT(row, 2));
+}
+float coefficient(uint r, uint j, uint key, out float weight)
+{
+    weight = 0;
     float inv = STAT(r, 1);
     if (inv == 0)
     {
@@ -109,20 +154,225 @@ float coefficient(uint r, uint j, uint key)
         return 0;
     }
     float drop = keepScale(r, j);
-    if (op == outputOp || op == dvOp)
+    weight = a * drop;
+    if (op == outputOp)
     {
-        return a * drop;
+        return weight;
     }
     float d = 0;
-    for (uint i = 0; i < p.depth; ++i)
+    if (((p.depth | p.go | p.vo) & 3) == 0)
     {
-        d += dy[VKDNN_INDEX(p.go + r * p.depth + i)] * v[VKDNN_INDEX(p.vo + key * p.depth + i)];
+        uint left = (p.go + r * p.depth) / 4, right = (p.vo + key * p.depth) / 4;
+        for (uint i = 0; i < p.depth / 4; ++i)
+        {
+            vec4 u = dy4[VKDNN_INDEX(left + i)], t = v4[VKDNN_INDEX(right + i)];
+            d += u.x * t.x;
+            d += u.y * t.y;
+            d += u.z * t.z;
+            d += u.w * t.w;
+        }
+    }
+    else
+    {
+        for (uint i = 0; i < p.depth; ++i)
+        {
+            d += dy[VKDNN_INDEX(p.go + r * p.depth + i)] * v[VKDNN_INDEX(p.vo + key * p.depth + i)];
+        }
     }
     return p.scale * a * (drop * d - STAT(r, 2));
+}
+
+// Numerator and denominator share the current maximum. Rescale both
+// before adding the next tile so no score needs to be recomputed.
+void onlineForward(uint block, uint lane)
+{
+    uint partitions = max(1u, p.parts), row = block / partitions;
+    uint chunk = (p.keys - 1) / partitions + 1, begin = block % partitions * chunk;
+    if (row >= p.rows)
+    {
+        return;
+    }
+    uint base = row / p.queries / p.groupSize * p.keys;
+    uint count = min(p.keys, begin + chunk);
+    restrictRow(row, begin, count);
+    if (p.causal != 0)
+    {
+        count = min(count, row % p.queries + 1);
+    }
+    float peak = -uintBitsToFloat(0x7f800000u), denom = 0, value = 0, tail = 0;
+    for (uint first = begin; first < count; first += 512)
+    {
+        uint size = min(512u, count - first);
+        float next = peak;
+        barrier();
+        for (uint j = lane; j < size; j += 64)
+        {
+            float z = score(row, first + j, base + first + j);
+            cachedScores[j] = z;
+            next = max(next, z);
+        }
+        next = reduceRow(next, true);
+        if (isinf(next))
+        {
+            continue;
+        }
+        float adjust = exp(peak - next);
+        peak = next;
+        float sum = 0;
+        for (uint j = lane; j < size; j += 64)
+        {
+            float w = exp(cachedScores[j] - peak);
+            sum += w;
+            cachedScores[j] = w * keepScale(row, first + j);
+        }
+        denom = denom * adjust + reduceRow(sum, false);
+        value *= adjust;
+        tail *= adjust;
+        if (lane < p.depth)
+        {
+            for (uint j = 0; j < size; ++j)
+            {
+                uint idx = p.vo + (base + first + j) * p.depth + lane;
+                value += cachedScores[j] * v[VKDNN_INDEX(idx)];
+                if (variant == onlinePairOp && lane + 64 < p.depth)
+                {
+                    tail += cachedScores[j] * v[VKDNN_INDEX(idx + 64)];
+                }
+            }
+        }
+    }
+    // One unnormalized numerator per independent range of keys.
+    if (p.parts != 0)
+    {
+        uint off = block * (p.depth + 2);
+        if (lane < p.depth)
+        {
+            result[VKDNN_INDEX(off + lane)] = value;
+        }
+        if (lane == 0)
+        {
+            result[VKDNN_INDEX(off + p.depth)] = peak;
+            result[VKDNN_INDEX(off + p.depth + 1)] = denom;
+        }
+        return;
+    }
+    float inv = denom > 0 ? 1 / denom : 0;
+    if (lane == 0)
+    {
+        STAT(row, 0) = peak;
+        STAT(row, 1) = inv;
+        STAT(row, 2) = 0;
+    }
+    if (lane < p.depth)
+    {
+        result[VKDNN_INDEX(p.doff + row * p.depth + lane)] = value * inv;
+    }
+    if (variant == onlinePairOp && lane + 64 < p.depth)
+    {
+        result[VKDNN_INDEX(p.doff + row * p.depth + lane + 64)] = tail * inv;
+    }
+}
+// Merge softmax ranges using a common peak before the final division.
+void mergeOnline(uint row, uint lane)
+{
+    if (row >= p.rows)
+    {
+        return;
+    }
+    uint stride = p.depth + 2, off = row * p.parts * stride;
+    float peak = -uintBitsToFloat(0x7f800000u);
+    for (uint i = lane; i < p.parts; i += 64)
+    {
+        peak = max(peak, y[VKDNN_INDEX(off + i * stride + p.depth)]);
+    }
+    peak = reduceRow(peak, true);
+    float denom = 0;
+    for (uint i = lane; i < p.parts; i += 64)
+    {
+        uint idx = off + i * stride + p.depth;
+        float scale = isinf(peak) ? 0 : exp(y[VKDNN_INDEX(idx)] - peak);
+        cachedScores[i] = scale;
+        denom += scale * y[VKDNN_INDEX(idx + 1)];
+    }
+    denom = reduceRow(denom, false);
+    float inv = denom > 0 ? 1 / denom : 0;
+    if (lane == 0)
+    {
+        STAT(row, 0) = peak;
+        STAT(row, 1) = inv;
+        STAT(row, 2) = 0;
+    }
+    if (lane < p.depth)
+    {
+        float sum = 0;
+        for (uint i = 0; i < p.parts; ++i)
+        {
+            sum += cachedScores[i] * y[VKDNN_INDEX(off + i * stride + lane)];
+        }
+        result[VKDNN_INDEX(p.doff + row * p.depth + lane)] = sum * inv;
+    }
 }
 void main()
 {
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
+    if (op == mergeOnlineOp)
+    {
+        mergeOnline(block, l);
+        return;
+    }
+    if (op == onlineOp || op == onlinePairOp)
+    {
+        onlineForward(block, l);
+        return;
+    }
+    if (op == mergeStatsOp)
+    {
+        if (block >= p.rows)
+        {
+            return;
+        }
+        uint base = block * p.parts * 2;
+        float peak = -uintBitsToFloat(0x7f800000u);
+        for (uint i = l; i < p.parts; i += 64)
+        {
+            peak = max(peak, y[VKDNN_INDEX(base + i * 2)]);
+        }
+        peak = reduceRow(peak, true);
+        float sum = 0;
+        if (!isinf(peak))
+        {
+            for (uint i = l; i < p.parts; i += 64)
+            {
+                sum += exp(y[VKDNN_INDEX(base + i * 2)] - peak) * y[VKDNN_INDEX(base + i * 2 + 1)];
+            }
+        }
+        sum = reduceRow(sum, false);
+        if (l == 0)
+        {
+            STAT(block, 0) = peak;
+            STAT(block, 1) = sum > 0 ? 1 / sum : 0;
+            STAT(block, 2) = 0;
+        }
+        return;
+    }
+    if (op == mergeVectorOp)
+    {
+        uint tiles = (p.depth - 1) / 64 + 1, r = block / tiles, col = block % tiles * 64 + l;
+        if (r >= p.rows || col >= p.depth)
+        {
+            return;
+        }
+        float sum = 0;
+        for (uint i = 0; i < p.parts; ++i)
+        {
+            sum += y[VKDNN_INDEX((r * p.parts + i) * p.depth + col)];
+        }
+        result[VKDNN_INDEX(p.doff + r * p.depth + col)] = sum;
+        return;
+    }
+    uint partitions = max(1u, p.parts), part = block % partitions;
+    block /= partitions;
+    uint chunk = (p.keys - 1) / partitions + 1, begin = part * chunk, end = min(p.keys, begin + chunk);
     if (op == statsOp || op == deltaOp)
     {
         if (block >= p.rows)
@@ -144,49 +394,83 @@ void main()
             }
             return;
         }
+        restrictRow(block, begin, end);
         uint base = block / p.queries / p.groupSize * p.keys;
         float peak = -uintBitsToFloat(0x7f800000u);
-        for (uint j = l; j < p.keys; j += 64)
+        for (uint j = begin + l; j < end; j += 64)
         {
-            peak = max(peak, score(block, j, base + j));
+            float z = score(block, j, base + j);
+            if (j - begin < 512)
+            {
+                cachedScores[j - begin] = z;
+            }
+            peak = max(peak, z);
         }
         peak = reduceRow(peak, true);
         float sum = 0;
         if (!isinf(peak))
         {
-            for (uint j = l; j < p.keys; j += 64)
+            for (uint j = begin + l; j < end; j += 64)
             {
-                sum += exp(score(block, j, base + j) - peak);
+                float z = j - begin < 512 ? cachedScores[j - begin] : score(block, j, base + j);
+                sum += exp(z - peak);
             }
         }
         sum = reduceRow(sum, false);
         if (l == 0)
         {
+            if (p.parts != 0)
+            {
+                uint idx = (block * partitions + part) * 2;
+                result[VKDNN_INDEX(idx)] = peak;
+                result[VKDNN_INDEX(idx + 1)] = sum;
+                return;
+            }
             STAT(block, 0) = peak;
             STAT(block, 1) = sum > 0 ? 1 / sum : 0;
             STAT(block, 2) = 0;
         }
         return;
     }
-    bool transpose = op == dkOp || op == dvOp;
-    uint tiles = (p.depth - 1) / 64 + 1, row = block / tiles, col = block % tiles * 64 + l;
+    bool transpose = op == denseGradOp || op == dkvOp || variant == dkvPairOp;
+    uint tiles = pairDepth ? 1 : (p.depth - 1) / 64 + 1, row = block / tiles, col = block % tiles * 64 + l;
     uint numRows = transpose ? p.rows / p.queries / p.groupSize * p.keys : p.rows;
     if (row >= numRows)
     {
         return;
     }
-    uint count = transpose ? p.groupSize * p.queries : p.keys;
+    if (!transpose)
+    {
+        restrictRow(row, begin, end);
+    }
+    uint count = transpose ? p.groupSize * p.queries : end;
+    if (!transpose && p.causal != 0)
+    {
+        count = min(count, row % p.queries + 1);
+    }
     uint base = transpose ? row / p.keys * count : row / p.queries / p.groupSize * p.keys;
-    float value = 0;
+    float value = 0, dv = 0, second = 0, secondDV = 0;
     // Recompute one tile of weights, then consume it across depth lanes.
-    for (uint start = 0; start < count; start += 64)
+    for (uint start = transpose ? 0 : begin; start < count; start += 64)
     {
         uint j = start + l;
         barrier();
         if (j < count)
         {
             uint r = transpose ? base + j : row, key = transpose ? row : base + j;
-            tile[l] = coefficient(r, key % p.keys, key);
+            float weight;
+            if (op == denseGradOp || op == denseDQOp)
+            {
+                tile[l] = denseGradient(r, key, weight);
+            }
+            else
+            {
+                tile[l] = coefficient(r, key % p.keys, key, weight);
+            }
+            if (transpose)
+            {
+                probabilities[l] = weight;
+            }
         }
         barrier();
         if (col < p.depth)
@@ -199,24 +483,46 @@ void main()
                 {
                     x = v[VKDNN_INDEX(p.vo + idx)];
                 }
-                else if (op == dqOp)
+                else if (op == dqOp || op == denseDQOp)
                 {
                     x = k[VKDNN_INDEX(p.ko + idx)];
                 }
-                else if (op == dkOp)
-                {
-                    x = q[VKDNN_INDEX(p.qo + idx)];
-                }
                 else
                 {
-                    x = dy[VKDNN_INDEX(p.go + idx)];
+                    x = q[VKDNN_INDEX(p.qo + idx)];
+                    dv += probabilities[t] * dy[VKDNN_INDEX(p.go + idx)];
                 }
                 value += tile[t] * x;
+                if (pairDepth && col + 64 < p.depth)
+                {
+                    if (transpose)
+                    {
+                        second += tile[t] * q[VKDNN_INDEX(p.qo + idx + 64)];
+                        secondDV += probabilities[t] * dy[VKDNN_INDEX(p.go + idx + 64)];
+                    }
+                    else
+                    {
+                        second += tile[t] * k[VKDNN_INDEX(p.ko + idx + 64)];
+                    }
+                }
             }
         }
     }
     if (col < p.depth)
     {
-        result[VKDNN_INDEX(p.doff + row * p.depth + col)] = value;
+        result[VKDNN_INDEX(p.doff + (row * partitions + part) * p.depth + col)] = value;
+        // Binding 5 is the forward output only during delta calculation.
+        if (transpose)
+        {
+            y[VKDNN_INDEX(p.yo + row * p.depth + col)] = dv;
+        }
+        if (pairDepth && col + 64 < p.depth)
+        {
+            result[VKDNN_INDEX(p.doff + row * p.depth + col + 64)] = second;
+            if (transpose)
+            {
+                y[VKDNN_INDEX(p.yo + row * p.depth + col + 64)] = secondDV;
+            }
+        }
     }
 }
