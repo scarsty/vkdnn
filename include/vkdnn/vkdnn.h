@@ -781,6 +781,85 @@ VKDNN_API vkdnnStatus_t vkdnnReversePoolingForwardEx(vkdnnHandle_t handle, vkdnn
     int windowH, int windowW, int strideH, int strideW, int padH, int padW, float alpha, float beta);
 VKDNN_API vkdnnStatus_t vkdnnReversePoolingBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
     int windowH, int windowW, int strideH, int strideW, int padH, int padW, float alpha, float beta);
+/* Dense FP32 extensions. All ranges in a call must be disjoint. Lengths are
+ * positive. Reduce one arbitrary axis of [outer, width, inner] into [outer, inner].
+ * NaNs propagate. Norm2 uses scaled squares. */
+typedef enum vkdnnReduceTensorOp_t
+{
+    VKDNN_REDUCE_TENSOR_ADD = 0,
+    VKDNN_REDUCE_TENSOR_MAX = 3,
+    VKDNN_REDUCE_TENSOR_AVG = 5,
+    VKDNN_REDUCE_TENSOR_NORM2 = 7
+} vkdnnReduceTensorOp_t;
+VKDNN_API vkdnnStatus_t vkdnnReduceAxisEx(vkdnnHandle_t handle, vkdnnReduceTensorOp_t op, int outer, int width, int inner, const float* x, float* y);
+/* In-place gradient clipping using one device scalar shared across tensors.
+ * Factor min(1,maxNorm/(globalNorm+1e-6)). Invalid norms leave gradients intact. */
+VKDNN_API vkdnnStatus_t vkdnnClipGradNormEx(vkdnnHandle_t handle, size_t count, float* gradient, const float* globalNorm, float maxNorm);
+/* Bias-corrected AdamW. Step starts at 1. Parameters and both moments updated in place. */
+VKDNN_API vkdnnStatus_t vkdnnAdamWUpdateEx(vkdnnHandle_t handle, size_t count, const float* gradient, float* parameter, float* firstMoment, float* secondMoment, float learningRate, float beta1, float beta2, float epsilon, float weightDecay, uint64_t step);
+/* Dense scaled dot-product attention. Q, output and dOutput [B,H,Q,D],
+ * K,V [B,G,K,D], H divisible by G. Upper-left causal mask if causal=1.
+ * Save probabilities [B,H,Q,K] for backward. Scratch has the same shape.
+ * Gradients overwrite outputs. No dropout or external mask. */
+typedef struct vkdnnSdpaShape
+{
+    int batch, heads, kvHeads, queries, keys, depth, causal;
+    float scale;
+} vkdnnSdpaShape;
+VKDNN_API vkdnnStatus_t vkdnnSdpaForwardEx(vkdnnHandle_t handle, vkdnnSdpaShape shape, const float* q, const float* k, const float* v, float* probabilities, float* output);
+VKDNN_API vkdnnStatus_t vkdnnSdpaBackwardEx(vkdnnHandle_t handle, vkdnnSdpaShape shape, const float* q, const float* k, const float* v, const float* probabilities, const float* dOutput, float* scratch, float* dq, float* dk, float* dv);
+
+/* Sparse FP32 execution. All buffers are disjoint device ranges. Build stable
+ * expert-major order from int32 indices [tokens,k]. Offsets [experts+1]
+ * delimit packed expert ranges. Both maps have tokens*k entries. Invalid
+ * experts are dropped. Unused entries in either map are -1. */
+VKDNN_API vkdnnStatus_t vkdnnMoePlanEx(vkdnnHandle_t handle, int tokens, int experts, int k, const int32_t* indices, int32_t* offsets, int32_t* packedToSlot, int32_t* slotToPacked);
+/* Gather from [tokens*k/divisor,width] to [tokens*k,width] using map[i]/divisor.
+ * divisor=k dispatches token features; divisor=1 reorders per-slot data in
+ * either direction. Invalid entries contribute zero. All outputs add beta*old.
+ * DispatchBackward sums expert input gradients for each original token. */
+VKDNN_API vkdnnStatus_t vkdnnMoeReorderEx(vkdnnHandle_t handle, int tokens, int k, int width, int divisor, const int32_t* map, const float* input, float* output, float beta);
+VKDNN_API vkdnnStatus_t vkdnnMoeDispatchBackwardEx(vkdnnHandle_t handle, int tokens, int k, int width, const int32_t* slotToPacked, const float* packedGradient, float* tokenGradient, float beta);
+/* Loss = coefficient * experts * sum_e(f_e * mean_t softmax(logits)[t,e]).
+ * f_e is the count in plan offsets divided by tokens*k. Fixed hard routing.
+ * Finite logits [tokens,experts], scratch [tokens], loss [1]. dLogits
+ * [tokens,experts] includes coefficient and adds beta * old. */
+VKDNN_API vkdnnStatus_t vkdnnMoeBalanceLossEx(vkdnnHandle_t handle, int tokens, int experts, int k, const float* logits, const int32_t* offsets, float coefficient, float* scratch, float* loss, float* dLogits, float beta);
+/* FP32 gradient utilities. Unscale in place, atomically set the device int32
+ * flag to 1 for any nonfinite result. Reset flag once before a group of calls.
+ * Accumulate computes dst = alpha*src + beta*dst. */
+VKDNN_API vkdnnStatus_t vkdnnUnscaleCheckEx(vkdnnHandle_t handle, size_t count, float* gradient, float inverseScale, int32_t* foundNonfinite);
+VKDNN_API vkdnnStatus_t vkdnnAccumulateGradEx(vkdnnHandle_t handle, size_t count, const float* src, float* dst, float alpha, float beta);
+
+typedef enum vkdnnSdpaMask
+{
+    VKDNN_SDPA_MASK_NONE = 0,
+    VKDNN_SDPA_MASK_K,
+    VKDNN_SDPA_MASK_QK,
+    VKDNN_SDPA_MASK_BQK,
+    VKDNN_SDPA_MASK_BHQK,
+    VKDNN_SDPA_MASK_BK
+} vkdnnSdpaMask;
+typedef struct vkdnnSdpaOptions
+{
+    vkdnnSdpaShape shape;
+    vkdnnSdpaMask mask;
+    float dropout;
+    uint64_t seed;
+} vkdnnSdpaOptions;
+/* Same dense FP32 Q/K/V layout and causal convention as SdpaForwardEx.
+ * Optional additive FP32 mask (finite or -inf) in the specified layout.
+ * Fully masked rows give zero. Dropout in [0,1) after softmax. Supply a fresh
+ * seed per training step. Reuse identical inputs/options, output and stats
+ * in backward. Stats [B,H,Q,3] includes scratch overwritten by backward.
+ * No mask gradient. Device ranges must be disjoint. Outputs overwrite. */
+VKDNN_API vkdnnStatus_t vkdnnSdpaStreamingForwardEx(vkdnnHandle_t handle, const vkdnnSdpaOptions* options, const float* q, const float* k, const float* v, const float* mask, float* stats, float* output);
+VKDNN_API vkdnnStatus_t vkdnnSdpaStreamingBackwardEx(vkdnnHandle_t handle, const vkdnnSdpaOptions* options, const float* q, const float* k, const float* v, const float* mask, float* stats, const float* output, const float* dOutput, float* dq, float* dk, float* dv);
+
+/* Stable row-wise sparse block selection. Signed FP32 scores [rows,blocks].
+ * Select largest k, ties favor lower indices, NaNs rank last. Write int32
+ * [rows,k] in ascending block order, not descending score order. */
+VKDNN_API vkdnnStatus_t vkdnnSelectBlocksEx(vkdnnHandle_t handle, int rows, int blocks, int k, const float* scores, int32_t* indices);
 VKDNN_API vkdnnStatus_t vkdnnAdamUpdateEx(vkdnnHandle_t handle, vkdnnTensorView gradient, vkdnnTensorView firstMoment,
     vkdnnTensorView secondMoment, vkdnnTensorView updateDirection, float beta1, float beta2, float epsilon, float step);
 
@@ -877,6 +956,19 @@ typedef struct vkdnnMoeLayout
 {
     size_t offset[MOE_SLOTS], elements[MOE_SLOTS], bytes;
 } vkdnnMoeLayout;
+/* Sparse MoE training, disjoint dense device buffers, positive dimensions.
+ * logits [tokens,experts] are finite FP32. indices [tokens,k] are int32
+ * (e.g. from SelectBlocksEx). Softmax is over selected slots only. Invalid
+ * ids are masked, empty rows yield zeros, repeated ids sum in dLogits.
+ * Selection is discrete. Backward uses saved weights [tokens,k].
+ * Each backward output is newGradient + beta * oldGradient. */
+VKDNN_API vkdnnStatus_t vkdnnMoeGateForwardEx(vkdnnHandle_t handle, int tokens, int experts, int k, const float* logits, const int32_t* indices, float* weights);
+VKDNN_API vkdnnStatus_t vkdnnMoeGateBackwardEx(vkdnnHandle_t handle, int tokens, int experts, int k, const float* weights, const int32_t* indices, const float* dWeights, float* dLogits, float beta);
+/* Packed FP32 expert outputs [tokens,k,width] in the same slot order as weights.
+ * Sum weighted slots, then optionally add sharedExpert [tokens,width] once.
+ * Output and dOutput are [tokens,width]. dSharedExpert may be NULL. */
+VKDNN_API vkdnnStatus_t vkdnnMoeCombineForwardEx(vkdnnHandle_t handle, int tokens, int k, int width, const float* expertOutputs, const float* weights, const float* sharedExpert, float* output);
+VKDNN_API vkdnnStatus_t vkdnnMoeCombineBackwardEx(vkdnnHandle_t handle, int tokens, int k, int width, const float* expertOutputs, const float* weights, const float* dOutput, float* dExpertOutputs, float* dWeights, float* dSharedExpert, float beta);
 VKDNN_API vkdnnStatus_t vkdnnGetMoeLayout(vkdnnMoeKind kind, const vkdnnMoeShape* shape, vkdnnMoeLayout* layout);
 VKDNN_API vkdnnStatus_t vkdnnMoeForward(vkdnnHandle_t handle, vkdnnMoeKind kind, const vkdnnMoeShape* shape, const vkdnnMoeParams* params, void* arena);
 VKDNN_API vkdnnStatus_t vkdnnMoeBackward(vkdnnHandle_t handle, vkdnnMoeKind kind, const vkdnnMoeShape* shape, const vkdnnMoeParams* params, void* arena);

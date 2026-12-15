@@ -97,6 +97,30 @@ if(BUILD_TESTING)
     set_tests_properties(vkdnn.absmax PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 
+# Training steps
+set(block_selection_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/block_selection_spv.inc")
+vkdnn_shader("${block_selection_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DSELECT_SUBGROUP -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/training_steps.comp" -o "${block_selection_spv}"
+    DEPENDS src/ops/training_steps.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${block_selection_spv}")
+set(streaming_attention_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/streaming_attention_spv.inc")
+vkdnn_shader("${streaming_attention_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/streaming_attention.comp" -o "${streaming_attention_spv}"
+    DEPENDS src/ops/streaming_attention.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${streaming_attention_spv}")
+set(training_steps_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/training_steps_spv.inc")
+vkdnn_shader("${training_steps_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/training_steps.comp" -o "${training_steps_spv}"
+    DEPENDS src/ops/training_steps.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${training_steps_spv}")
+if(BUILD_TESTING)
+    add_executable(vkdnn_training_steps_test tests/training_steps_test.cpp)
+    target_link_libraries(vkdnn_training_steps_test PRIVATE vkdnn)
+    target_compile_features(vkdnn_training_steps_test PRIVATE cxx_std_17)
+    add_test(NAME vkdnn.training_steps COMMAND vkdnn_training_steps_test)
+    set_tests_properties(vkdnn.training_steps PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+
 # Local attention
 set(local_attention_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/local_attention_spv.inc")
 vkdnn_shader("${local_attention_spv}"

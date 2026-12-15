@@ -870,6 +870,7 @@ vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count)
 }
 
 #include "absmax_runtime.h"
+#include "training_steps_runtime.h"
 
 #include "indexing_runtime.h"
 #include "local_attention_runtime.h"

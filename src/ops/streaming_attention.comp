@@ -1,0 +1,222 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint op = 36;
+const uint statsOp = 36, outputOp = 37, deltaOp = 38, dqOp = 39, dkOp = 40, dvOp = 41;
+layout(std430, binding = 0) readonly buffer Q { float q[]; };
+layout(std430, binding = 1) readonly buffer K { float k[]; };
+layout(std430, binding = 2) readonly buffer V { float v[]; };
+layout(std430, binding = 3) readonly buffer Mask { float maskValues[]; };
+layout(std430, binding = 4) buffer Stats { float stats[]; };
+layout(std430, binding = 5) readonly buffer OutputValues { float y[]; };
+layout(std430, binding = 6) readonly buffer OutputGrad { float dy[]; };
+layout(std430, binding = 7) writeonly buffer Result { float result[]; };
+layout(push_constant) uniform Params
+{
+    uint operation, rows, keys, depth, groupSize, queries, causal, qo, ko, vo, mo;
+    float scale, b1, b2, eps, decay, invFirst, invSecond;
+    uint so, yo, go, doff, mask, heads, seedLow, seedHigh;
+    float dropout;
+}
+p;
+#define STAT(r, j) stats[VKDNN_INDEX(p.so + 3 * (r) + (j))]
+shared float tile[64];
+float reduceRow(float x, bool peak)
+{
+    uint l = gl_LocalInvocationID.x;
+    barrier();
+    tile[l] = x;
+    for (uint s = 32; s > 0; s /= 2)
+    {
+        barrier();
+        if (l < s)
+        {
+            tile[l] = peak ? max(tile[l], tile[l + s]) : tile[l] + tile[l + s];
+        }
+    }
+    barrier();
+    return tile[0];
+}
+// Integer mixing gives each (row,key) a reproducible draw without a mask buffer.
+uint mixBits(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16);
+}
+float keepScale(uint r, uint j)
+{
+    if (p.dropout == 0)
+    {
+        return 1;
+    }
+    uint bits = mixBits(mixBits(r + p.seedLow) ^ mixBits(j + p.seedHigh + 0x9e3779b9u));
+    return float(bits >> 8) * (1.0 / 16777216.0) < p.dropout ? 0 : 1 / (1 - p.dropout);
+}
+float score(uint r, uint j, uint key)
+{
+    float neg = -uintBitsToFloat(0x7f800000u);
+    if (p.causal != 0 && j > r % p.queries)
+    {
+        return neg;
+    }
+    float bias = 0;
+    if (p.mask != 0)
+    {
+        uint m = 0;
+        if (p.mask == 2)
+        {
+            m = r % p.queries;
+        }
+        if (p.mask == 3)
+        {
+            m = r / p.queries / p.heads * p.queries + r % p.queries;
+        }
+        if (p.mask == 4)
+        {
+            m = r;
+        }
+        if (p.mask == 5)
+        {
+            m = r / p.queries / p.heads;
+        }
+        bias = maskValues[VKDNN_INDEX(p.mo + m * p.keys + j)];
+        if (bias == neg)
+        {
+            return neg;
+        }
+    }
+    float sum = 0;
+    for (uint i = 0; i < p.depth; ++i)
+    {
+        sum += q[VKDNN_INDEX(p.qo + r * p.depth + i)] * k[VKDNN_INDEX(p.ko + key * p.depth + i)];
+    }
+    return sum * p.scale + bias;
+}
+float coefficient(uint r, uint j, uint key)
+{
+    float inv = STAT(r, 1);
+    if (inv == 0)
+    {
+        return 0;
+    }
+    float a = exp(score(r, j, key) - STAT(r, 0)) * inv;
+    if (a == 0)
+    {
+        return 0;
+    }
+    float drop = keepScale(r, j);
+    if (op == outputOp || op == dvOp)
+    {
+        return a * drop;
+    }
+    float d = 0;
+    for (uint i = 0; i < p.depth; ++i)
+    {
+        d += dy[VKDNN_INDEX(p.go + r * p.depth + i)] * v[VKDNN_INDEX(p.vo + key * p.depth + i)];
+    }
+    return p.scale * a * (drop * d - STAT(r, 2));
+}
+void main()
+{
+    uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
+    if (op == statsOp || op == deltaOp)
+    {
+        if (block >= p.rows)
+        {
+            return;
+        }
+        if (op == deltaOp)
+        {
+            float delta = 0;
+            for (uint i = l; i < p.depth; i += 64)
+            {
+                uint idx = block * p.depth + i;
+                delta += dy[VKDNN_INDEX(p.go + idx)] * y[VKDNN_INDEX(p.yo + idx)];
+            }
+            delta = reduceRow(delta, false);
+            if (l == 0)
+            {
+                STAT(block, 2) = delta;
+            }
+            return;
+        }
+        uint base = block / p.queries / p.groupSize * p.keys;
+        float peak = -uintBitsToFloat(0x7f800000u);
+        for (uint j = l; j < p.keys; j += 64)
+        {
+            peak = max(peak, score(block, j, base + j));
+        }
+        peak = reduceRow(peak, true);
+        float sum = 0;
+        if (!isinf(peak))
+        {
+            for (uint j = l; j < p.keys; j += 64)
+            {
+                sum += exp(score(block, j, base + j) - peak);
+            }
+        }
+        sum = reduceRow(sum, false);
+        if (l == 0)
+        {
+            STAT(block, 0) = peak;
+            STAT(block, 1) = sum > 0 ? 1 / sum : 0;
+            STAT(block, 2) = 0;
+        }
+        return;
+    }
+    bool transpose = op == dkOp || op == dvOp;
+    uint tiles = (p.depth - 1) / 64 + 1, row = block / tiles, col = block % tiles * 64 + l;
+    uint numRows = transpose ? p.rows / p.queries / p.groupSize * p.keys : p.rows;
+    if (row >= numRows)
+    {
+        return;
+    }
+    uint count = transpose ? p.groupSize * p.queries : p.keys;
+    uint base = transpose ? row / p.keys * count : row / p.queries / p.groupSize * p.keys;
+    float value = 0;
+    // Recompute one tile of weights, then consume it across depth lanes.
+    for (uint start = 0; start < count; start += 64)
+    {
+        uint j = start + l;
+        barrier();
+        if (j < count)
+        {
+            uint r = transpose ? base + j : row, key = transpose ? row : base + j;
+            tile[l] = coefficient(r, key % p.keys, key);
+        }
+        barrier();
+        if (col < p.depth)
+        {
+            for (uint t = 0; t < min(64u, count - start); ++t)
+            {
+                uint idx = (base + start + t) * p.depth + col;
+                float x;
+                if (op == outputOp)
+                {
+                    x = v[VKDNN_INDEX(p.vo + idx)];
+                }
+                else if (op == dqOp)
+                {
+                    x = k[VKDNN_INDEX(p.ko + idx)];
+                }
+                else if (op == dkOp)
+                {
+                    x = q[VKDNN_INDEX(p.qo + idx)];
+                }
+                else
+                {
+                    x = dy[VKDNN_INDEX(p.go + idx)];
+                }
+                value += tile[t] * x;
+            }
+        }
+    }
+    if (col < p.depth)
+    {
+        result[VKDNN_INDEX(p.doff + row * p.depth + col)] = value;
+    }
+}

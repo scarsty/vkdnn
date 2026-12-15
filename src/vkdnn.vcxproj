@@ -59,6 +59,7 @@
     <ClCompile Include="ops\helpers.cpp" />
     <ClInclude Include="..\include\vkdnn\vkdnn.h" />
     <ClInclude Include="core\absmax_internal.h" />
+    <ClInclude Include="core\training_steps_internal.h" />
     <ClInclude Include="core\training_internal.h" />
     <ClInclude Include="core\basic_training_internal.h" />
     <ClInclude Include="core\compute_internal.h" />
@@ -71,7 +72,9 @@
     <ClInclude Include="core\routing_embedding_internal.h" />
     <ClInclude Include="core\roi_align_internal.h" />
     <ClInclude Include="core\absmax_backend.h" />
+    <ClInclude Include="core\training_steps_backend.h" />
     <ClInclude Include="core\absmax_runtime.h" />
+    <ClInclude Include="core\training_steps_runtime.h" />
     <ClInclude Include="core\basic_training_backend.h" />
     <ClInclude Include="core\basic_training_runtime.h" />
     <ClInclude Include="core\indexing_backend.h" />
@@ -90,6 +93,7 @@
     <ClInclude Include="core\training_backend.h" />
     <ClInclude Include="core\training_runtime.h" />
     <ClInclude Include="ops\absmax_public.h" />
+    <ClInclude Include="ops\training_steps_public.h" />
     <ClInclude Include="ops\basic_training_public.h" />
     <ClInclude Include="ops\indexing_public.h" />
     <ClInclude Include="ops\local_attention_public.h" />

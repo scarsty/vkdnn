@@ -67,6 +67,9 @@
 
     <VkDnnShader Include="softmax_subgroup_backward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector -SoftmaxBackward" />
     <VkDnnShader Include="absmax" Flags="-O" />
+    <VkDnnShader Include="block_selection" Source="ops\training_steps.comp" Flags="-O -DSELECT_SUBGROUP" />
+    <VkDnnShader Include="streaming_attention" Flags="-O" />
+    <VkDnnShader Include="training_steps" Flags="-O" />
     <VkDnnShader Include="embedding_row_forward" Flags="-O" />
     <VkDnnShader Include="embedding_row_accumulate" Flags="-O" />
     <VkDnnShader Include="indexing;embedding_backward_atomic;nearest_forward_pair" Flags="-O" />

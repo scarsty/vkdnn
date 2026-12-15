@@ -1,0 +1,335 @@
+#pragma once
+#include "../core/training_steps_internal.h"
+
+namespace vkdnn
+{
+static vkdnnStatus_t submitStep(vkdnnHandle_t handle, StepParams p, const StepBuffers& data)
+{
+    return guarded([&]
+        {
+            if (!handles.count(handle))
+            {
+                return VKDNN_STATUS_NOT_INITIALIZED;
+            }
+            return mapStatus(runSteps(handle->device, p, data));
+        });
+}
+static vkdnnStatus_t attentionStep(vkdnnHandle_t handle, vkdnnSdpaShape s, StepBuffers data, bool backward)
+{
+    if (s.batch <= 0 || s.heads <= 0 || s.kvHeads <= 0 || s.heads % s.kvHeads || s.queries <= 0 || s.keys <= 0 || s.depth <= 0 || s.causal < 0 || s.causal > 1 || !std::isfinite(s.scale))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    const uint64_t heads = uint64_t(s.batch) * s.heads;
+    if (heads > INT_MAX / s.queries)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t rows = uint32_t(heads * s.queries);
+    const uint32_t group = s.heads / s.kvHeads;
+    if (rows > uint32_t(INT_MAX / s.keys) || rows > uint32_t(INT_MAX / s.depth) || heads / group > uint32_t(INT_MAX / s.keys) / s.depth)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t q = rows * s.depth, k = uint32_t(heads / group * s.keys * s.depth), probs = rows * s.keys;
+    data.count[0] = data.count[4] = q;
+    data.count[1] = data.count[2] = k;
+    data.count[3] = probs;
+    if (backward)
+    {
+        data.count[5] = probs;
+        data.count[6] = q;
+        data.count[7] = data.count[8] = k;
+    }
+    StepParams p{ backward ? TrainingStep::scoreGrad : TrainingStep::scores, rows, uint32_t(s.keys), uint32_t(s.depth), group, uint32_t(s.queries), uint32_t(s.causal) };
+    p.scale = s.scale;
+    return submitStep(handle, p, data);
+}
+}    //namespace vkdnn
+vkdnnStatus_t vkdnnSdpaForwardEx(vkdnnHandle_t h, vkdnnSdpaShape s, const float* q, const float* k, const float* v, float* probs, float* y)
+{
+    return vkdnn::attentionStep(h, s, { { q, k, v, probs, y } }, false);
+}
+vkdnnStatus_t vkdnnSdpaBackwardEx(vkdnnHandle_t h, vkdnnSdpaShape s, const float* q, const float* k, const float* v, const float* probs, const float* dy, float* scratch, float* dq, float* dk, float* dv)
+{
+    return vkdnn::attentionStep(h, s, { { q, k, v, probs, dy, scratch, dq, dk, dv } }, true);
+}
+vkdnnStatus_t vkdnnSelectBlocksEx(vkdnnHandle_t h, int rows, int blocks, int k, const float* scores, int32_t* indices)
+{
+    if (rows <= 0 || blocks <= 0 || k <= 0 || k > blocks)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (rows > INT_MAX / blocks)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    return vkdnn::submitStep(h, { vkdnn::TrainingStep::blocks, uint32_t(rows), uint32_t(blocks), uint32_t(k) }, { { scores, indices }, { uint32_t(rows * blocks), uint32_t(rows * k) } });
+}
+vkdnnStatus_t vkdnnReduceAxisEx(vkdnnHandle_t h, vkdnnReduceTensorOp_t op, int outer, int width, int inner, const float* x, float* y)
+{
+    if (outer <= 0 || width <= 0 || inner <= 0)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (op != VKDNN_REDUCE_TENSOR_ADD && op != VKDNN_REDUCE_TENSOR_MAX && op != VKDNN_REDUCE_TENSOR_AVG && op != VKDNN_REDUCE_TENSOR_NORM2)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (outer > INT_MAX / width / inner)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t rows = outer * inner;
+    return vkdnn::submitStep(h, { static_cast<vkdnn::TrainingStep>(op), rows, uint32_t(width), uint32_t(inner) }, { { x, y }, { rows * width, rows } });
+}
+vkdnnStatus_t vkdnnClipGradNormEx(vkdnnHandle_t h, size_t count, float* g, const float* norm, float limit)
+{
+    if (!count || limit < 0 || !std::isfinite(limit))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::clip, uint32_t(count) };
+    p.scale = limit;
+    return vkdnn::submitStep(h, p, { { g, norm }, { p.rows, 1 } });
+}
+vkdnnStatus_t vkdnnAdamWUpdateEx(vkdnnHandle_t h, size_t count, const float* g, float* w, float* m, float* v, float lr, float b1, float b2, float eps, float decay, uint64_t step)
+{
+    if (!count || !step || !(lr >= 0 && std::isfinite(lr) && b1 >= 0 && b1 < 1 && b2 >= 0 && b2 < 1 && eps > 0 && std::isfinite(eps) && decay >= 0 && std::isfinite(decay)))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::adamW, uint32_t(count) };
+    p.scale = lr;
+    p.b1 = b1;
+    p.b2 = b2;
+    p.eps = eps;
+    p.decay = decay;
+    p.invFirst = float(1 / (1 - std::pow(double(b1), double(step))));
+    p.invSecond = float(1 / (1 - std::pow(double(b2), double(step))));
+    return vkdnn::submitStep(h, p, { { g, w, m, v }, { p.rows, p.rows, p.rows, p.rows } });
+}
+
+namespace vkdnn
+{
+static vkdnnStatus_t gateStep(vkdnnHandle_t h, int tokens, int experts, int k, const float* x, const int32_t* ids, const float* dy, float* out, float beta, bool backward)
+{
+    if (tokens <= 0 || experts <= 0 || k <= 0 || k > experts || !std::isfinite(beta))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (tokens > INT_MAX / experts)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t full = tokens * experts, slots = tokens * k;
+    StepParams p{ backward ? TrainingStep::gateGrad : TrainingStep::gate, uint32_t(tokens), uint32_t(k), uint32_t(experts) };
+    p.scale = beta;
+    if (backward)
+    {
+        return submitStep(h, p, { { x, ids, dy, out }, { slots, slots, slots, full } });
+    }
+    return submitStep(h, p, { { x, ids, out }, { full, slots, slots } });
+}
+static vkdnnStatus_t combineStep(vkdnnHandle_t h, int tokens, int k, int width, StepBuffers data, float beta, bool backward)
+{
+    if (tokens <= 0 || k <= 0 || width <= 0 || !std::isfinite(beta))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (tokens > INT_MAX / k / width)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t slots = tokens * k, features = tokens * width;
+    data.count[0] = slots * width;
+    data.count[1] = slots;
+    data.count[2] = features;
+    if (backward)
+    {
+        data.count[3] = data.count[0];
+        data.count[4] = slots;
+        if (data.address[5])
+        {
+            data.count[5] = features;
+        }
+    }
+    else if (data.address[3])
+    {
+        data.count[3] = features;
+    }
+    StepParams p{ backward ? TrainingStep::expertGrad : TrainingStep::combine, uint32_t(tokens), uint32_t(k), uint32_t(width) };
+    p.scale = beta;
+    p.groupSize = uint32_t(!backward && data.address[3] != nullptr);
+    return submitStep(h, p, data);
+}
+}    //namespace vkdnn
+vkdnnStatus_t vkdnnMoeGateForwardEx(vkdnnHandle_t h, int tokens, int experts, int k, const float* x, const int32_t* ids, float* weights)
+{
+    return vkdnn::gateStep(h, tokens, experts, k, x, ids, nullptr, weights, 0, false);
+}
+vkdnnStatus_t vkdnnMoeGateBackwardEx(vkdnnHandle_t h, int tokens, int experts, int k, const float* weights, const int32_t* ids, const float* dy, float* dx, float beta)
+{
+    return vkdnn::gateStep(h, tokens, experts, k, weights, ids, dy, dx, beta, true);
+}
+vkdnnStatus_t vkdnnMoeCombineForwardEx(vkdnnHandle_t h, int tokens, int k, int width, const float* x, const float* weights, const float* shared, float* y)
+{
+    return vkdnn::combineStep(h, tokens, k, width, { { x, weights, y, shared } }, 0, false);
+}
+vkdnnStatus_t vkdnnMoeCombineBackwardEx(vkdnnHandle_t h, int tokens, int k, int width, const float* x, const float* weights, const float* dy, float* dx, float* dw, float* ds, float beta)
+{
+    return vkdnn::combineStep(h, tokens, k, width, { { x, weights, dy, dx, dw, ds } }, beta, true);
+}
+namespace vkdnn
+{
+static vkdnnStatus_t reorderExperts(vkdnnHandle_t h, int tokens, int k, int width, int divisor, const int32_t* map, const float* x, float* y, float beta, bool backward)
+{
+    if (tokens <= 0 || k <= 0 || width <= 0 || (divisor != 1 && divisor != k) || !std::isfinite(beta))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (tokens > INT_MAX / k / width)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    uint32_t slots = tokens * k, n = slots * width;
+    StepParams p{ backward ? TrainingStep::dispatchGrad : TrainingStep::reorder, slots, uint32_t(k), uint32_t(width), uint32_t(divisor) };
+    p.scale = beta;
+    return submitStep(h, p, { { x, map, y }, { n / divisor, slots, backward ? n / k : n } });
+}
+static vkdnnStatus_t streamingAttention(vkdnnHandle_t h, const vkdnnSdpaOptions* options, StepBuffers data, bool backward)
+{
+    if (!options)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    auto s = options->shape;
+    if (s.batch <= 0 || s.heads <= 0 || s.kvHeads <= 0 || s.heads % s.kvHeads || s.queries <= 0 || s.keys <= 0 || s.depth <= 0 || s.causal < 0 || s.causal > 1 || !std::isfinite(s.scale) || !(options->dropout >= 0 && options->dropout < 1))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (s.batch > INT_MAX / s.heads / s.queries / s.depth || s.batch > INT_MAX / s.kvHeads / s.keys / s.depth || s.batch > INT_MAX / s.heads / s.queries / 3)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    uint32_t rows = s.batch * s.heads * s.queries, q = rows * s.depth, kv = s.batch * s.kvHeads * s.keys * s.depth;
+    uint32_t maskRows = 0;
+    switch (options->mask)
+    {
+    case VKDNN_SDPA_MASK_NONE: break;
+    case VKDNN_SDPA_MASK_K: maskRows = 1; break;
+    case VKDNN_SDPA_MASK_QK: maskRows = s.queries; break;
+    case VKDNN_SDPA_MASK_BQK: maskRows = s.batch * s.queries; break;
+    case VKDNN_SDPA_MASK_BHQK: maskRows = rows; break;
+    case VKDNN_SDPA_MASK_BK: maskRows = s.batch; break;
+    default: return VKDNN_STATUS_BAD_PARAM;
+    }
+    if ((maskRows == 0) != (data.address[9] == nullptr))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (maskRows > uint32_t(INT_MAX / s.keys))
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    data.count[0] = data.count[4] = q;
+    data.count[1] = data.count[2] = kv;
+    data.count[3] = rows * 3;
+    data.count[9] = maskRows * s.keys;
+    if (backward)
+    {
+        data.count[5] = data.count[6] = q;
+        data.count[7] = data.count[8] = kv;
+    }
+    StepParams p{ backward ? TrainingStep::streamDelta : TrainingStep::streamStats, rows, uint32_t(s.keys), uint32_t(s.depth), uint32_t(s.heads / s.kvHeads), uint32_t(s.queries), uint32_t(s.causal) };
+    p.scale = s.scale;
+    p.dropout = options->dropout;
+    p.seedLow = uint32_t(options->seed);
+    p.seedHigh = uint32_t(options->seed >> 32);
+    p.mask = uint32_t(options->mask);
+    p.heads = s.heads;
+    return submitStep(h, p, data);
+}
+}    //namespace vkdnn
+vkdnnStatus_t vkdnnMoePlanEx(vkdnnHandle_t h, int tokens, int experts, int k, const int32_t* ids, int32_t* offsets, int32_t* packed, int32_t* slots)
+{
+    if (tokens <= 0 || experts <= 0 || k <= 0 || k > experts)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (tokens > INT_MAX / k || experts == INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    uint32_t n = tokens * k, e = experts;
+    return vkdnn::submitStep(h, { vkdnn::TrainingStep::planCount, n, e }, { { ids, offsets, packed, slots }, { n, e + 1, n, n } });
+}
+vkdnnStatus_t vkdnnMoeReorderEx(vkdnnHandle_t h, int t, int k, int width, int divisor, const int32_t* map, const float* x, float* y, float beta)
+{
+    return vkdnn::reorderExperts(h, t, k, width, divisor, map, x, y, beta, false);
+}
+vkdnnStatus_t vkdnnMoeDispatchBackwardEx(vkdnnHandle_t h, int t, int k, int width, const int32_t* map, const float* x, float* y, float beta)
+{
+    return vkdnn::reorderExperts(h, t, k, width, 1, map, x, y, beta, true);
+}
+vkdnnStatus_t vkdnnMoeBalanceLossEx(vkdnnHandle_t h, int tokens, int experts, int k, const float* logits, const int32_t* offsets, float coefficient, float* scratch, float* loss, float* dx, float beta)
+{
+    if (tokens <= 0 || experts <= 0 || k <= 0 || k > experts || !std::isfinite(coefficient) || !std::isfinite(beta))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (tokens > INT_MAX / experts || experts == INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    uint32_t t = tokens, e = experts;
+    vkdnn::StepParams p{ vkdnn::TrainingStep::balance, t, e, uint32_t(k) };
+    p.scale = beta;
+    p.b1 = coefficient;
+    return vkdnn::submitStep(h, p, { { logits, offsets, scratch, dx, loss }, { t * e, e + 1, t, t * e, 1 } });
+}
+vkdnnStatus_t vkdnnUnscaleCheckEx(vkdnnHandle_t h, size_t count, float* g, float inverse, int32_t* flag)
+{
+    if (!count || !std::isfinite(inverse) || inverse <= 0)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::unscale, uint32_t(count) };
+    p.scale = inverse;
+    return vkdnn::submitStep(h, p, { { g, flag }, { p.rows, 1 } });
+}
+vkdnnStatus_t vkdnnAccumulateGradEx(vkdnnHandle_t h, size_t count, const float* x, float* y, float alpha, float beta)
+{
+    if (!count || !std::isfinite(alpha) || !std::isfinite(beta))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::accumulate, uint32_t(count) };
+    p.scale = beta;
+    p.b1 = alpha;
+    return vkdnn::submitStep(h, p, { { x, y }, { p.rows, p.rows } });
+}
+vkdnnStatus_t vkdnnSdpaStreamingForwardEx(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const float* q, const float* k, const float* v, const float* mask, float* stats, float* y)
+{
+    return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, nullptr, nullptr, nullptr, nullptr, mask } }, false);
+}
+vkdnnStatus_t vkdnnSdpaStreamingBackwardEx(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const float* q, const float* k, const float* v, const float* mask, float* stats, const float* y, const float* dy, float* dq, float* dk, float* dv)
+{
+    return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, dy, dq, dk, dv, mask } }, true);
+}

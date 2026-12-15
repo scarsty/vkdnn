@@ -1911,6 +1911,7 @@ vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t
 }
 
 #include "absmax_public.h"
+#include "training_steps_public.h"
 
 #include "indexing_public.h"
 #include "local_attention_public.h"

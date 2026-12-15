@@ -8432,6 +8432,7 @@ vkdnnError_t vkdnn::setMemory(ContextHandle handle, vkdnnMemory_t memory, size_t
 }
 
 #include "absmax_backend.h"
+#include "training_steps_backend.h"
 
 #include "indexing_backend.h"
 #include "local_attention_backend.h"

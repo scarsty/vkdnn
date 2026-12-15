@@ -1,0 +1,405 @@
+#include "vkdnn/vkdnn.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <numeric>
+#include <vector>
+namespace vkdnn
+{
+using Values = std::vector<float>;
+static void check(bool ok, int line)
+{
+    if (!ok)
+    {
+        std::fprintf(stderr, "Training steps failed at line %d\n", line);
+        std::exit(1);
+    }
+}
+#define REQUIRE(expr) check((expr), __LINE__)
+struct Buffer
+{
+    void* base = nullptr;
+    float* data;
+    size_t n;
+    explicit Buffer(const Values& v) : n(v.size())
+    {
+        REQUIRE(vkdnnMalloc(&base, (n + 1) * 4) == vkdnnSuccess);
+        data = static_cast<float*>(base) + 1;
+        REQUIRE(vkdnnMemcpy(data, v.data(), n * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    }
+    Buffer(const Buffer&) = delete;
+    Buffer& operator=(const Buffer&) = delete;
+    ~Buffer() { REQUIRE(vkdnnFree(base) == vkdnnSuccess); }
+    void expect(const Values& ref)
+    {
+        Values out(n);
+        REQUIRE(ref.size() == n);
+        REQUIRE(vkdnnMemcpy(out.data(), data, n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+        for (size_t i = 0; i < n; i++)
+        {
+            if (std::abs(out[i] - ref[i]) <= 2e-5f * (1 + std::abs(ref[i])))
+            {
+                continue;
+            }
+            std::fprintf(stderr, "index %zu got %g expected %g\n", i, out[i], ref[i]);
+            REQUIRE(false);
+        }
+    }
+};
+static void blocks(vkdnnHandle_t h, int width, int k)
+{
+    Values scores(3 * width);
+    std::vector<int32_t> reference;
+    for (int r = 0; r < 3; ++r)
+    {
+        float* row = scores.data() + r * width;
+        for (int i = 0; i < width; i++)
+        {
+            row[i] = r == 0 ? float((i * 47) % 17 - 8) : 0;
+        }
+        if (r == 2)
+        {
+            row[0] = NAN;
+            row[1] = -INFINITY;
+            row[2] = INFINITY;
+            row[3] = -0.0f;
+        }
+        std::vector<int> order(width);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int i, int j)
+            {
+                return !std::isnan(row[i]) && (std::isnan(row[j]) || row[i] > row[j]);
+            });
+        order.resize(k);
+        std::sort(order.begin(), order.end());
+        reference.insert(reference.end(), order.begin(), order.end());
+    }
+    Buffer x(scores), out(Values(k * 3, 0));
+    auto ids = reinterpret_cast<int32_t*>(out.data);
+    REQUIRE(vkdnnSelectBlocksEx(h, 3, width, k, x.data, ids) == VKDNN_STATUS_SUCCESS);
+    std::vector<int32_t> result(3 * k);
+    REQUIRE(vkdnnMemcpy(result.data(), ids, result.size() * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+    REQUIRE(reference == result);
+    REQUIRE(vkdnnSelectBlocksEx(h, 3, width, width + 1, x.data, ids) == VKDNN_STATUS_BAD_PARAM);
+}
+static Values sequence(int n, int stride)
+{
+    Values x(n);
+    for (int i = 0; i < n; i++)
+    {
+        x[i] = float((i * stride) % 29 - 14) / 17;
+    }
+    return x;
+}
+static void attention(vkdnnHandle_t h, vkdnnSdpaShape s)
+{
+    int rows = s.batch * s.heads * s.queries, D = s.depth, K = s.keys, G = s.heads / s.kvHeads;
+    auto q = sequence(rows * D, 7), k = sequence(s.batch * s.kvHeads * K * D, 3), v = sequence(int(k.size()), 11), dy = sequence(rows * D, 17);
+    Values y(q.size()), prob(rows * K), dq(q.size()), dk(k.size()), dv(v.size());
+    Buffer Q(q), Keys(k), V(v), P(prob), Y(y), DY(dy), S(prob), DQ(dq), DK(dk), DV(dv);
+    REQUIRE(vkdnnSdpaForwardEx(h, s, Q.data, Keys.data, V.data, P.data, Y.data) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnSdpaBackwardEx(h, s, Q.data, Keys.data, V.data, P.data, DY.data, S.data, DQ.data, DK.data, DV.data) == VKDNN_STATUS_SUCCESS);
+    for (int r = 0; r < rows; r++)
+    {
+        int start = r / s.queries / G * K;
+        int limit = s.causal ? std::min(K, 1 + r % s.queries) : K;
+        std::vector<double> scores(limit), dp(limit);
+        double total = 0, mean = 0;
+        for (int j = 0; j < limit; j++)
+        {
+            double dot = 0;
+            for (int t = 0; t < D; t++)
+            {
+                dot += double(q[r * D + t]) * k[(start + j) * D + t];
+                dp[j] += double(dy[r * D + t]) * v[(start + j) * D + t];
+            }
+            scores[j] = std::exp(s.scale * dot);
+            total += scores[j];
+        }
+        for (int j = 0; j < limit; j++)
+        {
+            mean += dp[j] * scores[j] / total;
+        }
+        for (int j = 0; j < limit; j++)
+        {
+            double a = scores[j] / total, ds = s.scale * a * (dp[j] - mean);
+            prob[r * K + j] = float(a);
+            for (int t = 0; t < D; t++)
+            {
+                int i = r * D + t, u = (start + j) * D + t;
+                y[i] += float(a * v[u]);
+                dq[i] += float(ds * k[u]);
+                dk[u] += float(ds * q[i]);
+                dv[u] += float(a * dy[i]);
+            }
+        }
+    }
+    P.expect(prob);
+    Y.expect(y);
+    DQ.expect(dq);
+    DK.expect(dk);
+    DV.expect(dv);
+    REQUIRE(vkdnnSdpaForwardEx(h, s, Q.data, Keys.data, V.data, P.data, Q.data) != VKDNN_STATUS_SUCCESS);
+    vkdnnSdpaOptions options{ s, VKDNN_SDPA_MASK_NONE, 0, 0 };
+    Buffer stats(Values(3 * rows, NAN)), streamY(Values(y.size(), NAN)), streamQ(Values(q.size(), NAN)), streamK(Values(k.size(), NAN)), streamV(Values(v.size(), NAN));
+    REQUIRE(vkdnnSdpaStreamingForwardEx(h, &options, Q.data, Keys.data, V.data, nullptr, stats.data, streamY.data) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnSdpaStreamingBackwardEx(h, &options, Q.data, Keys.data, V.data, nullptr, stats.data, streamY.data, DY.data, streamQ.data, streamK.data, streamV.data) == VKDNN_STATUS_SUCCESS);
+    streamY.expect(y);
+    streamQ.expect(dq);
+    streamK.expect(dk);
+    streamV.expect(dv);
+}
+
+static void sparseExperts(vkdnnHandle_t h, int tokens, int experts, int k, int width, bool shared, float beta)
+{
+    const int slots = tokens * k, n = tokens * width;
+    auto logits = sequence(tokens * experts, 11), x = sequence(slots * width, 9), dy = sequence(n, 5), skip = sequence(n, 7);
+    Buffer L(logits), X(x), DY(dy), S(skip), I(Values(slots, 0)), P(Values(slots, 0)), Y(Values(n, 0));
+    auto ids = reinterpret_cast<int32_t*>(I.data);
+    const float initial = beta == 0 ? NAN : 2;
+    Buffer DX(Values(x.size(), initial)), DW(Values(slots, initial)), DS(Values(n, initial)), DL(Values(logits.size(), initial));
+    REQUIRE(vkdnnSelectBlocksEx(h, tokens, experts, k, L.data, ids) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnMoeGateForwardEx(h, tokens, experts, k, L.data, ids, P.data) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnMoeCombineForwardEx(h, tokens, k, width, X.data, P.data, shared ? S.data : nullptr, Y.data) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnMoeCombineBackwardEx(h, tokens, k, width, X.data, P.data, DY.data, DX.data, DW.data, shared ? DS.data : nullptr, beta) == VKDNN_STATUS_SUCCESS);
+    // Pass just the newly computed gradient into the gate.
+    Buffer raw(Values(slots, 0)), temp(Values(x.size(), 0));
+    REQUIRE(vkdnnMoeCombineBackwardEx(h, tokens, k, width, X.data, P.data, DY.data, temp.data, raw.data, nullptr, 0) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnMoeGateBackwardEx(h, tokens, experts, k, P.data, ids, raw.data, DL.data, beta) == VKDNN_STATUS_SUCCESS);
+    Values y(n), prob(slots), dx(x.size(), 2 * beta), dw(slots, 2 * beta), dl(logits.size(), 2 * beta), ds(n, 2 * beta);
+    for (int r = 0; r < tokens; r++)
+    {
+        std::vector<int> order(experts);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b)
+            {
+                return logits[r * experts + a] > logits[r * experts + b];
+            });
+        order.resize(k);
+        std::sort(order.begin(), order.end());
+        double total = 0, mean = 0;
+        std::vector<double> dot(k);
+        for (int id : order)
+        {
+            total += std::exp(double(logits[r * experts + id]));
+        }
+        for (int j = 0; j < k; j++)
+        {
+            const int slot = r * k + j;
+            double p = std::exp(double(logits[r * experts + order[j]])) / total;
+            prob[slot] = float(p);
+            for (int i = 0; i < width; i++)
+            {
+                int a = r * width + i, b = slot * width + i;
+                y[a] += float(p * x[b]);
+                dx[b] += float(p * dy[a]);
+                dot[j] += double(dy[a]) * x[b];
+            }
+            dw[slot] += float(dot[j]);
+            mean += p * dot[j];
+        }
+        for (int j = 0; j < k; j++)
+        {
+            dl[r * experts + order[j]] += float(prob[r * k + j] * (dot[j] - mean));
+        }
+    }
+    if (shared)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            y[i] += skip[i];
+            ds[i] += dy[i];
+        }
+        DS.expect(ds);
+    }
+    P.expect(prob);
+    Y.expect(y);
+    DX.expect(dx);
+    DW.expect(dw);
+    DL.expect(dl);
+    REQUIRE(vkdnnMoeCombineForwardEx(h, tokens, k, width, X.data, P.data, nullptr, X.data) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnMoeGateForwardEx(h, tokens, experts, k, L.data, nullptr, P.data) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnMoeCombineBackwardEx(h, tokens, k, width, X.data, P.data, DY.data, DX.data, nullptr, nullptr, 0) == VKDNN_STATUS_BAD_PARAM);
+}
+static void maskedExperts(vkdnnHandle_t h)
+{
+    Buffer logits({ 999, 1000, 1000, -1000, 2, 3, 4, 5 }), index(Values(8, 0)), p(Values(8, 0)), dw({ 1, 4, 7, 9, 2, 3, 4, 5 }), dl(Values(8, NAN));
+    int32_t indices[] = { 1, 2, 2, -1, 4, -1, 8, 99 };
+    auto ids = reinterpret_cast<int32_t*>(index.data);
+    REQUIRE(vkdnnMemcpy(ids, indices, sizeof(indices), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    REQUIRE(vkdnnMoeGateForwardEx(h, 2, 4, 4, logits.data, ids, p.data) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnMoeGateBackwardEx(h, 2, 4, 4, p.data, ids, dw.data, dl.data, 0) == VKDNN_STATUS_SUCCESS);
+    p.expect({ 1.f / 3, 1.f / 3, 1.f / 3, 0, 0, 0, 0, 0 });
+    dl.expect({ 0, -1, 1, 0, 0, 0, 0, 0 });
+    REQUIRE(vkdnnMoeGateForwardEx(h, 2, 4, 5, logits.data, ids, p.data) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnMoeCombineForwardEx(h, 65536, 65536, 1, logits.data, p.data, nullptr, dl.data) == VKDNN_STATUS_NOT_SUPPORTED);
+}
+
+static int32_t* words(Buffer& b) { return reinterpret_cast<int32_t*>(b.data); }
+static void expectInts(Buffer& b, const std::vector<int32_t>& expected)
+{
+    std::vector<int32_t> out(b.n);
+    REQUIRE(vkdnnMemcpy(out.data(), b.data, b.n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+    REQUIRE(out == expected);
+}
+static void expertDispatch(vkdnnHandle_t h)
+{
+    const int32_t routes[] = { 2, 0, -1, 2, 7, 0 };
+    Buffer ids(Values(6, 0)), offsets(Values(4, 0)), packed(Values(6, 0)), slots(Values(6, 0));
+    REQUIRE(vkdnnMemcpy(ids.data, routes, sizeof(routes), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    REQUIRE(vkdnnMoePlanEx(h, 3, 3, 2, words(ids), words(offsets), words(packed), words(slots)) == VKDNN_STATUS_SUCCESS);
+    Buffer input({ 1, 2, 3, 4, 5, 6 }), expert(Values(12, NAN)), output(Values(12, NAN)), dx(Values(6, 2));
+    REQUIRE(vkdnnMoeReorderEx(h, 3, 2, 2, 2, words(packed), input.data, expert.data, 0) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnMoeReorderEx(h, 3, 2, 2, 1, words(slots), expert.data, output.data, 0) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnMoeDispatchBackwardEx(h, 3, 2, 2, words(slots), expert.data, dx.data, .5f) == VKDNN_STATUS_SUCCESS);
+    expectInts(offsets, { 0, 2, 2, 4 });
+    expectInts(packed, { 1, 5, 0, 3, -1, -1 });
+    expectInts(slots, { 2, 0, -1, 3, -1, 1 });
+    expert.expect({ 1, 2, 5, 6, 1, 2, 3, 4, 0, 0, 0, 0 });
+    output.expect({ 1, 2, 1, 2, 0, 0, 3, 4, 0, 0, 5, 6 });
+    dx.expect({ 3, 5, 4, 5, 6, 7 });
+    Buffer logits(Values(9, 0)), scratch(Values(3, NAN)), loss({ NAN }), dl(Values(9, NAN));
+    REQUIRE(vkdnnMoeBalanceLossEx(h, 3, 3, 2, logits.data, words(offsets), 1, scratch.data, loss.data, dl.data, 0) == VKDNN_STATUS_SUCCESS);
+    loss.expect({ 2.f / 3 });
+    Values ref(9, 1.f / 27);
+    for (int i = 1; i < 9; i += 3)
+    {
+        ref[i] = -2.f / 27;
+    }
+    dl.expect(ref);
+    REQUIRE(vkdnnMoePlanEx(h, 3, 3, 2, words(ids), words(offsets), words(slots), words(slots)) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnMoeReorderEx(h, 3, 2, 2, 3, words(packed), input.data, expert.data, 0) == VKDNN_STATUS_BAD_PARAM);
+}
+static void gradientUtilities(vkdnnHandle_t h)
+{
+    Buffer x({ -2, 3, 0, 4 }), y(Values(4, NAN)), flag({ 0 }), bad({ NAN, INFINITY });
+    REQUIRE(vkdnnUnscaleCheckEx(h, 4, x.data, .5f, words(flag)) == VKDNN_STATUS_SUCCESS);
+    expectInts(flag, { 0 });
+    REQUIRE(vkdnnAccumulateGradEx(h, 4, x.data, y.data, 2, 0) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnAccumulateGradEx(h, 4, x.data, y.data, 1, .5f) == VKDNN_STATUS_SUCCESS);
+    y.expect({ -2, 3, 0, 4 });
+    REQUIRE(vkdnnUnscaleCheckEx(h, 2, bad.data, 1, words(flag)) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnUnscaleCheckEx(h, 4, x.data, 1, words(flag)) == VKDNN_STATUS_SUCCESS);
+    expectInts(flag, { 1 });
+    REQUIRE(vkdnnUnscaleCheckEx(h, 4, x.data, 0, words(flag)) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnAccumulateGradEx(h, 5, x.data, y.data, 1, 0) == VKDNN_STATUS_BAD_PARAM);
+}
+static void maskedAttention(vkdnnHandle_t h)
+{
+    vkdnnSdpaOptions o{ { 1, 1, 1, 2, 2, 1, 0, 1 }, VKDNN_SDPA_MASK_QK, 0, 123 };
+    Buffer q({ 1, 2 }), k({ 0, 0 }), v({ 1, 3 }), mask({ 0, 0, -INFINITY, -INFINITY }), stats(Values(6, NAN)), y({ NAN, NAN }), dy({ 2, 3 }), dq({ NAN, NAN }), dk({ NAN, NAN }), dv({ NAN, NAN });
+    auto forward = [&]
+    {
+        return vkdnnSdpaStreamingForwardEx(h, &o, q.data, k.data, v.data, mask.data, stats.data, y.data);
+    };
+    auto backward = [&]
+    {
+        return vkdnnSdpaStreamingBackwardEx(h, &o, q.data, k.data, v.data, mask.data, stats.data, y.data, dy.data, dq.data, dk.data, dv.data);
+    };
+    REQUIRE(forward() == VKDNN_STATUS_SUCCESS);
+    REQUIRE(backward() == VKDNN_STATUS_SUCCESS);
+    y.expect({ 2, 0 });
+    dq.expect({ 0, 0 });
+    dk.expect({ -1, 1 });
+    dv.expect({ 1, 1 });
+    o.dropout = .5f;
+    for (int i = 0; i < 2; ++i)
+    {
+        REQUIRE(forward() == VKDNN_STATUS_SUCCESS);
+        REQUIRE(backward() == VKDNN_STATUS_SUCCESS);
+        float value = 0;
+        REQUIRE(vkdnnMemcpy(&value, y.data, 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+        REQUIRE(value == 0 || value == 1 || value == 3 || value == 4);
+        float first = (value == 1 || value == 4) ? 1.f : 0.f, second = value >= 3 ? 1.f : 0.f;
+        y.expect({ value, 0 });
+        dv.expect({ 2 * first, 2 * second });
+        dk.expect({ 2 * first - value, 6 * second - value });
+        dq.expect({ 0, 0 });
+    }
+    o.dropout = 1;
+    REQUIRE(forward() == VKDNN_STATUS_BAD_PARAM);
+    o.dropout = 0;
+    o.mask = VKDNN_SDPA_MASK_NONE;
+    REQUIRE(forward() == VKDNN_STATUS_BAD_PARAM);
+}
+static void train(vkdnnHandle_t h)
+{
+    Buffer a({ 3, -4, 4, 3, 0, 0 }), b({ 0, 0 }), norm({ 0 });
+    for (auto op : { VKDNN_REDUCE_TENSOR_ADD, VKDNN_REDUCE_TENSOR_AVG, VKDNN_REDUCE_TENSOR_MAX, VKDNN_REDUCE_TENSOR_NORM2 })
+    {
+        REQUIRE(vkdnnReduceAxisEx(h, op, 1, 3, 2, a.data, b.data) == VKDNN_STATUS_SUCCESS);
+        if (op == VKDNN_REDUCE_TENSOR_ADD)
+        {
+            b.expect({ 7, -1 });
+        }
+        if (op == VKDNN_REDUCE_TENSOR_AVG)
+        {
+            b.expect({ 7.f / 3, -1.f / 3 });
+        }
+        if (op == VKDNN_REDUCE_TENSOR_MAX)
+        {
+            b.expect({ 4, 3 });
+        }
+    }
+    b.expect({ 5, 5 });
+    REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_NORM2, 1, 2, 1, b.data, norm.data) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnClipGradNormEx(h, 6, a.data, norm.data, std::sqrt(12.5f)) == VKDNN_STATUS_SUCCESS);
+    a.expect({ 1.5f, -2, 2, 1.5f, 0, 0 });
+    Buffer g(sequence(129, 3)), w(Values(129, 1)), m(Values(129, 0)), v(Values(129, 0));
+    Values weights(129, 1), first(129), second(129);
+    auto grad = sequence(129, 3);
+    for (int t = 1; t <= 4; t++)
+    {
+        REQUIRE(vkdnnAdamWUpdateEx(h, 129, g.data, w.data, m.data, v.data, .01f, .9f, .99f, 1e-6f, .1f, t) == VKDNN_STATUS_SUCCESS);
+        for (int i = 0; i < 129; i++)
+        {
+            first[i] = .9f * first[i] + .1f * grad[i];
+            second[i] = .99f * second[i] + .01f * grad[i] * grad[i];
+            weights[i] = .999f * weights[i] - .01f * grad[i] / (std::abs(grad[i]) + 1e-6f);
+        }
+    }
+    w.expect(weights);
+    m.expect(first);
+    v.expect(second);
+    REQUIRE(vkdnnAdamWUpdateEx(h, 129, g.data, w.data, m.data, v.data, .01f, .9f, .99f, 1e-6f, .1f, 0) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnClipGradNormEx(h, 7, a.data, norm.data, 1) == VKDNN_STATUS_BAD_PARAM);
+}
+}    //namespace vkdnn
+int main()
+{
+    using namespace vkdnn;
+    int count = 0;
+    auto status = vkdnnGetDeviceCount(&count);
+    if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && !count))
+    {
+        return 77;
+    }
+    REQUIRE(status == vkdnnSuccess && vkdnnSetDevice(0) == vkdnnSuccess);
+    vkdnnHandle_t h = nullptr;
+    REQUIRE(vkdnnCreate(&h) == VKDNN_STATUS_SUCCESS);
+    for (auto mode : { vkdnnExecutionAsynchronous, vkdnnExecutionSynchronous })
+    {
+        REQUIRE(vkdnnSetExecutionMode(mode) == vkdnnSuccess);
+        blocks(h, 7, 1);
+        blocks(h, 64, 64);
+        blocks(h, 257, 65);
+        blocks(h, 4097, 256);
+        attention(h, { 2, 3, 3, 7, 5, 11, 0, .25f });
+        attention(h, { 2, 8, 2, 11, 129, 67, 0, .125f });
+        attention(h, { 1, 8, 2, 128, 65, 16, 1, .125f });
+        attention(h, { 1, 3, 3, 2, 513, 33, 0, .25f });
+        attention(h, { 1, 8, 1, 9, 64, 32, 1, .5f });
+        attention(h, { 1, 4, 1, 1, 8192, 64, 0, .125f });
+        sparseExperts(h, 1, 8, 1, 1, false, 0);
+        sparseExperts(h, 7, 17, 4, 129, true, 0);
+        sparseExperts(h, 3, 131, 65, 67, true, -0.5f);
+        maskedExperts(h);
+        expertDispatch(h);
+        gradientUtilities(h);
+        maskedAttention(h);
+        train(h);
+    }
+    REQUIRE(vkdnnDestroy(h) == VKDNN_STATUS_SUCCESS);
+    REQUIRE(vkdnnDeviceReset() == vkdnnSuccess);
+}

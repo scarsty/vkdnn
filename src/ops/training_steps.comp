@@ -1,0 +1,681 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#ifdef SELECT_SUBGROUP
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 32) in;
+#else
+layout(local_size_x = 64) in;
+#endif
+layout(constant_id = 0) const uint variant = 1;
+// Specialization id 0 is supplied as TrainingStep + 1 (zero means no specialization).
+const uint op = variant - 1;
+const uint maximumOp = 3, averageOp = 5, normOp = 7, clipOp = 8, adamWOp = 9;
+const uint scoresOp = 10, outputOp = 11, scoreGradOp = 12, queryGradOp = 13, keyGradOp = 14, valueGradOp = 15;
+const uint blocksOp = 16, normalizeOp = 17, sharedScoresOp = 18, sharedOutputOp = 19, partialValueOp = 20, mergeValueOp = 21;
+layout(std430, binding = 0) buffer A { float a[]; };
+layout(std430, binding = 1) buffer B { float b[]; };
+layout(std430, binding = 1) buffer Indices { int ids[]; };
+layout(std430, binding = 2) buffer C { float c[]; };
+layout(std430, binding = 3) buffer D { float d[]; };
+layout(push_constant) uniform Params
+{
+    uint operation, rows, width, inner, groupSize, queries, causal, ao, bo, co, od;
+    float scale, b1, b2, eps, decay, invFirst, invSecond;
+}
+p;
+#define X(i) a[VKDNN_INDEX(p.ao + (i))]
+#define Y(i) b[VKDNN_INDEX(p.bo + (i))]
+#define Z(i) c[VKDNN_INDEX(p.co + (i))]
+#define W(i) d[VKDNN_INDEX(p.od + (i))]
+shared float temp[64];
+shared uint scan[64];
+float larger(float x, float y) { return isnan(x) || x > y ? x : y; }
+float reduce(float v, bool maximum)
+{
+    uint l = gl_LocalInvocationID.x;
+    barrier();
+    temp[l] = v;
+    for (uint s = 32; s > 0; s /= 2)
+    {
+        barrier();
+        if (l < s)
+        {
+            temp[l] = maximum ? larger(temp[l], temp[l + s]) : temp[l] + temp[l + s];
+        }
+    }
+    barrier();
+    return temp[0];
+}
+// Map signed scores to monotonic unsigned keys. Both signed zeros tie.
+uint scoreKey(float v)
+{
+    uint bits = floatBitsToUint(v);
+    uint magnitude = bits & 0x7fffffffu;
+    uint ordered = bits ^ ((0u - (bits >> 31)) | 0x80000000u);
+    if (magnitude == 0)
+    {
+        ordered = 0x80000000u;
+    }
+    return magnitude > 0x7f800000u ? 0u : ordered;
+}
+void selectBlocks(uint row, uint l)
+{
+    uint base = row * p.width, threshold = 0, need = p.inner;
+    if (p.width == p.inner)
+    {
+        for (uint j = l; j < p.width; j += gl_WorkGroupSize.x)
+        {
+            ids[VKDNN_INDEX(p.bo + base + j)] = int(j);
+        }
+        return;
+    }
+    // Find the kth score, leaving the exact quota for ties.
+    for (uint mask = 0x80000000u; mask != 0; mask >>= 1)
+    {
+        uint trial = threshold | mask, n = 0;
+        uint i = l;
+        // Keep several independent loads in flight before processing the tail.
+        for (; i + 7 * gl_WorkGroupSize.x < p.width; i += 8 * gl_WorkGroupSize.x)
+        {
+            uint maskBits = ~(mask - 1);
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                uint key = scoreKey(X(base + i + j * gl_WorkGroupSize.x));
+                n += uint((key & maskBits) == trial);
+            }
+        }
+        for (; i < p.width; i += gl_WorkGroupSize.x)
+        {
+            uint key = scoreKey(X(base + i));
+            n += uint((key & (~(mask - 1))) == trial);
+        }
+#ifdef SELECT_SUBGROUP
+        uint matches = subgroupAdd(n);
+#else
+        barrier();
+        scan[l] = n;
+        for (uint s = 32; s > 0; s /= 2)
+        {
+            barrier();
+            if (l < s)
+            {
+                scan[l] += scan[l + s];
+            }
+        }
+        barrier();
+        uint matches = scan[0];
+#endif
+        if (matches >= need)
+        {
+            threshold = trial;
+        }
+        else
+        {
+            need -= matches;
+        }
+    }
+    uint written = 0;
+    for (uint i = 0; i < p.width; i += gl_WorkGroupSize.x)
+    {
+        uint key = 0;
+        if (i + l < p.width)
+        {
+            key = scoreKey(X(base + i + l));
+        }
+        bool above = i + l < p.width && key > threshold;
+        bool tie = i + l < p.width && key == threshold;
+        // Packed inclusive counts for strictly greater scores and ties.
+        uint packedCount = uint(above) + (uint(tie) << 16);
+#ifdef SELECT_SUBGROUP
+        uint prefix = subgroupInclusiveAdd(packedCount), total = subgroupAdd(packedCount);
+#else
+        barrier();
+        scan[l] = packedCount;
+        for (uint s = 1; s < 64; s *= 2)
+        {
+            barrier();
+            uint prev = 0;
+            if (l >= s)
+            {
+                prev = scan[l - s];
+            }
+            barrier();
+            scan[l] += prev;
+        }
+        barrier();
+        uint prefix = scan[l], total = scan[63];
+#endif
+        uint rank = written + (prefix & 65535u) + min(need, prefix >> 16);
+        if (above || (tie && (prefix >> 16) <= need))
+        {
+            ids[VKDNN_INDEX(p.bo + row * p.inner + rank - 1)] = int(i + l);
+        }
+        uint used = min(need, total >> 16);
+        written += (total & 65535u) + used;
+        need -= used;
+        if (written == p.inner)
+        {
+            break;
+        }
+    }
+}
+void attention(uint block, uint l)
+{
+    uint depth = p.inner, keys = p.width;
+    bool reuse = op == sharedScoresOp || op == sharedOutputOp;
+    uint pack = reuse ? 4 : 1;
+    uint tiles = (keys - 1) / 64 + 1;
+    if (op == partialValueOp || op == mergeValueOp)
+    {
+        uint r = block;
+        if (op == partialValueOp)
+        {
+            r /= tiles;
+        }
+        if (r >= p.rows)
+        {
+            return;
+        }
+        uint base = r / p.queries / p.groupSize * keys;
+        for (uint i = l; i < depth; i += 64)
+        {
+            float value = 0;
+            if (op == partialValueOp)
+            {
+                uint first = block % tiles * 64;
+                for (uint j = first; j < min(first + 64, keys); ++j)
+                {
+                    value += X(r * keys + j) * Y((base + j) * depth + i);
+                }
+            }
+            else
+            {
+                for (uint t = 0; t < tiles; ++t)
+                {
+                    value += X((r * tiles + t) * depth + i);
+                }
+            }
+            W(block * depth + i) = value;
+        }
+        return;
+    }
+    uint index = block;
+    if (op == scoresOp || op == sharedScoresOp)
+    {
+        index /= tiles;
+    }
+    if (op == keyGradOp || op == valueGradOp)
+    {
+        if (block >= p.rows / p.queries / p.groupSize * keys)
+        {
+            return;
+        }
+        uint head = block / keys * p.groupSize, key = block % keys;
+        for (uint i = l; i < depth; i += 64)
+        {
+            float sum = 0;
+            for (uint j = 0; j < p.groupSize * p.queries; ++j)
+            {
+                uint r = head * p.queries + j;
+                sum += X(r * keys + key) * Y(r * depth + i);
+            }
+            W(block * depth + i) = sum;
+        }
+        return;
+    }
+    if (index >= p.rows / pack)
+    {
+        return;
+    }
+    uint row = index % p.queries + (index / p.queries) * pack * p.queries;
+    uint start = row / p.queries / p.groupSize * keys;
+    if (op == scoresOp || op == sharedScoresOp)
+    {
+        uint key = block % tiles * 64 + l;
+        if (key >= keys)
+        {
+            return;
+        }
+        vec4 dotProduct = vec4(0);
+        bool valid = p.causal == 0 || key <= row % p.queries;
+        if (valid)
+        {
+            for (uint j = 0; j < depth; ++j)
+            {
+                float k = Y((start + key) * depth + j);
+                for (uint h = 0; h < pack; ++h)
+                {
+                    dotProduct[h] += X((row + h * p.queries) * depth + j) * k;
+                }
+            }
+        }
+        for (uint h = 0; h < pack; ++h)
+        {
+            W((row + h * p.queries) * keys + key) = valid ? dotProduct[h] * p.scale : -uintBitsToFloat(0x7f800000u);
+        }
+        return;
+    }
+    if (op == normalizeOp)
+    {
+        float peak = -uintBitsToFloat(0x7f800000u);
+        for (uint j = l; j < keys; j += 64)
+        {
+            peak = larger(peak, X(row * keys + j));
+        }
+        peak = reduce(peak, true);
+        float total = 0;
+        for (uint j = l; j < keys; j += 64)
+        {
+            total += exp(X(row * keys + j) - peak);
+        }
+        total = reduce(total, false);
+        for (uint j = l; j < keys; j += 64)
+        {
+            W(row * keys + j) = exp(X(row * keys + j) - peak) / total;
+        }
+        return;
+    }
+    if (op == scoreGradOp)
+    {
+        float total = 0;
+        for (uint j = l; j < keys; j += 64)
+        {
+            float dp = 0;
+            for (uint i = 0; i < depth; ++i)
+            {
+                dp += X(row * depth + i) * Y((start + j) * depth + i);
+            }
+            W(row * keys + j) = dp;
+            total += dp * Z(row * keys + j);
+        }
+        total = reduce(total, false);
+        for (uint j = l; j < keys; j += 64)
+        {
+            W(row * keys + j) = p.scale * Z(row * keys + j) * (W(row * keys + j) - total);
+        }
+        return;
+    }
+    for (uint i = l; i < depth; i += 64)
+    {
+        vec4 sum = vec4(0);
+        for (uint j = 0; j < keys; ++j)
+        {
+            float v = Y((start + j) * depth + i);
+            for (uint h = 0; h < pack; ++h)
+            {
+                sum[h] += X((row + h * p.queries) * keys + j) * v;
+            }
+        }
+        for (uint h = 0; h < pack; ++h)
+        {
+            W((row + h * p.queries) * depth + i) = sum[h];
+        }
+    }
+}
+
+const uint gateOp = 22, gateGradOp = 23, combineOp = 24, expertGradOp = 25, weightGradOp = 26, sharedGradOp = 27;
+void gradient(uint i, float v)
+{
+    if (p.scale != 0)
+    {
+        v += p.scale * W(i);
+    }
+    W(i) = v;
+}
+void moeStep(uint row, uint lane)
+{
+    uint slots = p.width, dim = p.inner;
+    if (op == weightGradOp)
+    {
+        if (row >= p.rows * slots)
+        {
+            return;
+        }
+        float dotProduct = 0;
+        for (uint i = lane; i < dim; i += 64)
+        {
+            dotProduct += X(row * dim + i) * Z(row / slots * dim + i);
+        }
+        dotProduct = reduce(dotProduct, false);
+        if (lane == 0)
+        {
+            gradient(row, dotProduct);
+        }
+        return;
+    }
+    if (row >= p.rows)
+    {
+        return;
+    }
+    uint first = row * slots, base = row * dim;
+    if (op == gateOp)
+    {
+        float peak = -uintBitsToFloat(0x7f800000u);
+        for (uint j = lane; j < slots; j += 64)
+        {
+            uint id = uint(ids[VKDNN_INDEX(p.bo + first + j)]);
+            if (id < dim)
+            {
+                peak = larger(peak, X(base + id));
+            }
+        }
+        peak = reduce(peak, true);
+        float sum = 0;
+        for (uint j = lane; j < slots; j += 64)
+        {
+            uint id = uint(ids[VKDNN_INDEX(p.bo + first + j)]);
+            float v = 0;
+            if (id < dim)
+            {
+                v = exp(X(base + id) - peak);
+            }
+            W(first + j) = v;
+            sum += v;
+        }
+        sum = reduce(sum, false);
+        if (sum > 0)
+        {
+            for (uint j = lane; j < slots; j += 64)
+            {
+                W(first + j) /= sum;
+            }
+        }
+        return;
+    }
+    if (op == gateGradOp)
+    {
+        float mean = 0;
+        for (uint j = lane; j < slots; j += 64)
+        {
+            if (uint(ids[VKDNN_INDEX(p.bo + first + j)]) < dim)
+            {
+                mean += X(first + j) * Z(first + j);
+            }
+        }
+        mean = reduce(mean, false);
+        // One writer per logit preserves order even if multiple slots use the same expert.
+        for (uint i = lane; i < dim; i += 64)
+        {
+            float v = 0;
+            for (uint j = 0; j < slots; ++j)
+            {
+                if (uint(ids[VKDNN_INDEX(p.bo + first + j)]) == i)
+                {
+                    v += X(first + j) * (Z(first + j) - mean);
+                }
+            }
+            gradient(base + i, v);
+        }
+        return;
+    }
+    for (uint i = lane; i < dim; i += 64)
+    {
+        if (op == combineOp)
+        {
+            precise float value = 0;
+            for (uint j = 0; j < slots; ++j)
+            {
+                value += Y(first + j) * X((first + j) * dim + i);
+            }
+            if (p.groupSize != 0)
+            {
+                value += Z(base + i);
+            }
+            W(base + i) = value;
+        }
+        else if (op == sharedGradOp)
+        {
+            gradient(base + i, X(base + i));
+        }
+        else
+        {
+            for (uint j = 0; j < slots; ++j)
+            {
+                gradient((first + j) * dim + i, Y(first + j) * X(base + i));
+            }
+        }
+    }
+}
+
+layout(std430, binding = 0) readonly buffer Routes { int routes[]; };
+layout(std430, binding = 2) buffer Packed { int packedIds[]; };
+layout(std430, binding = 3) buffer Slots { int slotIds[]; };
+const uint planCountOp = 28, planPrefixOp = 29, planFillOp = 30, reorderOp = 31, dispatchGradOp = 32, balanceOp = 33, unscaleOp = 34, accumulateOp = 35;
+void trainingUtility(uint block, uint lane)
+{
+    uint i = block * 64 + lane;
+    if (op == planCountOp)
+    {
+        if (i < p.width)
+        {
+            int n = 0;
+            for (uint j = 0; j < p.rows; ++j)
+            {
+                n += int(routes[VKDNN_INDEX(p.ao + j)] == int(i));
+            }
+            ids[VKDNN_INDEX(p.bo + i)] = n;
+        }
+        if (i < p.rows)
+        {
+            packedIds[VKDNN_INDEX(p.co + i)] = -1;
+            slotIds[VKDNN_INDEX(p.od + i)] = -1;
+        }
+        return;
+    }
+    if (op == planPrefixOp)
+    {
+        if (i == 0)
+        {
+            int cursor = 0;
+            for (uint e = 0; e < p.width; ++e)
+            {
+                int n = ids[VKDNN_INDEX(p.bo + e)];
+                ids[VKDNN_INDEX(p.bo + e)] = cursor;
+                cursor += n;
+            }
+            ids[VKDNN_INDEX(p.bo + p.width)] = cursor;
+        }
+        return;
+    }
+    if (op == planFillOp)
+    {
+        if (i < p.width)
+        {
+            uint pos = uint(ids[VKDNN_INDEX(p.bo + i)]);
+            for (uint j = 0; j < p.rows; ++j)
+            {
+                if (routes[VKDNN_INDEX(p.ao + j)] == int(i))
+                {
+                    packedIds[VKDNN_INDEX(p.co + pos)] = int(j);
+                    slotIds[VKDNN_INDEX(p.od + j)] = int(pos++);
+                }
+            }
+        }
+        return;
+    }
+    if (op == unscaleOp || op == accumulateOp)
+    {
+        if (i >= p.rows)
+        {
+            return;
+        }
+        if (op == unscaleOp)
+        {
+            float value = X(i) * p.scale;
+            X(i) = value;
+            if (isnan(value) || isinf(value))
+            {
+                atomicOr(ids[VKDNN_INDEX(p.bo)], 1);
+            }
+        }
+        else
+        {
+            gradient(i, X(i) * p.b1);
+        }
+        return;
+    }
+    if (op == balanceOp)
+    {
+        if (block >= p.rows)
+        {
+            return;
+        }
+        uint base = block * p.width;
+        float peak = -uintBitsToFloat(0x7f800000u);
+        for (uint e = lane; e < p.width; e += 64)
+        {
+            peak = larger(peak, X(base + e));
+        }
+        peak = reduce(peak, true);
+        float sum = 0, weighted = 0;
+        for (uint e = lane; e < p.width; e += 64)
+        {
+            float v = exp(X(base + e) - peak);
+            sum += v;
+            weighted += v * float(ids[VKDNN_INDEX(p.bo + e + 1)] - ids[VKDNN_INDEX(p.bo + e)]);
+        }
+        sum = reduce(sum, false);
+        float mean = reduce(weighted, false) / sum;
+        float factor = p.b1 * float(p.width) / (float(p.rows) * float(p.rows) * float(p.inner));
+        if (lane == 0)
+        {
+            Z(block) = factor * mean;
+        }
+        for (uint e = lane; e < p.width; e += 64)
+        {
+            float count = float(ids[VKDNN_INDEX(p.bo + e + 1)] - ids[VKDNN_INDEX(p.bo + e)]);
+            gradient(base + e, factor * (count - mean) * exp(X(base + e) - peak) / sum);
+        }
+        return;
+    }
+    uint span = op == dispatchGradOp ? p.width : 1;
+    if (block >= p.rows / span)
+    {
+        return;
+    }
+    for (uint col = lane; col < p.inner; col += 64)
+    {
+        float sum = 0;
+        for (uint j = 0; j < span; ++j)
+        {
+            uint index = uint(ids[VKDNN_INDEX(p.bo + block * span + j)]);
+            if (index < p.rows)
+            {
+                sum += X(index / p.groupSize * p.inner + col);
+            }
+        }
+        gradient(block * p.inner + col, sum);
+    }
+}
+
+void main()
+{
+    uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
+    if (op >= planCountOp)
+    {
+        trainingUtility(block, l);
+        return;
+    }
+    if (op >= gateOp)
+    {
+        moeStep(block, l);
+        return;
+    }
+    if (op >= scoresOp && op != blocksOp)
+    {
+        attention(block, l);
+        return;
+    }
+    if (block >= p.rows)
+    {
+        return;
+    }
+    if (op == blocksOp)
+    {
+#ifdef SELECT_SUBGROUP
+        selectBlocks(block, gl_SubgroupInvocationID);
+#else
+        selectBlocks(block, l);
+#endif
+        return;
+    }
+    if (op == clipOp || op == adamWOp)
+    {
+        uint i = block * 64 + l;
+        if (i >= p.rows)
+        {
+            return;
+        }
+        if (op == clipOp)
+        {
+            float norm = Y(0);
+            if (norm >= 0 && !isinf(norm))
+            {
+                X(i) *= min(1.0, p.scale / (norm + 1e-6));
+            }
+            return;
+        }
+        float g = X(i);
+        float m = p.b1 * Z(i) + (1 - p.b1) * g;
+        float v = p.b2 * W(i) + (1 - p.b2) * g * g;
+        Z(i) = m;
+        W(i) = v;
+        Y(i) = (1 - p.scale * p.decay) * Y(i) - p.scale * (m * p.invFirst) / (sqrt(v * p.invSecond) + p.eps);
+        return;
+    }
+    uint base = block / p.inner * p.width * p.inner + block % p.inner;
+    float value = 0, scale = 1;
+    if (op == maximumOp)
+    {
+        value = -uintBitsToFloat(0x7f800000u);
+    }
+    if (op == normOp)
+    {
+        scale = 0;
+        for (uint j = l; j < p.width; j += 64)
+        {
+            scale = larger(scale, abs(X(base + j * p.inner)));
+        }
+        scale = reduce(scale, true);
+        if (scale == 0 || isnan(scale) || isinf(scale))
+        {
+            if (l == 0)
+            {
+                Y(block) = scale;
+            }
+            return;
+        }
+    }
+    for (uint j = l; j < p.width; j += 64)
+    {
+        float x = X(base + j * p.inner);
+        if (op == maximumOp)
+        {
+            value = larger(value, x);
+        }
+        else if (op == normOp)
+        {
+            float z = x / scale;
+            value += z * z;
+        }
+        else
+        {
+            value += x;
+        }
+    }
+    value = reduce(value, op == maximumOp);
+    if (l == 0)
+    {
+        if (op == averageOp)
+        {
+            value /= float(p.width);
+        }
+        if (op == normOp)
+        {
+            value = scale * sqrt(value);
+        }
+        Y(block) = value;
+    }
+}
