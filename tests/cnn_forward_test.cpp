@@ -84,9 +84,10 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         RT(vkdnnFree(raw));
     }
 
-    // A non-vector-aligned channel plane with a partial final row block.
+    // Paired channels and partial row blocks with unaligned views.
+    for (int width : { 33, 49, 63, 169 })
     {
-        constexpr int width = 169, count = 3 * 2 * 13 * width;
+        const int count = 3 * 2 * 13 * width;
         std::vector<float> input(count), expected(count), actual(count);
         for (int i = 0; i < count; ++i)
         {
@@ -102,6 +103,9 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         OK(vkdnnPermute4dEx(handle, u, v, 0, 2, 1, 3, 0));
         RT(vkdnnMemcpy(actual.data(), y, count * sizeof(float), vkdnnMemcpyDeviceToHost));
         compare(actual, expected);
+        OK(vkdnnPermute4dEx(handle, v, u, 0, 2, 1, 3, 0));
+        RT(vkdnnMemcpy(actual.data(), x, count * sizeof(float), vkdnnMemcpyDeviceToHost));
+        compare(actual, input);
         RT(vkdnnFree(raw));
     }
 
@@ -537,9 +541,9 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         check(dx, { root * (-2.f / 3), root * (-11.f / 3), root * (13.f / 3), 5.f / 3, -4.f / 3, -1.f / 3 });
         RT(vkdnnFree(raw));
         // Aligned and fallback widths, with disjoint subranges of a single allocation.
-        for (int width : { 255, 256, 320, 1024, 1025 })
+        for (int width : { 255, 256, 320, 384, 385, 1024, 1025 })
         {
-            constexpr int rows = 129;
+            const int rows = width >= 384 && width <= 385 ? 4097 : 129;
             int size = width * rows;
             RT(vkdnnMalloc(&raw, (1 + 5 * size + 4 * width + rows) * sizeof(float)));
             x = static_cast<float*>(raw) + 1;

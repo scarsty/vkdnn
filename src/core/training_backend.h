@@ -169,11 +169,11 @@ static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t
         p.counterHigh = count;
         return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, &p, sizeof(p), std::min(count, maxX), (count - 1) / maxX + 1, phase);
     };
-    // Keep aligned planes in registers, using one subgroup up to 1024 elements and a full group above that through 2048.
+    // Keep aligned planes in registers, using one subgroup up to 1024 elements and a full group of 128 lanes for four or eight vectors per lane above that.
     if (planeStats == 3 && p.spatial <= 1024) { planeStats = 17; }
-    else if (planeStats == 3 && p.spatial <= 2048)
+    else if (planeStats == 3 && p.spatial <= 4096)
     {
-        planeStats = 16;
+        planeStats = p.spatial <= 2048 ? 16 : 33;
         partial = p.count / p.spatial;
     }
     status = stage(planeStats, partial, 7);
@@ -355,8 +355,11 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, 5);
         }
     }
+    // Merge up to four batch contributions per subgroup lane when the register path is available.
+    const bool alignedPlane = p.spatial <= 4096 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0;
+    const uint32_t planeBatchLimit = p.spatial <= 1024 || alignedPlane ? 128 : 32;
     // Reduce each spatial plane independently, then merge the batch while applying the affine transform.
-    if (p.op == BatchTrain && p.activation == 0 && p.spatial > 256 && p.spatial <= 20480 && (p.inner / p.spatial <= 32 || (p.spatial <= 1024 && p.inner / p.spatial <= 128)) && limits.maxComputeSharedMemorySize >= 64 && (p.spatial <= 4096 || (p.alpha == 1 && p.beta == 0 && (p.offset[0] & 3u) == (p.offset[1] & 3u))) && context->batchTrainPlaneSupported)
+    if (p.op == BatchTrain && p.activation == 0 && p.spatial > 256 && p.spatial <= 20480 && p.inner / p.spatial <= planeBatchLimit && limits.maxComputeSharedMemorySize >= 64 && (p.spatial <= 4096 || (p.alpha == 1 && p.beta == 0 && (p.offset[0] & 3u) == (p.offset[1] & 3u))) && context->batchTrainPlaneSupported)
     {
         const uint32_t planes = p.count / p.spatial;
         auto tiled = p;

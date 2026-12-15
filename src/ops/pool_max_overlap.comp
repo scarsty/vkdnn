@@ -13,6 +13,23 @@ shared uint winners[784];
 shared float grads[784];
 layout(constant_id = 0) const uint geometry = 0x01010101;
 const uint sh = geometry & 255, sw = (geometry >> 8) & 255, kh = (geometry >> 16) & 255, kw = geometry >> 24;
+void scanWindow(uint plane, uint ox, uint oy, uint part, uint parts, inout float best, inout uint bestIndex)
+{
+    for (uint tap = part; tap < kh * kw; tap += parts)
+    {
+        uint ix = ox * sw + tap % kw - p.pw, iy = oy * sh + tap / kw - p.ph;
+        if (ix < p.width && iy < p.height)
+        {
+            uint index = (plane * p.height + iy) * p.width + ix;
+            float v = x[VKDNN_INDEX(p.xOffset + index)];
+            if ((floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u && (bestIndex == 0xffffffffu || v > best))
+            {
+                bestIndex = index;
+                best = v;
+            }
+        }
+    }
+}
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
@@ -41,47 +58,127 @@ void main()
         dx[VKDNN_INDEX(p.yOffset + index)] = sum;
         return;
     }
-    if (p.backward == 6)
+    // Tile coordinates include padding. Unsigned underflow excludes the preceding window on the first row or column.
+    if (p.backward == 8 || p.backward == 9)
     {
-        uint tiles = (p.width + 15) / 16;
-        uint x0 = gl_WorkGroupID.x % tiles * 16, y0 = gl_WorkGroupID.x / tiles * 16;
+        uint columns = (p.width + p.pw + sw - 1) / sw;
+        uint tx = gl_WorkGroupID.x % columns, ty = gl_WorkGroupID.x / columns;
+        uint plane = gl_WorkGroupID.y;
+        uint window = lane / 64, part = lane % 64;
+        uint ox = tx + window % 2 - 1, oy = ty + window / 2 - 1;
+        bool forward = p.backward == 9;
+        uint outputIndex = gl_WorkGroupID.x * 4 + window;
+        if (forward)
+        {
+            ox = outputIndex % p.ow;
+            oy = outputIndex / p.ow;
+        }
+        uint bestIndex = 0xffffffffu;
+        float best = uintBitsToFloat(0xff800000u);
+        bool valid = ox < p.ow && oy < p.oh && (forward || ((ox == tx || kw > sw) && (oy == ty || kh > sh)));
+        if (valid) { scanWindow(plane, ox, oy, part, 64, best, bestIndex); }
+        if (!forward && part == 0 && valid) { grads[window] = dy[VKDNN_INDEX(p.dOffset + (plane * p.oh + oy) * p.ow + ox)]; }
+        // Two eight-way reductions preserve the first valid maximum in row-major order.
+        for (uint step = 8; step > 0; step /= 8)
+        {
+            if (part < step * 8)
+            {
+                winners[lane] = bestIndex;
+                values[lane] = best;
+            }
+            barrier();
+            if (part < step)
+            {
+                for (uint j = 1; j < 8; ++j)
+                {
+                    float v = values[lane + j * step];
+                    uint index = winners[lane + j * step];
+                    if (v > best || (v == best && index < bestIndex))
+                    {
+                        best = v;
+                        bestIndex = index;
+                    }
+                }
+            }
+        }
+        if (forward)
+        {
+            if (part == 0 && valid) { dx[VKDNN_INDEX(p.yOffset + plane * p.oh * p.ow + outputIndex)] = best; }
+            return;
+        }
+        if (part == 0) { winners[lane] = bestIndex; }
+        barrier();
+        uint ix = tx * sw + lane % sw - p.pw, iy = ty * sh + lane / sw - p.ph;
+        if (lane < sh * sw && ix < p.width && iy < p.height)
+        {
+            uint index = (plane * p.height + iy) * p.width + ix;
+            float sum = 0;
+            for (uint j = 0; j < 4; ++j)
+            {
+                if (winners[j * 64] == index) { sum += grads[j]; }
+            }
+            if (p.accumulate != 0) { sum += dx[VKDNN_INDEX(p.yOffset + index)]; }
+            dx[VKDNN_INDEX(p.yOffset + index)] = sum;
+        }
+        return;
+    }
+    if (p.backward == 6 || p.backward == 10)
+    {
+        // In the padded grid two strides share one preceding halo window on each axis.
+        bool aligned = sh >= 12 && sw >= 12 && kh * kw >= 196;
+        uint tileW = aligned ? 2 * sw : 16;
+        uint tileH = aligned ? 2 * sh : 16;
+        uint tiles = (p.width + (aligned ? p.pw : 0) + tileW - 1) / tileW;
+        uint x0 = gl_WorkGroupID.x % tiles * tileW, y0 = gl_WorkGroupID.x / tiles * tileH;
         uint plane = gl_WorkGroupID.y;
         uint left = (x0 + p.pw + sw - min(x0 + p.pw + sw, kw)) / sw;
         uint top = (y0 + p.ph + sh - min(y0 + p.ph + sh, kh)) / sh;
         uint cols = (16 + kw + sw - 2) / sw, rows = (16 + kh + sh - 2) / sh;
-        // At most 18 by 7 intersecting windows. Split large windows across lanes.
-        uint parts = cols * rows <= 8 ? 32 : cols * rows <= 16 ? 16 :
-            cols * rows <= 32                                  ? 8 :
-            cols * rows <= 64                                  ? 4 :
-                                                                 2;
+        if (aligned)
+        {
+            left = x0 / sw - uint(kw > sw);
+            top = y0 / sh - uint(kh > sh);
+            cols = 2 + uint(kw > sw);
+            rows = 2 + uint(kh > sh);
+        }
+        uint parts = 2;
+        if (cols * rows <= 8) { parts = 32; }
+        else if (cols * rows <= 16) { parts = 16; }
+        else if (cols * rows <= 32) { parts = 8; }
+        else if (cols * rows <= 64) { parts = 4; }
         uint win = lane / parts, part = lane % parts;
         uint ox = left + win % cols, oy = top + win / cols;
         uint bestIndex = 0xffffffffu;
         float best = uintBitsToFloat(0xff800000u);
         bool valid = win < cols * rows && ox < p.ow && oy < p.oh;
-        if (valid)
-        {
-            for (uint tap = part; tap < kh * kw; tap += parts)
-            {
-                uint ix = ox * sw + tap % kw - p.pw, iy = oy * sh + tap / kw - p.ph;
-                if (ix < p.width && iy < p.height)
-                {
-                    uint index = (plane * p.height + iy) * p.width + ix;
-                    float v = x[VKDNN_INDEX(p.xOffset + index)];
-                    if ((floatBitsToUint(v) & 0x7fffffffu) <= 0x7f800000u && (bestIndex == 0xffffffffu || v > best))
-                    {
-                        bestIndex = index;
-                        best = v;
-                    }
-                }
-            }
-        }
+        if (valid) { scanWindow(plane, ox, oy, part, parts, best, bestIndex); }
         winners[lane] = bestIndex;
         values[lane] = best;
         barrier();
+        // Reduce large lane groups in two stages. Each leader writes only its own slot.
+        uint leaders = parts >= 16 ? 4 : parts;
+        if (parts >= 16)
+        {
+            if (part < leaders)
+            {
+                for (uint j = leaders; j < parts; j += leaders)
+                {
+                    float v = values[lane + j];
+                    uint index = winners[lane + j];
+                    if (v > best || (v == best && index < bestIndex))
+                    {
+                        best = v;
+                        bestIndex = index;
+                    }
+                }
+                winners[lane] = bestIndex;
+                values[lane] = best;
+            }
+            barrier();
+        }
         if (part == 0 && valid)
         {
-            for (uint j = 1; j < parts; ++j)
+            for (uint j = 1; j < leaders; ++j)
             {
                 float v = values[lane + j];
                 uint index = winners[lane + j];
@@ -95,6 +192,29 @@ void main()
             grads[lane] = dy[VKDNN_INDEX(p.dOffset + (plane * p.oh + oy) * p.ow + ox)];
         }
         barrier();
+        if (aligned)
+        {
+            for (uint pos = lane; pos < tileW * tileH; pos += 256)
+            {
+                uint xLocal = pos % tileW, yLocal = pos / tileW;
+                uint ix = x0 + xLocal - p.pw, iy = y0 + yLocal - p.ph;
+                if (ix >= p.width || iy >= p.height) { continue; }
+                uint index = (plane * p.height + iy) * p.width + ix;
+                float sum = 0;
+                uint start = (uint(yLocal >= sh) * cols + uint(xLocal >= sw)) * parts;
+                for (uint r = 0; r < rows - 1; ++r)
+                {
+                    for (uint c = 0; c < cols - 1; ++c)
+                    {
+                        uint j = start + (r * cols + c) * parts;
+                        if (winners[j] == index) { sum += grads[j]; }
+                    }
+                }
+                if (p.accumulate != 0) { sum += dx[VKDNN_INDEX(p.yOffset + index)]; }
+                dx[VKDNN_INDEX(p.yOffset + index)] = sum;
+            }
+            return;
+        }
         uint ix = x0 + lane % 16, iy = y0 + lane / 16;
         if (ix < p.width && iy < p.height)
         {
@@ -141,9 +261,10 @@ void main()
     }
     if (p.backward == 2 || p.backward == 3)
     {
-        uint width = p.width / 2, height = p.height / 2, plane = gl_WorkGroupID.y;
+        uint plane = gl_WorkGroupID.y;
         // Without padding, the first cell starts one pixel before the image.
         uint shift = p.backward - 2;
+        uint width = (p.width - shift) / 2, height = (p.height - shift) / 2;
         uint tiles = (width + shift + 15) / 16;
         uint x0 = gl_WorkGroupID.x % tiles * 16, y0 = gl_WorkGroupID.x / tiles * 16;
         // The right and bottom neighbors can also select an odd input coordinate.
@@ -200,6 +321,15 @@ void main()
                 v += grads[start + 18];
             }
             dx[VKDNN_INDEX(p.yOffset + i)] = isnan(v) ? uintBitsToFloat(0x7fc00000u) : v;
+            // A valid stride-two window leaves the final pixel of an even axis unused.
+            if (shift != 0)
+            {
+                bool right = col == width && (p.width & 1u) == 0 && j % 2 == 1;
+                bool bottom = row == height && (p.height & 1u) == 0 && j >= 2;
+                if (right) { dx[VKDNN_INDEX(p.yOffset + i + 1)] = 0; }
+                if (bottom) { dx[VKDNN_INDEX(p.yOffset + i + p.width)] = 0; }
+                if (right && bottom) { dx[VKDNN_INDEX(p.yOffset + i + p.width + 1)] = 0; }
+            }
         }
         return;
     }

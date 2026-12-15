@@ -8,10 +8,43 @@ layout(binding = 2, std430) buffer Y { vec2 y[]; };
 layout(push_constant) uniform Params { uint pairs, width, a, b, c, back, maximum; }
 p;
 bool bad(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+layout(constant_id = 0) const uint window = 0;
+layout(binding = 0) readonly buffer Input { float src[]; };
+layout(binding = 0) readonly buffer Pairs { vec2 pairX[]; };
+layout(binding = 2) writeonly buffer Output { float dst[]; };
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
     if (i >= p.pairs) { return; }
+    // Forward scalar output uses b/back for output width/height and maximum for input height.
+    if (window != 0)
+    {
+        float best = uintBitsToFloat(0xff800000u);
+        if (window == 2)
+        {
+            uint index = p.a / 2 + i + (i / p.b) * p.b;
+            vec2 u = pairX[VKDNN_INDEX(index)], v = pairX[VKDNN_INDEX(index + p.b)];
+            if (!bad(u.x) && u.x > best) { best = u.x; }
+            if (!bad(u.y) && u.y > best) { best = u.y; }
+            if (!bad(v.x) && v.x > best) { best = v.x; }
+            if (!bad(v.y) && v.y > best) { best = v.y; }
+        }
+        else
+        {
+            uint rowIndex = i / p.b, plane = rowIndex / p.back;
+            uint index = p.a + (plane * p.maximum + 2 * (rowIndex % p.back)) * p.width + 2 * (i % p.b);
+            for (uint r = 0; r < 3; ++r)
+            {
+                for (uint c = 0; c < 3; ++c)
+                {
+                    float val = src[VKDNN_INDEX(index + r * p.width + c)];
+                    if (!bad(val) && val > best) { best = val; }
+                }
+            }
+        }
+        dst[VKDNN_INDEX(p.c + i)] = best;
+        return;
+    }
     uint row = i / (p.width / 4), base = row * (p.width / 2) + i % (p.width / 4);
     vec4 top = x[VKDNN_INDEX(p.a + base)], bottom = x[VKDNN_INDEX(p.a + base + p.width / 4)];
     if (p.back != 0)

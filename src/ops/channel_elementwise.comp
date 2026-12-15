@@ -21,6 +21,44 @@ void main()
 {
     uint lane = gl_LocalInvocationIndex;
     uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    // Four or eight short, packed dots share a workgroup. Preserve the original reduction tree.
+    if (mode == 20 || mode == 21)
+    {
+        uint span = mode == 20 ? 16 : 32, dots = 128 / span;
+        if (block > (p.count - 1) / dots) { return; }
+        uint row = block * dots + lane / span, col = lane % span;
+        float sum = 0;
+        if (row < p.count)
+        {
+            uint start = row * p.width;
+            if (((p.width | p.ao | p.bo) & 3) == 0)
+            {
+                if (col < p.width / 4)
+                {
+                    vec4 z = av[VKDNN_INDEX((p.ao + start) / 4 + col)] * bv[VKDNN_INDEX((p.bo + start) / 4 + col)];
+                    sum = (z.x + z.y) + (z.z + z.w);
+                }
+            }
+            else
+            {
+                vec4 z = vec4(0);
+                [[unroll]] for (uint j = 0; j < 4; ++j)
+                {
+                    uint i = col + j * span;
+                    if (i < p.width) { z[j] = a[VKDNN_INDEX(p.ao + start + i)] * b[VKDNN_INDEX(p.bo + start + i)]; }
+                }
+                sum = (z.x + z.z) + (z.y + z.w);
+            }
+        }
+        partial[lane] = sum;
+        [[unroll]] for (uint step = span / 2; step > 0; step /= 2)
+        {
+            barrier();
+            if (col < step) { partial[lane] += partial[lane + step]; }
+        }
+        if (col == 0 && row < p.count) { c[VKDNN_INDEX(p.co + row)] = partial[lane]; }
+        return;
+    }
     if (mode == 1)
     {
         if (block >= p.count) { return; }

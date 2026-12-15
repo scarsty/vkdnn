@@ -260,9 +260,11 @@ void batchGradPartial(uint shard, uint lane, uint k, uint first, uint size, uint
         // Long channels can lose small bias gradients to cancellation within each shard.
         if (p.inner >= 65536)
         {
-            precise float adjusted = dy - correction;
-            precise float next = sum.y + adjusted;
-            correction = isinf(next) ? 0.0 : (next - sum.y) - adjusted;
+            // TwoSum retains the roundoff even when dy dominates the running sum.
+            precise float next = sum.y + dy;
+            precise float part = next - sum.y;
+            precise float error = (sum.y - (next - part)) + (dy - part);
+            correction += isinf(next) ? 0.0 : error;
             sum.y = next;
         }
         else
@@ -270,6 +272,7 @@ void batchGradPartial(uint shard, uint lane, uint k, uint first, uint size, uint
             sum.y += dy;
         }
     }
+    sum.y += correction;
     sum = reducePair(sum, lane);
     if (lane == 0)
     {

@@ -1,5 +1,6 @@
 #include "vkdnn/vkdnn.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -2367,17 +2368,21 @@ int main(int argc, char** argv)
         OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));
         check(dx.get(), expected, 1, 0);
     }
-    for (int stride : { 3, 5, 16 })
+    // Cover single and paired stride tiles, asymmetric overlap, gaps and padded edges.
+    for (const auto& window : std::vector<std::array<int, 7>>{
+             { 38, 51, 1, 3, 3, 5, 1 }, { 38, 51, 5, 5, 7, 7, 1 }, { 38, 51, 12, 12, 14, 14, 1 }, { 38, 51, 13, 13, 15, 15, 1 },
+             { 38, 51, 15, 15, 17, 17, 1 }, { 38, 51, 16, 16, 18, 18, 1 }, { 713, 741, 12, 13, 14, 15, 1 },
+             { 761, 753, 16, 15, 14, 17, 1 }, { 761, 753, 15, 16, 17, 14, 1 }, { 761, 753, 16, 16, 14, 14, 1 }, { 14, 14, 2, 2, 2, 2, 0 }, { 13, 13, 2, 2, 3, 3, 0 }, { 16, 16, 2, 2, 3, 3, 0 }, { 32, 35, 2, 2, 3, 3, 0 }, { 35, 34, 2, 2, 3, 3, 0 }, { 6, 80, 3, 2, 3, 2, 0 }, { 16, 28, 8, 2, 8, 2, 0 } })
     {
-        constexpr int height = 38, width = 51;
-        const int sh = stride == 3 ? 1 : stride, kw = stride + 2, kh = sh + 2;
-        const int ow = width / stride, oh = height / sh, size = width * height;
+        const auto [height, width, sh, stride, kh, kw, pad] = window;
+        const int ow = (width + 2 * pad - kw) / stride + 1, oh = (height + 2 * pad - kh) / sh + 1, size = width * height;
         set(xd, 1, 1, height, width);
         set(yd, 1, 1, oh, ow);
-        OK(vkdnnSetPooling2dDescriptor(pd, vkdnnPoolingMode_t(0), vkdnnNanPropagation_t(0), kh, kw, 1, 1, sh, stride));
+        OK(vkdnnSetPooling2dDescriptor(pd, vkdnnPoolingMode_t(0), vkdnnNanPropagation_t(0), kh, kw, pad, pad, sh, stride));
         Buffer x(size), y(ow * oh), dy(ow * oh), dx(size);
         std::vector<float> input(size), grad(ow * oh);
         std::vector<double> expected(size), average(size);
+        std::vector<float> maxima(ow * oh);
         for (int i = 0; i < size; ++i)
         {
             input[i] = i % 5 == 0 ? NAN : (i < width * 2 ? -INFINITY : float(i % 3));
@@ -2386,9 +2391,9 @@ int main(int argc, char** argv)
         {
             grad[i] = float(i % 11 - 4);
             int winner = -1;
-            for (int row = i / ow * sh - 1; row < i / ow * sh + kh - 1; row++)
+            for (int row = i / ow * sh - pad; row < i / ow * sh + kh - pad; row++)
             {
-                for (int col = i % ow * stride - 1; col < i % ow * stride + kw - 1; col++)
+                for (int col = i % ow * stride - pad; col < i % ow * stride + kw - pad; col++)
                 {
                     if (row < 0 || col < 0 || row >= height || col >= width)
                     {
@@ -2403,6 +2408,7 @@ int main(int argc, char** argv)
                 }
             }
             REQUIRE(winner >= 0);
+            maxima[i] = input[winner];
             expected[winner] += grad[i];
         }
         x.put(input);
@@ -2410,16 +2416,23 @@ int main(int argc, char** argv)
         dx.put(std::vector<float>(size, NAN));
         float one = 1, zero = 0;
         OK(vkdnnPoolingForward(handle, pd, &one, xd, x.p, &zero, yd, y.p));
+        REQUIRE(y.get() == maxima);
         OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));
         check(dx.get(), expected, 1, 0);
         OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &one, xd, dx.p));
         for (auto& value : expected) { value *= 2; }
         check(dx.get(), expected, 1, 0);
-        OK(vkdnnSetPooling2dDescriptor(pd, VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, VKDNN_NOT_PROPAGATE_NAN, kh, kw, 1, 1, sh, stride));
+        OK(vkdnnSetPooling2dDescriptor(pd, VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, VKDNN_NOT_PROPAGATE_NAN, kh, kw, pad, pad, sh, stride));
         dx.put(std::vector<float>(size, NAN));
         OK(vkdnnPoolingForward(handle, pd, &one, xd, x.p, &zero, yd, y.p));
         OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));
         check(dx.get(), average, 1, 0);
+        if (pad == 0 && kw == 2 && kh > 2)
+        {
+            dx.put(std::vector<float>(size, 2));
+            OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &one, xd, dx.p));
+            check(dx.get(), average, 1, 1);
+        }
     }
     // Overlapping max windows, including the shared-memory boundary and fallback.
     for (int width : { 17, 24, 25 })

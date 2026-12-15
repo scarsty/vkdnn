@@ -8,6 +8,7 @@
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 
 layout(local_size_x = 128) in;
+// Stage 33 retains up to eight vec4 values per lane and uses affine stage 4.
 // Statistics / affine pairs: 1-2 small aligned planes, 3-4 medium aligned,
 // 8-9 scalar, 10-11 large, 12-13 large aligned, 14-15 short scalar.
 // Stage 16 keeps a medium plane in registers and reuses affine stage 4.
@@ -452,7 +453,7 @@ void registerPlane(uint plane, uint batches)
     uint lane = gl_LocalInvocationIndex;
     uint k = plane % p.channels, n = plane / p.channels;
     uint base = p.offset[0] / 4 + plane * (p.spatial / 4);
-    const uint steps = stage == 16 ? 4 : 40;
+    const uint steps = stage == 16 ? 4 : (stage == 33 ? 8 : 40);
     vec4 vals[steps];
     vec4 sum = vec4(0);
     [[unroll]] for (uint j = 0; j < steps; j++)
@@ -505,12 +506,12 @@ void shortPlane(uint plane, uint lane, uint batches)
 }
 void main()
 {
-    if (stage >= 27)
+    if (stage >= 27 && stage < 33)
     {
         backwardChannel(gl_WorkGroupID.x);
         return;
     }
-    if (stage >= 18)
+    if (stage >= 18 && stage < 27)
     {
         registerChannel(gl_WorkGroupID.x);
         return;
@@ -529,7 +530,7 @@ void main()
     uint lane = gl_SubgroupInvocationID;
     uint batches = p.inner / p.spatial, width = p.spatial / 4;
     if (group >= p.counterHigh) { return; }
-    if (stage == 12 || stage == 16)
+    if (stage == 12 || stage == 16 || stage == 33)
     {
         registerPlane(group, batches);
         return;

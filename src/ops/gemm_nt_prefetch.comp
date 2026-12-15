@@ -14,7 +14,8 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint N = 128;
+layout(constant_id = 0) const uint panel = 128;
+const uint N = panel & 255u;
 // Each lane keeps two groups of four rows in registers. Stage the next
 // reduction slab while the current slab is consumed from shared memory.
 const uint M = 128, T = 256, K = 32, span = 16;
@@ -30,10 +31,20 @@ void main()
         gx = id / gl_NumWorkGroups.y;
         gy = id % gl_NumWorkGroups.y;
     }
+    // Bit 8 packs split-K parts into Y. The original reduction length is in strideA.
+    uint part = 0, start = 0, depth = p.k;
+    if ((panel & 256u) != 0)
+    {
+        uint groups = p.n / N;
+        part = gy / groups;
+        gy %= groups;
+        start = part * p.k;
+        depth = min(p.k, p.strideA - min(start, p.strideA));
+    }
     const uint split = 2;
     uint r = lane % split + lane / (split * 16) * split, s = lane / split % 16;
     uint row = gx * M / 4, col = gy * N;
-    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4, depth = p.k, cols = p.n;
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4, cols = p.n;
     precise vec4 sum[16];
     [[unroll]] for (uint j = 0; j < 16; j++)
     {
@@ -45,12 +56,12 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (base + k) * lda)] : vec4(0);
+            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (start + base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (N / 4), cc = i % (N / 4);
-            vb[j] = base + k < depth ? b[VKDNN_INDEX(p.bOffset / 4 + col / 4 + cc + (base + k) * ldb)] : vec4(0);
+            vb[j] = base + k < depth ? b[VKDNN_INDEX(p.bOffset / 4 + col / 4 + cc + (start + base + k) * ldb)] : vec4(0);
         }
     }
     for (uint iter = 0; iter < depth; iter += K)
@@ -69,12 +80,12 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (base + k) * lda)] : vec4(0);
+            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (start + base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (N / 4), cc = i % (N / 4);
-            vb[j] = base + k < depth ? b[VKDNN_INDEX(p.bOffset / 4 + col / 4 + cc + (base + k) * ldb)] : vec4(0);
+            vb[j] = base + k < depth ? b[VKDNN_INDEX(p.bOffset / 4 + col / 4 + cc + (start + base + k) * ldb)] : vec4(0);
         }
         barrier();
         [[dont_unroll]] for (uint block = 0; block < K; block += span)
@@ -125,7 +136,7 @@ void main()
             {
                 cc = col + 64 + s % 8 * 4 + 2 * (s / 8) + z - 4;
             }
-            c[VKDNN_INDEX(p.cOffset / 4 + cc * ldc + rr)] = p.alpha * sum[j * columns + z];
+            c[VKDNN_INDEX(p.cOffset / 4 + (cc + part * p.n) * ldc + rr)] = p.alpha * sum[j * columns + z];
         }
     }
 }

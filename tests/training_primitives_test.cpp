@@ -677,6 +677,11 @@ int main(int argc, char** argv)
     batch(handle, VKDNN_BATCHNORM_SPATIAL, 65, 5, 14, 14, 4);
     batch(handle, VKDNN_BATCHNORM_SPATIAL, 99, 3, 19, 19);
     batch(handle, VKDNN_BATCHNORM_SPATIAL, 128, 5, 28, 28, 4);
+    // Aligned full-plane reductions and their batch and spatial boundaries.
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 33, 3, 32, 64, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 64, 3, 36, 57, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 128, 3, 64, 64, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 129, 3, 36, 57, 4);
     lrn(handle);
     lrnBackwardTile(handle, 252, 5, true);
     lrnBackwardTile(handle, 256, 5, true);

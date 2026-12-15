@@ -23,6 +23,19 @@ layout(constant_id = 0) const uint route = 0;
 layout(binding = 0) readonly buffer PairInput { vec2 pairInput[]; };
 void main()
 {
+    if (route == 27)
+    {
+        uint i = gl_GlobalInvocationID.x, span = p.sh / 2;
+        if (i >= span) { return; }
+        uint base = gl_WorkGroupID.y * p.sh;
+        uint linearIndex = base + i, interleaved = linearIndex + (i / p.w) * p.w;
+        uint src = p.h == 2 ? linearIndex : interleaved;
+        uint dst = p.h == 2 ? interleaved : linearIndex;
+        float a = loadX(src), b = loadX(src + (p.h == 2 ? span : p.w));
+        y[VKDNN_INDEX(p.yOffset + dst)] = isNanBits(a) ? uintBitsToFloat(0x7fc00000u) : a;
+        y[VKDNN_INDEX(p.yOffset + dst + (p.h == 2 ? p.w : span))] = isNanBits(b) ? uintBitsToFloat(0x7fc00000u) : b;
+        return;
+    }
     if (route == 25)
     {
         uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;

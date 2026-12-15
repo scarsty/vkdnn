@@ -502,9 +502,8 @@ static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transp
     RT(vkdnnFree(devA));
 }
 
-static void batchBoundary(vkblasHandle_t handle)
+static void batchBoundary(vkblasHandle_t handle, int batches, int width)
 {
-    constexpr int batches = 65537, width = 32;
     std::vector<float> values(batches * width, 1.f), output(batches);
     for (int i = 0; i < batches; ++i) { values[i * width] = float(i % 127); }
     void* input = nullptr;
@@ -546,7 +545,11 @@ int main()
     REQUIRE(vkblasDestroy(nullptr) == VKBLAS_STATUS_NOT_INITIALIZED);
     REQUIRE(vkblasSetPointerMode(nullptr, VKBLAS_POINTER_MODE_HOST) == VKBLAS_STATUS_NOT_INITIALIZED);
     OK(vkblasCreate(&handle));
-    batchBoundary(handle);
+    batchBoundary(handle, 65537, 32);
+    for (int width : { 1, 15, 16, 17, 31, 47, 49, 63, 64, 65, 81, 96, 127, 128, 129 })
+    {
+        batchBoundary(handle, 1025, width);
+    }
     reductions(handle);
     REQUIRE(vkblasSscal(nullptr, 0, nullptr, nullptr, 1) == VKBLAS_STATUS_NOT_INITIALIZED);
     OK(vkblasSscal(handle, 0, nullptr, nullptr, 1));
@@ -692,6 +695,8 @@ int main()
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
     // An odd number of 128-row panels keeps the shorter column kernel.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 4224, 1024, 512, -0.75f, beta, true); }
+    // Prefetched NT partials with an incomplete reduction slab and a shorter final part.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 512, 768, 8213, 1, 0, true, true);
     // Complete wide NT panels with padded leading dimensions and both beta specializations.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 1024, 1024, -0.75f, beta, true); }
     // Last vector-panel grid and the next row of complete tiles, both with padded views.

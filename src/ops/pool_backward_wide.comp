@@ -70,6 +70,20 @@ void main()
         dst[VKDNN_INDEX(p.yOffset + i)] = (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u ? 0 : diff[VKDNN_INDEX(p.dOffset + i / p.rowWidth)] / float(p.rowWidth);
         return;
     }
+    if (mode >= 16)
+    {
+        uint height = mode - 16;
+        uint base = i + (i / p.rowWidth) * p.rowWidth * (height - 1);
+        vec4 delta = (d[VKDNN_INDEX(p.dOffset + i)] / float(2 * height)).xxyy;
+        for (uint j = 0; j < height; ++j)
+        {
+            uint index = base + j * p.rowWidth;
+            vec4 result = maskNan(x[VKDNN_INDEX(p.xOffset + index)], delta);
+            if (p.accumulate != 0) { result += y[VKDNN_INDEX(p.yOffset + index)]; }
+            y[VKDNN_INDEX(p.yOffset + index)] = result;
+        }
+        return;
+    }
     uint row = i / p.rowWidth, top = i + row * p.rowWidth, bottom = top + p.rowWidth;
     vec4 delta = (d[VKDNN_INDEX(p.dOffset + i)] * 0.25).xxyy;
     vec4 topResult = maskNan(x[VKDNN_INDEX(p.xOffset + top)], delta);
