@@ -51,7 +51,7 @@
     <VkDnnShader Include="dx_f43" Source="ops\dx-f43.comp" Preserve="true" />
     <VkDnnShader Include="dx_f43_weights" Source="ops\dx-f43.comp" Preserve="true" Flags="-Weights" />
     <VkDnnShader Include="convolution_bias_chunk;convolution_bias_merge;pool_backward_wide;reverse_pool_backward_pair" Preserve="true" />
-    <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_slim;convolution_dw_stride_rgb_panel;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_vector_partial;convolution_dw_stride_tap_merge;convolution_dw_stride_transpose_merge;gemm_tn_register_tile;gemm_tn_square_panel;gemm_nn_register_tile;gemm_nn_vector_panel;gemm_nn_square_panel;gemm_nn_row_panel;gemm_nn_short_row_panel;gemm_nn_column_panel;gemm_nn_tall_column_panel;gemm_nt_register_tile;gemm_nt_wide_panel;gemm_nt_square_panel;gemm_nt_column_panel" Preserve="true" />
+    <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_slim;convolution_dw_stride_rgb_panel;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_vector_partial;convolution_dw_stride_tap_merge;convolution_dw_stride_transpose_merge;gemm_tn_register_tile;gemm_tn_square_panel;gemm_nn_register_tile;gemm_nn_vector_panel;gemm_nn_square_panel;gemm_nn_row_panel;gemm_nn_short_row_panel;gemm_nn_short_row_panel_address;gemm_scalar_panel;gemm_nn_column_panel;gemm_nn_tall_column_panel;gemm_nt_register_tile;gemm_nt_wide_panel;gemm_nt_square_panel;gemm_nt_column_panel;gemm_nt_split_panel;gemm_nt_split_tall;gemm_nt_column_merge;gemm_nt_compact_panel" Preserve="true" />
     <VkDnnShader Include="convolution_stride_forward_panel;convolution_stride_forward_block;convolution_stride_forward_packed;convolution_stride_forward_rgb;convolution_dx_stride_ordered_phase;convolution_dx_stride_compact_phase;convolution_dx_stride_weight_panel;convolution_dx_stride_packed_phase;convolution_dx_rgb_window;convolution_dx_stride_rgb" Preserve="true" />
     <VkDnnShader Include="convolution_point_panel" Preserve="true" />
     <VkDnnShader Include="convolution_point_batch" Preserve="true" />
@@ -87,6 +87,8 @@
     <VkDnnShader Include="cross_entropy_binary_aligned" Source="ops\cross_entropy.comp" Preserve="true" Flags="-CrossEntropyAligned -CrossEntropyBinary" />
     <VkDnnShader Include="roi_align" Flags="-O" />
     <VkDnnShader Include="roi_align_backward_atomic" Source="ops\roi_align.comp" Flags="-O -DROI_ALIGN_NATIVE_BACKWARD" />
+    <VkDnnShader Update="gemm_nn_short_row_panel;gemm_nn_short_row_panel_address" ExtraInputs="ops\gemm_nn_short_row_panel.glsl" />
+    <VkDnnShader Update="gemm_nt_split_panel;gemm_nt_split_tall" ExtraInputs="ops\gemm_nt_split.glsl" />
     <VkDnnShader Update="convolution_dw_stride_packed_merge;convolution_dw_stride_tap_merge" ExtraInputs="ops\convolution_dw_merge.glsl" />
     <VkDnnShader Update="@(VkDnnShader)">
       <Source Condition="'%(VkDnnShader.Source)'==''">ops\%(Identity).comp</Source>

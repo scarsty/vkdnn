@@ -38,6 +38,8 @@ ctest --test-dir build -C Debug --output-on-failure
 
 函数前缀按所属库划分。基础运行时使用 `vk`，DNN 使用 `vkdnn`，BLAS 使用 `vkblas`。句柄、描述符和算法查询沿用所属库的前缀。详见[接口命名](DEVELOPMENT.md#命名与签名)。
 
+Windows x64 的 Release 构建可选用 [SM120 FP32 GEMM](tools/sm120/README.md)，默认构建无需 CUDA 工具链。
+
 ### Visual Studio
 
 在 Windows 上，可用 Visual Studio 2026 打开[解决方案](vkdnn.sln)。安装 C++ 桌面开发工具、Windows SDK 和 Vulkan SDK 后，选择 x64 配置并生成解决方案。测试使用上述 CMake 方式运行。

@@ -1,0 +1,110 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+// A group computes 256 rows by 128 columns with two K16 panels in 48 KiB.
+const uint partitions = 4;
+const uint sharedDepth = 32;
+const uint rowVectors = 64;
+#include "gemm_nt_split.glsl"
+
+void loadPanel(uint row, uint col, uint start, out vec4 left[4], out vec4 right[2])
+{
+    uint lane = gl_LocalInvocationIndex;
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        uint k = start + lane / 64 + 4 * i;
+        left[i] = a[VKDNN_INDEX(p.aOffset / 4 + row + lane % 64 + k * (p.lda / 4))];
+    }
+    [[unroll]] for (uint i = 0; i < 2; ++i)
+    {
+        uint k = start + lane / 32 + 8 * i;
+        right[i] = b[VKDNN_INDEX(p.bOffset / 4 + col + lane % 32 + k * (p.ldb / 4))];
+    }
+}
+
+void stagePanel(uint offset, vec4 left[4], vec4 right[2])
+{
+    uint lane = gl_LocalInvocationIndex;
+    [[unroll]] for (uint i = 0; i < 4; ++i) { tileA[offset + lane / 64 + 4 * i][lane % 64] = left[i]; }
+    [[unroll]] for (uint i = 0; i < 2; ++i) { tileB[offset + lane / 32 + 8 * i][lane % 32] = right[i]; }
+}
+
+void computePanel(uint row, uint col, uint part, uint first, uint count)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint rowLane = lane % 4 + lane / 32 * 4, colLane = lane / 4 % 8;
+    precise vec4 sums[32];
+    [[unroll]] for (uint i = 0; i < 32; ++i) { sums[i] = vec4(0.0); }
+    vec4 left[4], right[2];
+    loadPanel(row, col, first, left, right);
+    stagePanel(0, left, right);
+    for (uint start = 0; start < count; start += 16)
+    {
+        uint ping = start % 32;
+        uint next = min(start + 16, count - 16);
+        // Wait for all panel writes and for all reads of the buffer about to be reused.
+        barrier();
+        [[dont_unroll]] for (uint k = ping; k != ping + 15; ++k) { accumulate(k, rowLane, colLane, sums); }
+        // Overlap the next global reads with the last K step. Repeat a valid panel at the end.
+        loadPanel(row, col, first + next, left, right);
+        accumulate(ping + 15, rowLane, colLane, sums);
+        stagePanel(ping ^ 16u, left, right);
+    }
+    storePanel(row, col, part, rowLane, colLane, sums);
+}
+
+void main()
+{
+    uint columns = gl_NumWorkGroups.y / partitions;
+    uint rows = gl_NumWorkGroups.x;
+    uint tiles = rows * columns;
+    uint index = gl_WorkGroupID.x + rows * gl_WorkGroupID.y;
+    uint singles = 2 * tiles;
+    uint tailGroup = index - singles;
+    uint pairs = tiles / 2;
+    if (index >= singles + pairs + tiles / 8)
+    {
+        return;
+    }
+    // Every eight tiles use 21 groups. Each extra partial costs a store and a barrier.
+    // Bias the two single-panel spans upward and the four-panel group's share downward.
+    // In K16 units these are ceil((8 * blocks + 2) / 21) and floor((2 * remaining - 1) / 5).
+    uint span = (p.k + 44) / 42 * 16;
+    uint rest = p.k - 2 * span;
+    uint shortSpan = (rest - 8) / 40 * 16;
+    uint longSpan = rest - shortSpan;
+    uint tailRepeats = tailGroup < pairs ? 2 : 4;
+    uint repeats = index < singles ? 1 : tailRepeats;
+    [[dont_unroll]] for (uint i = 0; i < repeats; ++i)
+    {
+        uint tile, part, first, count;
+        if (index < singles)
+        {
+            tile = index % tiles;
+            part = index / tiles;
+            first = span * part;
+            count = span;
+        }
+        else if (tailGroup < pairs)
+        {
+            // Pair one split tail with one complete tail.
+            bool whole = i == 1;
+            tile = tailGroup + (whole ? 0 : pairs);
+            part = 2;
+            first = 2 * span;
+            count = whole ? rest : longSpan;
+        }
+        else
+        {
+            // Only the second half of the columns needs a fourth partial.
+            tile = pairs + (tailGroup - pairs) * 4 + i;
+            part = 3;
+            first = 2 * span + longSpan;
+            count = shortSpan;
+        }
+        computePanel(tile % rows * rowVectors, tile / rows * 32, part, first, count);
+        barrier();
+    }
+}

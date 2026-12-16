@@ -1,0 +1,118 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint partitions = 5;
+
+const uint sharedDepth = 16;
+const uint rowVectors = 32;
+#include "gemm_nt_split.glsl"
+
+void computePanel(uint row, uint col, uint part, uint first, uint count, uint kAlignment)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint rowLane = lane % 4 + lane / 32 * 4, colLane = lane / 4 % 8;
+    uint lda = p.lda / 4, ldb = p.ldb / 4;
+    uint q = lane % 32, loadK = lane / 32;
+    uint aStart = p.aOffset / 4 + row + q + (first + loadK) * lda;
+    uint bStart = p.bOffset / 4 + col + q + (first + loadK) * ldb;
+    precise vec4 sums[32];
+    [[unroll]] for (uint i = 0; i < 32; i++) { sums[i] = vec4(0.0); }
+    [[unroll]] for (uint i = 0; i < 8; i += 4)
+    {
+        tileA[loadK + i][q] = a[VKDNN_INDEX(aStart + i * lda)];
+        tileB[loadK + i][q] = b[VKDNN_INDEX(bStart + i * ldb)];
+    }
+    // Four-way partitions are multiples of eight. Finish the last panel
+    // separately so the main loop always has a complete panel to prefetch.
+    for (uint start = 0; kAlignment == 8 ? start + 8 < count : start < count / 8 * 8; start += 8)
+    {
+        uint ping = (start / 8 % 2) * 8, other = 8 - ping;
+        barrier();
+        vec4 nextA[2], nextB[2];
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            // Read B strips in reverse order and restore K order on store.
+            // Limit speculative loads to the final complete strip.
+            if (j < 2)
+            {
+                if (kAlignment == 8)
+                {
+                    nextA[j] = a[VKDNN_INDEX(aStart + (start + 8 + j * 4) * lda)];
+                    nextB[j] = b[VKDNN_INDEX(bStart + (start + 8 + (1 - j) * 4) * ldb)];
+                }
+                else
+                {
+                    nextA[j] = a[VKDNN_INDEX(aStart + min(start + 8 + j * 4, count - 4) * lda)];
+                    nextB[j] = b[VKDNN_INDEX(bStart + min(start + 8 + (1 - j) * 4, count - 4) * ldb)];
+                }
+            }
+            // Store each four-step strip one iteration after issuing its loads.
+            if (j >= 1 && j < 3)
+            {
+                uint strip = j - 1;
+                tileA[other + loadK + strip * 4][q] = nextA[strip];
+                tileB[other + loadK + (1 - strip) * 4][q] = nextB[strip];
+            }
+            accumulate(ping + j, rowLane, colLane, sums);
+        }
+    }
+    if (kAlignment == 8)
+    {
+        barrier();
+        uint ping = ((count - 8) / 8 % 2) * 8;
+        [[dont_unroll]] for (uint j = 0; j < 8; j++)
+        {
+            accumulate(ping + j, rowLane, colLane, sums);
+        }
+    }
+    else if (count % 8 != 0)
+    {
+        barrier();
+        uint ping = (count / 8 % 2) * 8;
+        [[unroll]] for (uint j = 0; j < count % 8; j++)
+        {
+            accumulate(ping + j, rowLane, colLane, sums);
+        }
+    }
+    storePanel(row, col, part, rowLane, colLane, sums);
+}
+
+void main()
+{
+    uint columns = gl_NumWorkGroups.y / partitions;
+    if (partitions == 5)
+    {
+        uint part = gl_WorkGroupID.y / columns;
+        uint span = (p.k + 19) / 20 * 4;
+        uint first = part * span;
+        computePanel(gl_WorkGroupID.x * rowVectors, gl_WorkGroupID.y % columns * 32, part, first, min(span, p.k - first), 4);
+        return;
+    }
+    uint rows = gl_NumWorkGroups.x;
+    uint tiles = rows * columns;
+    uint index = gl_WorkGroupID.x + rows * gl_WorkGroupID.y;
+    uint singles = tiles * 2;
+    uint pairs = (tiles + 1) / 2;
+    if (index >= singles + pairs + (tiles + 7) / 8) { return; }
+    uint tailPart = index < singles + pairs ? 2u : 3u;
+    uint part = index < singles ? index / tiles : tailPart;
+    uint tailTile = part == 2 ? (index - singles) * 2 : (index - singles - pairs) * 8;
+    uint tile = index < singles ? index % tiles : tailTile;
+    // Match the K lengths to 1, 1, 2 and 8 tiles per group. Round the long
+    // span to eight steps and shift one more strip off the shortest plane.
+    uint span = ((p.k * 2 + 21) / 42 + 1) * 8;
+    uint middle = span / 16 * 8;
+    uint first = part < 3 ? part * span : 2 * span + middle;
+    uint tailCount = part == 2 ? middle : p.k - first;
+    uint count = part < 2 ? span : tailCount;
+    uint tailRepeats = part == 2 ? 2u : 8u;
+    uint repeats = part < 2 ? 1u : min(tailRepeats, tiles - tile);
+    [[dont_unroll]] for (uint i = 0; i < repeats; ++i)
+    {
+        computePanel((tile + i) % rows * rowVectors, (tile + i) / rows * 32, part, first, count, 8);
+        // No lane may overwrite a shared panel while another still reads it.
+        barrier();
+    }
+}

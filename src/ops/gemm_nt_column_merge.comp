@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer Partial { vec4 partial[]; };
+layout(binding = 1) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint fullPlanes = 5;
+// The caller supplies whole 128 x 128 tiles, contiguous C and aligned offsets.
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    uint plane = p.m * p.n / 4;
+    precise vec4 sum = partial[VKDNN_INDEX(i)];
+    for (uint part = 1; part < fullPlanes; ++part)
+    {
+        sum += partial[VKDNN_INDEX(i + part * plane)];
+    }
+    // The tall kernel writes three complete planes and half of a fourth.
+    if (fullPlanes == 3 && i >= plane / 2) { sum += partial[VKDNN_INDEX(i + 3 * plane)]; }
+    c[VKDNN_INDEX(i + p.cOffset / 4)] = sum;
+}

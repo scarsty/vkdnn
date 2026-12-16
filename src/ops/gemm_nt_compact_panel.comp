@@ -1,0 +1,118 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint betaZero = 0;
+shared vec4 tileA[32][32];
+shared vec4 tileB[32][32];
+
+layout(constant_id = 1) const uint specK = 64;
+layout(constant_id = 2) const uint specLda = 64;
+layout(constant_id = 3) const uint specLdb = 64;
+layout(constant_id = 4) const uint specLdc = 64;
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint rowGroup = gl_WorkGroupID.x * 32;
+    uint colGroup = gl_WorkGroupID.y * 88;
+    // Each lane computes four rows and two four-column vectors plus three single columns.
+    uint rowLane = lane % 32, colLane = lane / 32;
+    uint lda = specLda / 4, ldb = specLdb / 4, ldc = specLdc / 4;
+    precise vec4 sums[11];
+    [[unroll]] for (uint i = 0; i < 11; ++i)
+    {
+        sums[i] = vec4(0.0);
+    }
+
+    uint q = lane % 32, loadK = lane / 32;
+    uint aStart = p.aOffset / 4 + rowGroup + q + loadK * lda;
+    uint bStart = p.bOffset / 4 + min(colGroup / 4 + q, p.n / 4 - 1) + loadK * ldb;
+    tileA[loadK][q] = a[VKDNN_INDEX(aStart)];
+    tileB[loadK][q] = b[VKDNN_INDEX(bStart)];
+    tileA[loadK + 8][q] = a[VKDNN_INDEX(aStart + 8 * lda)];
+    tileB[loadK + 8][q] = b[VKDNN_INDEX(bStart + 8 * ldb)];
+    // All lanes finish reading the old panel before reusing it for the next K slice.
+    for (uint start = 0; start < specK; start += 32)
+    {
+        [[unroll]] for (uint u = 0; u < 2; u++)
+        {
+            uint ping = u * 16, other = 16 - ping;
+            uint nextK = min(start + ping + 16, specK - 16);
+            barrier();
+            // Keep the next panel in registers for three reduction steps before writing shared memory.
+            vec4 nextA, nextB, nextUpperA, nextUpperB;
+            [[unroll]] for (uint j = 0; j < 16; j++)
+            {
+                if (j == 3)
+                {
+                    nextUpperA = a[VKDNN_INDEX(aStart + (nextK + 8) * lda)];
+                    nextUpperB = b[VKDNN_INDEX(bStart + nextK * ldb)];
+                }
+                if (j == 5)
+                {
+                    nextA = a[VKDNN_INDEX(aStart + nextK * lda)];
+                    nextB = b[VKDNN_INDEX(bStart + (nextK + 8) * ldb)];
+                }
+                if (j == 6)
+                {
+                    tileA[other + loadK + 8][q] = nextUpperA;
+                    tileB[other + loadK][q] = nextUpperB;
+                }
+                if (j == 8)
+                {
+                    tileA[other + loadK][q] = nextA;
+                    tileB[other + loadK + 8][q] = nextB;
+                }
+                uint k = ping + j;
+                vec4 av = tileA[k][rowLane];
+                [[unroll]] for (uint i = 0; i < 2; i++)
+                {
+                    vec4 bb = tileB[k][colLane + i * 8];
+                    [[unroll]] for (uint v = 0; v < 4; v++)
+                    {
+                        sums[4 * i + v] = fma(vec4(av[v]), bb, sums[4 * i + v]);
+                    }
+                }
+                sums[8] = fma(av, vec4(tileB[k][16 + colLane / 4][colLane % 4]), sums[8]);
+                sums[9] = fma(av, vec4(tileB[k][18 + colLane / 4][colLane % 4]), sums[9]);
+                sums[10] = fma(av, vec4(tileB[k][20 + colLane / 4][colLane % 4]), sums[10]);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 11; i++)
+    {
+        uint y = colGroup + (i < 8 ? 4 * colLane + i % 4 + i / 4 * 32 : 64 + colLane + 8 * (i % 4));
+        if (y >= p.n)
+        {
+            continue;
+        }
+        uint idx = p.cOffset / 4 + rowGroup + rowLane + y * ldc;
+        // The first eight columns are accumulated as two row-major 4x4 blocks.
+        vec4 column = sums[i];
+        if (i < 8)
+        {
+            [[unroll]] for (uint r = 0; r < 4; r++)
+            {
+                column[r] = sums[(i / 4) * 4 + r][i % 4];
+            }
+        }
+        precise vec4 val = p.alpha * column;
+        if (betaZero == 0)
+        {
+            val += p.beta * c[VKDNN_INDEX(idx)];
+        }
+        c[VKDNN_INDEX(idx)] = val;
+    }
+}

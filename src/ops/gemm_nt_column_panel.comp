@@ -15,13 +15,28 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint betaZero = 0;
-shared vec4 tileA[32][32];
-shared vec4 tileB[32][32];
+layout(constant_id = 5) const uint panelDepth = 16;
+shared vec4 tileA[2 * panelDepth][32];
+shared vec4 tileB[2 * panelDepth][32];
 
 layout(constant_id = 1) const uint specK = 64;
 layout(constant_id = 2) const uint specLda = 64;
 layout(constant_id = 3) const uint specLdb = 64;
 layout(constant_id = 4) const uint specLdc = 64;
+void accumulate(uint k, uint rowLane, uint colLane, inout vec4 sums[13])
+{
+    vec4 av = tileA[k][rowLane];
+    [[unroll]] for (uint i = 0; i < 3; i++)
+    {
+        vec4 bb = tileB[k][colLane + i * 8];
+        [[unroll]] for (uint v = 0; v < 4; v++)
+        {
+            sums[4 * i + v] = fma(vec4(av[v]), bb, sums[4 * i + v]);
+        }
+    }
+    sums[12] = fma(av, vec4(tileB[k][24 + colLane / 4][colLane % 4]), sums[12]);
+}
+
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
@@ -43,49 +58,84 @@ void main()
     tileB[loadK][q] = b[VKDNN_INDEX(bStart)];
     tileA[loadK + 8][q] = a[VKDNN_INDEX(aStart + 8 * lda)];
     tileB[loadK + 8][q] = b[VKDNN_INDEX(bStart + 8 * ldb)];
-    // All lanes finish reading the old panel before reusing it for the next K slice.
-    for (uint start = 0; start < specK; start += 32)
+    if (panelDepth == 24)
     {
-        [[unroll]] for (uint u = 0; u < 2; u++)
+        // 48 KiB permits three eight-step strips per buffer. Load A and B in
+        // opposite strip order, then restore their K order in shared memory.
+        tileA[loadK + 16][q] = a[VKDNN_INDEX(aStart + 16 * lda)];
+        tileB[loadK + 16][q] = b[VKDNN_INDEX(bStart + 16 * ldb)];
+        for (uint start = 0; start < specK / 24 * 24; start += 24)
         {
-            uint ping = u * 16, other = 16 - ping;
-            uint nextK = min(start + ping + 16, specK - 16);
+            uint ping = (start / 24 % 2) * 24, other = 24 - ping;
             barrier();
-            // Keep the next panel in registers for three reduction steps before writing shared memory.
-            vec4 nextA, nextB, nextUpperA, nextUpperB;
-            [[unroll]] for (uint j = 0; j < 16; j++)
+            vec4 nextA[3], nextB[3];
+            [[unroll]] for (uint j = 0; j < 24; j++)
             {
-                if (j == 3)
+                // Each lane loads one of eight consecutive K positions. Clamp
+                // speculative reads to the final valid strip of the input.
+                if (j < 3)
                 {
-                    nextUpperA = a[VKDNN_INDEX(aStart + (nextK + 8) * lda)];
-                    nextUpperB = b[VKDNN_INDEX(bStart + (nextK + 8) * ldb)];
+                    nextA[j] = a[VKDNN_INDEX(aStart + min(start + 24 + j * 8, specK - 8) * lda)];
+                    nextB[j] = b[VKDNN_INDEX(bStart + min(start + 24 + (2 - j) * 8, specK - 8) * ldb)];
                 }
-                if (j == 5)
+                if (j >= 5 && j < 8)
                 {
-                    nextA = a[VKDNN_INDEX(aStart + nextK * lda)];
-                    nextB = b[VKDNN_INDEX(bStart + nextK * ldb)];
+                    uint strip = j - 5;
+                    tileA[other + loadK + strip * 8][q] = nextA[strip];
+                    tileB[other + loadK + (2 - strip) * 8][q] = nextB[strip];
                 }
-                if (j == 6)
+                accumulate(ping + j, rowLane, colLane, sums);
+            }
+        }
+        // K is a multiple of 32, leaving zero, eight or sixteen positions.
+        if (specK % 24 != 0)
+        {
+            barrier();
+            uint ping = (specK / 24 % 2) * 24;
+            [[unroll]] for (uint j = 0; j < specK % 24; j++)
+            {
+                accumulate(ping + j, rowLane, colLane, sums);
+            }
+        }
+    }
+    else
+    {
+        // All lanes finish reading the old panel before reusing it for the next K slice.
+        for (uint start = 0; start < specK; start += 32)
+        {
+            [[unroll]] for (uint u = 0; u < 2; u++)
+            {
+                uint ping = u * 16, other = 16 - ping;
+                uint nextK = min(start + ping + 16, specK - 16);
+                barrier();
+                // Keep the next panel in registers for three reduction steps before writing shared memory.
+                // Pair opposite halves of A and B while prefetching. Their K indices
+                // match again in shared memory before the next panel is consumed.
+                vec4 nextA, nextUpperB, nextUpperA, nextB;
+                [[unroll]] for (uint j = 0; j < 16; j++)
                 {
-                    tileA[other + loadK + 8][q] = nextUpperA;
-                    tileB[other + loadK + 8][q] = nextUpperB;
-                }
-                if (j == 8)
-                {
-                    tileA[other + loadK][q] = nextA;
-                    tileB[other + loadK][q] = nextB;
-                }
-                uint k = ping + j;
-                vec4 av = tileA[k][rowLane];
-                [[unroll]] for (uint i = 0; i < 3; i++)
-                {
-                    vec4 bb = tileB[k][colLane + i * 8];
-                    [[unroll]] for (uint v = 0; v < 4; v++)
+                    if (j == 3)
                     {
-                        sums[4 * i + v] = fma(av, vec4(bb[v]), sums[4 * i + v]);
+                        nextUpperA = a[VKDNN_INDEX(aStart + (nextK + 8) * lda)];
+                        nextB = b[VKDNN_INDEX(bStart + nextK * ldb)];
                     }
+                    if (j == 5)
+                    {
+                        nextA = a[VKDNN_INDEX(aStart + nextK * lda)];
+                        nextUpperB = b[VKDNN_INDEX(bStart + (nextK + 8) * ldb)];
+                    }
+                    if (j == 6)
+                    {
+                        tileA[other + loadK + 8][q] = nextUpperA;
+                        tileB[other + loadK][q] = nextB;
+                    }
+                    if (j == 8)
+                    {
+                        tileA[other + loadK][q] = nextA;
+                        tileB[other + loadK + 8][q] = nextUpperB;
+                    }
+                    accumulate(ping + j, rowLane, colLane, sums);
                 }
-                sums[12] = fma(av, vec4(tileB[k][24 + colLane / 4][colLane % 4]), sums[12]);
             }
         }
     }
@@ -97,7 +147,17 @@ void main()
             continue;
         }
         uint idx = p.cOffset / 4 + rowGroup + rowLane + y * ldc;
-        precise vec4 val = p.alpha * sums[i];
+        // The first twelve columns accumulate in row vectors. Transpose
+        // each 4x4 block in registers for column-major stores.
+        vec4 column = sums[12];
+        if (i < 12)
+        {
+            [[unroll]] for (uint r = 0; r < 4; r++)
+            {
+                column[r] = sums[4 * (i / 4) + r][i % 4];
+            }
+        }
+        precise vec4 val = p.alpha * column;
         if (betaZero == 0)
         {
             val += p.beta * c[VKDNN_INDEX(idx)];
