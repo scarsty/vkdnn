@@ -12,7 +12,7 @@ static void check(bool success)
 int main()
 {
     vkdnnDeviceProp prop{};
-    check(vkdnnGetDeviceProperties(&prop, 0) == vkdnnSuccess);
+    check(vkGetDeviceProperties(&prop, 0) == vkdnnSuccess);
     std::printf("GPU: %s driver=%u API=%u; Release; host synchronous API latency, no transfers; 10 warmup, 51 samples x 5 calls\n", prop.name, prop.driverVersion, prop.apiVersion);
     vkdnnHandle_t handle = nullptr;
     vkdnnTensorDescriptor_t tensor = nullptr;
@@ -47,11 +47,11 @@ int main()
         size_t count = size_t(n) * c * h * w;
         check(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, h, w) == VKDNN_STATUS_SUCCESS);
         void *x = nullptr, *y = nullptr;
-        check(vkdnnMalloc(&x, count * sizeof(float)) == vkdnnSuccess);
-        check(vkdnnMalloc(&y, count * sizeof(float)) == vkdnnSuccess);
+        check(vkMalloc(&x, count * sizeof(float)) == vkdnnSuccess);
+        check(vkMalloc(&y, count * sizeof(float)) == vkdnnSuccess);
         std::vector<float> input(count);
         for (size_t i = 0; i < count; ++i) { input[i] = float(int(i % 97) - 48) / 17; }
-        check(vkdnnMemcpy(x, input.data(), count * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        check(vkMemcpy(x, input.data(), count * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
         float alpha = 1, beta = 0;
         auto mode = VKDNN_SOFTMAX_MODE_INSTANCE;
         if (scenario == 1) { mode = VKDNN_SOFTMAX_MODE_CHANNEL; }
@@ -77,11 +77,11 @@ int main()
         }
         std::sort(samples.begin(), samples.end());
         std::printf("case=%d NCHW=%d,%d,%d,%d median=%.3f us p10=%.3f p90=%.3f\n", scenario, n, c, h, w, samples[25], samples[5], samples[45]);
-        check(vkdnnFree(x) == vkdnnSuccess);
-        check(vkdnnFree(y) == vkdnnSuccess);
+        check(vkFree(x) == vkdnnSuccess);
+        check(vkFree(y) == vkdnnSuccess);
     }
     check(vkdnnDestroyActivationDescriptor(activation) == VKDNN_STATUS_SUCCESS);
     check(vkdnnDestroyTensorDescriptor(tensor) == VKDNN_STATUS_SUCCESS);
     check(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS);
-    check(vkdnnDeviceReset() == vkdnnSuccess);
+    check(vkDeviceReset() == vkdnnSuccess);
 }

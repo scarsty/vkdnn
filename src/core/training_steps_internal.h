@@ -68,7 +68,12 @@ enum class TrainingStep : uint32_t
     expertNarrow,
     expertNarrowDX,
     expertNarrowDW,
-    expertWideDX
+    expertWideDX,
+    expertPanel,
+    expertPanelDX,
+    expertPanelDW,
+    expertPanelShort,
+    expertPanelWideDX
 };
 static constexpr uint32_t intervalMask = 6;
 struct StepParams

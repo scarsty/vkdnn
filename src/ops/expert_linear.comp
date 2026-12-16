@@ -64,9 +64,168 @@ void project(uint idx, float u, float v)
 }
 shared float tileA[16][17], tileB[16][17], tileV[16][17];
 shared vec2 sums[64];
+
+layout(std430, binding = 0) readonly buffer VA { vec4 va[]; };
+layout(std430, binding = 1) readonly buffer VB { vec4 vb[]; };
+layout(std430, binding = 3) writeonly buffer VD { vec4 vd[]; };
+#define AX(i) va[VKDNN_INDEX((p.ao + (i)) / 4)]
+#define BY(i) vb[VKDNN_INDEX((p.bo + (i)) / 4)]
+const uint panelForward = 70, panelDX = 71, panelDW = 72, panelShort = 73, panelWideDX = 74;
+shared vec4 partA[64], partB[64];
+void panel(uint block, uint lane)
+{
+    uint k = p.inner, n = p.width, channels = n * (1 + p.gated);
+    if (op == panelDW)
+    {
+        // Each lane owns a 4 by 4 weight gradient tile. Empty experts write zeros.
+        uint tile = block / (k / 32);
+        uint e = tile / (channels / 32);
+        if (e >= p.experts)
+        {
+            return;
+        }
+        uint col = block % (k / 32) * 32 + lane % 8 * 4;
+        uint c = tile % (channels / 32) * 32 + lane / 8 * 4;
+        vec4 z[4];
+        for (uint j = 0; j < 4; ++j)
+        {
+            z[j] = vec4(0);
+        }
+        uint last = edge(e + 1);
+        for (uint i = edge(e); i < last; ++i)
+        {
+            vec4 g = BY(i * channels + c), x = AX(i * k + col);
+            for (uint j = 0; j < 4; ++j)
+            {
+                z[j] += g[j] * x;
+            }
+        }
+        for (uint j = 0; j < 4; ++j)
+        {
+            vd[VKDNN_INDEX((p.od + (e * channels + c + j) * k + col) / 4)] = z[j];
+        }
+        return;
+    }
+    const bool dx = op == panelDX || op == panelWideDX;
+    const uint lanes = op == panelWideDX ? 8 : 4;
+    uint tiles = dx ? k / (4 * lanes) : n / 8;
+    const uint height = op == panelForward ? 8 : 4;
+    uint t = block / tiles;
+    if (t >= p.rows / height + p.experts)
+    {
+        return;
+    }
+    uint e = owner(t, height), base = edge(e), valid = edge(e + 1);
+    uint begin = base + height * (t - e - base / height), end = e + 1 == p.experts ? p.rows : valid;
+    if (begin >= end)
+    {
+        return;
+    }
+    if (dx)
+    {
+        uint col = (block % tiles * lanes + lane % lanes) * 4;
+        vec4 acc[4];
+        for (uint j = 0; j < 4; ++j)
+        {
+            acc[j] = vec4(0);
+        }
+        for (uint c = lane / lanes * 4; c < channels; c += 256 / lanes)
+        {
+            vec4 w0 = BY((e * channels + c) * k + col), w1 = BY((e * channels + c + 1) * k + col), w2 = BY((e * channels + c + 2) * k + col), w3 = BY((e * channels + c + 3) * k + col);
+            for (uint j = 0; j < 4; ++j)
+            {
+                if (begin + j < valid)
+                {
+                    vec4 g = AX((begin + j) * channels + c);
+                    acc[j] += g.x * w0 + g.y * w1 + g.z * w2 + g.w * w3;
+                }
+            }
+        }
+        for (uint j = 0; j < 4; j += 2)
+        {
+            barrier();
+            partA[lane] = acc[j];
+            partB[lane] = acc[j + 1];
+            barrier();
+            if (lane < lanes)
+            {
+                vec4 v0 = vec4(0), v1 = vec4(0);
+                for (uint i = 0; i < 64; i += lanes)
+                {
+                    v0 += partA[lane + i];
+                    v1 += partB[lane + i];
+                }
+                if (begin + j < end)
+                {
+                    vd[VKDNN_INDEX((p.od + (begin + j) * k + col) / 4)] = v0;
+                }
+                if (begin + j + 1 < end)
+                {
+                    vd[VKDNN_INDEX((p.od + (begin + j + 1) * k + col) / 4)] = v1;
+                }
+            }
+        }
+        return;
+    }
+    // Eight lanes share a projected column across four or eight token rows.
+    uint col = block % tiles * 8 + lane / 8;
+    uint off = (e * n + col) * (1 + p.gated) * k;
+    vec4 u[2], v[2];
+    for (uint l = 0; l < height / 4; ++l)
+    {
+        u[l] = vec4(0);
+        v[l] = vec4(0);
+    }
+    for (uint i = lane % 8 * 4; i < k; i += 32)
+    {
+        vec4 a0 = BY(off + i), a1 = vec4(0);
+        if (p.gated != 0)
+        {
+            a1 = BY(off + k + i);
+        }
+        for (uint j = 0; j < height; ++j)
+        {
+            vec4 x = AX(min(begin + j, end - 1) * k + i);
+            u[j / 4][j % 4] += dot(x, a0);
+            if (p.gated != 0)
+            {
+                v[j / 4][j % 4] += dot(x, a1);
+            }
+        }
+    }
+    for (uint l = 0; l < height / 4; ++l)
+    {
+        barrier();
+        partA[lane] = u[l];
+        partB[lane] = v[l];
+        barrier();
+        if (lane % 8 == 0)
+        {
+            vec4 g = vec4(0), s = vec4(0);
+            for (uint i = 0; i < 8; ++i)
+            {
+                g += partA[lane + i];
+                s += partB[lane + i];
+            }
+            for (uint j = 0; j < 4; ++j)
+            {
+                uint r = begin + l * 4 + j;
+                if (r < end)
+                {
+                    project(r * n + col, r < valid ? g[j] : 0, r < valid ? s[j] : 0);
+                }
+            }
+        }
+    }
+}
 void main()
 {
     uint lane = gl_LocalInvocationIndex, block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (op >= panelForward)
+    {
+        panel(block, lane);
+        return;
+    }
     if (op == gate || op == gateGrad)
     {
         uint i = block * 64 + lane;

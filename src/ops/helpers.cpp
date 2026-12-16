@@ -72,14 +72,14 @@ struct Output
             data = target;
             return VKDNN_STATUS_SUCCESS;
         }
-        VKDNN_HELPER_CHECK(runtimeStatus(vkdnnMalloc(&data, size)));
+        VKDNN_HELPER_CHECK(runtimeStatus(vkMalloc(&data, size)));
         owned = true;
         if (beta != 0)
         {
-            auto status = vkdnnMemcpy(data, target, size, vkdnnMemcpyDeviceToDevice);
+            auto status = vkMemcpy(data, target, size, vkdnnMemcpyDeviceToDevice);
             if (status != vkdnnSuccess)
             {
-                vkdnnFree(data);
+                vkFree(data);
                 data = nullptr;
                 return runtimeStatus(status);
             }
@@ -88,12 +88,12 @@ struct Output
     }
     ~Output()
     {
-        if (data && owned) { vkdnnFree(data); }
+        if (data && owned) { vkFree(data); }
     }
     vkdnnStatus_t commit()
     {
         if (!owned) { return VKDNN_STATUS_SUCCESS; }
-        return runtimeStatus(vkdnnMemcpy(target, data, size, vkdnnMemcpyDeviceToDevice));
+        return runtimeStatus(vkMemcpy(target, data, size, vkdnnMemcpyDeviceToDevice));
     }
     Output(const Output&) = delete;
     Output& operator=(const Output&) = delete;

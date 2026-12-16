@@ -119,32 +119,32 @@ std::vector<double> runCuda(const std::vector<float>& input, const std::vector<i
 
 std::vector<double> runVulkan(const std::vector<float>& input, const std::vector<int>& indices, int rows, int columns, int iterations)
 {
-    require(vkdnnSetDevice(0) == vkdnnSuccess, "Vulkan device");
+    require(vkSetDevice(0) == vkdnnSuccess, "Vulkan device");
     vkdnnHandle_t handle = nullptr;
     require(vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS, "Vulkan handle");
     void *x = nullptr, *y = nullptr;
     auto bytes = input.size() * sizeof(float);
-    require(vkdnnMalloc(&x, bytes) == vkdnnSuccess && vkdnnMalloc(&y, bytes) == vkdnnSuccess, "Vulkan buffers");
-    require(vkdnnMemcpy(x, input.data(), bytes, vkdnnMemcpyHostToDevice) == vkdnnSuccess, "Vulkan upload");
+    require(vkMalloc(&x, bytes) == vkdnnSuccess && vkMalloc(&y, bytes) == vkdnnSuccess, "Vulkan buffers");
+    require(vkMemcpy(x, input.data(), bytes, vkdnnMemcpyHostToDevice) == vkdnnSuccess, "Vulkan upload");
     const auto dispatch = [&]
     {
         require(vkdnnAbsMaxForwardEx(handle, rows, columns, static_cast<const float*>(x), static_cast<float*>(y)) == VKDNN_STATUS_SUCCESS, "Vulkan AbsMax");
     };
     for (int i = 0; i < 40; ++i) { dispatch(); }
     std::vector<float> output(input.size());
-    require(vkdnnMemcpy(output.data(), y, bytes, vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "Vulkan download");
+    require(vkMemcpy(output.data(), y, bytes, vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "Vulkan download");
     verify(output, indices, rows);
     std::vector<double> samples(21);
     for (auto& sample : samples)
     {
-        require(vkdnnDiagnosticWindowBegin() == vkdnnSuccess, "Vulkan window begin");
+        require(vkDiagnosticWindowBegin() == vkdnnSuccess, "Vulkan window begin");
         for (int i = 0; i < iterations; ++i) { dispatch(); }
         double microseconds = 0;
-        require(vkdnnDiagnosticWindowEnd(&microseconds) == vkdnnSuccess, "Vulkan window end");
+        require(vkDiagnosticWindowEnd(&microseconds) == vkdnnSuccess, "Vulkan window end");
         sample = microseconds / iterations;
     }
-    require(vkdnnFree(y) == vkdnnSuccess && vkdnnFree(x) == vkdnnSuccess, "free Vulkan buffers");
-    require(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS && vkdnnDeviceReset() == vkdnnSuccess, "destroy Vulkan device");
+    require(vkFree(y) == vkdnnSuccess && vkFree(x) == vkdnnSuccess, "free Vulkan buffers");
+    require(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS && vkDeviceReset() == vkdnnSuccess, "destroy Vulkan device");
     return samples;
 }
 }    //namespace

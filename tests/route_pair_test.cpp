@@ -37,23 +37,23 @@ class Buffer
 public:
     Buffer(size_t count, size_t offset) : count_(count), offset_(offset)
     {
-        require(vkdnnMalloc(&base_, (count + offset + 2) * sizeof(float)) == vkdnnSuccess, "allocate");
+        require(vkMalloc(&base_, (count + offset + 2) * sizeof(float)) == vkdnnSuccess, "allocate");
         std::vector<float> initial(count + offset + 2, sentinel);
-        require(vkdnnMemcpy(base_, initial.data(), initial.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize");
+        require(vkMemcpy(base_, initial.data(), initial.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize");
     }
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
-    ~Buffer() { vkdnnFree(base_); }
+    ~Buffer() { vkFree(base_); }
     float* data() const { return static_cast<float*>(base_) + offset_; }
     void put(const std::vector<float>& input)
     {
         require(input.size() == count_, "put size");
-        require(vkdnnMemcpy(data(), input.data(), count_ * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+        require(vkMemcpy(data(), input.data(), count_ * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
     }
     std::vector<float> get() const
     {
         std::vector<float> result(count_ + offset_ + 2);
-        require(vkdnnMemcpy(result.data(), base_, result.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
+        require(vkMemcpy(result.data(), base_, result.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
         for (size_t i = 0; i < offset_; ++i) { require(result[i] == sentinel, "prefix guard"); }
         require(result[result.size() - 2] == sentinel && result.back() == sentinel, "suffix guards");
         return { result.begin() + offset_, result.end() - 2 };
@@ -209,12 +209,12 @@ void batch(vkdnnHandle_t handle)
 int main()
 {
     int count = 0;
-    if (vkdnnGetDeviceCount(&count) != vkdnnSuccess || !count) { return 77; }
+    if (vkGetDeviceCount(&count) != vkdnnSuccess || !count) { return 77; }
     vkdnnHandle_t handle = nullptr;
     ok(vkdnnCreate(&handle));
     for (auto mode : { vkdnnExecutionSynchronous, vkdnnExecutionAsynchronous })
     {
-        require(vkdnnSetExecutionMode(mode) == vkdnnSuccess, "set execution mode");
+        require(vkSetExecutionMode(mode) == vkdnnSuccess, "set execution mode");
         for (int sample : { 1, 67, 259 }) { pair(handle, sample); }
         batch(handle);
     }

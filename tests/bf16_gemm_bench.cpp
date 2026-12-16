@@ -153,7 +153,7 @@ void verifyStatus(int code, const char* api, const char* detail = nullptr)
 
 void check(vkdnnError_t code, const char* api)
 {
-    if (code != vkdnnSuccess) { verifyStatus(code, api, vkdnnGetErrorString(code)); }
+    if (code != vkdnnSuccess) { verifyStatus(code, api, vkGetErrorString(code)); }
 }
 void check(vkblasStatus_t code, const char* api) { verifyStatus(code, api); }
 void check(cudaError_t code, const char* api)
@@ -206,7 +206,7 @@ double wallUs(Clock::time_point start) { return std::chrono::duration<double, st
 class Vulkan
 {
 public:
-    using Buffer = Resource<void*, vkdnnFree>;
+    using Buffer = Resource<void*, vkFree>;
     static constexpr const char* name = "vkdnn";
     static constexpr const char* timing = "window";
     Luid luid{};
@@ -214,11 +214,11 @@ public:
     explicit Vulkan(int device)
     {
         vkdnnDeviceProp properties{};
-        BENCH_CHECK(vkdnnGetDeviceProperties(&properties, device));
-        BENCH_CHECK(vkdnnSetDevice(device));
-        BENCH_CHECK(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+        BENCH_CHECK(vkGetDeviceProperties(&properties, device));
+        BENCH_CHECK(vkSetDevice(device));
+        BENCH_CHECK(vkSetExecutionMode(vkdnnExecutionAsynchronous));
         BENCH_CHECK(vkblasCreate(handle_.out()));
-        if (vkdnnGetDeviceLuid(luid.data(), device) != vkdnnSuccess) { luid = {}; }
+        if (vkGetDeviceLuid(luid.data(), device) != vkdnnSuccess) { luid = {}; }
         std::printf("device backend=%s ordinal=%d name=\"%s\" vendor=0x%x id=0x%x driver=0x%x luid=", name, device,
             properties.name, properties.vendorId, properties.deviceId, properties.driverVersion);
         printLuid(luid);
@@ -228,14 +228,14 @@ public:
     ~Vulkan()
     {
         handle_.reset();
-        vkdnnDeviceReset();
+        vkDeviceReset();
     }
 
-    void allocate(Buffer& buffer, size_t bytes) const { BENCH_CHECK(vkdnnMalloc(buffer.out(), bytes)); }
-    void upload(void* dst, const void* src, size_t bytes) const { BENCH_CHECK(vkdnnMemcpy(dst, src, bytes, vkdnnMemcpyHostToDevice)); }
-    void download(void* dst, const void* src, size_t bytes) const { BENCH_CHECK(vkdnnMemcpy(dst, src, bytes, vkdnnMemcpyDeviceToHost)); }
-    void clear(void* dst, size_t bytes) const { BENCH_CHECK(vkdnnMemset(dst, 0, bytes)); }
-    void sync() const { BENCH_CHECK(vkdnnDeviceSynchronize()); }
+    void allocate(Buffer& buffer, size_t bytes) const { BENCH_CHECK(vkMalloc(buffer.out(), bytes)); }
+    void upload(void* dst, const void* src, size_t bytes) const { BENCH_CHECK(vkMemcpy(dst, src, bytes, vkdnnMemcpyHostToDevice)); }
+    void download(void* dst, const void* src, size_t bytes) const { BENCH_CHECK(vkMemcpy(dst, src, bytes, vkdnnMemcpyDeviceToHost)); }
+    void clear(void* dst, size_t bytes) const { BENCH_CHECK(vkMemset(dst, 0, bytes)); }
+    void sync() const { BENCH_CHECK(vkDeviceSynchronize()); }
 
     void gemm(const Shape& s, const void* a, const void* b, void* c, bool fp32) const
     {
@@ -277,9 +277,9 @@ public:
         {
             double us = 0;
             const auto start = Clock::now();
-            BENCH_CHECK(vkdnnDiagnosticWindowBegin());
+            BENCH_CHECK(vkDiagnosticWindowBegin());
             work();
-            BENCH_CHECK(vkdnnDiagnosticWindowEnd(&us));
+            BENCH_CHECK(vkDiagnosticWindowEnd(&us));
             if (i >= 0) { result.push_back({ us, wallUs(start) }); }
         }
         return result;

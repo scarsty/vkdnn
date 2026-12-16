@@ -63,7 +63,7 @@ vkdnnError_t validateDevice(int device)
 {
     if (device < 0) { return vkdnnErrorInvalidDevice; }
     int count = 0;
-    auto status = vkdnnGetDeviceCount(&count);
+    auto status = vkGetDeviceCount(&count);
     if (status != vkdnnSuccess) { return status; }
     if (!count) { return vkdnnErrorNoDevice; }
     if (device >= count) { return vkdnnErrorInvalidDevice; }
@@ -138,7 +138,7 @@ bool fits(Pointer pointer, size_t bytes)
 }
 }    //namespace
 
-vkdnnError_t vkdnnSetDevice(int device)
+vkdnnError_t vkSetDevice(int device)
 {
     return guarded([&](Runtime&)
         {
@@ -613,7 +613,7 @@ vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const 
     return runtimeProduct(device, x, xBytes, w, wBytes, y, yBytes, params, execute, extra, extraBytes, exactAlias);
 }
 
-vkdnnError_t vkdnnGetDevice(int* device)
+vkdnnError_t vkGetDevice(int* device)
 {
     if (!device) { return vkdnnErrorInvalidValue; }
     return guarded([&](Runtime&)
@@ -624,7 +624,7 @@ vkdnnError_t vkdnnGetDevice(int* device)
         });
 }
 
-vkdnnError_t vkdnnSetExecutionMode(vkdnnExecutionMode mode)
+vkdnnError_t vkSetExecutionMode(vkdnnExecutionMode mode)
 {
     if (mode != vkdnnExecutionSynchronous && mode != vkdnnExecutionAsynchronous) { return vkdnnErrorInvalidValue; }
     return guarded([&](Runtime& state)
@@ -637,7 +637,7 @@ vkdnnError_t vkdnnSetExecutionMode(vkdnnExecutionMode mode)
 }
 
 #ifdef VKDNN_WINDOW_TIMING
-vkdnnError_t vkdnnDiagnosticWindowBegin(void)
+vkdnnError_t vkDiagnosticWindowBegin(void)
 {
     return guarded([](Runtime& state)
         {
@@ -648,7 +648,7 @@ vkdnnError_t vkdnnDiagnosticWindowBegin(void)
         });
 }
 
-vkdnnError_t vkdnnDiagnosticWindowEnd(double* microseconds)
+vkdnnError_t vkDiagnosticWindowEnd(double* microseconds)
 {
     if (!microseconds) { return vkdnnErrorInvalidValue; }
     return guarded([&](Runtime& state)
@@ -661,7 +661,7 @@ vkdnnError_t vkdnnDiagnosticWindowEnd(double* microseconds)
 }
 #endif
 
-vkdnnError_t vkdnnDeviceSynchronize(void)
+vkdnnError_t vkDeviceSynchronize(void)
 {
     VKDNN_PROFILE_SCOPE("api.synchronize");
     return guarded([](Runtime& state)
@@ -673,7 +673,7 @@ vkdnnError_t vkdnnDeviceSynchronize(void)
         });
 }
 
-vkdnnError_t vkdnnDeviceReset(void)
+vkdnnError_t vkDeviceReset(void)
 {
     return guarded([](Runtime& state)
         {
@@ -705,7 +705,7 @@ vkdnnError_t vkdnnDeviceReset(void)
         });
 }
 
-vkdnnError_t vkdnnMalloc(void** devPtr, size_t size)
+vkdnnError_t vkMalloc(void** devPtr, size_t size)
 {
     VKDNN_PROFILE_SCOPE("api.malloc");
     if (!devPtr || size > std::numeric_limits<size_t>::max() - 65536) { return vkdnnErrorInvalidValue; }
@@ -746,7 +746,7 @@ vkdnnError_t vkdnnMalloc(void** devPtr, size_t size)
         });
 }
 
-vkdnnError_t vkdnnFree(void* devPtr)
+vkdnnError_t vkFree(void* devPtr)
 {
     VKDNN_PROFILE_SCOPE("api.free");
     if (!devPtr) { return vkdnnSuccess; }
@@ -761,7 +761,7 @@ vkdnnError_t vkdnnFree(void* devPtr)
         });
 }
 
-vkdnnError_t vkdnnMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind)
+vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind)
 {
     VKDNN_PROFILE_SCOPE("api.memcpy." + std::to_string(kind));
     if (kind < vkdnnMemcpyHostToHost || kind > vkdnnMemcpyDefault) { return vkdnnErrorInvalidMemcpyDirection; }
@@ -845,18 +845,18 @@ static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spi
         });
 }
 
-vkdnnError_t vkdnnMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind)
+vkdnnError_t vkMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind)
 {
     return copy2D(dst, dpitch, src, spitch, width, height, kind, false);
 }
 
-vkdnnError_t vkdnnMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream)
+vkdnnError_t vkMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream)
 {
     if (stream) { return vkdnnErrorNotSupported; }
     return copy2D(dst, dpitch, src, spitch, width, height, kind, true);
 }
 
-vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count)
+vkdnnError_t vkMemset(void* devPtr, int value, size_t count)
 {
     VKDNN_PROFILE_SCOPE("api.memset");
     if (!count) { return vkdnnSuccess; }

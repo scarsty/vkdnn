@@ -178,7 +178,7 @@ void check(int code, const char* api, const char* detail = "")
 }
 void check(vkdnnError_t code, const char* api)
 {
-    if (code != vkdnnSuccess) { check(code, api, vkdnnGetErrorString(code)); }
+    if (code != vkdnnSuccess) { check(code, api, vkGetErrorString(code)); }
 }
 void check(cudaError_t code, const char* api)
 {
@@ -243,7 +243,7 @@ struct Memory
 class Vulkan
 {
 public:
-    using Buffer = Resource<void*, vkdnnFree>;
+    using Buffer = Resource<void*, vkFree>;
     static constexpr const char* name = "vkdnn";
     static constexpr const char* timing = "window";
 
@@ -251,24 +251,24 @@ public:
     {
         Luid luid{};
         vkdnnDeviceProp p{};
-        CHECK(vkdnnGetDeviceProperties(&p, device));
+        CHECK(vkGetDeviceProperties(&p, device));
         if (p.vendorId != 0x10de) { throw std::runtime_error("Select the NVIDIA Vulkan adapter with --vk-device"); }
-        CHECK(vkdnnGetDeviceLuid(luid.data(), device));
+        CHECK(vkGetDeviceLuid(luid.data(), device));
         std::printf("device backend=%s ordinal=%d name=\"%s\" luid=%s driver=0x%x\n", name, device, p.name, formatLuid(luid).c_str(), p.driverVersion);
         return luid;
     }
 
     explicit Vulkan(int device, RouteMode routeMode) : routeMode_(routeMode)
     {
-        CHECK(vkdnnSetDevice(device));
-        CHECK(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+        CHECK(vkSetDevice(device));
+        CHECK(vkSetExecutionMode(vkdnnExecutionAsynchronous));
         CHECK(vkdnnCreate(handle_.out()));
     }
 
-    void allocate(Buffer& b, size_t n) const { CHECK(vkdnnMalloc(b.out(), n * sizeof(float))); }
-    void upload(void* p, const std::vector<float>& v) const { CHECK(vkdnnMemcpy(p, v.data(), v.size() * sizeof(float), vkdnnMemcpyHostToDevice)); }
-    void download(void* p, std::vector<float>& v) const { CHECK(vkdnnMemcpy(v.data(), p, v.size() * sizeof(float), vkdnnMemcpyDeviceToHost)); }
-    void sync() const { CHECK(vkdnnDeviceSynchronize()); }
+    void allocate(Buffer& b, size_t n) const { CHECK(vkMalloc(b.out(), n * sizeof(float))); }
+    void upload(void* p, const std::vector<float>& v) const { CHECK(vkMemcpy(p, v.data(), v.size() * sizeof(float), vkdnnMemcpyHostToDevice)); }
+    void download(void* p, std::vector<float>& v) const { CHECK(vkMemcpy(v.data(), p, v.size() * sizeof(float), vkdnnMemcpyDeviceToHost)); }
+    void sync() const { CHECK(vkDeviceSynchronize()); }
 
     void run(const Case& c, const Memory& m) const
     {
@@ -326,9 +326,9 @@ public:
     {
         double gpu = 0;
         const auto start = Clock::now();
-        CHECK(vkdnnDiagnosticWindowBegin());
+        CHECK(vkDiagnosticWindowBegin());
         work();
-        CHECK(vkdnnDiagnosticWindowEnd(&gpu));
+        CHECK(vkDiagnosticWindowEnd(&gpu));
         return { gpu, elapsedUs(start) };
     }
 

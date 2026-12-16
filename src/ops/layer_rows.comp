@@ -54,7 +54,27 @@ void main()
     {
         const uint cols = 2;
         uint ch = (row - p.rows) * cols + lane % cols;
-        for (uint r = lane / cols; r < p.rows && ch < p.width; r += gl_WorkGroupSize.x / cols)
+        // Issue independent loads together for long columns, preserving
+        // the per-lane addition order and the original reduction tree.
+        uint r = lane / cols;
+        const uint step = gl_WorkGroupSize.x / cols;
+        if (ch < p.width && p.rows >= 32768 && p.width <= 256 && p.stats == 0)
+        {
+            for (; r + 7 * step < p.rows; r += 8 * step)
+            {
+                vec2 block[8];
+                [[unroll]] for (uint j = 0; j < 8; ++j)
+                {
+                    uint i = (r + j * step) * p.width + ch;
+                    block[j] = vec2(x[VKDNN_INDEX(p.off[0] + i)], dy[VKDNN_INDEX(p.off[5] + i)]);
+                }
+                [[unroll]] for (uint j = 0; j < 8; ++j)
+                {
+                    sum += vec2(block[j].x * block[j].y, block[j].y);
+                }
+            }
+        }
+        for (; r < p.rows && ch < p.width; r += step)
         {
             uint i = r * p.width + ch;
             float g = dy[VKDNN_INDEX(p.off[5] + i)];

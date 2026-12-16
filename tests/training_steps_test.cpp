@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <numeric>
 #include <vector>
 namespace vkdnn
@@ -24,18 +25,18 @@ struct Buffer
     size_t n;
     explicit Buffer(const Values& v, size_t offset = 1) : n(v.size())
     {
-        REQUIRE(vkdnnMalloc(&base, (n + offset) * 4) == vkdnnSuccess);
+        REQUIRE(vkMalloc(&base, (n + offset) * 4) == vkdnnSuccess);
         data = static_cast<float*>(base) + offset;
-        REQUIRE(vkdnnMemcpy(data, v.data(), n * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        REQUIRE(vkMemcpy(data, v.data(), n * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
     }
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
-    ~Buffer() { REQUIRE(vkdnnFree(base) == vkdnnSuccess); }
+    ~Buffer() { REQUIRE(vkFree(base) == vkdnnSuccess); }
     void expect(const Values& ref)
     {
         Values out(n);
         REQUIRE(ref.size() == n);
-        REQUIRE(vkdnnMemcpy(out.data(), data, n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+        REQUIRE(vkMemcpy(out.data(), data, n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         for (size_t i = 0; i < n; i++)
         {
             if (std::abs(out[i] - ref[i]) <= 2e-5f * (1 + std::abs(ref[i])))
@@ -47,12 +48,96 @@ struct Buffer
         }
     }
 };
+// Linear regression with BF16 matrix operands and FP32 master weights.
+// Check the complete update, including re-quantization after the SGD step.
+static void mixedTraining(vkdnnHandle_t h)
+{
+    vkblasHandle_t blas = nullptr;
+    REQUIRE(vkblasCreate(&blas) == VKBLAS_STATUS_SUCCESS);
+    const float one = 1, zero = 0;
+    auto roundBf16 = [](float x)
+    {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &x, sizeof(bits));
+        bits = (bits + 0x7fffu + ((bits >> 16) & 1u)) & 0xffff0000u;
+        std::memcpy(&x, &bits, sizeof(bits));
+        return x;
+    };
+    Values weight = { .101f, -.23f, .333f, .451f }, target = { 1, -2, 3, -4 };
+    Buffer x({ 1, 0, 0, 2 }), w(weight), truth(target), xb(Values(2), 0), wb(Values(2), 0), gb(Values(2), 0), residual(Values(4)), dw(Values(4)), dx(Values(4));
+    auto convert = [&](Buffer& src, Buffer& dst)
+    {
+        REQUIRE(vkdnnConvertDataEx(h, 4, src.data, VKDNN_DATA_FLOAT, dst.data, VKDNN_DATA_BFLOAT16) == VKDNN_STATUS_SUCCESS);
+    };
+    auto multiply = [&](Buffer& left, Buffer& right, Buffer& out, vkblasOperation_t ta, vkblasOperation_t tb)
+    {
+        REQUIRE(vkblasGemmEx(blas, ta, tb, 2, 2, 2, &one, left.data, VKDNN_DATA_BFLOAT16, 2, right.data, VKDNN_DATA_BFLOAT16, 2, &zero, out.data, VKDNN_DATA_FLOAT, 2, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT) == VKBLAS_STATUS_SUCCESS);
+    };
+    convert(x, xb);
+    for (int step = 0; step < 6; ++step)
+    {
+        convert(w, wb);
+        multiply(wb, xb, residual, VKBLAS_OP_N, VKBLAS_OP_N);
+        // Gradient of half the squared error.
+        REQUIRE(vkdnnAccumulateGradEx(h, 4, truth.data, residual.data, -1, 1) == VKDNN_STATUS_SUCCESS);
+        convert(residual, gb);
+        multiply(gb, xb, dw, VKBLAS_OP_N, VKBLAS_OP_T);
+        multiply(wb, gb, dx, VKBLAS_OP_T, VKBLAS_OP_N);
+        REQUIRE(vkdnnAccumulateGradEx(h, 4, dw.data, w.data, -.125f, 1) == VKDNN_STATUS_SUCCESS);
+        Values diff(4), grad(4), input(4);
+        for (int i = 0; i < 4; ++i)
+        {
+            float factor = float(i / 2 + 1);
+            diff[i] = factor * roundBf16(weight[i]) - target[i];
+            grad[i] = factor * roundBf16(diff[i]);
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            for (int j = 0; j < 2; ++j)
+            {
+                input[i] += roundBf16(weight[2 * (i % 2) + j]) * roundBf16(diff[2 * (i / 2) + j]);
+            }
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            weight[i] -= .125f * grad[i];
+        }
+        residual.expect(diff);
+        dw.expect(grad);
+        dx.expect(input);
+        w.expect(weight);
+    }
+    REQUIRE(vkblasDestroy(blas) == VKBLAS_STATUS_SUCCESS);
+}
+static void panelProjection(vkdnnHandle_t h)
+{
+    for (int rows : { 11, 25, 81 })
+    {
+        const int k = 96, n = 64, e = 3;
+        int32_t cuts[] = { 0, 3, 3, rows - 2 };
+        Buffer offsets(Values(4)), x(Values(rows * k, 1), 4), w(Values(e * n * k, 1), 4), dy(Values(rows * n, 1), 4), y(Values(rows * n, NAN), 4), dx(Values(rows * k, NAN), 4), dw(Values(e * n * k, NAN), 4);
+        auto edges = reinterpret_cast<int32_t*>(offsets.data);
+        REQUIRE(vkMemcpy(edges, cuts, sizeof(cuts), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        REQUIRE(vkdnnExpertLinearForwardEx(h, rows, e, k, n, 0, edges, x.data, w.data, nullptr, y.data) == VKDNN_STATUS_SUCCESS);
+        REQUIRE(vkdnnExpertLinearBackwardEx(h, rows, e, k, n, 0, edges, x.data, w.data, nullptr, dy.data, nullptr, dx.data, dw.data) == VKDNN_STATUS_SUCCESS);
+        Values output(rows * n), input(rows * k), weights(e * n * k);
+        std::fill_n(output.begin(), (rows - 2) * n, float(k));
+        std::fill_n(input.begin(), (rows - 2) * k, float(n));
+        for (int i = 0; i < e; ++i)
+        {
+            std::fill_n(weights.begin() + i * n * k, n * k, float(cuts[i + 1] - cuts[i]));
+        }
+        y.expect(output);
+        dx.expect(input);
+        dw.expect(weights);
+    }
+}
 static void packedProjection(vkdnnHandle_t h)
 {
     int32_t cuts[] = { 0, 1, 1, 2 };
     Buffer offsets(Values(4)), x({ 1, 2, 3 }), weights({ 0, 2, 7, 9, 0, 3 }), saved(Values(6, NAN)), dy({ 1, 2, 3 }), y(Values(3, NAN)), tmp(Values(6, NAN)), dx(Values(3, NAN)), dw(Values(6, NAN));
     auto edges = reinterpret_cast<int32_t*>(offsets.data);
-    REQUIRE(vkdnnMemcpy(edges, cuts, sizeof(cuts), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    REQUIRE(vkMemcpy(edges, cuts, sizeof(cuts), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
     REQUIRE(vkdnnExpertLinearForwardEx(h, 3, 3, 1, 1, 1, nullptr, x.data, weights.data, saved.data, y.data) == VKDNN_STATUS_BAD_PARAM);
     REQUIRE(vkdnnExpertLinearForwardEx(h, 3, 3, 1, 1, 1, edges, x.data, weights.data, saved.data, y.data) == VKDNN_STATUS_SUCCESS);
     saved.expect({ 0, 2, 0, 6, 0, 0 });
@@ -89,7 +174,7 @@ static void rangeAttention(vkdnnHandle_t h)
         }
         Buffer bounds(Values(2 * n)), q(Values(n * 32, 0), 4), k(Values(n * 32, 0), 4), v(Values(n * 32, 1), 4), dy(Values(n * 32, 1), 4), y(Values(n * 32, NAN), 4), stats(Values(n * 3, NAN), 4), dq(Values(n * 32, NAN), 4), dk(Values(n * 32, NAN), 4), dv(Values(n * 32, NAN), 4);
         auto edges = reinterpret_cast<int32_t*>(bounds.data);
-        REQUIRE(vkdnnMemcpy(edges, limits.data(), limits.size() * sizeof(int32_t), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        REQUIRE(vkMemcpy(edges, limits.data(), limits.size() * sizeof(int32_t), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
         REQUIRE(vkdnnSdpaRangeForwardEx(h, &options, q.data, k.data, v.data, edges, 0, stats.data, y.data) == VKDNN_STATUS_SUCCESS);
         REQUIRE(vkdnnSdpaRangeBackwardEx(h, &options, q.data, k.data, v.data, edges, stats.data, y.data, dy.data, dq.data, dk.data, dv.data) == VKDNN_STATUS_SUCCESS);
         y.expect(expected);
@@ -134,7 +219,7 @@ static void blocks(vkdnnHandle_t h, int width, int k)
     auto ids = reinterpret_cast<int32_t*>(out.data);
     REQUIRE(vkdnnSelectBlocksEx(h, 3, width, k, x.data, ids) == VKDNN_STATUS_SUCCESS);
     std::vector<int32_t> result(3 * k);
-    REQUIRE(vkdnnMemcpy(result.data(), ids, result.size() * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+    REQUIRE(vkMemcpy(result.data(), ids, result.size() * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
     REQUIRE(reference == result);
     REQUIRE(vkdnnSelectBlocksEx(h, 3, width, width + 1, x.data, ids) == VKDNN_STATUS_BAD_PARAM);
 }
@@ -225,7 +310,7 @@ static void maskedTiles(vkdnnHandle_t h)
         {
             auto start = result.size();
             result.resize(start + buf->n);
-            REQUIRE(vkdnnMemcpy(result.data() + start, buf->data, buf->n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+            REQUIRE(vkMemcpy(result.data() + start, buf->data, buf->n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         }
         return result;
     };
@@ -311,7 +396,7 @@ static void maskedExperts(vkdnnHandle_t h)
     Buffer logits({ 999, 1000, 1000, -1000, 2, 3, 4, 5 }), index(Values(8, 0)), p(Values(8, 0)), dw({ 1, 4, 7, 9, 2, 3, 4, 5 }), dl(Values(8, NAN));
     int32_t indices[] = { 1, 2, 2, -1, 4, -1, 8, 99 };
     auto ids = reinterpret_cast<int32_t*>(index.data);
-    REQUIRE(vkdnnMemcpy(ids, indices, sizeof(indices), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    REQUIRE(vkMemcpy(ids, indices, sizeof(indices), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
     REQUIRE(vkdnnMoeGateForwardEx(h, 2, 4, 4, logits.data, ids, p.data) == VKDNN_STATUS_SUCCESS);
     REQUIRE(vkdnnMoeGateBackwardEx(h, 2, 4, 4, p.data, ids, dw.data, dl.data, 0) == VKDNN_STATUS_SUCCESS);
     p.expect({ 1.f / 3, 1.f / 3, 1.f / 3, 0, 0, 0, 0, 0 });
@@ -324,14 +409,14 @@ static int32_t* words(Buffer& b) { return reinterpret_cast<int32_t*>(b.data); }
 static void expectInts(Buffer& b, const std::vector<int32_t>& expected)
 {
     std::vector<int32_t> out(b.n);
-    REQUIRE(vkdnnMemcpy(out.data(), b.data, b.n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+    REQUIRE(vkMemcpy(out.data(), b.data, b.n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
     REQUIRE(out == expected);
 }
 static void expertDispatch(vkdnnHandle_t h)
 {
     const int32_t routes[] = { 2, 0, -1, 2, 7, 0 };
     Buffer ids(Values(6, 0)), offsets(Values(4, 0)), packed(Values(6, 0)), slots(Values(6, 0));
-    REQUIRE(vkdnnMemcpy(ids.data, routes, sizeof(routes), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    REQUIRE(vkMemcpy(ids.data, routes, sizeof(routes), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
     REQUIRE(vkdnnMoePlanEx(h, 3, 3, 2, words(ids), words(offsets), words(packed), words(slots)) == VKDNN_STATUS_SUCCESS);
     Buffer input({ 1, 2, 3, 4, 5, 6 }), expert(Values(12, NAN)), output(Values(12, NAN)), dx(Values(6, 2));
     REQUIRE(vkdnnMoeReorderEx(h, 3, 2, 2, 2, words(packed), input.data, expert.data, 0) == VKDNN_STATUS_SUCCESS);
@@ -393,7 +478,7 @@ static void maskedAttention(vkdnnHandle_t h)
         REQUIRE(forward() == VKDNN_STATUS_SUCCESS);
         REQUIRE(backward() == VKDNN_STATUS_SUCCESS);
         float value = 0;
-        REQUIRE(vkdnnMemcpy(&value, y.data, 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+        REQUIRE(vkMemcpy(&value, y.data, 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         REQUIRE(value == 0 || value == 1 || value == 3 || value == 4);
         float first = (value == 1 || value == 4) ? 1.f : 0.f, second = value >= 3 ? 1.f : 0.f;
         y.expect({ value, 0 });
@@ -454,17 +539,17 @@ int main()
 {
     using namespace vkdnn;
     int count = 0;
-    auto status = vkdnnGetDeviceCount(&count);
+    auto status = vkGetDeviceCount(&count);
     if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && !count))
     {
         return 77;
     }
-    REQUIRE(status == vkdnnSuccess && vkdnnSetDevice(0) == vkdnnSuccess);
+    REQUIRE(status == vkdnnSuccess && vkSetDevice(0) == vkdnnSuccess);
     vkdnnHandle_t h = nullptr;
     REQUIRE(vkdnnCreate(&h) == VKDNN_STATUS_SUCCESS);
     for (auto mode : { vkdnnExecutionAsynchronous, vkdnnExecutionSynchronous })
     {
-        REQUIRE(vkdnnSetExecutionMode(mode) == vkdnnSuccess);
+        REQUIRE(vkSetExecutionMode(mode) == vkdnnSuccess);
         blocks(h, 7, 1);
         blocks(h, 64, 64);
         blocks(h, 257, 65);
@@ -496,6 +581,8 @@ int main()
         sparseExperts(h, 7, 17, 4, 129, true, 0);
         sparseExperts(h, 3, 131, 65, 67, true, -0.5f);
         maskedExperts(h);
+        mixedTraining(h);
+        panelProjection(h);
         packedProjection(h);
         rangeAttention(h);
         expertDispatch(h);
@@ -504,5 +591,5 @@ int main()
         train(h);
     }
     REQUIRE(vkdnnDestroy(h) == VKDNN_STATUS_SUCCESS);
-    REQUIRE(vkdnnDeviceReset() == vkdnnSuccess);
+    REQUIRE(vkDeviceReset() == vkdnnSuccess);
 }

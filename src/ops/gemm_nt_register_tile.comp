@@ -8,6 +8,7 @@ layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
 layout(binding = 2) buffer MatrixC { vec4 c[]; };
 // Mode 9 uses scalar addresses for the sampled tensor. strideA is the output width.
 layout(binding = 0) readonly buffer Samples { float samples[]; };
+layout(binding = 2) buffer SampleGradient { float gradient[]; };
 layout(binding = 2) buffer Expanded { vec2 expanded[]; };
 layout(push_constant) uniform Parameters
 {
@@ -99,7 +100,9 @@ void main()
     if (betaZero == 9)
     {
         uvec4 valid = min(pos, uvec4(p.m - 1));
-        address = valid + (valid / p.strideA) * p.strideA;
+        // The input row pitch can be odd. Accumulation stores a single scalar.
+        uint pitch = p.beta == 1.0 ? p.strideB - p.strideA : p.strideA;
+        address = valid + (valid / p.strideA) * pitch;
     }
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
@@ -155,6 +158,16 @@ void main()
                 if (pos[j] < p.m)
                 {
                     uint dst = start + address[j];
+                    // When accumulating, the three pixels outside the sampling lattice
+                    // keep their previous gradients. Touch only the selected pixel.
+                    if (p.beta == 1.0)
+                    {
+                        precise float delta = p.alpha * sums[i][j];
+
+                        uint target = p.cOffset + (image * p.n + ch + i) * p.strideC + 2 * address[j];
+                        gradient[VKDNN_INDEX(target)] = delta + gradient[VKDNN_INDEX(target)];
+                        continue;
+                    }
                     precise vec2 v = vec2(p.alpha * sums[i][j], 0), z = vec2(0);
                     if (p.beta != 0)
                     {

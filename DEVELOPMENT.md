@@ -18,12 +18,22 @@
 
 ### 命名与签名
 
-1. 有对应接口时，优先沿用其去掉原库前缀后的函数名、大小写、参数顺序、参数类型形态和枚举形式，仅替换为本工程前缀。基础运行时现用 `vkdnn` 前缀，例如 `cudaMemcpy` 对应 `vkdnnMemcpy`。
+1. 有对应接口时，优先沿用其去掉原库前缀后的函数名、大小写、参数顺序、参数类型形态和枚举形式，仅替换为本工程前缀。基础运行时函数使用 `vk` 前缀，例如 `cudaMemcpy` 对应 `vkMemcpy`。
 2. 基础运行时使用 `vkdnnError_t` 返回状态，成功为 `vkdnnSuccess`，错误使用 `vkdnnError...` 命名；复制方向使用 `vkdnnMemcpyKind`，不另建按方向拆分的公开复制函数。
-3. 保持 CUDA 风格的 `vkdnnMalloc(void**, size_t)`、`vkdnnFree(void*)`、`vkdnnMemcpy(void*, const void*, size_t, enum vkdnnMemcpyKind)`、`vkdnnMemset(void*, int, size_t)`。不向这些接口增加 Vulkan 对象、显式上下文或独立 offset 参数。
+3. 保持 CUDA 风格的 `vkMalloc(void**, size_t)`、`vkFree(void*)`、`vkMemcpy(void*, const void*, size_t, enum vkdnnMemcpyKind)`、`vkMemset(void*, int, size_t)`。不向这些接口增加 Vulkan 对象、显式上下文或独立 offset 参数。
 4. 运行时以当前设备与隐式上下文管理资源；矩阵和 DNN 层按各自参考库使用显式计算句柄/描述符，不将运行时的隐式风格强套到所有模块。
-5. 矩阵层统一使用 `vkblas` / `VKBLAS_` 前缀和 `vkblasStatus_t`，DNN 层使用 `vkdnn` / `VKDNN_` 前缀和 `vkdnnStatus_t`；运行时保留 `vkdnnError_t`。三个状态类型不能混用，运行时错误字符串函数不接收 DNN/BLAS 状态。
+5. BLAS 函数及枚举使用 `vkblas` / `VKBLAS_` 前缀和 `vkblasStatus_t`，DNN 函数及枚举使用 `vkdnn` / `VKDNN_` 前缀和 `vkdnnStatus_t`；运行时保留 `vkdnnError_t`。三个状态类型不能混用，运行时错误字符串函数不接收 DNN/BLAS 状态。
 6. 公开头文件保持 C 兼容并提供 C ABI，C++ 类型与 Vulkan 实现细节留在内部。资源所有权、线程安全、同步和错误语义必须有明确契约。
+
+#### 按所属库确定接口前缀
+
+|参考接口|函数前缀|范围与示例|
+|---|---|---|
+|CUDA Runtime|`vk`|设备、内存、错误查询、同步及运行时扩展，例如 `vkGetDevice`、`vkMemcpy`、`vkGetErrorString`|
+|cuDNN|`vkdnn`|句柄、描述符、算法查找、工作区查询和神经网络计算，例如 `vkdnnCreate`、`vkdnnFindConvolutionForwardAlgorithmEx`、`vkdnnGetConvolutionForwardWorkspaceSize`|
+|cuBLAS|`vkblas`|句柄、指针模式及矩阵计算，例如 `vkblasCreate`、`vkblasSetPointerMode`、`vkblasSgemm`|
+
+扩展接口也按所属库命名。例如 `vkdnnGetMoeLayout` 查询 DNN 算子的布局，`vkSetExecutionMode` 设置运行时执行模式。类型、枚举及返回状态保持原名。动态库仅导出当前接口名。更新时须同步修改调用方和动态加载表，并重新构建。
 
 ### 参考依据与兼容边界
 
@@ -38,7 +48,7 @@
 ### CCCC 矩阵转换、D2D 复制与概率损失
 
 - `vkdnnConvertDataEx` 接收同一当前设备的连续 FP32、FP16 或 BF16 区间，长度单位为元素；三种类型可互转。缩窄按 CUDA 的最近偶数舍入，不采用 CCCC 主机 BF16 构造器的截断；FP32→FP16 以 `__float2half_rn` 为参考，原 `cuda_convert` 表没有这一项。16 位目标以两个半字为一组处理，保留未覆盖的半字，既不需要 `storageBuffer16BitAccess`，也不使用主机中转；异型区间不能共享同一 32 位字。FP64、FP8、FP4 与跨设备异型转换不支持。
-- `vkdnnMemcpy` 同设备一维 D2D 使用 `vkCmdCopyBuffer`，支持任意字节偏移与长度，拒绝重叠。主机传输和 memset 仍用 staging；二维复制的对齐与同步约定不变。
+- `vkMemcpy` 同设备一维 D2D 使用 `vkCmdCopyBuffer`，支持任意字节偏移与长度，拒绝重叠。主机传输和 memset 仍用 staging；二维复制的对齐与同步约定不变。
 - `vkdnnCrossEntropyForwardEx` 直接接收概率而非 logits，覆盖 CUDA `cross_entropy` 和 `cross_entropy2` 的逐元素 FP32 公式，按原 CUDA 运算顺序应用偏置与缩放，不裁剪、不掩蔽、不归约。支持与任一输入完全同址，拒绝部分重叠。设备需提供 FP32 NaN/Inf/符号零保留；FP32 次正规数的通用算术仍由设备浮点能力决定。此接口不参与 CCCC 同名图训练操作。
 - CCCC `repeat` 复用一维 D2D，不处理按半字节打包的 FP4；`scaleCol` 和 `sumAbsCol` 复用现有 FP32 `vkblasSscal` 和 `vkblasSasum`。`vkdnn.matrix_data_loss` 覆盖奇数偏移与尾数、边界转换、D2D 列周期、BLAS 列偏移和逐元素损失，同步与异步两种执行模式均纳入检查。
 
@@ -650,7 +660,7 @@ Debug/Release GEMM原4e-5判据、window validation及显式layer通过，新增
 
 ### 默认队列二维复制（2026-12-01）
 
-`vkdnnMemcpy2D` 保持同步；`vkdnnMemcpy2DAsync` 参考本机CUDA 13.2签名，仅支持NULL默认stream、同设备D2D、四字节对齐且不重叠的范围。复用计算队列顺序与执行模式，free/reset/同步复制仍为完成边界；不支持的stream返回NotSupported。框架可使用异步入口避免每次拼接都排空队列，不得把同步API静默改成异步。Debug/Release GEMM和window_validation、实际框架validation已验证，详细证据在主工程 `experiments\hxgd-fc-copy-2a0062babace461e8fe1d1d7f76ecb44\report.md`。
+`vkMemcpy2D` 保持同步；`vkMemcpy2DAsync` 参考本机CUDA 13.2签名，仅支持NULL默认stream、同设备D2D、四字节对齐且不重叠的范围。复用计算队列顺序与执行模式，free/reset/同步复制仍为完成边界；不支持的stream返回NotSupported。框架可使用异步入口避免每次拼接都排空队列，不得把同步API静默改成异步。Debug/Release GEMM和window_validation、实际框架validation已验证，详细证据在主工程 `experiments\hxgd-fc-copy-2a0062babace461e8fe1d1d7f76ecb44\report.md`。
 
 - 优先做最小、完整的变更；公开 API 调整应同步更新实现、全部直接调用方、测试及文档。
 - 使用现有 CMake 构建与测试，验证 C 头文件调用、动态库导出和真实 GPU 行为；无可用设备时明确标记 GPU 测试跳过。
@@ -682,7 +692,7 @@ Debug/Release GEMM原4e-5判据、window validation及显式layer通过，新增
 - 因果注意力使用 CCCC CUDA 的有限掩码值 `-1e9`，条件为 `k - q > pos_offset`；反向沿用按 K 维分组的 softmax backward，并按前向保存的偏移将被常数覆盖的分数梯度清零（包括整行都被覆盖的情况）。独立掩码管线每工作组处理一行，仅遍历需要写入的后缀，避免每个元素求行列坐标；行网格超限时保留原标量路径。RTX 5090 的 50×257×263 签名，部分掩码 Vulkan 6.926/6.961 对 CUDA 12.169/12.293 µs（0.569/0.566 倍），全掩码 7.286/7.283 对 12.396/13.907 µs（0.588/0.524 倍），两种均达标。
 - Embedding 的有效 ID 按 CUDA 向零截断。反向在设备已启用 `VK_EXT_shader_atomic_float` 的 storage-buffer FP32 atomic add 时，每个有效元素执行一次 `OpAtomicFAddEXT`；其他设备保留原 32 位整数 CAS 回退。两条路径的重复 ID 累加顺序均不定。CUDA 对无效 ID 未做越界检查，Vulkan 输出零且忽略其梯度。Tile 对 WHCN 四轴取模，反向对所有副本求和，Tile/Embedding 只在 `keepWeight == 0` 时覆盖旧梯度，与 CCCC CUDA 一致。
 - RouteSelect 保留 CCCC 原有的主机端 ID 校验，按分支分派。共享梯度的第一个分支应用 `keepWeight`，后续只累加。最近邻按独立整数高宽比例复制，反向求块内梯度和，并在 `beta == 0` 时不读取旧梯度。反平均池化包含除法和 NaN 过滤，不能作为等价替代。RTX 5090 的最近邻前向为 Vulkan 58.221/58.342 对 CUDA 43.166/49.747 µs（1.349/1.173 倍，未达标）；行分块候选为 60.064/64.395 µs，无收益，已撤回。反向两个 β 为 11.38–11.61 对 15.13–15.97 µs，均达标。RouteSelect 两分支前向 20.851/20.846 对 14.502/13.834 µs（1.438/1.507 倍）；共享梯度反向为 21.12–21.30 对 14.45–15.89 µs，均未达标。上述 RouteSelect 时间不包含框架主机校验，尚未归因 GPU 残余差距。
-- Embedding 反向覆盖模式使用 Vulkan `vkCmdFillBuffer` 清零 dW 视图，不写同一分配的相邻元素。填充与 scatter 在同一命令缓冲区：先排序先前使用该范围的命令，再将写入对原子累加和后续读取可见；计时窗口包含清零。累加模式不填充，公开 `vkdnnMemset` 路径不变。8192×257 权重、B16/T257、重复 ID 的覆盖反向从约 330 µs（CAS）降至约 25 µs（原生原子加、标量清零），再降至约 14.50 µs（设备填充）。最终两次 Vulkan 14.502/14.501 对 CUDA 14.418/16.577 µs（1.006/0.875 倍），但另一批匹配测试中约 14.50 对 12.35–14.49 µs，一对达到 1.174 倍；保留明确的 Vulkan 加速，不将该签名记作稳定通过。
+- Embedding 反向覆盖模式使用 Vulkan `vkCmdFillBuffer` 清零 dW 视图，不写同一分配的相邻元素。填充与 scatter 在同一命令缓冲区：先排序先前使用该范围的命令，再将写入对原子累加和后续读取可见；计时窗口包含清零。累加模式不填充，公开 `vkMemset` 路径不变。8192×257 权重、B16/T257、重复 ID 的覆盖反向从约 330 µs（CAS）降至约 25 µs（原生原子加、标量清零），再降至约 14.50 µs（设备填充）。最终两次 Vulkan 14.502/14.501 对 CUDA 14.418/16.577 µs（1.006/0.875 倍），但另一批匹配测试中约 14.50 对 12.35–14.49 µs，一对达到 1.174 倍；保留明确的 Vulkan 加速，不将该签名记作稳定通过。
 - `vkdnn.indexing` 覆盖错位与全掩码、softmax 梯度、重复 ID、同步/异步清零与累加交替、非整数 Tile 尺寸、共享梯度路由、非对称最近邻比例及非零缓冲偏移。
 
 #### Release CUDA 对照基准（Windows）

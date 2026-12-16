@@ -4,7 +4,7 @@
 
 目标是先支持类似 LeNet 的链式二维分类 CNN：卷积 → 偏置 → 激活 → 池化 → 全连接 → Softmax。目前实现 FP32 SGEMM、直接卷积、AddTensor、ReLU/Sigmoid/tanh、Pooling、Softmax 的真实 Vulkan 前向，以及激活、池化、卷积输入/权重/bias 和 Softmax 反向。新增 SetTensor 和 OpTensor ADD/MUL。组网、损失及参数更新由 cccc 等上层负责；本库不提供完整训练框架。
 
-- DNN 和 BLAS 接口均见 [vkdnn.h](../include/vkdnn/vkdnn.h)。DNN 使用 `vkdnn` 前缀与独立的 `vkdnnStatus_t`；BLAS 使用 `vkblas` 前缀与 `vkblasStatus_t`，避免 Create/Destroy/Handle 与 DNN 层冲突。
+- DNN 和 BLAS 接口均见 [vkdnn.h](../include/vkdnn/vkdnn.h)。DNN 的句柄、描述符、查询与计算函数均以 `vkdnn` 开头，BLAS 函数均以 `vkblas` 开头。状态类型分别为 `vkdnnStatus_t` 和 `vkblasStatus_t`。
 - 底层设备与内存仍由 [vkdnn.h](../include/vkdnn/vkdnn.h) 的 CUDA Runtime 风格接口提供，返回 `vkdnnError_t`。
 - 不支持的算法、精度及布局返回对应层错误，不伪装成功。
 - 初步面向 FP32、二维张量/卷积。枚举只是参考接口子集，声明 DOUBLE/HALF、算法或布局并不代表支持。
@@ -269,5 +269,5 @@ Flatten 对连续存储通常只是形状解释，不需要独立 GPU kernel；�
 - DNN 参数形式核对本机 CUDA 13.2 include 中 cuDNN 9.14.0 的 `cudnn_ops.h`，及 NVIDIA 官方 [cuDNN CNN API](https://docs.nvidia.com/deeplearning/cudnn/backend/latest/api/cudnn-cnn-library.html) 与 [cuDNN Ops API](https://docs.nvidia.com/deeplearning/cudnn/backend/latest/api/cudnn-ops-library.html)（2026-11-24）。
 - 阅读本地 ncnn Vulkan ReLU 调度、Pooling padding 处理与 Softmax 的 max/exp/sum 归约组织作为算法参考；这里使用自行编写的单 shader 路径，无 ncnn 源码、内部类型或宏参与构建。
 - 参考的是传统描述符式接口；其中若干 API 已被当前 cuDNN 标记 deprecated。本工程为清晰表达基本算子保留该风格，不声称实现 cuDNN backend graph API。
-- 运行时已有 `vkdnnGetErrorString(vkdnnError_t)`，因此不新增同名但状态类型不同的 cuDNN 错误字符串函数；不要将 DNN/BLAS 状态强制转换为运行时错误码。
+- 运行时已有 `vkGetErrorString(vkdnnError_t)`，因此不新增同名但状态类型不同的 cuDNN 错误字符串函数；不要将 DNN/BLAS 状态强制转换为运行时错误码。
 - 不引入 CUDA、cuBLAS、cuDNN 链接或运行依赖，不承诺 ABI/完整枚举/数值语义兼容。实现前仍须逐项明确布局、别名、NaN、线程安全和资源生命周期。

@@ -37,11 +37,11 @@ struct DeviceBuffer
     DeviceBuffer(size_t count, bool vk) : vulkan(vk)
     {
         const size_t bytes = count * sizeof(float);
-        check(vulkan ? int(vkdnnMalloc(&p, bytes)) : int(cudaMalloc(&p, bytes)), "allocate");
+        check(vulkan ? int(vkMalloc(&p, bytes)) : int(cudaMalloc(&p, bytes)), "allocate");
     }
     ~DeviceBuffer()
     {
-        if (vulkan) { vkdnnFree(p); }
+        if (vulkan) { vkFree(p); }
         else
         {
             cudaFree(p);
@@ -52,7 +52,7 @@ struct DeviceBuffer
     void upload(const std::vector<float>& data) const
     {
         const size_t bytes = data.size() * sizeof(float);
-        check(vulkan ? int(vkdnnMemcpy(p, data.data(), bytes, vkdnnMemcpyHostToDevice)) : int(cudaMemcpy(p, data.data(), bytes, cudaMemcpyHostToDevice)), "upload");
+        check(vulkan ? int(vkMemcpy(p, data.data(), bytes, vkdnnMemcpyHostToDevice)) : int(cudaMemcpy(p, data.data(), bytes, cudaMemcpyHostToDevice)), "upload");
     }
 };
 }    //namespace
@@ -78,10 +78,10 @@ int main(int argc, char** argv)
         if (vk)
         {
             vkdnnDeviceProp properties{};
-            check(vkdnnGetDeviceProperties(&properties, 0), "Vulkan device properties");
+            check(vkGetDeviceProperties(&properties, 0), "Vulkan device properties");
             std::printf("device=%s\n", properties.name);
-            check(vkdnnSetDevice(0), "Vulkan device");
-            check(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous), "Vulkan execution mode");
+            check(vkSetDevice(0), "Vulkan device");
+            check(vkSetExecutionMode(vkdnnExecutionAsynchronous), "Vulkan execution mode");
             check(vkdnnCreate(&handle), "Vulkan handle");
         }
         else
@@ -125,15 +125,15 @@ int main(int argc, char** argv)
             }
         };
         for (int i = 0; i < 30; ++i) { launch(); }
-        check(vk ? int(vkdnnDeviceSynchronize()) : int(cudaDeviceSynchronize()), "warmup synchronization");
+        check(vk ? int(vkDeviceSynchronize()) : int(cudaDeviceSynchronize()), "warmup synchronization");
         std::vector<double> times;
         for (int sample = 0; sample < samples; ++sample)
         {
             if (backward) { dst.upload(zero); }
-            check(vk ? int(vkdnnDiagnosticWindowBegin()) : int(cudaEventRecord(start, nullptr)), "begin timing");
+            check(vk ? int(vkDiagnosticWindowBegin()) : int(cudaEventRecord(start, nullptr)), "begin timing");
             for (int i = 0; i < calls; ++i) { launch(); }
             double us = 0;
-            if (vk) { check(vkdnnDiagnosticWindowEnd(&us), "Vulkan end timing"); }
+            if (vk) { check(vkDiagnosticWindowEnd(&us), "Vulkan end timing"); }
             else
             {
                 float ms = 0;

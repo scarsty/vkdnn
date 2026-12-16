@@ -29,11 +29,11 @@ struct Device
     explicit Device(int n, int prefix = 1) : size(n), offset(prefix)
     {
         void* ptr = nullptr;
-        RT(vkdnnMalloc(&ptr, (n + offset + 1) * sizeof(float)));
+        RT(vkMalloc(&ptr, (n + offset + 1) * sizeof(float)));
         base = static_cast<float*>(ptr);
         put(std::vector<float>(n, nan()));
     }
-    ~Device() { RT(vkdnnFree(base)); }
+    ~Device() { RT(vkFree(base)); }
     Device(const Device&) = delete;
     Device& operator=(const Device&) = delete;
     static float nan() { return std::numeric_limits<float>::quiet_NaN(); }
@@ -44,12 +44,12 @@ struct Device
         std::vector<float> src(offset, 321);
         src.insert(src.end(), x.begin(), x.end());
         src.push_back(-789);
-        RT(vkdnnMemcpy(base, src.data(), src.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(base, src.data(), src.size() * sizeof(float), vkdnnMemcpyHostToDevice));
     }
     std::vector<float> get() const
     {
         std::vector<float> dst(size + offset + 1);
-        RT(vkdnnMemcpy(dst.data(), base, dst.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(dst.data(), base, dst.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         CHECK(std::all_of(dst.begin(), dst.begin() + offset, [](float v)
                   {
                       return v == 321;
@@ -638,9 +638,9 @@ int main(int argc, char** argv)
 {
     const bool softwareOnly = argc == 2 && std::strcmp(argv[1], "--software-only") == 0;
     int devices = 0;
-    if (vkdnnGetDeviceCount(&devices) != vkdnnSuccess || devices == 0) { return 77; }
+    if (vkGetDeviceCount(&devices) != vkdnnSuccess || devices == 0) { return 77; }
     vkdnnDeviceProp properties{};
-    RT(vkdnnGetDeviceProperties(&properties, 0));
+    RT(vkGetDeviceProperties(&properties, 0));
     if (softwareOnly && properties.deviceType != VKDNN_DEVICE_TYPE_CPU) { return 77; }
     vkdnnHandle_t handle;
     DNN(vkdnnCreate(&handle));
@@ -699,5 +699,5 @@ int main(int argc, char** argv)
     adamSteps(handle);
     dropout(handle);
     DNN(vkdnnDestroy(handle));
-    RT(vkdnnDeviceReset());
+    RT(vkDeviceReset());
 }

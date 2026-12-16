@@ -54,14 +54,14 @@ static void run(vkdnnHandle_t handle, int width)
         }
     }
     void* memory = nullptr;
-    CHECK(vkdnnMalloc(&memory, input.size() * sizeof(float)) == vkdnnSuccess);
-    CHECK(vkdnnMemcpy(memory, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    CHECK(vkMalloc(&memory, input.size() * sizeof(float)) == vkdnnSuccess);
+    CHECK(vkMemcpy(memory, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess);
     float* ptr[6]{};
     for (size_t i = 0; i < 6; ++i) { ptr[i] = reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(memory) + offsets[i] * sizeof(float)); }
     CHECK(vkdnnRmsNormBackwardEx(handle, rows, width, ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5]) == VKDNN_STATUS_SUCCESS);
     CHECK(vkdnnRmsNormBackwardEx(handle, rows, width, ptr[0], ptr[1], ptr[2], ptr[3], ptr[0] + 1, ptr[5]) == VKDNN_STATUS_NOT_SUPPORTED);
     CHECK(vkdnnRmsNormBackwardEx(handle, rows, width, ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[4] + 1) == VKDNN_STATUS_NOT_SUPPORTED);
-    CHECK(vkdnnMemcpy(actual.data(), memory, actual.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+    CHECK(vkMemcpy(actual.data(), memory, actual.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
     for (size_t i = 0; i < input.size(); ++i)
     {
         if (i >= offsets[4] && i - offsets[4] < n) { CHECK(std::abs(actual[i] - dx[i - offsets[4]]) < 2e-6); }
@@ -71,23 +71,23 @@ static void run(vkdnnHandle_t handle, int width)
             CHECK(actual[i] == input[i]);
         }
     }
-    CHECK(vkdnnFree(memory) == vkdnnSuccess);
+    CHECK(vkFree(memory) == vkdnnSuccess);
 }
 
 int main()
 {
     int count = 0;
-    CHECK(vkdnnGetDeviceCount(&count) == vkdnnSuccess);
+    CHECK(vkGetDeviceCount(&count) == vkdnnSuccess);
     if (!count) { return 77; }
-    CHECK(vkdnnSetDevice(0) == vkdnnSuccess);
+    CHECK(vkSetDevice(0) == vkdnnSuccess);
     vkdnnHandle_t handle = nullptr;
     CHECK(vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS);
     for (auto mode : { vkdnnExecutionAsynchronous, vkdnnExecutionSynchronous })
     {
-        CHECK(vkdnnSetExecutionMode(mode) == vkdnnSuccess);
+        CHECK(vkSetExecutionMode(mode) == vkdnnSuccess);
         for (int width : { 31, 32, 53, 64, 65 }) { run(handle, width); }
     }
     CHECK(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS);
-    CHECK(vkdnnDeviceReset() == vkdnnSuccess);
+    CHECK(vkDeviceReset() == vkdnnSuccess);
     std::puts("PASS RMS backward fusion and fallback");
 }

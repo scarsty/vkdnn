@@ -31,6 +31,15 @@ uint inputOffset(uint tap, uint position)
     return uint(row) * p.w + uint(column);
 }
 
+// Use 3G on each axis to keep the coefficients exactly representable.
+// Apply the combined divisor after both axes, before alpha and beta.
+void foldAxis(float x[6], out float z[3])
+{
+    z[0] = x[0] * 0.75 - (x[1] + x[2]) * 0.5 + (x[3] + x[4]) * 0.125;
+    z[1] = (x[2] - x[1]) * 0.5 + (x[3] - x[4]) * 0.25;
+    z[2] = 3 * x[5] + ((x[3] + x[4]) - (x[1] + x[2])) * 0.5;
+}
+
 // Merge corresponding components before the inverse transform. Each lane owns all nine taps.
 void main()
 {
@@ -68,9 +77,7 @@ void main()
             x[i] = comp[i * 6 + j];
             exceptional = exceptional || isnan(x[i]) || isinf(x[i]);
         }
-        z[0] = x[0] * 0.25 - (x[1] + x[2]) / 6 + (x[3] + x[4]) / 24;
-        z[1] = (x[2] - x[1]) / 6 + (x[3] - x[4]) / 12;
-        z[2] = x[5] + ((x[3] + x[4]) - (x[1] + x[2])) / 6;
+        foldAxis(x, z);
         for (uint i = 0; i < 3; i++)
         {
             tmp[i * 6 + j] = z[i];
@@ -83,12 +90,10 @@ void main()
         {
             x[i] = tmp[j * 6 + i];
         }
-        z[0] = x[0] * 0.25 - (x[1] + x[2]) / 6 + (x[3] + x[4]) / 24;
-        z[1] = (x[2] - x[1]) / 6 + (x[3] - x[4]) / 12;
-        z[2] = x[5] + ((x[3] + x[4]) - (x[1] + x[2])) / 6;
+        foldAxis(x, z);
         for (uint i = 0; i < 3; i++)
         {
-            sums[3 * j + i] = z[i];
+            sums[3 * j + i] = z[i] / 9.0;
         }
     }
     for (uint tap = 0; tap < 9; tap++)

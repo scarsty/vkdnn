@@ -3,7 +3,8 @@
 #include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint path = 1;
+layout(constant_id = 0) const uint stage = 1;
+const uint path = stage > 3 ? stage - 3 : stage;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
 layout(binding = 2, std430) buffer Output { float y[]; };
@@ -26,12 +27,14 @@ void image(float x[6], out float z[6])
 }
 void filterTile(float x[3], out float z[6])
 {
-    z[0] = x[0] * .25;
-    z[1] = -(x[0] + x[1] + x[2]) / 6;
-    z[2] = (x[1] - x[0] - x[2]) / 6;
-    z[3] = (x[0] + 2 * x[1] + 4 * x[2]) / 24;
-    z[4] = (x[0] - 2 * x[1] + 4 * x[2]) / 24;
-    z[5] = x[2];
+    // Scale each filter axis by three. The coefficients are now dyadic,
+    // avoiding rounded thirds before the channel reduction and cancellation.
+    z[0] = x[0] * .75;
+    z[1] = -(x[0] + x[1] + x[2]) * .5;
+    z[2] = (x[1] - x[0] - x[2]) * .5;
+    z[3] = (x[0] + 2 * x[1] + 4 * x[2]) * .125;
+    z[4] = (x[0] - 2 * x[1] + 4 * x[2]) * .125;
+    z[5] = 3 * x[2];
 }
 void inverseTile(float x[6], out float z[4])
 {
@@ -40,14 +43,14 @@ void inverseTile(float x[6], out float z[4])
     z[2] = (x[1] + x[2]) + 4 * (x[3] + x[4]);
     z[3] = x[5] + (x[1] - x[2]) + 8 * (x[3] - x[4]);
 }
-float weight(uint i, uint o, uint tap)
+float weight(uint i, uint o, uint tap, uint group)
 {
     uint addr = (o * p.c + i) * 9 + tap;
     if (p.nan == 19)
     {
         addr = (i * p.k + o) * 9 + 8 - tap;
     }
-    return w[VKDNN_INDEX(p.bOffset + addr)];
+    return w[VKDNN_INDEX(p.bOffset + group * p.c * p.k * 9 + addr)];
 }
 uint extent(uint n, uint d) { return n / (4 * d) * d + min(n % (4 * d), d); }
 uint origin(uint a, uint d) { return a / d * (4 * d) + a % d; }
@@ -55,9 +58,30 @@ void main()
 {
     uint id = (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y) * 64 + gl_LocalInvocationID.x;
     uint pitch = p.groups, inputs = p.fc, outputs = p.mode, tw = extent(p.ow, p.dw), tiles = tw * extent(p.oh, p.dh);
+    uint groups = stage > 3 ? p.sh : 1;
+    uint plane = pitch * inputs;
+    if (path == 2)
+    {
+        plane = inputs * outputs;
+    }
+    if (path == 3)
+    {
+        plane = pitch * p.k;
+    }
+    uint group = 0;
+    if (stage > 3)
+    {
+        // Group is the inner batch index in all 36 matrix products.
+        group = id / plane;
+        if (group >= groups)
+        {
+            return;
+        }
+        id %= plane;
+    }
     uint index = id % pitch, ch = id / pitch, batch = index / tiles, local = index % tiles;
     uint row = origin(local / tw, p.dh), col = origin(local % tw, p.dw);
-    uint offset = pitch * inputs * 36, outStart = offset + inputs * outputs * 36;
+    uint offset = pitch * inputs * 36 * groups, outStart = offset + inputs * outputs * 36 * groups;
     if (path == 1)
     {
         if (id >= pitch * inputs)
@@ -71,7 +95,7 @@ void main()
             [[unroll]] for (uint i = 0; i < 6; i++)
             {
                 uint r = row + j * p.dh - p.ph, c = col + i * p.dw - p.pw;
-                v[i] = ch < p.c && batch < p.n && r < p.h && c < p.w ? x[VKDNN_INDEX(p.aOffset + ((batch * p.c + ch) * p.h + r) * p.w + c)] : 0;
+                v[i] = ch < p.c && batch < p.n && r < p.h && c < p.w ? x[VKDNN_INDEX(p.aOffset + (((batch * groups + group) * p.c + ch) * p.h + r) * p.w + c)] : 0;
             }
             image(v, z);
             [[unroll]] for (uint i = 0; i < 6; i++)
@@ -89,7 +113,7 @@ void main()
             image(v, z);
             [[unroll]] for (uint i = 0; i < 6; i++)
             {
-                scratch[VKDNN_INDEX(id + (i * 6 + j) * pitch * inputs)] = z[i];
+                scratch[VKDNN_INDEX(id + ((i * 6 + j) * groups + group) * pitch * inputs)] = z[i];
             }
         }
         return;
@@ -107,7 +131,7 @@ void main()
             float v[3], z[6];
             [[unroll]] for (uint i = 0; i < 3; i++)
             {
-                v[i] = iChannel < p.c && o < p.k ? weight(iChannel, o, 3 * j + i) : 0;
+                v[i] = iChannel < p.c && o < p.k ? weight(iChannel, o, 3 * j + i, group) : 0;
             }
             filterTile(v, z);
             [[unroll]] for (uint i = 0; i < 6; i++)
@@ -125,7 +149,7 @@ void main()
             filterTile(v, z);
             [[unroll]] for (uint i = 0; i < 6; i++)
             {
-                scratch[VKDNN_INDEX(offset + id + (i * 6 + j) * inputs * outputs)] = z[i];
+                scratch[VKDNN_INDEX(offset + id + ((i * 6 + j) * groups + group) * inputs * outputs)] = z[i];
             }
         }
         return;
@@ -140,7 +164,7 @@ void main()
         float v[6], z[4];
         [[unroll]] for (uint i = 0; i < 6; i++)
         {
-            v[i] = scratch[VKDNN_INDEX(outStart + id + (i * 6 + j) * pitch * outputs)];
+            v[i] = scratch[VKDNN_INDEX(outStart + id + ((i * 6 + j) * groups + group) * pitch * outputs)];
         }
         inverseTile(v, z);
         [[unroll]] for (uint i = 0; i < 4; i++)
@@ -166,8 +190,10 @@ void main()
             {
                 continue;
             }
-            uint addr = p.cOffset + ((batch * p.k + ch) * p.oh + row + j * p.dh) * p.ow + col + i * p.dw;
-            float value = z[i];
+            uint addr = p.cOffset + (((batch * groups + group) * p.k + ch) * p.oh + row + j * p.dh) * p.ow + col + i * p.dw;
+            // Remove both factors after the inverse transform. The direct
+            // recomputation below already uses unscaled weights.
+            float value = z[i] / 9.0;
             // Nonfinite samples outside this output footprint must not contaminate it.
             if (isnan(value) || isinf(value))
             {
@@ -179,7 +205,7 @@ void main()
                         uint rr = row + j * p.dh + tap / 3 * p.dh - p.ph, cc = col + i * p.dw + tap % 3 * p.dw - p.pw;
                         if (rr < p.h && cc < p.w)
                         {
-                            value += x[VKDNN_INDEX(p.aOffset + ((batch * p.c + ic) * p.h + rr) * p.w + cc)] * weight(ic, ch, tap);
+                            value += x[VKDNN_INDEX(p.aOffset + (((batch * groups + group) * p.c + ic) * p.h + rr) * p.w + cc)] * weight(ic, ch, tap, group);
                         }
                     }
                 }

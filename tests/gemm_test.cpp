@@ -81,12 +81,12 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
         }
     }
     void *da = nullptr, *db = nullptr, *dc = nullptr;
-    RT(vkdnnMalloc(&da, a.size() * 2));
-    RT(vkdnnMalloc(&db, b.size() * 2));
-    RT(vkdnnMalloc(&dc, c.size() * 4));
-    RT(vkdnnMemcpy(da, a.data(), a.size() * 2, vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(db, b.data(), b.size() * 2, vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&da, a.size() * 2));
+    RT(vkMalloc(&db, b.size() * 2));
+    RT(vkMalloc(&dc, c.size() * 4));
+    RT(vkMemcpy(da, a.data(), a.size() * 2, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(db, b.data(), b.size() * 2, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
     const auto* av = static_cast<uint16_t*>(da) + offset;
     const auto* bv = static_cast<uint16_t*>(db) + offset;
     auto* cv = static_cast<float*>(dc) + offset;
@@ -100,7 +100,7 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
         OK(vkblasGemmStridedBatchedEx(handle, ta, tb, m, n, k, &alpha, av, VKDNN_DATA_BFLOAT16, lda, strideA, bv, VKDNN_DATA_BFLOAT16,
             ldb, strideB, &beta, cv, VKDNN_DATA_FLOAT, ldc, strideC, batches, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT));
     }
-    RT(vkdnnMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
     for (size_t i = 0; i < c.size(); ++i)
     {
         if (expected[i] == -123.0f) { REQUIRE(c[i] == expected[i]); }
@@ -109,9 +109,9 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
             REQUIRE(std::abs(c[i] - expected[i]) < 1e-6f + std::abs(expected[i]) * 1e-6f);
         }
     }
-    RT(vkdnnFree(dc));
-    RT(vkdnnFree(db));
-    RT(vkdnnFree(da));
+    RT(vkFree(dc));
+    RT(vkFree(db));
+    RT(vkFree(da));
 }
 
 // Check the short last panel as well as the short-K fallback. Two outer products give an exact reference.
@@ -131,11 +131,11 @@ static void rowPanelTail(vkblasHandle_t handle)
         b[4 + j * ldb + k - 1] = float(-1024 * j);
     }
     void *da = nullptr, *db = nullptr, *dc = nullptr;
-    RT(vkdnnMalloc(&da, a.size() * sizeof(float)));
-    RT(vkdnnMalloc(&db, b.size() * sizeof(float)));
-    RT(vkdnnMalloc(&dc, c.size() * sizeof(float)));
-    RT(vkdnnMemcpy(da, a.data(), a.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(db, b.data(), b.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&da, a.size() * sizeof(float)));
+    RT(vkMalloc(&db, b.size() * sizeof(float)));
+    RT(vkMalloc(&dc, c.size() * sizeof(float)));
+    RT(vkMemcpy(da, a.data(), a.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(db, b.data(), b.size() * sizeof(float), vkdnnMemcpyHostToDevice));
     constexpr float alpha = -0.5f;
     for (float beta : { -0.f, 0.25f })
     {
@@ -144,9 +144,9 @@ static void rowPanelTail(vkblasHandle_t handle)
         {
             for (int j = 0; j < n; ++j) { std::fill_n(c.begin() + 4 + j * ldc, m, std::numeric_limits<float>::quiet_NaN()); }
         }
-        RT(vkdnnMemcpy(dc, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(dc, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         OK(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, m, n, k, &alpha, static_cast<float*>(da) + 4, lda, static_cast<float*>(db) + 4, ldb, &beta, static_cast<float*>(dc) + 4, ldc));
-        RT(vkdnnMemcpy(c.data(), dc, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(c.data(), dc, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         for (int i = 0; i < 4; ++i) { REQUIRE(c[i] == 8.f); }
         for (int j = 0; j < n; ++j)
         {
@@ -154,9 +154,9 @@ static void rowPanelTail(vkblasHandle_t handle)
             for (int i = m; i < ldc; ++i) { REQUIRE(c[4 + j * ldc + i] == 8.f); }
         }
     }
-    RT(vkdnnFree(dc));
-    RT(vkdnnFree(db));
-    RT(vkdnnFree(da));
+    RT(vkFree(dc));
+    RT(vkFree(db));
+    RT(vkFree(da));
 }
 
 static void bf16LongReduction(vkblasHandle_t handle, bool transposeB, int size)
@@ -178,11 +178,11 @@ static void bf16LongReduction(vkblasHandle_t handle, bool transposeB, int size)
     }
     void *da = nullptr, *db = nullptr, *dc = nullptr;
     std::vector<float> c(4 + ldc * n);
-    RT(vkdnnMalloc(&da, a.size() * 2));
-    RT(vkdnnMalloc(&db, b.size() * 2));
-    RT(vkdnnMalloc(&dc, c.size() * 4));
-    RT(vkdnnMemcpy(da, a.data(), a.size() * 2, vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(db, b.data(), b.size() * 2, vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&da, a.size() * 2));
+    RT(vkMalloc(&db, b.size() * 2));
+    RT(vkMalloc(&dc, c.size() * 4));
+    RT(vkMemcpy(da, a.data(), a.size() * 2, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(db, b.data(), b.size() * 2, vkdnnMemcpyHostToDevice));
     constexpr float alpha = -0.75f;
     for (float beta : { -0.f, 0.25f })
     {
@@ -191,10 +191,10 @@ static void bf16LongReduction(vkblasHandle_t handle, bool transposeB, int size)
         {
             for (int j = 0; j < n; ++j) { std::fill_n(c.begin() + 4 + j * ldc, m, std::numeric_limits<float>::quiet_NaN()); }
         }
-        RT(vkdnnMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
         OK(vkblasGemmEx(handle, VKBLAS_OP_N, transposeB ? VKBLAS_OP_T : VKBLAS_OP_N, m, n, k, &alpha, static_cast<uint16_t*>(da) + 8, VKDNN_DATA_BFLOAT16, lda,
             static_cast<uint16_t*>(db) + 8, VKDNN_DATA_BFLOAT16, ldb, &beta, static_cast<float*>(dc) + 4, VKDNN_DATA_FLOAT, ldc, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT));
-        RT(vkdnnMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
         for (int i = 0; i < 4; ++i) { REQUIRE(c[i] == 8.f); }
         for (int j = 0; j < n; ++j)
         {
@@ -206,18 +206,18 @@ static void bf16LongReduction(vkblasHandle_t handle, bool transposeB, int size)
             for (int i = m; i < ldc; ++i) { REQUIRE(c[4 + j * ldc + i] == 8.f); }
         }
     }
-    RT(vkdnnFree(dc));
-    RT(vkdnnFree(db));
-    RT(vkdnnFree(da));
+    RT(vkFree(dc));
+    RT(vkFree(db));
+    RT(vkFree(da));
 }
 
 static void bf16Validation(vkblasHandle_t handle)
 {
     void *in = nullptr, *out = nullptr;
-    RT(vkdnnMalloc(&in, 2));
-    RT(vkdnnMalloc(&out, 4));
+    RT(vkMalloc(&in, 2));
+    RT(vkMalloc(&out, 4));
     uint16_t a = 0x3f80;
-    RT(vkdnnMemcpy(in, &a, sizeof(a), vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(in, &a, sizeof(a), vkdnnMemcpyHostToDevice));
     float one = 1.f, zero = -0.f, result;
     auto call = [&](int k, const float* alpha, const void* av, void* cv, vkdnnDataType_t bType)
     {
@@ -225,31 +225,31 @@ static void bf16Validation(vkblasHandle_t handle)
             &zero, cv, VKDNN_DATA_FLOAT, 1, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT);
     };
     OK(call(1, &one, in, out, VKDNN_DATA_BFLOAT16));
-    RT(vkdnnMemcpy(&result, out, sizeof(result), vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(&result, out, sizeof(result), vkdnnMemcpyDeviceToHost));
     REQUIRE(result == 1.f);
     REQUIRE(call(1, &one, in, out, VKDNN_DATA_HALF) == VKBLAS_STATUS_NOT_SUPPORTED);
     REQUIRE(call(1, &one, out, out, VKDNN_DATA_BFLOAT16) == VKBLAS_STATUS_NOT_SUPPORTED);
     REQUIRE(call(1, &one, static_cast<char*>(out) + 1, out, VKDNN_DATA_BFLOAT16) == VKBLAS_STATUS_INVALID_VALUE);
     OK(call(1, &zero, nullptr, out, VKDNN_DATA_BFLOAT16));
     OK(call(0, nullptr, nullptr, out, VKDNN_DATA_BFLOAT16));
-    RT(vkdnnMemcpy(&result, out, sizeof(result), vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(&result, out, sizeof(result), vkdnnMemcpyDeviceToHost));
     REQUIRE(result == 0.f);
-    RT(vkdnnFree(out));
-    RT(vkdnnFree(in));
+    RT(vkFree(out));
+    RT(vkFree(in));
 }
 
 static void asynchronous(vkblasHandle_t handle)
 {
-    REQUIRE(vkdnnSetExecutionMode(static_cast<vkdnnExecutionMode>(99)) == vkdnnErrorInvalidValue);
-    RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+    REQUIRE(vkSetExecutionMode(static_cast<vkdnnExecutionMode>(99)) == vkdnnErrorInvalidValue);
+    RT(vkSetExecutionMode(vkdnnExecutionAsynchronous));
     float identity[] = { 1, 0, 0, 1 };
     float input[] = { 1, 2, 3, 4 };
     void *weights = nullptr, *first = nullptr, *second = nullptr;
-    RT(vkdnnMalloc(&weights, sizeof(identity)));
-    RT(vkdnnMalloc(&first, sizeof(input)));
-    RT(vkdnnMalloc(&second, sizeof(input)));
-    RT(vkdnnMemcpy(weights, identity, sizeof(identity), vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(first, input, sizeof(input), vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&weights, sizeof(identity)));
+    RT(vkMalloc(&first, sizeof(input)));
+    RT(vkMalloc(&second, sizeof(input)));
+    RT(vkMemcpy(weights, identity, sizeof(identity), vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(first, input, sizeof(input), vkdnnMemcpyHostToDevice));
     float alpha = 0.99f, beta = 0;
     for (int iteration = 0; iteration < 97; ++iteration)
     {
@@ -261,20 +261,20 @@ static void asynchronous(vkblasHandle_t handle)
     float sum = 0;
     OK(vkblasSasum(handle, 4, static_cast<float*>(first), 1, &sum));
     REQUIRE(std::abs(sum - 10 * std::pow(double(alpha), 97)) < 1e-4);
-    RT(vkdnnMemcpy(second, first, sizeof(input), vkdnnMemcpyDeviceToDevice));
+    RT(vkMemcpy(second, first, sizeof(input), vkdnnMemcpyDeviceToDevice));
     OK(vkblasSscal(handle, 4, &alpha, static_cast<float*>(second), 1));
-    RT(vkdnnMemcpy(input, second, sizeof(input), vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(input, second, sizeof(input), vkdnnMemcpyDeviceToHost));
     for (int index = 0; index < 4; ++index)
     {
         REQUIRE(std::abs(input[index] - (index + 1) * std::pow(double(alpha), 98)) < 1e-4);
     }
     OK(vkblasSscal(handle, 4, &alpha, static_cast<float*>(first), 1));
-    RT(vkdnnFree(first));
+    RT(vkFree(first));
     OK(vkblasSscal(handle, 4, &alpha, static_cast<float*>(second), 1));
-    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
-    RT(vkdnnDeviceSynchronize());
-    RT(vkdnnFree(second));
-    RT(vkdnnFree(weights));
+    RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
+    RT(vkDeviceSynchronize());
+    RT(vkFree(second));
+    RT(vkFree(weights));
     std::puts("PASS: asynchronous dependent GEMM, slot reuse, reduction, copy, free and mode transition");
 }
 
@@ -331,12 +331,12 @@ static void numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperati
         }
     }
     void *da = nullptr, *db = nullptr, *dc = nullptr;
-    RT(vkdnnMalloc(&da, a.size() * 4));
-    RT(vkdnnMalloc(&db, b.size() * 4));
-    RT(vkdnnMalloc(&dc, c.size() * 4));
-    RT(vkdnnMemcpy(da, a.data(), a.size() * 4, vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(db, b.data(), b.size() * 4, vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&da, a.size() * 4));
+    RT(vkMalloc(&db, b.size() * 4));
+    RT(vkMalloc(&dc, c.size() * 4));
+    RT(vkMemcpy(da, a.data(), a.size() * 4, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(db, b.data(), b.size() * 4, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(dc, c.data(), c.size() * 4, vkdnnMemcpyHostToDevice));
     const float* ap = nullptr;
     const float* bp = nullptr;
     if (alpha != 0 && k)
@@ -346,7 +346,7 @@ static void numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperati
     }
     const float* alphaPointer = k == 0 ? nullptr : &alpha;
     OK(vkblasSgemm(handle, ta, tb, m, n, k, alphaPointer, ap, lda, bp, ldb, &beta, static_cast<float*>(dc) + prefix, ldc));
-    RT(vkdnnMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(c.data(), dc, c.size() * 4, vkdnnMemcpyDeviceToHost));
     for (size_t i = 0; i < c.size(); ++i)
     {
         if (!(std::abs(c[i] - reference[i]) <= 4e-5f * std::max(1.f, std::abs(reference[i]))))
@@ -355,9 +355,9 @@ static void numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperati
             REQUIRE(false);
         }
     }
-    RT(vkdnnFree(da));
-    RT(vkdnnFree(db));
-    RT(vkdnnFree(dc));
+    RT(vkFree(da));
+    RT(vkFree(db));
+    RT(vkFree(dc));
 }
 
 static void reductions(vkblasHandle_t handle)
@@ -376,8 +376,8 @@ static void reductions(vkblasHandle_t handle)
                 expectedDot += double(value) * value;
             }
             void* allocation = nullptr;
-            RT(vkdnnMalloc(&allocation, values.size() * sizeof(float)));
-            RT(vkdnnMemcpy(allocation, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+            RT(vkMalloc(&allocation, values.size() * sizeof(float)));
+            RT(vkMemcpy(allocation, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
             auto view = static_cast<float*>(allocation) + 3;
             float actual = -1;
             OK(vkblasSasum(handle, count, view, stride, &actual));
@@ -389,7 +389,7 @@ static void reductions(vkblasHandle_t handle)
             REQUIRE(vkblasSasum(handle, count, view, stride, nullptr) == VKBLAS_STATUS_INVALID_VALUE);
             OK(vkblasSasum(handle, 0, nullptr, 1, &actual));
             REQUIRE(actual == 0);
-            RT(vkdnnFree(allocation));
+            RT(vkFree(allocation));
         }
     }
     std::puts("Native Vulkan asum/dot reductions passed");
@@ -411,24 +411,24 @@ static void scaling(vkblasHandle_t handle)
                 auto expected = original;
                 for (int i = 0; i < n; ++i) { expected[prefix + size_t(i) * incx] *= alpha; }
                 void* device = nullptr;
-                RT(vkdnnMalloc(&device, actual.size() * sizeof(float)));
-                RT(vkdnnMemcpy(device, actual.data(), actual.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+                RT(vkMalloc(&device, actual.size() * sizeof(float)));
+                RT(vkMemcpy(device, actual.data(), actual.size() * sizeof(float), vkdnnMemcpyHostToDevice));
                 OK(vkblasSscal(handle, n, &alpha, static_cast<float*>(device) + prefix, incx));
-                RT(vkdnnMemcpy(actual.data(), device, actual.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+                RT(vkMemcpy(actual.data(), device, actual.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
                 for (size_t i = 0; i < actual.size(); ++i) { REQUIRE(std::abs(actual[i] - expected[i]) <= 1e-6f); }
-                RT(vkdnnFree(device));
+                RT(vkFree(device));
             }
         }
     }
     float alpha = 0;
     std::vector<float> special = { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -2.f };
     void* device = nullptr;
-    RT(vkdnnMalloc(&device, special.size() * sizeof(float)));
-    RT(vkdnnMemcpy(device, special.data(), special.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&device, special.size() * sizeof(float)));
+    RT(vkMemcpy(device, special.data(), special.size() * sizeof(float), vkdnnMemcpyHostToDevice));
     OK(vkblasSscal(handle, 3, &alpha, static_cast<float*>(device), 1));
-    RT(vkdnnMemcpy(special.data(), device, special.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(special.data(), device, special.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
     REQUIRE(std::isnan(special[0]) && std::isnan(special[1]) && special[2] == 0 && std::signbit(special[2]));
-    RT(vkdnnFree(device));
+    RT(vkFree(device));
 }
 
 static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transposeA, vkblasOperation_t transposeB, float beta, int k = 129, int rows = 0, int batches = 64, bool alignedTn = false, bool unalignedOutput = false, int columns = 0, bool dense = false, float scale = 1.f)
@@ -463,16 +463,16 @@ static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transp
         }
     }
     void *devA = nullptr, *devB = nullptr, *devC = nullptr;
-    RT(vkdnnMalloc(&devA, a.size() * sizeof(float)));
-    RT(vkdnnMalloc(&devB, b.size() * sizeof(float)));
-    RT(vkdnnMalloc(&devC, (c.size() + size_t(unalignedOutput)) * sizeof(float)));
-    RT(vkdnnMemcpy(devA, a.data(), a.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(devB, b.data(), b.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&devA, a.size() * sizeof(float)));
+    RT(vkMalloc(&devB, b.size() * sizeof(float)));
+    RT(vkMalloc(&devC, (c.size() + size_t(unalignedOutput)) * sizeof(float)));
+    RT(vkMemcpy(devA, a.data(), a.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(devB, b.data(), b.size() * sizeof(float), vkdnnMemcpyHostToDevice));
     auto* out = static_cast<float*>(devC) + int(unalignedOutput);
-    RT(vkdnnMemcpy(out, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(out, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
     OK(vkblasSgemmStridedBatched(handle, transposeA, transposeB, m, n, k, &alpha, static_cast<float*>(devA), lda, strideA,
         static_cast<float*>(devB), ldb, strideB, &beta, out, ldc, strideC, batches));
-    RT(vkdnnMemcpy(c.data(), out, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(c.data(), out, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
     for (int batch = 0; batch < batches; ++batch)
     {
         for (int i = 0; i < strideC; ++i)
@@ -497,9 +497,9 @@ static void batchedLongReduction(vkblasHandle_t handle, vkblasOperation_t transp
             }
         }
     }
-    RT(vkdnnFree(devC));
-    RT(vkdnnFree(devB));
-    RT(vkdnnFree(devA));
+    RT(vkFree(devC));
+    RT(vkFree(devB));
+    RT(vkFree(devA));
 }
 
 static void batchBoundary(vkblasHandle_t handle, int batches, int width)
@@ -508,29 +508,29 @@ static void batchBoundary(vkblasHandle_t handle, int batches, int width)
     for (int i = 0; i < batches; ++i) { values[i * width] = float(i % 127); }
     void* input = nullptr;
     void* result = nullptr;
-    RT(vkdnnMalloc(&input, values.size() * sizeof(float)));
-    RT(vkdnnMalloc(&result, output.size() * sizeof(float)));
-    RT(vkdnnMemcpy(input, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&input, values.size() * sizeof(float)));
+    RT(vkMalloc(&result, output.size() * sizeof(float)));
+    RT(vkMemcpy(input, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
     const float one = 1, zero = 0;
     const auto* x = static_cast<float*>(input);
     auto* y = static_cast<float*>(result);
     for (int stride : { width, 0 })
     {
         OK(vkblasSgemmStridedBatched(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1, 1, width, &one, x, 1, width, x, width, stride, &zero, y, 1, 1, batches));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         for (int i = 0; i < batches; ++i)
         {
             const auto v = values[i * width];
             REQUIRE(output[i] == width - 1 + (stride ? v * v : 0));
         }
     }
-    RT(vkdnnFree(input));
-    RT(vkdnnFree(result));
+    RT(vkFree(input));
+    RT(vkFree(result));
 }
 int main()
 {
     int count = 0;
-    auto result = vkdnnGetDeviceCount(&count);
+    auto result = vkGetDeviceCount(&count);
     if (result == vkdnnErrorNoDevice || (result == vkdnnSuccess && !count))
     {
         std::puts("SKIP: no Vulkan device");
@@ -538,7 +538,7 @@ int main()
     }
     RT(result);
     vkdnnDeviceProp prop{};
-    RT(vkdnnGetDeviceProperties(&prop, 0));
+    RT(vkGetDeviceProperties(&prop, 0));
     std::printf("GPU: %s\n", prop.name);
     vkblasHandle_t handle = nullptr;
     REQUIRE(vkblasCreate(nullptr) == VKBLAS_STATUS_INVALID_VALUE);
@@ -635,9 +635,9 @@ int main()
     }
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 800, 50, 1024, 0, -2);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 800, 50, 0, 1, 0);
-    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 801, 51, 1027, 0.7f, -0.4f);
-    RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+    RT(vkSetExecutionMode(vkdnnExecutionAsynchronous));
     for (auto ta : { VKBLAS_OP_N, VKBLAS_OP_T })
     {
         for (auto tb : { VKBLAS_OP_N, VKBLAS_OP_T })
@@ -671,10 +671,10 @@ int main()
     for (int n : { 49, 51 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, n, 1024, 1, 0); }
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1024, 0, -2);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 0, 1, 0);
-    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1024, 0.7f, -0.4f);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 50, 1027, 0.7f, -0.4f);
-    RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+    RT(vkSetExecutionMode(vkdnnExecutionAsynchronous));
     for (float beta : { -0.f, -0.5f })
     {
         numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 512, 128, -0.75f, beta, true);
@@ -704,6 +704,7 @@ int main()
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 129, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 128, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 160, -0.75f, -0.5f, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 576, 84, 1004, 1.f, 0.f, true, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 129, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 2048, 512, 128, 0.75f, -0.f);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_C, 1, 1, 1, -1, 2);
@@ -716,9 +717,9 @@ int main()
     OK(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, 5, 0, 3, nullptr, nullptr, 5, nullptr, 3, nullptr, nullptr, 5));
     float one = 1;
     void *a = nullptr, *b = nullptr, *c = nullptr;
-    RT(vkdnnMalloc(&a, 64));
-    RT(vkdnnMalloc(&b, 64));
-    RT(vkdnnMalloc(&c, 64));
+    RT(vkMalloc(&a, 64));
+    RT(vkMalloc(&b, 64));
+    RT(vkMalloc(&c, 64));
     REQUIRE(vkblasSscal(handle, 1, nullptr, static_cast<float*>(a), 1) == VKBLAS_STATUS_INVALID_VALUE);
     REQUIRE(vkblasSscal(handle, 1, static_cast<float*>(b), static_cast<float*>(a), 1) == VKBLAS_STATUS_INVALID_VALUE);
     REQUIRE(vkblasSscal(handle, 1, &one, nullptr, 1) == VKBLAS_STATUS_INVALID_VALUE);
@@ -726,7 +727,7 @@ int main()
     REQUIRE(vkblasSscal(handle, 1, &one, reinterpret_cast<float*>(static_cast<char*>(a) + 1), 1) == VKBLAS_STATUS_INVALID_VALUE);
     REQUIRE(vkblasSscal(handle, 6, &one, static_cast<float*>(a) + 1, 3) == VKBLAS_STATUS_INVALID_VALUE);
     REQUIRE(vkblasSscal(handle, std::numeric_limits<int>::max(), &one, static_cast<float*>(a), 3) == VKBLAS_STATUS_NOT_SUPPORTED);
-    RT(vkdnnMemset(a, 0, 64));
+    RT(vkMemset(a, 0, 64));
     OK(vkblasSscal(handle, 6, &one, static_cast<float*>(a), 3));
     auto call = [&](const float* ap, const float* bp, float* cp, int lda = 2)
     {
@@ -749,17 +750,17 @@ int main()
     REQUIRE(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1, 1, 1, static_cast<float*>(a), static_cast<float*>(a), 1, static_cast<float*>(b), 1, &one, static_cast<float*>(c), 1) == VKBLAS_STATUS_INVALID_VALUE);
     if (count > 1)
     {
-        RT(vkdnnSetDevice(1));
+        RT(vkSetDevice(1));
         REQUIRE(vkblasSscal(handle, 0, nullptr, nullptr, 1) == VKBLAS_STATUS_INVALID_VALUE);
         REQUIRE(call(static_cast<float*>(a), static_cast<float*>(b), static_cast<float*>(c)) == VKBLAS_STATUS_INVALID_VALUE);
         void* foreign = nullptr;
-        RT(vkdnnMalloc(&foreign, 64));
-        RT(vkdnnSetDevice(0));
+        RT(vkMalloc(&foreign, 64));
+        RT(vkSetDevice(0));
         REQUIRE(vkblasSscal(handle, 1, &one, static_cast<float*>(foreign), 1) == VKBLAS_STATUS_INVALID_VALUE);
         REQUIRE(call(static_cast<float*>(foreign), static_cast<float*>(b), static_cast<float*>(c)) == VKBLAS_STATUS_INVALID_VALUE);
-        RT(vkdnnSetDevice(1));
-        RT(vkdnnFree(foreign));
-        RT(vkdnnSetDevice(0));
+        RT(vkSetDevice(1));
+        RT(vkFree(foreign));
+        RT(vkSetDevice(0));
     }
     else
     {
@@ -770,12 +771,12 @@ int main()
         std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), -99, -99, -99,
         std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN() };
     void* shared = nullptr;
-    RT(vkdnnMalloc(&shared, packed.size() * 4));
-    RT(vkdnnMemcpy(shared, packed.data(), packed.size() * 4, vkdnnMemcpyHostToDevice));
+    RT(vkMalloc(&shared, packed.size() * 4));
+    RT(vkMemcpy(shared, packed.data(), packed.size() * 4, vkdnnMemcpyHostToDevice));
     float zero = 0;
     auto view = static_cast<float*>(shared);
     OK(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, 2, 2, 2, &one, view, 5, view + 7, 5, &zero, view + 14, 5));
-    RT(vkdnnMemcpy(packed.data(), shared, packed.size() * 4, vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(packed.data(), shared, packed.size() * 4, vkdnnMemcpyDeviceToHost));
     REQUIRE(packed[14] == 23 && packed[15] == 34 && packed[19] == 31 && packed[20] == 46);
     REQUIRE(packed[16] == -99 && packed[17] == -99 && packed[18] == -99);
     auto batched = [&](float* out, long long stride)
@@ -784,24 +785,24 @@ int main()
     };
     REQUIRE(batched(view + 14, 6) == VKBLAS_STATUS_INVALID_VALUE);
     REQUIRE(batched(view + 14, 1) == VKBLAS_STATUS_NOT_SUPPORTED);
-    RT(vkdnnMemcpy(packed.data(), shared, packed.size() * 4, vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(packed.data(), shared, packed.size() * 4, vkdnnMemcpyDeviceToHost));
     REQUIRE(packed[14] == 23 && packed[19] == 31);
     float inputs[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     float outputs[] = { 1, 2, 3, 4 };
-    RT(vkdnnMemcpy(b, inputs, sizeof(inputs), vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(c, outputs, sizeof(outputs), vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(b, inputs, sizeof(inputs), vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(c, outputs, sizeof(outputs), vkdnnMemcpyHostToDevice));
     OK(vkblasSgemmStridedBatched(handle, VKBLAS_OP_T, VKBLAS_OP_N, 1, 2, 2, &one, view, 2, 0, static_cast<float*>(b), 2, 4, &one, static_cast<float*>(c), 1, 2, 2));
-    RT(vkdnnMemcpy(outputs, c, sizeof(outputs), vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(outputs, c, sizeof(outputs), vkdnnMemcpyDeviceToHost));
     REQUIRE(outputs[0] == 6 && outputs[1] == 13 && outputs[2] == 20 && outputs[3] == 27);
-    RT(vkdnnFree(shared));
+    RT(vkFree(shared));
     REQUIRE(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1, 4, 1, &one, static_cast<float*>(a), 1,
                 static_cast<float*>(b), 1, &one, static_cast<float*>(c), std::numeric_limits<int>::max())
         == VKBLAS_STATUS_NOT_SUPPORTED);
-    RT(vkdnnFree(a));
+    RT(vkFree(a));
     REQUIRE(vkblasSscal(handle, 1, &one, static_cast<float*>(a), 1) == VKBLAS_STATUS_INVALID_VALUE);
-    RT(vkdnnFree(b));
-    RT(vkdnnFree(c));
-    RT(vkdnnDeviceReset());
+    RT(vkFree(b));
+    RT(vkFree(c));
+    RT(vkDeviceReset());
     asynchronous(handle);
     scaling(handle);
     // Odd reduction tails, both packed orientations and an unaligned output fallback.
@@ -824,6 +825,7 @@ int main()
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 43, 32, 5, false, false, 51);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, -0.25f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0.f, 137, 64, 32, false, false, 269, true, 0.75f);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, -0.25f);
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0);
@@ -853,7 +855,7 @@ int main()
     bf16Validation(handle);
     std::puts("PASS: BF16 inputs, FP32 output, batched/transposed views, guards and zero-access semantics");
     OK(vkblasDestroy(handle));
-    RT(vkdnnDeviceReset());
+    RT(vkDeviceReset());
     std::puts("PASS: Vulkan SGEMM/Sscal and CPU reference, bounds, zero-access and lifecycle");
     return 0;
 }

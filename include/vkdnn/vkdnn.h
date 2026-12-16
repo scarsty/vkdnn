@@ -19,7 +19,8 @@ extern "C"
 {
 #endif
 
-/* Names and signatures follow CUDA Runtime; numeric error values are not ABI compatible. */
+/* Prefixes follow API ownership: vk for runtime, vkdnn for DNN, vkblas for BLAS.
+ * Runtime signatures follow CUDA Runtime; numeric error values are not ABI compatible. */
 typedef enum vkdnnError
 {
     vkdnnSuccess = 0,
@@ -70,17 +71,17 @@ typedef struct vkdnnDeviceProp
     uint32_t maxComputeWorkGroupCount[3];
 } vkdnnDeviceProp;
 
-VKDNN_API const char* vkdnnGetErrorString(vkdnnError_t error);
+VKDNN_API const char* vkGetErrorString(vkdnnError_t error);
 /* Queries include software Vulkan 1.2 compute devices and preserve outputs on error. */
-VKDNN_API vkdnnError_t vkdnnGetDeviceCount(int* count);
-VKDNN_API vkdnnError_t vkdnnGetDeviceProperties(struct vkdnnDeviceProp* prop, int device);
+VKDNN_API vkdnnError_t vkGetDeviceCount(int* count);
+VKDNN_API vkdnnError_t vkGetDeviceProperties(struct vkdnnDeviceProp* prop, int device);
 /* Returns an eight-byte adapter LUID when the driver supplies one. */
-VKDNN_API vkdnnError_t vkdnnGetDeviceLuid(void* luid, int device);
+VKDNN_API vkdnnError_t vkGetDeviceLuid(void* luid, int device);
 /* Current device is thread-local, initially zero. Contexts are created lazily and
  * shared across threads. Calls are internally serialized. */
-VKDNN_API vkdnnError_t vkdnnSetDevice(int device);
-VKDNN_API vkdnnError_t vkdnnGetDevice(int* device);
-VKDNN_API vkdnnError_t vkdnnDeviceSynchronize(void);
+VKDNN_API vkdnnError_t vkSetDevice(int device);
+VKDNN_API vkdnnError_t vkGetDevice(int* device);
+VKDNN_API vkdnnError_t vkDeviceSynchronize(void);
 /* Vulkan extension, not a CUDA API. Per-device and shared across threads.
  * Default is asynchronous. Mode changes wait for outstanding work. Asynchronous
  * compute uses a bounded queue and may wait for resource reuse. Copies, free,
@@ -90,39 +91,39 @@ typedef enum vkdnnExecutionMode
     vkdnnExecutionSynchronous = 0,
     vkdnnExecutionAsynchronous = 1
 } vkdnnExecutionMode;
-VKDNN_API vkdnnError_t vkdnnSetExecutionMode(enum vkdnnExecutionMode mode);
+VKDNN_API vkdnnError_t vkSetExecutionMode(enum vkdnnExecutionMode mode);
 #ifdef VKDNN_WINDOW_TIMING
 /* Diagnostic-only exports. One window per current device; caller must exclude
  * other threads. Begin drains prior work. End submits one tail marker, waits,
  * and returns GPU microseconds from first dispatch entry to queue tail.
  * Empty/nested windows are invalid. Reset destroys the context-owned query pool.
  * A failed End must not be retried: reset the device before further timing. */
-VKDNN_API vkdnnError_t vkdnnDiagnosticWindowBegin(void);
-VKDNN_API vkdnnError_t vkdnnDiagnosticWindowEnd(double* microseconds);
+VKDNN_API vkdnnError_t vkDiagnosticWindowBegin(void);
+VKDNN_API vkdnnError_t vkDiagnosticWindowEnd(double* microseconds);
 #endif
 /* Frees all allocations on the current device. Caller must coordinate other
  * threads; all old pointers become invalid. Reset before unloading the library. */
-VKDNN_API vkdnnError_t vkdnnDeviceReset(void);
+VKDNN_API vkdnnError_t vkDeviceReset(void);
 /* Device pointers reserve inaccessible host virtual addresses, not host memory.
  * Byte pointer arithmetic is supported; CPU dereferencing is forbidden.
  * Zero-sized malloc succeeds with NULL; free(NULL) succeeds. Free needs the base
  * pointer, and operates on its owning device without changing the current device. */
-VKDNN_API vkdnnError_t vkdnnMalloc(void** devPtr, size_t size);
-VKDNN_API vkdnnError_t vkdnnFree(void* devPtr);
+VKDNN_API vkdnnError_t vkMalloc(void** devPtr, size_t size);
+VKDNN_API vkdnnError_t vkFree(void* devPtr);
 /* Copies are synchronous. Default infers direction from registered allocations.
  * Explicit directions must match pointers. Device-to-device copies across devices
  * are unsupported; overlapping ranges are invalid. Zero count is a no-op.
  * Failed validation preserves destination; runtime failures may partially write. */
-VKDNN_API vkdnnError_t vkdnnMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind);
+VKDNN_API vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind);
 /* Synchronous same-device D2D pitched copy. Offsets, pitches and width must be
  * multiples of four. Overlapping bounding ranges are rejected. */
-VKDNN_API vkdnnError_t vkdnnMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind);
+VKDNN_API vkdnnError_t vkMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind);
 typedef struct vkdnnStream* vkdnnStream_t;
 /* Same alignment/range restrictions as Memcpy2D. Only the NULL default stream
  * is supported. Ordered with compute; free/reset/synchronous copies wait for it.
  * In synchronous execution mode the call completes before returning. */
-VKDNN_API vkdnnError_t vkdnnMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream);
-VKDNN_API vkdnnError_t vkdnnMemset(void* devPtr, int value, size_t count);
+VKDNN_API vkdnnError_t vkMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream);
+VKDNN_API vkdnnError_t vkMemset(void* devPtr, int value, size_t count);
 
 typedef struct vkblasContext* vkblasHandle_t;
 typedef enum vkblasStatus_t
@@ -147,7 +148,7 @@ typedef enum vkblasPointerMode_t
     VKBLAS_POINTER_MODE_DEVICE = 1
 } vkblasPointerMode_t;
 /* cuBLAS-style column-major matrices; scalar pointer mode defaults to HOST.
- * FP32 Vulkan GEMM; completion follows vkdnnSetExecutionMode (asynchronous by default).
+ * FP32 Vulkan GEMM; completion follows vkSetExecutionMode (asynchronous by default).
  * Real OP_C is OP_T. Leading dimensions include padding.
  * DEVICE pointer mode returns NOT_SUPPORTED and leaves HOST mode unchanged.
  * Handles bind the current device. Caller serializes handle access/destruction.
@@ -160,7 +161,7 @@ VKDNN_API vkblasStatus_t vkblasCreate(vkblasHandle_t* handle);
 VKDNN_API vkblasStatus_t vkblasDestroy(vkblasHandle_t handle);
 VKDNN_API vkblasStatus_t vkblasSetPointerMode(vkblasHandle_t handle, vkblasPointerMode_t mode);
 /* In-place FP32 scaling: x[i*incx] *= *alpha (0 <= i < n).
- * Completion follows vkdnnSetExecutionMode.
+ * Completion follows vkSetExecutionMode.
  * n<=0 or incx<=0 is a successful no-op without accessing alpha/x, after
  * handle/current-device validation. Otherwise alpha is HOST and x must be an
  * aligned runtime allocation/view spanning (n-1)*incx+1 floats on that device.
@@ -1020,7 +1021,7 @@ VKDNN_API vkblasStatus_t vkblasIsamax(vkblasHandle_t handle, int n, const float*
  * magnitude and 0 elsewhere. Ignore NaNs for magnitude comparisons; if no
  * magnitude exceeds zero, select the first row (including all-NaN columns).
  * x and y are aligned runtime views on the handle device. Exact in-place is
- * supported; partial overlap is not. Completion follows vkdnnSetExecutionMode. */
+ * supported; partial overlap is not. Completion follows vkSetExecutionMode. */
 VKDNN_API vkdnnStatus_t vkdnnAbsMaxForwardEx(vkdnnHandle_t handle, int rows, int columns, const float* x, float* y);
 
 /* All training primitives here use dense FP32 NCHW. Device ranges must be

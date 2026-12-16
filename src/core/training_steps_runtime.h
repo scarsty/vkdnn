@@ -97,8 +97,19 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 }
                 const unsigned offsets = data.count[2] ? 2 : 0;
                 const uint64_t blocks = p.rows / 16 + p.groupSize;
+                // Packed rows remain on device. Use aligned vector panels only when
+                // both reduction dimensions fit complete tiles and the row count
+                // leaves enough parallelism for the per-weight reduction.
+                const bool panel = p.rows <= uint64_t(p.groupSize) * 128 && p.inner % 32 == 0 && p.width % 64 == 0 && p.inner >= 64 && p.width >= 64 && p.groupSize >= 2 && ((ptr[0].offset | ptr[1].offset | ptr[3].offset | ptr[5].offset | ptr[6].offset | ptr[7].offset) & 15) == 0;
+                const uint64_t panels = p.rows / 4 + p.groupSize;
                 if (p.op == S::expertLinear)
                 {
+                    if (panel)
+                    {
+                        const bool smallPanel = p.rows <= uint64_t(p.groupSize) * 6;
+                        const unsigned height = smallPanel ? 4 : 8;
+                        return launch(smallPanel ? S::expertPanelShort : S::expertPanel, p.rows, (p.rows / height + uint64_t(p.groupSize)) * (p.width / 8), 0, 1, offsets, 3, p.queries ? 4 : 0);
+                    }
                     bool small = p.rows <= uint64_t(p.groupSize) * 4 && p.inner >= 64;
                     return launch(small ? S::expertNarrow : S::expertLinear, p.rows, small ? uint64_t(p.rows) * p.width : blocks * ((p.width + 15) / 16), 0, 1, offsets, 3, p.queries ? 4 : 0);
                 }
@@ -115,6 +126,17 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 }
                 const uint64_t columns = (p.inner + 15) / 16;
                 const uint64_t channels = p.width * (1 + p.queries);
+                if (panel)
+                {
+                    const bool widePanel = p.rows > uint64_t(p.groupSize) * 24;
+                    const unsigned width = widePanel ? 32 : 16;
+                    auto result = launch(widePanel ? S::expertPanelWideDX : S::expertPanelDX, p.rows, panels * (p.inner / width), delta, 1, offsets, 6, 0);
+                    if (result != vkdnnSuccess)
+                    {
+                        return result;
+                    }
+                    return launch(S::expertPanelDW, p.rows, channels / 32 * (p.inner / 32) * p.groupSize, 0, delta, offsets, 7, 0);
+                }
                 bool shortRows = p.rows <= uint64_t(p.groupSize) * 4;
                 bool thin = shortRows && channels >= 64;
                 // A few input gradients need more lanes along the reduction axis.

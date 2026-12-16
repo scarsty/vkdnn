@@ -61,14 +61,14 @@ struct Buffer
     size_t offset;
     size_t count;
 
-    Buffer(size_t count, size_t offset) : offset(offset), count(count) { rt(vkdnnMalloc(&base, count * sizeof(float))); }
-    ~Buffer() { rt(vkdnnFree(base)); }
+    Buffer(size_t count, size_t offset) : offset(offset), count(count) { rt(vkMalloc(&base, count * sizeof(float))); }
+    ~Buffer() { rt(vkFree(base)); }
     float* data() const { return static_cast<float*>(base) + offset; }
-    void put(const std::vector<float>& values) const { rt(vkdnnMemcpy(base, values.data(), count * sizeof(float), vkdnnMemcpyHostToDevice)); }
+    void put(const std::vector<float>& values) const { rt(vkMemcpy(base, values.data(), count * sizeof(float), vkdnnMemcpyHostToDevice)); }
     std::vector<float> get() const
     {
         std::vector<float> values(count);
-        rt(vkdnnMemcpy(values.data(), base, count * sizeof(float), vkdnnMemcpyDeviceToHost));
+        rt(vkMemcpy(values.data(), base, count * sizeof(float), vkdnnMemcpyDeviceToHost));
         return values;
     }
 };
@@ -112,7 +112,7 @@ static void run(vkdnnHandle_t handle, const Shape& s, size_t xOffset, size_t yOf
     vkdnnTensorView high{ s.n, s.c, s.highH, s.highW, nullptr, nullptr };
     if (alpha != 0) { high.gradient = x.data(); }
     dnn(vkdnnReversePoolingBackwardEx(handle, low, high, 2, 2, 2, 2, s.padH, s.padW, alpha, beta));
-    rt(vkdnnDeviceSynchronize());
+    rt(vkDeviceSynchronize());
     const auto actual = y.get();
     for (size_t i = 0; i < output.size(); ++i)
     {
@@ -133,11 +133,11 @@ static void run(vkdnnHandle_t handle, const Shape& s, size_t xOffset, size_t yOf
 int main()
 {
     int devices = 0;
-    const auto status = vkdnnGetDeviceCount(&devices);
+    const auto status = vkGetDeviceCount(&devices);
     if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && devices == 0)) { return 77; }
     rt(status);
-    rt(vkdnnSetDevice(0));
-    rt(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    rt(vkSetDevice(0));
+    rt(vkSetExecutionMode(vkdnnExecutionSynchronous));
     vkdnnHandle_t handle = nullptr;
     dnn(vkdnnCreate(&handle));
     run(handle, { 50, 50, 32, 32, 64, 64 }, 0, 0, 1, 0);

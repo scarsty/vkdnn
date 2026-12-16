@@ -22,8 +22,8 @@ void check(bool condition, const char* label)
 struct DeviceBuffer
 {
     void* data = nullptr;
-    explicit DeviceBuffer(size_t bytes) { check(vkdnnMalloc(&data, bytes) == vkdnnSuccess, "allocate device buffer"); }
-    ~DeviceBuffer() { check(vkdnnFree(data) == vkdnnSuccess, "free device buffer"); }
+    explicit DeviceBuffer(size_t bytes) { check(vkMalloc(&data, bytes) == vkdnnSuccess, "allocate device buffer"); }
+    ~DeviceBuffer() { check(vkFree(data) == vkdnnSuccess, "free device buffer"); }
     template <typename T>
     T* as(size_t offset = 0) const { return static_cast<T*>(data) + offset; }
 };
@@ -31,13 +31,13 @@ struct DeviceBuffer
 template <typename T>
 void put(T* dst, const T* src, size_t count)
 {
-    check(vkdnnMemcpy(dst, src, count * sizeof(T), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload input");
+    check(vkMemcpy(dst, src, count * sizeof(T), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload input");
 }
 
 template <typename T>
 void get(T* dst, const T* src, size_t count)
 {
-    check(vkdnnMemcpy(dst, src, count * sizeof(T), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download output");
+    check(vkMemcpy(dst, src, count * sizeof(T), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download output");
 }
 
 void testConversions(vkdnnHandle_t handle)
@@ -277,7 +277,7 @@ void testColumnPrimitives()
     for (int i = 2; i < columns;)
     {
         const int next = i < columns - i ? i : columns - i;
-        check(vkdnnMemcpy(p + row * i, p, row * next * sizeof(uint16_t), vkdnnMemcpyDeviceToDevice) == vkdnnSuccess, "repeat device columns");
+        check(vkMemcpy(p + row * i, p, row * next * sizeof(uint16_t), vkdnnMemcpyDeviceToDevice) == vkdnnSuccess, "repeat device columns");
         i += next;
     }
     std::array<uint16_t, row * columns> copied{};
@@ -301,13 +301,13 @@ void testColumnPrimitives()
 int main()
 {
     int count = 0;
-    if (vkdnnGetDeviceCount(&count) != vkdnnSuccess || !count) { return 77; }
-    check(vkdnnSetDevice(0) == vkdnnSuccess, "select Vulkan device");
+    if (vkGetDeviceCount(&count) != vkdnnSuccess || !count) { return 77; }
+    check(vkSetDevice(0) == vkdnnSuccess, "select Vulkan device");
     vkdnnHandle_t handle{};
     check(vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS, "create DNN handle");
     for (auto mode : { vkdnnExecutionAsynchronous, vkdnnExecutionSynchronous })
     {
-        check(vkdnnSetExecutionMode(mode) == vkdnnSuccess, "set execution mode");
+        check(vkSetExecutionMode(mode) == vkdnnSuccess, "set execution mode");
         testConversions(handle);
         testWideConversionEdges(handle);
         testAlignedBf16Widening(handle);

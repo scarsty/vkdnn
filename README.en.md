@@ -10,7 +10,7 @@ The core compute functionality for common FP32 inference and training workloads 
 
 The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
 
-All 12,000 numerical checks across 2,000 convolution shapes passed on an RTX 5090. With strict FP32, TF32 disabled and selection time excluded, vkdnn was faster than cuDNN in 89.62% of cases, tied or up to 10% slower in 1.55%, and more than 10% slower in 8.83%. The 110% runtime target was met in 98.42% of regular cases, 97.10% of boundary cases and 70.73% of special cases, or 91.17% overall.
+On an RTX 5090, all 12,000 numerical checks across 2,000 convolution shapes passed with strict FP32 and TF32 disabled. Excluding algorithm selection time, vkdnn was faster than cuDNN in 95.65% of cases, tied or up to 10% slower in 2.37%, and more than 10% slower in 1.98%.
 
 ## Development Roadmap
 
@@ -35,6 +35,8 @@ ctest --test-dir build -C Debug --output-on-failure
 ```
 
 To install, run `cmake --install build --config Debug --prefix <install-dir>`. Use `#include <vkdnn/vkdnn.h>` for the public C and C++ API.
+
+Function prefixes follow the owning API. The runtime uses `vk`, DNN uses `vkdnn` and BLAS uses `vkblas`. Handles, descriptors and algorithm queries follow the same rule. See [API naming](DEVELOPMENT.md#命名与签名).
 
 ### Visual Studio
 

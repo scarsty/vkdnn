@@ -25,17 +25,17 @@ void require(bool pass, const char* what)
 struct Buffer
 {
     void* memory = nullptr;
-    explicit Buffer(size_t size) { require(vkdnnMalloc(&memory, size) == vkdnnSuccess, "allocate"); }
-    ~Buffer() { require(vkdnnFree(memory) == vkdnnSuccess, "release"); }
+    explicit Buffer(size_t size) { require(vkMalloc(&memory, size) == vkdnnSuccess, "allocate"); }
+    ~Buffer() { require(vkFree(memory) == vkdnnSuccess, "release"); }
     void* at(size_t offset) const { return static_cast<uint8_t*>(memory) + offset; }
     void upload(const std::vector<uint8_t>& bytes) const
     {
-        require(vkdnnMemcpy(memory, bytes.data(), bytes.size(), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+        require(vkMemcpy(memory, bytes.data(), bytes.size(), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
     }
     std::vector<uint8_t> download(size_t size) const
     {
         std::vector<uint8_t> result(size);
-        require(vkdnnMemcpy(result.data(), memory, size, vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
+        require(vkMemcpy(result.data(), memory, size, vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
         return result;
     }
 };
@@ -281,7 +281,7 @@ int main(int argc, char** argv)
     }
     require(requested < 0 || allowPhysical, "--device requires --allow-physical-gpu");
     int devices = 0;
-    const auto status = vkdnnGetDeviceCount(&devices);
+    const auto status = vkGetDeviceCount(&devices);
     if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && devices == 0))
     {
         std::puts("SKIP: no Vulkan compute device");
@@ -294,7 +294,7 @@ int main(int argc, char** argv)
     for (int i = 0; i < devices; ++i)
     {
         vkdnnDeviceProp props{};
-        require(vkdnnGetDeviceProperties(&props, i) == vkdnnSuccess, "query device identity");
+        require(vkGetDeviceProperties(&props, i) == vkdnnSuccess, "query device identity");
         if (!allowPhysical)
         {
             require(props.deviceType == VKDNN_DEVICE_TYPE_CPU, "physical Vulkan device found; explicitly pass --allow-physical-gpu or pin a CPU ICD");
@@ -318,12 +318,12 @@ int main(int argc, char** argv)
     }
     require(selected >= 0, "--allow-physical-gpu requested but no matching physical GPU found");
     std::printf("%s Vulkan ICD: %s (ordinal %d)\n", allowPhysical ? "Physical GPU" : "CPU", chosen.name, selected);
-    require(vkdnnSetDevice(selected) == vkdnnSuccess, "select Vulkan device");
+    require(vkSetDevice(selected) == vkdnnSuccess, "select Vulkan device");
     vkdnnHandle_t handle{};
     require(vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS, "create handle");
     for (auto mode : { vkdnnExecutionAsynchronous, vkdnnExecutionSynchronous })
     {
-        require(vkdnnSetExecutionMode(mode) == vkdnnSuccess, "execution mode");
+        require(vkSetExecutionMode(mode) == vkdnnSuccess, "execution mode");
         if (!probe)
         {
             exhaustive(handle);
@@ -333,6 +333,6 @@ int main(int argc, char** argv)
         if (probe) { break; }
     }
     require(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS, "destroy handle");
-    require(vkdnnDeviceReset() == vkdnnSuccess, "reset Vulkan device");
+    require(vkDeviceReset() == vkdnnSuccess, "reset Vulkan device");
     std::puts("PASS: conversion bit patterns, guards, aliases and fallback");
 }

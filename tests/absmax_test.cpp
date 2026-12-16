@@ -22,18 +22,18 @@ public:
     explicit Buffer(const std::vector<float>& values) : size_(values.size())
     {
         void* buffer = nullptr;
-        check(vkdnnMalloc(&buffer, size_ * sizeof(float)) == vkdnnSuccess, "allocate");
+        check(vkMalloc(&buffer, size_ * sizeof(float)) == vkdnnSuccess, "allocate");
         data_ = static_cast<float*>(buffer);
-        check(vkdnnMemcpy(data_, values.data(), size_ * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+        check(vkMemcpy(data_, values.data(), size_ * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
     }
-    ~Buffer() { check(vkdnnFree(data_) == vkdnnSuccess, "free"); }
+    ~Buffer() { check(vkFree(data_) == vkdnnSuccess, "free"); }
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
     float* at(size_t offset) const { return data_ + offset; }
     void expect(const std::vector<float>& expected) const
     {
         std::vector<float> values(size_);
-        check(vkdnnMemcpy(values.data(), data_, size_ * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
+        check(vkMemcpy(values.data(), data_, size_ * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
         check(values == expected, "output or guard value differs");
     }
 };
@@ -116,9 +116,9 @@ void largeGrid(vkdnnHandle_t dnn)
 int main()
 {
     int deviceCount = 0;
-    auto deviceStatus = vkdnnGetDeviceCount(&deviceCount);
+    auto deviceStatus = vkGetDeviceCount(&deviceCount);
     if (deviceStatus == vkdnnErrorNoDevice || (deviceStatus == vkdnnSuccess && deviceCount == 0)) { return 77; }
-    check(deviceStatus == vkdnnSuccess && vkdnnSetDevice(0) == vkdnnSuccess, "device initialization");
+    check(deviceStatus == vkdnnSuccess && vkSetDevice(0) == vkdnnSuccess, "device initialization");
     vkdnnHandle_t dnn = nullptr;
     vkblasHandle_t blas = nullptr;
     check(vkdnnCreate(&dnn) == VKDNN_STATUS_SUCCESS && vkblasCreate(&blas) == VKBLAS_STATUS_SUCCESS, "create handles");
@@ -126,9 +126,9 @@ int main()
     stride(blas);
     chained(dnn, blas);
     largeGrid(dnn);
-    check(vkdnnSetExecutionMode(vkdnnExecutionSynchronous) == vkdnnSuccess, "set synchronous mode");
+    check(vkSetExecutionMode(vkdnnExecutionSynchronous) == vkdnnSuccess, "set synchronous mode");
     batch(dnn, blas, true);
     check(vkdnnDestroy(dnn) == VKDNN_STATUS_SUCCESS && vkblasDestroy(blas) == VKBLAS_STATUS_SUCCESS, "destroy handles");
-    check(vkdnnDeviceReset() == vkdnnSuccess, "reset device");
+    check(vkDeviceReset() == vkdnnSuccess, "reset device");
     return 0;
 }

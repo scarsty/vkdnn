@@ -32,15 +32,15 @@ struct Fixture
     {
         void* storage = nullptr;
         check(vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS, "create handle");
-        check(vkdnnMalloc(&storage, 6 * stride * sizeof(float)) == vkdnnSuccess, "allocate guarded slices");
+        check(vkMalloc(&storage, 6 * stride * sizeof(float)) == vkdnnSuccess, "allocate guarded slices");
         buffer = static_cast<float*>(storage);
         Values initial(6 * stride, guard);
-        check(vkdnnMemcpy(buffer, initial.data(), initial.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize guards");
+        check(vkMemcpy(buffer, initial.data(), initial.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize guards");
     }
 
     ~Fixture()
     {
-        check(vkdnnFree(buffer) == vkdnnSuccess, "free guarded slices");
+        check(vkFree(buffer) == vkdnnSuccess, "free guarded slices");
         check(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS, "destroy handle");
     }
 
@@ -49,14 +49,14 @@ struct Fixture
     void put(size_t slot, const Values& values) const
     {
         check(values.size() == elements, "invalid upload size");
-        check(vkdnnMemcpy(at(slot), values.data(), elements * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload slice");
+        check(vkMemcpy(at(slot), values.data(), elements * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload slice");
     }
 
     void expect(size_t slot, const Values& expected, const char* what) const
     {
         check(expected.size() == elements, "invalid expectation size");
         Values actual(elements + 2);
-        check(vkdnnMemcpy(actual.data(), at(slot) - 1, actual.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download slice");
+        check(vkMemcpy(actual.data(), at(slot) - 1, actual.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download slice");
         check(actual.front() == guard && actual.back() == guard, "slice guard overwritten");
         for (size_t i = 0; i < elements; ++i)
         {
@@ -322,8 +322,8 @@ void reparam(const Fixture& f)
 int main()
 {
     int devices = 0;
-    if (vkdnnGetDeviceCount(&devices) != vkdnnSuccess || !devices) { return 77; }
-    check(vkdnnSetDevice(0) == vkdnnSuccess, "select device");
+    if (vkGetDeviceCount(&devices) != vkdnnSuccess || !devices) { return 77; }
+    check(vkSetDevice(0) == vkdnnSuccess, "select device");
     Fixture fixture;
     elementwise(fixture);
     maximum(fixture);

@@ -27,15 +27,15 @@ struct Buffer
     int size;
     explicit Buffer(int n, size_t offset = 1) : size(n)
     {
-        RT(vkdnnMalloc(&base, (size_t(n) + offset) * sizeof(float)));
+        RT(vkMalloc(&base, (size_t(n) + offset) * sizeof(float)));
         p = static_cast<char*>(base) + offset * sizeof(float);
     }
-    ~Buffer() { RT(vkdnnFree(base)); }
-    void put(const std::vector<float>& v) { RT(vkdnnMemcpy(p, v.data(), size_t(size) * 4, vkdnnMemcpyHostToDevice)); }
+    ~Buffer() { RT(vkFree(base)); }
+    void put(const std::vector<float>& v) { RT(vkMemcpy(p, v.data(), size_t(size) * 4, vkdnnMemcpyHostToDevice)); }
     std::vector<float> get()
     {
         std::vector<float> v(size);
-        RT(vkdnnMemcpy(v.data(), p, size_t(size) * 4, vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(v.data(), p, size_t(size) * 4, vkdnnMemcpyDeviceToHost));
         return v;
     }
 };
@@ -69,7 +69,7 @@ int pointDwSubgroupTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnT
 {
     constexpr auto algo = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP;
     constexpr float alpha = 1.25f, zero = 0, one = 1;
-    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
     for (const auto& shape : { std::vector<int>{ 50, 50, 50, 16, 16 }, std::vector<int>{ 3, 9, 5, 12, 8 } })
     {
         const int n = shape[0], c = shape[1], k = shape[2], h = shape[3], w = shape[4], area = h * w;
@@ -140,7 +140,7 @@ int pointDwSubgroupTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnT
 int pointPanelTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr float alpha = 1.25f, zero = 0.f;
-    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
     for (const auto& shape : { std::vector<int>{ 50, 50, 50, 16, 16 }, std::vector<int>{ 8, 50, 50, 16, 16 }, std::vector<int>{ 3, 49, 53, 5, 19 } })
     {
         const int n = shape[0], c = shape[1], k = shape[2], h = shape[3], w = shape[4], area = h * w;
@@ -292,7 +292,7 @@ int registerTileTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTens
 {
     constexpr auto algo = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
     constexpr float alpha = 1.25f;
-    RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+    RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
     for (const auto& shape : { std::vector<int>{ 8, 3, 50, 128, 128, 6 }, std::vector<int>{ 8, 3, 50, 128, 128, 5 }, std::vector<int>{ 8, 3, 50, 127, 129, 6 }, std::vector<int>{ 3, 4, 7, 33, 35, 5 } })
     {
         const int n = shape[0], c = shape[1], k = shape[2], h = shape[3], w = shape[4], area = h * w, offset = shape[5];
@@ -857,11 +857,11 @@ void checkStrideDwCancellation(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd,
 int main(int argc, char** argv)
 {
     int devices = 0;
-    auto status = vkdnnGetDeviceCount(&devices);
+    auto status = vkGetDeviceCount(&devices);
     if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && !devices)) { return 77; }
     RT(status);
     vkdnnDeviceProp prop{};
-    RT(vkdnnGetDeviceProperties(&prop, 0));
+    RT(vkGetDeviceProperties(&prop, 0));
     std::printf("GPU: %s\n", prop.name);
     vkdnnHandle_t handle;
     OK(vkdnnCreate(&handle));
@@ -986,11 +986,11 @@ int main(int argc, char** argv)
             vkdnnConvolutionBwdDataAlgoPerf_t dataResults[16]{};
             vkdnnConvolutionBwdFilterAlgoPerf_t filterResults[16]{};
             int forwardCount = -1, dataCount = -1, filterCount = -1;
-            RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+            RT(vkSetExecutionMode(vkdnnExecutionAsynchronous));
             OK(vkdnnFindConvolutionForwardAlgorithmEx(handle, xd, input.p, fd, weights.p, cd, yd, output.p, 16, &forwardCount, forwardResults, nullptr, 0));
             OK(vkdnnFindConvolutionBackwardDataAlgorithmEx(handle, fd, weights.p, yd, output.p, cd, xd, dx.p, 16, &dataCount, dataResults, nullptr, 0));
             OK(vkdnnFindConvolutionBackwardFilterAlgorithmEx(handle, xd, input.p, yd, output.p, cd, fd, dw.p, 16, &filterCount, filterResults, nullptr, 0));
-            RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+            RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
             checkResults(forwardResults, forwardCount, 8);
             checkResults(dataResults, dataCount, 9);
             checkResults(filterResults, filterCount, 15);
@@ -1161,18 +1161,18 @@ int main(int argc, char** argv)
             if (shape >= 2)
             {
                 float one = 1, zero = 0;
-                RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+                RT(vkSetExecutionMode(vkdnnExecutionAsynchronous));
                 for (int warmup = 0; warmup < 5; ++warmup) { OK(vkdnnConvolutionForward(handle, &one, xd, input.p, fd, filter.p, cd, algorithm, nullptr, 0, &zero, yd, output.p)); }
-                RT(vkdnnDeviceSynchronize());
+                RT(vkDeviceSynchronize());
                 for (int repeat = 0; repeat < 3; ++repeat)
                 {
                     auto start = std::chrono::steady_clock::now();
                     for (int iteration = 0; iteration < 20; ++iteration) { OK(vkdnnConvolutionForward(handle, &one, xd, input.p, fd, filter.p, cd, algorithm, nullptr, 0, &zero, yd, output.p)); }
-                    RT(vkdnnDeviceSynchronize());
+                    RT(vkDeviceSynchronize());
                     double microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 20;
                     std::printf("FORWARD_COMPARE,h=%d,c=%d,k=%d,algo=%d,repeat=%d,us=%.3f,max_error=%.8f\n", height, channels, filters, int(algorithm), repeat, microseconds, maxError);
                 }
-                RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+                RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
             }
         }
         if (shape == 5)
@@ -1222,18 +1222,18 @@ int main(int argc, char** argv)
                     REQUIRE(std::isfinite(actual[index]) && error < 0.0002f);
                     maxError = std::max(maxError, error);
                 }
-                RT(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+                RT(vkSetExecutionMode(vkdnnExecutionAsynchronous));
                 for (int warmup = 0; warmup < 5; ++warmup) { OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter.p, yd, output.p, cd, algorithm, nullptr, 0, &zero, xd, input.p)); }
-                RT(vkdnnDeviceSynchronize());
+                RT(vkDeviceSynchronize());
                 for (int repeat = 0; repeat < 3; ++repeat)
                 {
                     auto start = std::chrono::steady_clock::now();
                     for (int iteration = 0; iteration < 20; ++iteration) { OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter.p, yd, output.p, cd, algorithm, nullptr, 0, &zero, xd, input.p)); }
-                    RT(vkdnnDeviceSynchronize());
+                    RT(vkDeviceSynchronize());
                     double microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 20;
                     std::printf("DX_COMPARE,h=%d,c=%d,k=%d,algo=%d,repeat=%d,us=%.3f,max_error=%.8f\n", height, channels, filters, int(algorithm), repeat, microseconds, maxError);
                 }
-                RT(vkdnnSetExecutionMode(vkdnnExecutionSynchronous));
+                RT(vkSetExecutionMode(vkdnnExecutionSynchronous));
             }
         }
         if (shape < 2)
@@ -1688,9 +1688,9 @@ int main(int argc, char** argv)
             REQUIRE(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr) == VKDNN_STATUS_BAD_PARAM);
             if (devices > 1)
             {
-                RT(vkdnnSetDevice(1));
+                RT(vkSetDevice(1));
                 REQUIRE(data(&alpha, bf.p, by.p, dx.p) == VKDNN_STATUS_BAD_PARAM);
-                RT(vkdnnSetDevice(0));
+                RT(vkSetDevice(0));
             }
             by.put(std::vector<float>(ys, NAN));
             OK(biasCall(&alpha, by.p, db.p));
@@ -2641,7 +2641,7 @@ int main(int argc, char** argv)
         OK(vkdnnPoolingBackward(handle, pd, &a, yd, y.p, yd, dy.p, xd, x.p, &b, xd, dx.p));
         check(dx.get(), { 3 }, 1, 0);
     }
-    RT(vkdnnDeviceSynchronize());
+    RT(vkDeviceSynchronize());
     OK(vkdnnDestroyPoolingDescriptor(pd));
     OK(vkdnnDestroyConvolutionDescriptor(cd));
     OK(vkdnnDestroyFilterDescriptor(fd));
@@ -2650,7 +2650,7 @@ int main(int argc, char** argv)
     OK(vkdnnDestroyTensorDescriptor(bd));
     OK(vkdnnDestroyTensorDescriptor(wrong));
     OK(vkdnnDestroy(handle));
-    RT(vkdnnDeviceReset());
+    RT(vkDeviceReset());
     std::puts("PASS: pooling CPU reference, finite differences, overlap/batch/padding/stride/ties/NaN/ranges; synchronization complete");
     if (devices < 2)
     {

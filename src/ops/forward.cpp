@@ -266,6 +266,10 @@ vkdnnStatus_t backwardExecute(vkdnnHandle_t handle, const void* alpha, const voi
     }
     return mapStatus(runtimeConvolution(handle->device, a, ab, b, bb, out, bytes, q, extra, extraBytes, timings, handle->fastFind, bestOnly));
 }
+bool groupedImage(vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p)
+{
+    return p->mode == VKDNN_CROSS_CORRELATION && f->h == 3 && f->w == 3 && p->dh == 1 && p->dw == 1 && p->ph == 1 && p->pw == 1 && p->sh == 1 && p->sw == 1 && vkdnn::groupImageGeometry(x->n, x->c, f->k, x->h, x->w, p->groups);
+}
 bool specializedConvolution(vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p, int maxPadding = 1)
 {
     return f->h == 3 && f->w == 3 && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1
@@ -287,6 +291,7 @@ bool dataAlgorithm(vkdnnConvolutionBwdDataAlgo_t algo, vkdnnTensorDescriptor_t x
         return p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1 && width * height <= 1024 && uint64_t(x->h) * x->w <= 1024;
     }
     if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH) { return pointPanelGeometry(f, p); }
+    if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) { return true; }
     bool specialized = specializedConvolution(x, f, p, algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED ? 2 : 1);
     return algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER || ((algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_1) && p->groups == 1) || ((algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3 || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED) && specialized);
 }
@@ -590,7 +595,7 @@ vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* h)
                 return VKDNN_STATUS_BAD_PARAM;
             }
             int device = 0;
-            auto s = mapStatus(vkdnnGetDevice(&device));
+            auto s = mapStatus(vkGetDevice(&device));
             if (s != VKDNN_STATUS_SUCCESS)
             {
                 return s;
@@ -863,10 +868,10 @@ vkdnnStatus_t vkdnnGetConvolutionForwardWorkspaceSize(vkdnnHandle_t handle, vkdn
                 while (height < uint64_t(x->h) + f->h - 1) { height *= 2; }
                 if (p->sh != 1 || p->sw != 1 || width * height > 1024 || y->count / y->n / y->c > 1024) { return VKDNN_STATUS_NOT_SUPPORTED; }
             }
-            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             int device;
-            s = mapStatus(vkdnnGetDevice(&device));
+            s = mapStatus(vkGetDevice(&device));
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
             if (device != handle->device) { return VKDNN_STATUS_BAD_PARAM; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH)
@@ -900,7 +905,7 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
                 while (height < uint64_t(x->h) + f->h - 1) { height *= 2; }
                 if (p->sh != 1 || p->sw != 1 || width * height > 1024 || y->count / y->n / y->c > 1024) { return VKDNN_STATUS_NOT_SUPPORTED; }
             }
-            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             // DIRECT requires no workspace; the optional pointer/size are intentionally unused.
             (void)workspace;

@@ -21,34 +21,34 @@ int main(void)
     vkdnnDeviceProp original;
     memset(&properties, 0x5a, sizeof(properties));
     memcpy(&original, &properties, sizeof(original));
-    CHECK(vkdnnGetDeviceCount(NULL) == vkdnnErrorInvalidValue);
-    CHECK(vkdnnGetDeviceProperties(NULL, 0) == vkdnnErrorInvalidValue);
-    CHECK(vkdnnGetDeviceProperties(&properties, -1) == vkdnnErrorInvalidDevice);
+    CHECK(vkGetDeviceCount(NULL) == vkdnnErrorInvalidValue);
+    CHECK(vkGetDeviceProperties(NULL, 0) == vkdnnErrorInvalidValue);
+    CHECK(vkGetDeviceProperties(&properties, -1) == vkdnnErrorInvalidDevice);
     unsigned char luid[8], originalLuid[8];
     memset(luid, 0x5a, sizeof(luid));
     memcpy(originalLuid, luid, sizeof(luid));
-    CHECK(vkdnnGetDeviceLuid(NULL, 0) == vkdnnErrorInvalidValue);
-    CHECK(vkdnnGetDeviceLuid(luid, -1) == vkdnnErrorInvalidDevice);
+    CHECK(vkGetDeviceLuid(NULL, 0) == vkdnnErrorInvalidValue);
+    CHECK(vkGetDeviceLuid(luid, -1) == vkdnnErrorInvalidDevice);
     CHECK(memcmp(luid, originalLuid, sizeof(luid)) == 0);
     CHECK(memcmp(&properties, &original, sizeof(properties)) == 0);
 
-    vkdnnError_t status = vkdnnGetDeviceCount(&count);
+    vkdnnError_t status = vkGetDeviceCount(&count);
     if (status == vkdnnErrorNotSupported)
     {
         CHECK(count == -1);
-        fprintf(stderr, "SKIP: Vulkan 1.2 driver unavailable: %s\n", vkdnnGetErrorString(status));
+        fprintf(stderr, "SKIP: Vulkan 1.2 driver unavailable: %s\n", vkGetErrorString(status));
         return 77;
     }
     if (status != vkdnnSuccess)
     {
-        fprintf(stderr, "Device enumeration failed: %s\n", vkdnnGetErrorString(status));
+        fprintf(stderr, "Device enumeration failed: %s\n", vkGetErrorString(status));
         return 1;
     }
     CHECK(count >= 0);
-    CHECK(vkdnnGetDeviceCount(&repeatedCount) == vkdnnSuccess);
+    CHECK(vkGetDeviceCount(&repeatedCount) == vkdnnSuccess);
     CHECK(count == repeatedCount);
-    CHECK(vkdnnGetDeviceProperties(&properties, count) == vkdnnErrorInvalidDevice);
-    CHECK(vkdnnGetDeviceLuid(luid, count) == vkdnnErrorInvalidDevice);
+    CHECK(vkGetDeviceProperties(&properties, count) == vkdnnErrorInvalidDevice);
+    CHECK(vkGetDeviceLuid(luid, count) == vkdnnErrorInvalidDevice);
     CHECK(memcmp(luid, originalLuid, sizeof(luid)) == 0);
     CHECK(memcmp(&properties, &original, sizeof(properties)) == 0);
     printf("Vulkan compute devices: %d\n", count);
@@ -60,15 +60,15 @@ int main(void)
     for (int device = 0; device < count; ++device)
     {
         vkdnnDeviceProp repeated;
-        CHECK(vkdnnGetDeviceProperties(&properties, device) == vkdnnSuccess);
-        CHECK(vkdnnGetDeviceProperties(&repeated, device) == vkdnnSuccess);
+        CHECK(vkGetDeviceProperties(&properties, device) == vkdnnSuccess);
+        CHECK(vkGetDeviceProperties(&repeated, device) == vkdnnSuccess);
         CHECK(memcmp(&properties, &repeated, sizeof(properties)) == 0);
         memcpy(luid, originalLuid, sizeof(luid));
-        status = vkdnnGetDeviceLuid(luid, device);
+        status = vkGetDeviceLuid(luid, device);
         if (status == vkdnnSuccess)
         {
             unsigned char repeatedLuid[8];
-            CHECK(vkdnnGetDeviceLuid(repeatedLuid, device) == vkdnnSuccess);
+            CHECK(vkGetDeviceLuid(repeatedLuid, device) == vkdnnSuccess);
             CHECK(memcmp(luid, repeatedLuid, sizeof(luid)) == 0);
         }
         else

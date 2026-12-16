@@ -25,21 +25,21 @@ struct Case
     Case(vkdnnHandle_t handle, vkdnnMoeKind kind, vkdnnMoeShape shape) : h(handle), k(kind), d(shape)
     {
         check(vkdnnGetMoeLayout(k, &d, &l) == VKDNN_STATUS_SUCCESS);
-        check(vkdnnMalloc(&allocation, l.bytes + 4) == vkdnnSuccess);
+        check(vkMalloc(&allocation, l.bytes + 4) == vkdnnSuccess);
         a = static_cast<char*>(allocation) + 4;
-        check(vkdnnMemset(a, 0, l.bytes) == vkdnnSuccess);
+        check(vkMemset(a, 0, l.bytes) == vkdnnSuccess);
     }
-    ~Case() { vkdnnFree(allocation); }
+    ~Case() { vkFree(allocation); }
     void put(vkdnnMoeSlot slot, std::vector<float> values)
     {
         check(values.size() == l.elements[slot]);
-        check(vkdnnMemcpy(a + l.offset[slot], values.data(), values.size() * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        check(vkMemcpy(a + l.offset[slot], values.data(), values.size() * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
     }
     void expect(vkdnnMoeSlot slot, std::vector<float> expected)
     {
         check(expected.size() == l.elements[slot]);
         auto got = expected;
-        check(vkdnnMemcpy(got.data(), a + l.offset[slot], got.size() * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
+        check(vkMemcpy(got.data(), a + l.offset[slot], got.size() * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
         for (size_t i = 0; i < got.size(); i++)
         {
             if (!(std::abs(got[i] - expected[i]) < 4e-5f))

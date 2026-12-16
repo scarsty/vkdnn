@@ -73,6 +73,15 @@ vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const 
 
 namespace vkdnn
 {
+inline bool groupImageGeometry(uint32_t n, uint32_t c, uint32_t k, uint32_t h, uint32_t w, uint32_t groups)
+{
+    if (groups < 2 || groups > 16 || !n || n > 64 || c > 2048 || k > 2048 || c % groups || k % groups || c / groups < 16 || k / groups < 16 || h < 16 || w < 16 || h > 2048 || w > 2048) { return false; }
+    // Limit the three transformed matrices for either image direction.
+    const uint64_t tiles = uint64_t(n) * ((h + 3) / 4) * ((w + 3) / 4);
+    const uint64_t pitch = (tiles + 63) / 64 * 64;
+    const uint64_t a = ((c / groups + 63) / 64) * 64, b = ((k / groups + 63) / 64) * 64;
+    return (pitch * (a + b) + a * b) * groups * 36 * sizeof(float) <= 256ull * 1024 * 1024;
+}
 // Restrict transformed grouped filters to long reductions and bound scratch
 // for the 36 components, including padded transform tiles.
 inline bool groupTransform(uint32_t n, uint32_t c, uint32_t k, uint32_t h, uint32_t w, uint32_t groups)

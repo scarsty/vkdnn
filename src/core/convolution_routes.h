@@ -59,10 +59,10 @@ struct ConvolutionRoutes
         return p.kh == 3 && p.ph == 1 && (channelTail || area % 64 != 0 || p.h % 2 || p.w % 2);
     }
     // The fused GEMM accesses complete channel tiles and expands each
-    // gradient into a complete 2x2 cell. Odd edges use the packed route.
+    // gradient into a complete 2x2 cell unless only accumulating at samples.
     bool sampledPoint() const
     {
-        if (!strideMatrix() || p.kh != 1 || p.op > 1 || p.h % 2 || p.w % 2 || p.c % 64 || p.k % 64 || (p.aOffset | p.bOffset | p.cOffset) % 4 || !workgroup(16896)) { return false; }
+        if (!strideMatrix() || p.kh != 1 || p.op > 1 || ((p.h % 2 || p.w % 2) && (p.op != 1 || p.beta != 1 || uint64_t(p.oh) * p.ow < 256)) || p.c % 64 || p.k % 64 || (p.aOffset | p.bOffset | p.cOffset) % 4 || !workgroup(16896)) { return false; }
         // Many short images can share a spatial tile in the packed forward path.
         if (p.op == 0 && p.n > 1 && p.oh * p.ow <= 256 && p.c >= 512) { return false; }
         const uint32_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
@@ -158,7 +158,7 @@ struct ConvolutionRoutes
     {
         if (!groupPanel() || p.op != 2 || !unitStride() || p.fc % 2 || p.k / p.groups % 2 || p.k / p.groups > 16 || p.fc > 64 || !workgroup(16384)) { return false; }
         const auto room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
-        return room / std::max(p.c, p.k) / p.n / p.h >= p.w && room / p.fc / 9 >= p.k && uint64_t(p.n) * p.h * p.w <= 32768;
+        return room / std::max(p.c, p.k) / p.n / p.h >= p.w && room / p.fc / 9 >= p.k && uint64_t(p.n) * p.h * p.w <= (p.k / p.groups <= 4 ? 65536u : 32768u);
     }
     bool groupTile() const
     {

@@ -269,7 +269,7 @@ void checkStatus(int status, const char* api, const char* detail = nullptr)
 }
 void check(vkdnnError_t status, const char* api)
 {
-    if (status != vkdnnSuccess) { checkStatus(status, api, vkdnnGetErrorString(status)); }
+    if (status != vkdnnSuccess) { checkStatus(status, api, vkGetErrorString(status)); }
 }
 void check(vkdnnStatus_t status, const char* api) { checkStatus(status, api); }
 void check(cudaError_t status, const char* api)
@@ -307,8 +307,8 @@ std::string matchRtx(const Options& o)
     vkdnnDeviceProp vk{};
     cudaDeviceProp cu{};
     Luid vkLuid{}, cudaLuid{};
-    BENCH_OK(vkdnnGetDeviceProperties(&vk, o.vkDevice));
-    BENCH_OK(vkdnnGetDeviceLuid(vkLuid.data(), o.vkDevice));
+    BENCH_OK(vkGetDeviceProperties(&vk, o.vkDevice));
+    BENCH_OK(vkGetDeviceLuid(vkLuid.data(), o.vkDevice));
     BENCH_OK(cudaGetDeviceProperties(&cu, o.cudaDevice));
     std::memcpy(cudaLuid.data(), cu.luid, cudaLuid.size());
     if (vk.vendorId != 0x10de || vk.deviceType != VKDNN_DEVICE_TYPE_DISCRETE_GPU
@@ -338,7 +338,7 @@ double wallUs(Clock::time_point begin) { return std::chrono::duration<double, st
 struct VkApi
 {
     static constexpr bool vulkan = true;
-    using Buffer = Resource<void*, vkdnnFree>;
+    using Buffer = Resource<void*, vkFree>;
     using Tensor = Resource<vkdnnTensorDescriptor_t, vkdnnDestroyTensorDescriptor>;
     using Lrn = Resource<vkdnnLRNDescriptor_t, vkdnnDestroyLRNDescriptor>;
     using Dropout = Resource<vkdnnDropoutDescriptor_t, vkdnnDestroyDropoutDescriptor>;
@@ -365,20 +365,20 @@ class Vulkan : public VkApi
 public:
     explicit Vulkan(int ordinal)
     {
-        BENCH_OK(vkdnnSetDevice(ordinal));
-        BENCH_OK(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous));
+        BENCH_OK(vkSetDevice(ordinal));
+        BENCH_OK(vkSetExecutionMode(vkdnnExecutionAsynchronous));
         BENCH_OK(vkdnnCreate(handle_.out()));
     }
     ~Vulkan()
     {
         handle_.reset();
-        vkdnnDeviceReset();
+        vkDeviceReset();
     }
     auto handle() const { return handle_.get(); }
-    void allocate(Buffer& buf, size_t bytes) const { BENCH_OK(vkdnnMalloc(buf.out(), bytes)); }
-    void upload(void* to, const void* from, size_t bytes) const { BENCH_OK(vkdnnMemcpy(to, from, bytes, vkdnnMemcpyHostToDevice)); }
-    void clear(void* ptr, size_t bytes) const { BENCH_OK(vkdnnMemset(ptr, 0, bytes)); }
-    void sync() const { BENCH_OK(vkdnnDeviceSynchronize()); }
+    void allocate(Buffer& buf, size_t bytes) const { BENCH_OK(vkMalloc(buf.out(), bytes)); }
+    void upload(void* to, const void* from, size_t bytes) const { BENCH_OK(vkMemcpy(to, from, bytes, vkdnnMemcpyHostToDevice)); }
+    void clear(void* ptr, size_t bytes) const { BENCH_OK(vkMemset(ptr, 0, bytes)); }
+    void sync() const { BENCH_OK(vkDeviceSynchronize()); }
     static const char* timing(const Options&) { return "vulkan_window"; }
 
     template <typename Work, typename Reset>
@@ -390,16 +390,16 @@ public:
             reset();
             double gpu = 0;
             const auto begin = Clock::now();
-            BENCH_OK(vkdnnDiagnosticWindowBegin());
+            BENCH_OK(vkDiagnosticWindowBegin());
             try
             {
                 work();
             } catch (...)
             {
-                vkdnnDiagnosticWindowEnd(&gpu);
+                vkDiagnosticWindowEnd(&gpu);
                 throw;
             }
-            BENCH_OK(vkdnnDiagnosticWindowEnd(&gpu));
+            BENCH_OK(vkDiagnosticWindowEnd(&gpu));
             const double wall = wallUs(begin);
             if (i >= 0) { result.push_back({ gpu, wall }); }
         }

@@ -19,11 +19,11 @@
 int main()
 {
     int devices = 0;
-    auto status = vkdnnGetDeviceCount(&devices);
+    auto status = vkGetDeviceCount(&devices);
     if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && !devices)) { return 77; }
     RT(status);
     vkdnnDeviceProp prop{};
-    RT(vkdnnGetDeviceProperties(&prop, 0));
+    RT(vkGetDeviceProperties(&prop, 0));
     std::printf("GPU: %s\n", prop.name);
     vkdnnHandle_t handle;
     vkdnnTensorDescriptor_t xd, yd;
@@ -40,7 +40,7 @@ int main()
     // Compare clipped tiles and channel padding against integer-valued CPU sums.
     // Each direction reads the same original tensors. Nonzero beta also checks
     // input sites skipped by the pointwise downsampling lattice.
-    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW, int groups = 1, int dilation = 1, int strideW = 0, int dilationW = 0)
+    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW, int groups = 1, int dilation = 1, int strideW = 0, int dilationW = 0, float beta = -0.25f)
     {
         const int n = 2;
         if (!dilationW) { dilationW = dilation; }
@@ -61,14 +61,14 @@ int main()
         {
             for (size_t i = 0; i < values.size(); ++i) { values[i] = float(int((i * 7 + i / 13) % 11) - 5); }
             void* device = nullptr;
-            RT(vkdnnMalloc(&device, values.size() * sizeof(float)));
-            RT(vkdnnMemcpy(device, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+            RT(vkMalloc(&device, values.size() * sizeof(float)));
+            RT(vkMemcpy(device, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice));
             return device;
         };
         void* x = upload(input);
         void* weights = upload(filter);
         void* dy = upload(grad);
-        const float alpha = 0.5f, beta = -0.25f;
+        const float alpha = 0.5f;
         std::vector<float> dx(input.size()), dw(filter.size()), out(grad.size());
         for (int b = 0; b < n; ++b)
         {
@@ -102,25 +102,29 @@ int main()
         auto compare = [&](void* result, const std::vector<float>& expected, bool transformed = false)
         {
             std::vector<float> host(expected.size());
-            RT(vkdnnMemcpy(host.data(), result, host.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+            RT(vkMemcpy(host.data(), result, host.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
             for (size_t i = 0; i < host.size(); ++i)
             {
                 const float target = alpha * expected[i] + beta * 2;
-                if (transformed) { REQUIRE(std::abs(host[i] - target) <= 0.001f + 0.001f * std::abs(target)); }
+                if (transformed)
+                {
+                    if (!(std::abs(host[i] - target) <= 0.001f + 0.001f * std::abs(target))) { std::fprintf(stderr, "Winograd c=%d k=%d input=%dx%d size=%zu index=%zu got=%.9g expected=%.9g\n", c, k, h, w, host.size(), i, host[i], target); }
+                    REQUIRE(std::abs(host[i] - target) <= 0.001f + 0.001f * std::abs(target));
+                }
                 else
                 {
                     if (host[i] != target) { std::fprintf(stderr, "c=%d k=%d input=%dx%d kernel=%dx%d size=%zu index=%zu got=%g expected=%g\n", c, k, h, w, r, s, host.size(), i, host[i], target); }
                     REQUIRE(host[i] == target);
                 }
             }
-            RT(vkdnnFree(result));
+            RT(vkFree(result));
         };
         auto destination = [](size_t size)
         {
             std::vector<float> ones(size, 2);
             void* ptr = nullptr;
-            RT(vkdnnMalloc(&ptr, size * sizeof(float)));
-            RT(vkdnnMemcpy(ptr, ones.data(), size * sizeof(float), vkdnnMemcpyHostToDevice));
+            RT(vkMalloc(&ptr, size * sizeof(float)));
+            RT(vkMemcpy(ptr, ones.data(), size * sizeof(float), vkdnnMemcpyHostToDevice));
             return ptr;
         };
         void* result = destination(out.size());
@@ -129,7 +133,17 @@ int main()
         result = destination(dx.size());
         OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, result));
         compare(result, dx);
-        if (groups == 1 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && c >= 32 && k >= 64 && std::min(h, w) >= 8 && h * w >= 256)
+        // Check group-local weights, nonzero beta and both channel tails.
+        if (groups > 1 && groups <= 16 && width >= 16 && k / groups >= 16 && r == 3 && s == 3 && stride == 1 && strideW == 1 && dilation == 1 && dilationW == 1 && padH == 1 && padW == 1 && h >= 16 && w >= 16)
+        {
+            result = destination(out.size());
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, yd, result));
+            compare(result, out, true);
+            result = destination(dx.size());
+            OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, result));
+            compare(result, dx, true);
+        }
+        if (groups == 1 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && k >= 64 && ((c >= 32 && std::min(h, w) >= 8 && h * w >= 256) || (c >= 16 && std::min(h, w) >= 3 && h * w >= 96 && dilation == 1 && dilationW == 1 && strideW == 1)))
         {
             result = destination(dx.size());
             OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, result));
@@ -138,7 +152,7 @@ int main()
         result = destination(dw.size());
         OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, result));
         compare(result, dw);
-        if ((groups > 1 || (std::min(h, w) >= 4 && std::min(h, w) < 16)) && width >= 32 && k / groups >= 32 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && n * h * w >= 4096)
+        if ((groups > 1 || (std::min(h, w) >= 4 && std::min(h, w) < 16)) && width >= 32 && k / groups >= 32 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && (n * h * w >= 4096 || (groups == 1 && dilation == 1 && dilationW == 1 && strideW == 1 && n * h * w >= 256)))
         {
             result = destination(dw.size());
             OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, fd, result));
@@ -151,9 +165,9 @@ int main()
             OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1, nullptr, 0, &beta, fd, result));
             compare(result, dw);
         }
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(dy));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(dy));
     };
     // Complete spatial tiles with partial input and output channel tiles.
     checkTiles(1, 67, 1, 809, 1, 10, 1, 0, 0, 1, 1, 5);
@@ -207,6 +221,14 @@ int main()
     checkTiles(13, 13, 17, 19, 3, 3, 2, 1, 1, 13);
     checkTiles(96, 126, 15, 17, 3, 3, 1, 1, 1, 3);
     checkTiles(132, 134, 14, 17, 3, 3, 1, 1, 1, 2);
+    checkTiles(16, 8, 129, 129, 3, 3, 1, 1, 1, 2);
+    checkTiles(41, 67, 9, 19, 3, 3, 1, 1, 1);
+    checkTiles(51, 105, 19, 23, 3, 3, 1, 1, 1, 3);
+    checkTiles(130, 66, 21, 17, 3, 3, 1, 1, 1, 2, 1, 0, 0, 1.f);
+    checkTiles(27, 128, 17, 36, 3, 3, 1, 1, 1);
+    checkTiles(48, 80, 7, 15, 3, 3, 1, 1, 1);
+    checkTiles(31, 96, 5, 47, 3, 3, 1, 1, 1);
+    checkTiles(64, 81, 57, 3, 3, 3, 1, 1, 1);
     checkTiles(36, 54, 13, 17, 3, 3, 1, 1, 1, 3);
     checkTiles(66, 78, 18, 21, 3, 3, 2, 1, 1, 2);
     checkTiles(32, 96, 18, 20, 1, 1, 1, 0, 0);
@@ -216,6 +238,8 @@ int main()
     // Even spatial dimensions allow direct sampled GEMM. The larger case
     // also exercises multiple input-gradient and filter-gradient tiles.
     checkTiles(64, 64, 18, 20, 1, 1, 2, 0, 0);
+    checkTiles(64, 64, 35, 37, 1, 1, 2, 0, 0, 1, 1, 0, 0, 1.f);
+    checkTiles(64, 64, 36, 38, 1, 1, 2, 0, 0, 1, 1, 0, 0, 1.f);
     checkTiles(64, 64, 90, 92, 1, 1, 2, 0, 0);
     checkTiles(96, 64, 32, 34, 3, 3, 2, 1, 1);
     checkTiles(71, 97, 17, 20, 1, 1, 2, 0, 0);
@@ -235,19 +259,19 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(2 * c * rows * cols, 1), filter(k * c, 1), output(2 * k * rows * cols, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         const float forward = 1 + a * c, back = 1 + a * k * forward;
         for (float v : output)
         {
@@ -261,9 +285,9 @@ int main()
         {
             REQUIRE(std::abs(v - (1 + a * 2 * rows * cols * forward * back)) < 0.01f);
         }
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // Pointwise convolution with partial spatial tiles and a per-image weight gradient.
     {
@@ -274,19 +298,19 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(2 * c * rows * cols, 1), filter(k * c, 1), output(2 * k * rows * cols, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         const float forward = 1 + a * c, back = 1 + a * k * forward;
         for (float v : output)
         {
@@ -300,9 +324,9 @@ int main()
         {
             REQUIRE(std::abs(v - (1 + a * 2 * rows * cols * forward * back)) < 0.01f);
         }
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // Stride-two convolution, including a partial row block.
     {
@@ -313,19 +337,19 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(c * rows * cols, 1), filter(k * c * 9, 1), output(k * rows * cols / 4, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         REQUIRE(output.front() == 1 + a * c * 4);
         REQUIRE(output.back() == 1 + a * c * 9);
         REQUIRE(input.front() == 1 + a * k * output.front());
@@ -338,9 +362,9 @@ int main()
             }
         }
         REQUIRE(std::abs(filter[4] - expected) < 0.001);
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // RGB stride-two convolution with partial tiles.
     {
@@ -351,19 +375,19 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 3, 3, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(c * rows * cols, 1), filter(k * c * 49, 1), output(k * rows * cols / 4, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         REQUIRE(output.front() == 1 + a * c * 16);
         REQUIRE(output.back() == 1 + a * c * 25);
         REQUIRE(input.front() == 1 + a * k * (output[0] + output[1] + output[cols / 2] + output[cols / 2 + 1]));
@@ -373,9 +397,9 @@ int main()
             for (int j = 0; j < cols / 2; j++) { expected += a * input[2 * i * cols + 2 * j] * output[i * (cols / 2) + j]; }
         }
         REQUIRE(std::abs(filter[24] - expected) < 0.01);
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // Pointwise convolution with an unaligned channel stride.
     {
@@ -387,26 +411,26 @@ int main()
         std::vector<float> input(c * rows * cols, 1), filter(k * c, 1), output(k * rows * cols, 1);
         OK(vkdnnSetConvolutionGroupCount(cd, 1));
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         REQUIRE(output.back() == 1 + a * c);
         REQUIRE(input.back() == 1 + a * k * output.back());
         double expected = 1 + double(rows * cols) * a * input.back() * output.back();
         REQUIRE(std::abs(filter.back() - expected) < 0.001);
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // Grouped convolution with eight channels per group.
     {
@@ -418,28 +442,28 @@ int main()
         std::vector<float> input(c * rows * cols, 1), filter(k * 72, 1), output(k * rows * cols, 1);
         OK(vkdnnSetConvolutionGroupCount(cd, 3));
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         REQUIRE(output.front() == 1 + a * 32);
         REQUIRE(output[cols + 1] == 1 + a * 72);
         double expected = 1;
         for (int i = 0; i < rows * cols; i++) { expected += a * input[i] * output[i]; }
         REQUIRE(std::abs(filter[4] - expected) < 0.001);
         REQUIRE(input.front() == 1 + a * 8 * (output[0] + output[1] + output[cols] + output[cols + 1]));
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
         OK(vkdnnSetConvolutionGroupCount(cd, 1));
     }
     // Depthwise convolution with a dilated kernel and partial edge tiles.
@@ -452,28 +476,28 @@ int main()
         std::vector<float> input(c * rows * cols, 1), filter(k * 25, 1), output(k * rows * cols, 1);
         OK(vkdnnSetConvolutionGroupCount(cd, c));
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         REQUIRE(output.front() == 1 + a * 9);
         REQUIRE(output[cols * 4 + 4] == 1 + a * 25);
         double expected = 1;
         for (int i = 0; i < rows * cols; i++) { expected += a * input[i] * output[i]; }
         REQUIRE(std::abs(filter[12] - expected) < 0.001);
         REQUIRE(input.front() == 1 + a * (output[0] + output[2] + output[4] + output[2 * cols] + output[2 * cols + 2] + output[2 * cols + 4] + output[4 * cols] + output[4 * cols + 2] + output[4 * cols + 4]));
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
         OK(vkdnnSetConvolutionGroupCount(cd, 1));
     }
     // Horizontal filter, padded output channels and multiple input rows.
@@ -485,19 +509,19 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 0, 1, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(c * rows * cols, 1), filter(k * c * 3, 1), output(k * rows * cols, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         REQUIRE(output.front() == 1 + a * c * 2);
         REQUIRE(output[1] == 1 + a * c * 3);
         REQUIRE(input.front() == 1 + a * k * (output[0] + output[1]));
@@ -507,9 +531,9 @@ int main()
             value += double(a) * input[i] * output[i];
         }
         REQUIRE(std::abs(filter[1] - value) < value * 1e-5);
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // Overlapping windows, corner gradients and split filter reduction.
     for (int side : { 3, 5 })
@@ -521,19 +545,19 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, side / 2, side / 2, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(c * rows * cols, 1), filter(k * c * side * side, 1), output(k * rows * cols, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         REQUIRE(output.front() == 1 + a * c * (side / 2 + 1) * (side / 2 + 1));
         REQUIRE(output[2 * cols + 2] == 1 + a * c * side * side);
         float corner = 1;
@@ -551,9 +575,9 @@ int main()
             value += double(a) * input[i] * output[i];
         }
         REQUIRE(std::abs(filter[side * side / 2] - value) < value * 1e-5);
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // A partial spatial tile in the stride-two patch reduction.
     {
@@ -564,26 +588,26 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, side, side, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(c * side * side * rows * cols, 1), filter(k * c * side * side, 1), output(k * rows * cols, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = 0.015625f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         float forward = 1 + a * c * side * side, back = 1 + a * k * forward;
         for (float value : output) { REQUIRE(value == forward); }
         for (float value : input) { REQUIRE(value == back); }
         for (float value : filter) { REQUIRE(std::abs(value - (1 + a * rows * cols * forward * back)) < 512); }
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // Exercise both large patch GEMM and the small patch split reduction.
     for (int side : { 4, 8 })
@@ -595,26 +619,26 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, side, side, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(c * side * side * rows * cols, 1), filter(k * c * side * side, 1), output(k * rows * cols, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float a = .5f, b = 1;
         OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
         OK(vkdnnConvolutionBackwardData(handle, &a, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &b, xd, x));
         OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         float forward = 1 + a * c * side * side, back = 1 + a * k * forward;
         for (float value : output) { REQUIRE(value == forward); }
         for (float value : input) { REQUIRE(value == back); }
         for (float value : filter) { REQUIRE(std::abs(value - (1 + a * rows * cols * forward * back)) < 512); }
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // Cropped stride-two RGB: incomplete spatial tiles and padding with a NaN tap.
     {
@@ -625,20 +649,20 @@ int main()
         OK(vkdnnSetConvolution2dDescriptor(cd, 3, 3, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
         std::vector<float> input(3 * h * w, 1), filter(k * 48, 1), output(k * rows * cols, 1);
         void *x, *weights, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&weights, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float alpha = .5f, beta = 1;
         OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, y, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, x));
-        RT(vkdnnMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(input.data(), x, input.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         for (float value : input) { REQUIRE(value == 1 + 2 * k); }
         filter[0] = NAN;
-        RT(vkdnnMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, y));
-        RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         for (int row = 0; row < rows; ++row)
         {
             for (int col = 0; col < cols; ++col)
@@ -649,9 +673,9 @@ int main()
                 REQUIRE(top >= 0 && left >= 0 ? std::isnan(result) : result == 1 + alpha * valid * 3 * (1 + 2 * k));
             }
         }
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(weights));
-        RT(vkdnnFree(y));
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
     }
     // RGB filter panels: a nonfinite gradient may only affect taps that
     // actually reach the input. Cover the spatial tail and split reduction.
@@ -665,15 +689,15 @@ int main()
         std::vector<float> input(n * c * h * w, 1), gradient(n * k * h * w / 4, 1), filter(k * c * side * side, 2);
         gradient[0] = NAN;
         void *x, *dy, *dw;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&dy, gradient.size() * sizeof(float)));
-        RT(vkdnnMalloc(&dw, filter.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(dy, gradient.data(), gradient.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(dw, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&dy, gradient.size() * sizeof(float)));
+        RT(vkMalloc(&dw, filter.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(dy, gradient.data(), gradient.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(dw, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float alpha = .5f, beta = 1;
         OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x, yd, dy, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, dw));
-        RT(vkdnnMemcpy(filter.data(), dw, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(filter.data(), dw, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         for (int tap = 0; tap < side * side; ++tap)
         {
             const int fy = tap / side, fx = tap % side;
@@ -696,9 +720,9 @@ int main()
                 REQUIRE(bad ? std::isnan(actual) : actual == alpha * n * count + 2);
             }
         }
-        RT(vkdnnFree(x));
-        RT(vkdnnFree(dy));
-        RT(vkdnnFree(dw));
+        RT(vkFree(x));
+        RT(vkFree(dy));
+        RT(vkFree(dw));
     }
 
     {
@@ -711,18 +735,18 @@ int main()
         input[0] = NAN;
         filter[c * 9] = NAN;
         void *x, *f, *y;
-        RT(vkdnnMalloc(&x, input.size() * sizeof(float)));
-        RT(vkdnnMalloc(&f, filter.size() * sizeof(float)));
-        RT(vkdnnMalloc(&y, output.size() * sizeof(float)));
-        RT(vkdnnMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        RT(vkdnnMemcpy(f, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&f, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(f, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
         const float alpha = 1;
         for (float beta : { 0.f, 1.f })
         {
             std::fill(output.begin(), output.end(), beta == 0 ? NAN : 2.f);
-            RT(vkdnnMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+            RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
             OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, f, cd, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, y));
-            RT(vkdnnMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+            RT(vkMemcpy(output.data(), y, output.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
             for (int batch = 0; batch < n; ++batch)
             {
                 for (int channel = 0; channel < k; ++channel)
@@ -740,9 +764,9 @@ int main()
                 }
             }
         }
-        RT(vkdnnFree(y));
-        RT(vkdnnFree(f));
-        RT(vkdnnFree(x));
+        RT(vkFree(y));
+        RT(vkFree(f));
+        RT(vkFree(x));
     }
     // N,C,H,W,K,KH,KW,PH,PW,SH,SW,DH,DW,G (includes a depthwise multiplier).
     const int cases[][14] = {
@@ -787,14 +811,14 @@ int main()
             for (int i = 0; i < xs; ++i) { x[i] = float(i % 19 - 9) * 0.11f; }
             for (int i = 0; i < fs; ++i) { f[i] = float(i % 13 - 6) * 0.13f; }
             void *dx, *df, *dy;
-            RT(vkdnnMalloc(&dx, xs * 4 + 4));
-            RT(vkdnnMalloc(&df, fs * 4 + 4));
-            RT(vkdnnMalloc(&dy, ys * 4 + 4));
+            RT(vkMalloc(&dx, xs * 4 + 4));
+            RT(vkMalloc(&df, fs * 4 + 4));
+            RT(vkMalloc(&dy, ys * 4 + 4));
             void* xp = static_cast<char*>(dx) + 4;
             void* fp = static_cast<char*>(df) + 4;
             void* yp = static_cast<char*>(dy) + 4;
-            RT(vkdnnMemcpy(xp, x.data(), xs * 4, vkdnnMemcpyHostToDevice));
-            RT(vkdnnMemcpy(fp, f.data(), fs * 4, vkdnnMemcpyHostToDevice));
+            RT(vkMemcpy(xp, x.data(), xs * 4, vkdnnMemcpyHostToDevice));
+            RT(vkMemcpy(fp, f.data(), fs * 4, vkdnnMemcpyHostToDevice));
             float alpha = 1.25f, beta = 0;
             auto forward = [&](const void* a, const void* input, const void* weights, void* out)
             {
@@ -805,7 +829,7 @@ int main()
                 beta = b;
                 initial.assign(ys, NAN);
                 if (b != 0) { initial.assign(ys, 2.f); }
-                RT(vkdnnMemcpy(yp, initial.data(), ys * 4, vkdnnMemcpyHostToDevice));
+                RT(vkMemcpy(yp, initial.data(), ys * 4, vkdnnMemcpyHostToDevice));
                 OK(forward(&alpha, xp, fp, yp));
                 for (int bn = 0; bn < n; ++bn)
                 {
@@ -840,27 +864,27 @@ int main()
                         }
                     }
                 }
-                RT(vkdnnMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
+                RT(vkMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
                 for (int i = 0; i < ys; ++i) { REQUIRE(std::abs(actual[i] - expected[i]) < 5e-5f * std::max(1.f, std::abs(expected[i]))); }
             }
             alpha = 0;
             beta = 0;
             OK(forward(&alpha, nullptr, nullptr, yp));
-            RT(vkdnnMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
+            RT(vkMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
             for (float v : actual) { REQUIRE(v == 0); }
             beta = -0.5f;
             initial.assign(ys, 2.f);
-            RT(vkdnnMemcpy(yp, initial.data(), ys * 4, vkdnnMemcpyHostToDevice));
+            RT(vkMemcpy(yp, initial.data(), ys * 4, vkdnnMemcpyHostToDevice));
             OK(forward(&alpha, nullptr, nullptr, yp));
-            RT(vkdnnMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
+            RT(vkMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
             for (float v : actual) { REQUIRE(v == -1); }
             alpha = 1;
             beta = 0;
             initial.assign(ys, NAN);
-            RT(vkdnnMemcpy(yp, initial.data(), ys * 4, vkdnnMemcpyHostToDevice));
+            RT(vkMemcpy(yp, initial.data(), ys * 4, vkdnnMemcpyHostToDevice));
             beta = 1;
             OK(forward(&alpha, xp, fp, yp));
-            RT(vkdnnMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
+            RT(vkMemcpy(actual.data(), yp, ys * 4, vkdnnMemcpyDeviceToHost));
             for (float value : actual) { REQUIRE(std::isnan(value)); }
             beta = 0;
             REQUIRE(forward(nullptr, xp, fp, yp) == VKDNN_STATUS_BAD_PARAM);
@@ -871,26 +895,26 @@ int main()
             REQUIRE(forward(&alpha, xp, static_cast<char*>(fp) + 4, yp) == VKDNN_STATUS_BAD_PARAM);
             REQUIRE(forward(&alpha, xp, fp, static_cast<char*>(yp) + 4) == VKDNN_STATUS_BAD_PARAM);
             void* alias;
-            RT(vkdnnMalloc(&alias, size_t(std::max({ xs, fs, ys })) * 4));
+            RT(vkMalloc(&alias, size_t(std::max({ xs, fs, ys })) * 4));
             REQUIRE(forward(&alpha, alias, fp, alias) == VKDNN_STATUS_NOT_SUPPORTED);
             REQUIRE(forward(&alpha, xp, alias, alias) == VKDNN_STATUS_NOT_SUPPORTED);
-            RT(vkdnnFree(alias));
+            RT(vkFree(alias));
             if (devices > 1)
             {
-                RT(vkdnnSetDevice(1));
+                RT(vkSetDevice(1));
                 REQUIRE(forward(&alpha, xp, fp, yp) == VKDNN_STATUS_BAD_PARAM);
                 void* foreign;
-                RT(vkdnnMalloc(&foreign, xs * 4));
-                RT(vkdnnSetDevice(0));
+                RT(vkMalloc(&foreign, xs * 4));
+                RT(vkSetDevice(0));
                 REQUIRE(forward(&alpha, foreign, fp, yp) == VKDNN_STATUS_BAD_PARAM);
-                RT(vkdnnSetDevice(1));
-                RT(vkdnnFree(foreign));
-                RT(vkdnnSetDevice(0));
+                RT(vkSetDevice(1));
+                RT(vkFree(foreign));
+                RT(vkSetDevice(0));
             }
-            RT(vkdnnDeviceSynchronize());
-            RT(vkdnnFree(dx));
-            RT(vkdnnFree(df));
-            RT(vkdnnFree(dy));
+            RT(vkDeviceSynchronize());
+            RT(vkFree(dx));
+            RT(vkFree(df));
+            RT(vkFree(dy));
             REQUIRE(forward(&alpha, xp, fp, yp) == VKDNN_STATUS_BAD_PARAM);
         }
     }
@@ -927,23 +951,23 @@ int main()
     OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 1, 1));
     OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 1, 1, 1, 1));
     void* data;
-    RT(vkdnnMalloc(&data, 12));
+    RT(vkMalloc(&data, 12));
     void* weights = static_cast<char*>(data) + 4;
     void* output = static_cast<char*>(data) + 8;
     float value = NAN, weight = 1, a = 1, b = 0, result;
-    RT(vkdnnMemcpy(data, &value, 4, vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(weights, &weight, 4, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(data, &value, 4, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(weights, &weight, 4, vkdnnMemcpyHostToDevice));
     OK(vkdnnConvolutionForward(handle, &a, xd, data, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, data, 12, &b, yd, output));
-    RT(vkdnnMemcpy(&result, output, 4, vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(&result, output, 4, vkdnnMemcpyDeviceToHost));
     REQUIRE(std::isnan(result));
     value = 1;
     weight = NAN;
-    RT(vkdnnMemcpy(data, &value, 4, vkdnnMemcpyHostToDevice));
-    RT(vkdnnMemcpy(weights, &weight, 4, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(data, &value, 4, vkdnnMemcpyHostToDevice));
+    RT(vkMemcpy(weights, &weight, 4, vkdnnMemcpyHostToDevice));
     OK(vkdnnConvolutionForward(handle, &a, xd, data, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, output));
-    RT(vkdnnMemcpy(&result, output, 4, vkdnnMemcpyDeviceToHost));
+    RT(vkMemcpy(&result, output, 4, vkdnnMemcpyDeviceToHost));
     REQUIRE(std::isnan(result));
-    RT(vkdnnFree(data));
+    RT(vkFree(data));
     float one = 1, zero = 0;
     REQUIRE(vkdnnConvolutionForward(handle, &one, xd, nullptr, fd, nullptr, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &zero, yd, nullptr) == VKDNN_STATUS_BAD_PARAM);
     OK(vkdnnDestroyConvolutionDescriptor(cd));
@@ -953,6 +977,6 @@ int main()
     OK(vkdnnDestroyTensorDescriptor(xd));
     OK(vkdnnDestroyTensorDescriptor(yd));
     OK(vkdnnDestroy(handle));
-    RT(vkdnnDeviceReset());
+    RT(vkDeviceReset());
     std::puts("PASS: direct convolution CPU references, groups/depthwise, flip, alpha/beta, bounds");
 }

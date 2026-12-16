@@ -23,22 +23,22 @@ struct Buffer
     float* data;
     Buffer(size_t count, size_t offset)
     {
-        RT(vkdnnMalloc(&base, (count + offset) * sizeof(float)));
+        RT(vkMalloc(&base, (count + offset) * sizeof(float)));
         data = static_cast<float*>(base) + offset;
     }
-    ~Buffer() { RT(vkdnnFree(base)); }
-    void put(const std::vector<float>& values) { RT(vkdnnMemcpy(data, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice)); }
+    ~Buffer() { RT(vkFree(base)); }
+    void put(const std::vector<float>& values) { RT(vkMemcpy(data, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice)); }
     std::vector<float> get(size_t count) const
     {
         std::vector<float> values(count);
-        RT(vkdnnMemcpy(values.data(), data, count * sizeof(float), vkdnnMemcpyDeviceToHost));
+        RT(vkMemcpy(values.data(), data, count * sizeof(float), vkdnnMemcpyDeviceToHost));
         return values;
     }
 };
 
 void verify(vkdnnExecutionMode mode, int n, int c, int h, int w, size_t offset)
 {
-    RT(vkdnnSetExecutionMode(mode));
+    RT(vkSetExecutionMode(mode));
     vkdnnHandle_t handle;
     vkdnnTensorDescriptor_t dyDesc, dbDesc;
     DNN(vkdnnCreate(&handle));
@@ -111,7 +111,7 @@ void verifyRandom()
         const int area = h * w, n = (262144 + area - 1) / area + 2 + int(rng() % 21);
         DNN(vkdnnSetTensor4dDescriptor(dyDesc, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, h, w));
         DNN(vkdnnSetTensor4dDescriptor(dbDesc, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, c, 1, 1));
-        RT(vkdnnSetExecutionMode(trial % 2 ? vkdnnExecutionAsynchronous : vkdnnExecutionSynchronous));
+        RT(vkSetExecutionMode(trial % 2 ? vkdnnExecutionAsynchronous : vkdnnExecutionSynchronous));
         std::vector<float> values(size_t(n) * c * area), old(c);
         std::vector<double> ref(c);
         for (size_t i = 0; i < values.size(); ++i)
@@ -187,19 +187,19 @@ void verifyRandom()
     DNN(vkdnnDestroyTensorDescriptor(dbDesc));
     DNN(vkdnnDestroyTensorDescriptor(dyDesc));
     DNN(vkdnnDestroy(handle));
-    RT(vkdnnDeviceReset());
+    RT(vkDeviceReset());
 }
 
 int main()
 {
     int devices = 0;
-    auto status = vkdnnGetDeviceCount(&devices);
+    auto status = vkGetDeviceCount(&devices);
     if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && !devices)) { return 77; }
     RT(status);
     verify(vkdnnExecutionAsynchronous, 83, 3, 41, 79, 1);
-    RT(vkdnnDeviceReset());
+    RT(vkDeviceReset());
     verify(vkdnnExecutionSynchronous, 72, 2, 64, 64, 0);
-    RT(vkdnnDeviceReset());
+    RT(vkDeviceReset());
     verifyRandom();
     std::puts("PASS: chunked convolution bias, randomized NCHW offsets and tails, beta0/1/general, nonfinite values, queued reuse and reset");
 }

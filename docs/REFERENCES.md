@@ -6,13 +6,22 @@
 
 | 项目 | 参考内容 | vkdnn 记录 |
 |---|---|---|
-| [Tencent/ncnn](https://github.com/Tencent/ncnn/tree/master/src/layer/vulkan) | Vulkan 算子调度、GEMM 分块、共享内存与转置读取。仓库中的 `third_party/ncnn` 供阅读参考。 | [算子说明](CNN_OPERATORS.md) |
+| [Tencent/ncnn](https://github.com/Tencent/ncnn/tree/master/src/layer/vulkan) | Vulkan 算子调度、GEMM 分块、共享内存与转置读取。 | [算子说明](CNN_OPERATORS.md) |
 | [crafcat7/ncnn-MoE-Runtime](https://github.com/crafcat7/ncnn-MoE-Runtime/tree/ce987bd7a067ecc9fbe0bcf86f7cc016f0a92ed6/src/kernels/vulkan) | 分组查询共享 K/V、分段结果合并、同分时稳定选块。vkdnn 另行实现训练梯度。 | [分组查询与选块](NOT_CONVOLUTION.md#study42) |
 | [732857315/nncoss](https://github.com/732857315/nncoss/tree/b027a960d81923c2d5ad686f8131b8fc47b58992/crates/nncoss-gpu-kernels/src) | 逐行可见区间、注意力裁剪、分组 SwiGLU 与投影融合。 | [区间注意力与门控](NOT_CONVOLUTION.md#study49) |
 | [GIBEREZ/ncnn-cuda](https://github.com/GIBEREZ/ncnn-cuda/tree/8e1a3413b8f1e6d93735c49a87a9d17046a1e8b1/src/layer/cuda) | 通道重排、Softmax、内积归约、窄矩阵分块和池化窗口复用。重叠池化前向的邻居交换候选经测试未采用。 | [通道与池化](NOT_CONVOLUTION.md#study48)、[投影与反向](NOT_CONVOLUTION.md#study49) |
 | [PyTorch](https://github.com/pytorch/pytorch/tree/134179474539648ba7dee1317959529fbd0e7f89/aten/src/ATen/native) | 卷积及池化反向语义、CUDA 注意力选型、GQA、分块 Softmax 及梯度。另用于精度与性能对照。 | [CNN 反向](CNN_OPERATORS.md)、[注意力](NOT_CONVOLUTION.md#study45) |
 | [NVIDIA/CUTLASS](https://github.com/NVIDIA/cutlass/tree/f7b19de32c5d1f3cedfc735c2849f12b537522ee) | SIMT 矩阵乘法、线程输出分块、隐式 GEMM 卷积与流水调度。 | [开发记录](../DEVELOPMENT.md) |
 | [ROCm/rocBLAS](https://github.com/ROCm/rocm-libraries/blob/develop/projects/rocblas/library/src/tensile_host.cpp) 与 [Tensile](https://github.com/ROCm/rocm-libraries/blob/develop/shared/tensile/Tensile/Common.py) | 按问题规格和设备选核，联合研究寄存器分块、归约深度、预取距离和工作组遍历顺序。 | [矩阵运算](BLAS.md) |
+
+<a id="gemm55"></a>
+### 严格 FP32 GEMM 调研
+
+以下资料用于[调度与预取研究](NOT_CONVOLUTION.md#study55-gemm)，本轮仅作分析与候选设计。
+
+- Osama 等，[Stream-K: Work-centric Parallel Decomposition for Dense Matrix-Matrix Multiplication on the GPU](https://arxiv.org/abs/2301.03598)，第 5.2 节。对照 [CUTLASS 的 Stream-K 分块选择](https://github.com/NVIDIA/cutlass/blob/3608c7be74ef2b3e3710a14b732470a570fe33bb/include/cutlass/gemm/threadblock/threadblock_swizzle_streamk.h)，分析最后一整批与剩余工作合并的条件和归约代价。
+- [CLBlast 的 GEMM 路径说明](https://github.com/CNugteren/CLBlast/blob/e040b54eb94db94d22131658d96ccbe0711ec5aa/doc/details_gemm.md)及[主循环](https://github.com/CNugteren/CLBlast/blob/e040b54eb94db94d22131658d96ccbe0711ec5aa/src/kernels/level3/xgemm_part3.opencl)。比较通用直接计算、预排布、独立缓存 A/B 和循环展开。
+- [yzhaiustc 的 SGEMM Kernel 11](https://github.com/yzhaiustc/Optimizing-SGEMM-on-NVIDIA-Turing-GPUs/blob/a5c0d6ce593553cdf87848821b1433d7930d0cc4/include/kernel11.cuh)。对照全局内存预取、共享内存双缓冲和寄存器交替加载。
 
 ## 早期实验与实现对照
 

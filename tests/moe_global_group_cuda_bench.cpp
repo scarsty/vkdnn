@@ -61,7 +61,7 @@ void benchmark(Shape shape, vkdnnHandle_t handle, cudaStream_t stream)
     std::array<float*, 7> vk{}, cu{};
     for (size_t i = 0; i < lengths.size(); ++i)
     {
-        check(vkdnnMalloc(reinterpret_cast<void**>(&vk[i]), lengths[i] * sizeof(float)));
+        check(vkMalloc(reinterpret_cast<void**>(&vk[i]), lengths[i] * sizeof(float)));
         check(cudaMalloc(reinterpret_cast<void**>(&cu[i]), lengths[i] * sizeof(float)));
     }
     // Each group has multiple crops with the same dominant channel; no empty-cluster race
@@ -74,7 +74,7 @@ void benchmark(Shape shape, vkdnnHandle_t handle, cudaStream_t stream)
         input[i] = float((i * 17) % 13 - 6) * 0.001f + (c == group ? 1.0f : 0.0f);
         if (i / crop >= shape.groups && c == (group + 1) % shape.groups) { input[i] += 0.15f; }
     }
-    check(vkdnnMemcpy(vk[0], input.data(), lengths[0] * sizeof(float), vkdnnMemcpyHostToDevice));
+    check(vkMemcpy(vk[0], input.data(), lengths[0] * sizeof(float), vkdnnMemcpyHostToDevice));
     check(cudaMemcpy(cu[0], input.data(), lengths[0] * sizeof(float), cudaMemcpyHostToDevice));
     auto vulkan = [&](bool init, bool update)
     {
@@ -93,7 +93,7 @@ void benchmark(Shape shape, vkdnnHandle_t handle, cudaStream_t stream)
     for (size_t idx : { 1u, 2u, 5u })
     {
         std::vector<float> a(lengths[idx]), b(lengths[idx]);
-        check(vkdnnMemcpy(a.data(), vk[idx], lengths[idx] * sizeof(float), vkdnnMemcpyDeviceToHost));
+        check(vkMemcpy(a.data(), vk[idx], lengths[idx] * sizeof(float), vkdnnMemcpyDeviceToHost));
         check(cudaMemcpy(b.data(), cu[idx], lengths[idx] * sizeof(float), cudaMemcpyDeviceToHost));
         if (a != b) { throw std::runtime_error("Vulkan and CCCC CUDA output, route IDs, or counts differ"); }
     }
@@ -108,17 +108,17 @@ void benchmark(Shape shape, vkdnnHandle_t handle, cudaStream_t stream)
             },
             []
             {
-                check(vkdnnDiagnosticWindowBegin());
+                check(vkDiagnosticWindowBegin());
             },
             []
             {
                 double us = 0;
-                check(vkdnnDiagnosticWindowEnd(&us));
+                check(vkDiagnosticWindowEnd(&us));
                 return us;
             },
             []
             {
-                check(vkdnnDeviceSynchronize());
+                check(vkDeviceSynchronize());
             });
         const auto c = measure([&]
             {
@@ -147,7 +147,7 @@ void benchmark(Shape shape, vkdnnHandle_t handle, cudaStream_t stream)
     check(cudaEventDestroy(first));
     for (size_t i = 0; i < lengths.size(); ++i)
     {
-        check(vkdnnFree(vk[i]));
+        check(vkFree(vk[i]));
         check(cudaFree(cu[i]));
     }
 }
@@ -166,12 +166,12 @@ int main(int argc, char** argv)
         std::array<char, 8> vulkanLuid{}, cudaLuid{};
         unsigned nodeMask = 0;
         cudaDeviceProp properties{};
-        check(vkdnnGetDeviceLuid(vulkanLuid.data(), vkDevice));
+        check(vkGetDeviceLuid(vulkanLuid.data(), vkDevice));
         check(cudaGetDeviceProperties(&properties, cudaDevice));
         std::copy_n(properties.luid, cudaLuid.size(), cudaLuid.begin());
         nodeMask = properties.luidDeviceNodeMask;
         if (vulkanLuid != cudaLuid || nodeMask == 0) { throw std::runtime_error("Vulkan and CUDA devices must be the same Windows adapter"); }
-        check(vkdnnSetDevice(vkDevice));
+        check(vkSetDevice(vkDevice));
         check(cudaSetDevice(cudaDevice));
         vkdnnHandle_t handle = nullptr;
         check(vkdnnCreate(&handle));

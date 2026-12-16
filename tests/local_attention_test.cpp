@@ -15,8 +15,8 @@ using Vec = std::vector<double>;
 struct Buffer
 {
     void* p = nullptr;
-    explicit Buffer(size_t n) { check(vkdnnMalloc(&p, n * 4) == vkdnnSuccess, "malloc"); }
-    ~Buffer() { vkdnnFree(p); }
+    explicit Buffer(size_t n) { check(vkMalloc(&p, n * 4) == vkdnnSuccess, "malloc"); }
+    ~Buffer() { vkFree(p); }
     void put(const Vec& v)
     {
         std::vector<float> f(v.size());
@@ -24,12 +24,12 @@ struct Buffer
             {
                 return static_cast<float>(x);
             });
-        check(vkdnnMemcpy(p, f.data(), 4 * f.size(), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+        check(vkMemcpy(p, f.data(), 4 * f.size(), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
     }
     void compare(const Vec& ref)
     {
         std::vector<float> f(ref.size());
-        check(vkdnnMemcpy(f.data(), p, 4 * f.size(), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
+        check(vkMemcpy(f.data(), p, 4 * f.size(), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
         for (size_t i = 0; i < f.size(); ++i)
         {
             if (!(std::abs(f[i] - ref[i]) < 3e-4 * (1 + std::abs(ref[i]))))
@@ -158,7 +158,7 @@ void run(vkdnnHandle_t h, bool shared)
 int main()
 {
     int n = 0;
-    auto status = vkdnnGetDeviceCount(&n);
+    auto status = vkGetDeviceCount(&n);
     if (status == vkdnnErrorNoDevice || (status == vkdnnSuccess && !n)) { return 77; }
     try
     {

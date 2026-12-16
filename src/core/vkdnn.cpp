@@ -3652,10 +3652,11 @@ static bool supportsWinogradTransform(ContextHandle context, vkdnnMemory_t x, vk
     const auto& limits = context->properties.limits;
     // Forward and filter transforms mask partial 4x4 tiles. A long axis can supply enough
     // work even when the other axis spans only one complete tile.
+    // For dX the transform also masks partial tiles along a short spatial axis.
     const bool thinTransform = p.op != 1 && !grouped && p.dh == 1 && p.dw == 1 && p.oh >= 4 && p.ow >= 4;
     return p.mode == 1 && (grouped || (p.groups == 1 && p.fc == p.c)) && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
         && p.dh >= 1 && p.dw >= 1 && p.dh <= 16 && p.dw <= 16 && p.ph <= p.dh && p.pw <= p.dw
-        && p.c <= 2048 && p.k <= 2048 && p.n <= 64 && p.h <= 2048 && p.w <= 2048 && p.oh <= 2048 && p.ow <= 2048 && (thinTransform || (p.oh >= 16 && p.ow >= 16) || (p.op == 1 && p.dh == 1 && p.dw == 1 && p.oh >= 8 && p.ow >= 8 && p.oh * p.ow >= 256))
+        && p.c <= 2048 && p.k <= 2048 && p.n <= 64 && p.h <= 2048 && p.w <= 2048 && p.oh <= 2048 && p.ow <= 2048 && (thinTransform || (p.oh >= 16 && p.ow >= 16) || (p.op == 1 && p.dh == 1 && p.dw == 1 && p.oh >= 3 && p.ow >= 3 && p.oh * p.ow >= 96))
         && context->preserveFloat32 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128
         && x->size <= limits.maxStorageBufferRange && w->size <= limits.maxStorageBufferRange && y->size <= limits.maxStorageBufferRange;
 }
@@ -3666,7 +3667,7 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
     const uint64_t capacity = limits.maxStorageBufferRange / 4, gridLimit = uint64_t(limits.maxComputeWorkGroupCount[0]) * limits.maxComputeWorkGroupCount[1];
     const bool grouped = params.groups > 1;
     if (grouped && (params.op != 2 || params.nan != 305 || !vkdnn::groupTransform(params.n, params.c, params.k, params.h, params.w, params.groups) || params.fc != params.c / params.groups || params.dh != 1 || params.dw != 1 || params.ph != 1 || params.pw != 1)) { return vkdnnErrorNotSupported; }
-    const bool wideGeometry = params.c >= 32 && params.k >= 32 && (grouped || uint64_t(params.oh) * params.ow * params.n >= 4096) && supportsWinogradTransform(context, x, w, y, params, grouped);
+    const bool wideGeometry = params.c >= 32 && params.k >= 32 && (grouped || uint64_t(params.oh) * params.ow * params.n >= 256) && supportsWinogradTransform(context, x, w, y, params, grouped);
     if (!wideGeometry) { return vkdnnErrorNotSupported; }
     const uint64_t wideTiles = uint64_t(winogradExtent(params.oh, params.dh)) * winogradExtent(params.ow, params.dw) * params.n;
     const uint32_t wideBlocks = uint32_t((wideTiles + 31) / 32);
@@ -3741,18 +3742,26 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
 static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, bool query)
 {
     const auto& limits = context->properties.limits;
-    if (params.op > 1 || params.alpha == 0 || params.c < (params.op == 1 && params.dh == 1 && params.dw == 1 ? 32u : 64u) || params.k < 64 || params.n < 1 || x == y || w == y || !supportsWinogradTransform(context, x, w, y, params)
+    const uint32_t groups = params.groups;
+    const bool grouped = groups > 1;
+    if (!groups || (grouped && (!vkdnn::groupImageGeometry(params.n, params.c, params.k, params.h, params.w, groups) || params.fc != params.c / groups || params.dh != 1 || params.dw != 1 || params.ph != 1 || params.pw != 1))) { return vkdnnErrorNotSupported; }
+    if (params.op > 1 || params.alpha == 0 || params.c < (params.dh == 1 && params.dw == 1 ? 8u : 64u) || params.k < (params.dh == 1 && params.dw == 1 ? 16u : 64u) || params.n < 1 || x == y || w == y || !supportsWinogradTransform(context, x, w, y, params, grouped)
         || (context->convolutionPartial && context->convolutionPartial->size > limits.maxStorageBufferRange))
     {
         return vkdnnErrorNotSupported;
     }
     vkdnnMemory_t buffers[] = { x, w, y };
     auto t = winogradImageParams(params, buffers, params.dh, params.dw);
+    // Each group owns an independent matrix in every transform component.
+    t.c /= groups;
+    t.k /= groups;
+    // Unit stride is implicit in the transform. Pass the group count in sh.
+    t.sh = groups;
     const uint32_t m = (winogradExtent(t.oh, t.dh) * winogradExtent(t.ow, t.dw) * params.n + 63) / 64 * 64;
     const uint32_t n = (t.k + 63) / 64 * 64, k = (t.c + 31) / 32 * 32;
-    const uint64_t size = (uint64_t(m) * k + uint64_t(n) * k + uint64_t(m) * n) * 36 * 4;
+    const uint64_t size = (uint64_t(m) * k + uint64_t(n) * k + uint64_t(m) * n) * 36 * 4 * groups;
     const uint64_t grid = uint64_t(limits.maxComputeWorkGroupCount[0]) * limits.maxComputeWorkGroupCount[1];
-    if (size > limits.maxStorageBufferRange || m / 64 > limits.maxComputeWorkGroupCount[0] || n / 64 * 36 > limits.maxComputeWorkGroupCount[1] || std::max({ uint64_t(m) * k, uint64_t(n) * k, uint64_t(m) * n }) / 64 > grid)
+    if (size > limits.maxStorageBufferRange || m / 64 > limits.maxComputeWorkGroupCount[0] || n / 64 * 36 * groups > limits.maxComputeWorkGroupCount[1] || std::max({ uint64_t(m) * k, uint64_t(n) * k, uint64_t(m) * n }) * groups / 64 > grid)
     {
         return vkdnnErrorNotSupported;
     }
@@ -3776,9 +3785,9 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
     vkdnnMemory_t io[] = { buffers[0], buffers[1], buffers[2], scratch };
     auto stage = [&](uint32_t count, uint32_t which)
     {
-        uint32_t groups = (count + 63) / 64;
-        auto width = std::min(groups, limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, io, 4, code, &t, sizeof(t), width, (groups - 1) / width + 1, which);
+        uint32_t blocks = (count + 63) / 64 * groups;
+        auto width = std::min(blocks, limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, io, 4, code, &t, sizeof(t), width, (blocks - 1) / width + 1, grouped ? which + 3 : which);
     };
     auto status = stage(m * k, 1);
     if (status != vkdnnSuccess)
@@ -3798,10 +3807,10 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
     p.ldb = n;
     p.ldc = m;
     p.alpha = 1;
-    p.bOffset = m * k * 36;
-    p.cOffset = p.bOffset + n * k * 36;
+    p.bOffset = m * k * 36 * groups;
+    p.cOffset = p.bOffset + n * k * 36 * groups;
     vkdnnMemory_t mat[] = { scratch, scratch, scratch };
-    status = dispatchBuffers(context, mat, 3, gemmNtRegisterTileSpirv, &p, sizeof(p), m / 64, n / 64 * 36, 8);
+    status = dispatchBuffers(context, mat, 3, gemmNtRegisterTileSpirv, &p, sizeof(p), m / 64, n / 64 * 36 * groups, 8);
     if (status != vkdnnSuccess)
     {
         return status;
@@ -3850,9 +3859,11 @@ static vkdnnError_t convolutionScalarPanel(ContextHandle context, vkdnnMemory_t 
     const auto patchBlocks = uint64_t(params.n) * groupsY * ((area + 63) / 64);
     const bool groupedSplit = (params.fc >= 64 || (params.fc >= 32 && patchBlocks < 224)) && area <= 4096 && uint64_t(params.count) <= uint64_t(context->properties.limits.maxComputeWorkGroupCount[0]) * 64;
     const uint32_t generalParts = general ? patchParts(patchBlocks, stageParams.c) : 1;
-    const bool splitDense = params.groups == 1 ? params.fc > 32 : groupedSplit;
+    // With enough output tiles a split only adds scratch traffic and a merge.
+    // A sampled 3x3 patch has a deeper reduction than a dense 1x1 projection.
+    const bool splitDense = params.groups == 1 ? params.fc > 32 && patchBlocks < 320 : groupedSplit;
     const bool splitPatch = spatial && params.op == 0 && (general ? generalParts > 1 : splitDense);
-    const bool narrow = splitPatch || (!spatial && !sampled && params.op <= 1 && (params.op == 1 || params.c >= 256) && params.n * ((area + 63) / 64) * ((columns + 63) / 64) < 256);
+    const bool narrow = splitPatch || (!spatial && !sampled && params.op <= 1 && (params.op == 1 || params.c >= 256) && params.n * ((area + 63) / 64) * ((columns + 63) / 64) < 160);
     if (params.op <= 1 && !narrow)
     {
         vkdnnMemory_t io[] = { x, w, y };
@@ -3931,6 +3942,11 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
 #include "group_plane_index64_spv.inc"
         ;
     static constexpr vkdnn::ShaderBinary groupPlaneSpirv[] = { groupPlaneSpirv32, groupPlaneSpirv64 };
+    // Keep DIRECT and GATHER independent from the transform candidate.
+    if (params.groups > 1 && params.alpha != 0 && ((params.op == 0 && params.nan == 22) || (params.op == 1 && params.nan == 5)))
+    {
+        return wideImage(context, x, w, y, params, false);
+    }
     // Grouped Winograd reads all channels but reduces only within each group.
     if (params.groups > 1 && params.op == 2 && params.nan == 305 && params.alpha != 0)
     {
@@ -4084,6 +4100,12 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             }
             // Mode 9 uses strideA for the sampled row width.
             g.strideA = params.ow;
+            if (back)
+            {
+                // Accumulation can scatter directly into odd-sized input planes.
+                g.strideB = params.w;
+                g.strideC = params.h * params.w;
+            }
             vkdnnMemory_t io[] = { back ? w : x, back ? x : w, y };
             return dispatchBuffers(context, io, 3, back ? gemmNtRegisterTileSpirv : gemmNnVectorPanelSpirv, &g, sizeof(g), (area + 63) / 64, params.n * cols / 64, 9);
         }
@@ -5351,14 +5373,17 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             const int registerIndex = padIndex + 2 * int(padLocal);
             const int imageIndex = registerIndex + int(canRegister);
             const bool narrow = narrowConvolution(context, x, w, y, params, true) == vkdnnSuccess;
-            const bool imageEligible = narrow || wideImage(context, x, w, y, params, true) == vkdnnSuccess;
+            // Narrow channel tiles and wide transforms can both fit. Let the
+            // tuner compare them when their eligibility overlaps.
+            const bool wide = wideImage(context, x, w, y, params, true) == vkdnnSuccess;
+            const bool imageEligible = narrow || wide;
             if ((localInput || padLocal || imageEligible) && implementation < 0)
             {
-                return chooseImplementation(imageIndex + int(imageEligible), canRegister && transformed.ow % 2 == 0, (uint32_t(narrow) << 4) | (uint32_t(imageEligible) << 2));
+                return chooseImplementation(imageIndex + int(narrow) + int(wide), canRegister && transformed.ow % 2 == 0, (uint32_t(narrow) << 4) | (uint32_t(imageEligible) << 2));
             }
-            if (imageEligible && implementation == imageIndex)
+            if (imageEligible && implementation >= imageIndex)
             {
-                auto status = narrow ? narrowConvolution(context, x, w, y, params, false) : wideImage(context, x, w, y, params, false);
+                auto status = narrow && implementation == imageIndex ? narrowConvolution(context, x, w, y, params, false) : wideImage(context, x, w, y, params, false);
                 if (status == vkdnnErrorMemoryAllocation || status == vkdnnErrorNotSupported)
                 {
                     return convolutionCandidate(context, x, w, y, params, splits, 0);
@@ -6077,6 +6102,10 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                     }
                 }
             }
+            if (params.op < 2 && params.groups > 1 && wideImage(context, x, w, temporary, trial, true) == vkdnnSuccess)
+            {
+                candidates.push_back(params.op == 0 ? 22 : 5);
+            }
             if (checkPointPanel(context, params) == vkdnnSuccess)
             {
                 candidates.push_back(pointPanel);
@@ -6615,7 +6644,7 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
     }
     // A tall TN product with few columns benefits from independent depth slices.
     if (params.batches <= 1 && params.transa == 1 && !params.transb && params.alpha == 1 && params.beta == 0
-        && params.lda == params.k && params.ldb == params.k && params.ldc == params.m && params.m >= 2048 && params.m <= 65536 && params.m % 64 == 0
+        && params.lda == params.k && params.ldb == params.k && params.ldc == params.m && params.m >= 512 && params.m <= 65536 && params.m % 64 == 0
         && params.n >= 16 && params.n <= 128 && params.n % 4 == 0 && params.k >= 768 && params.k <= 16384 && params.k % 4 == 0
         && ((params.aOffset | params.bOffset | params.cOffset) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16896 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && context->preserveFloat32)
     {
@@ -7207,7 +7236,11 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
             const bool wideA = nt && params.m % 64 == 0 && (params.aOffset | params.lda | params.strideA | params.cOffset | params.ldc | params.strideC) % 4 == 0;
             const bool wideB = nt && params.n % 64 == 0 && (params.bOffset | params.ldb | params.strideB) % 4 == 0;
             // Read aligned NN or NT rows in vectors while masking the opposite panel.
-            const bool packedRows = !params.transa && !wideA && !wideB && params.m % 32 == 0 && params.n <= 64 && params.k <= 64 && (params.aOffset | params.lda | params.strideA | params.cOffset | params.ldc | params.strideC) % 4 == 0;
+            // For longer unaligned NN panels, pack complete 64-row blocks.
+            // Smaller batches need enough columns to amortize edge masking.
+            const bool longPanel = !nt && params.m % 64 == 0 && params.m <= 128 && params.n >= 128 && params.n <= 512 && params.k >= 128 && params.k <= 512
+                && params.batches >= 32 && (params.batches >= 128 || params.n >= 256);
+            const bool packedRows = !params.transa && !wideA && !wideB && params.m % 32 == 0 && ((params.n <= 64 && params.k <= 64) || longPanel) && (params.aOffset | params.lda | params.strideA | params.cOffset | params.ldc | params.strideC) % 4 == 0;
             const uint32_t rows = wideA ? 64 : 32;
             const uint32_t cols = (wideB && !wideA) || packedRows ? 64 : 32;
             uint32_t gx = (params.m + rows - 1) / rows;
@@ -7722,7 +7755,7 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
 }
 }    //namespace
 
-const char* vkdnnGetErrorString(vkdnnError_t status)
+const char* vkGetErrorString(vkdnnError_t status)
 {
     switch (status)
     {
@@ -7741,7 +7774,7 @@ const char* vkdnnGetErrorString(vkdnnError_t status)
     }
 }
 
-vkdnnError_t vkdnnGetDeviceCount(int* count)
+vkdnnError_t vkGetDeviceCount(int* count)
 {
     if (!count) { return vkdnnErrorInvalidValue; }
     try
@@ -7761,7 +7794,7 @@ vkdnnError_t vkdnnGetDeviceCount(int* count)
     }
 }
 
-vkdnnError_t vkdnnGetDeviceProperties(vkdnnDeviceProp* properties, int device)
+vkdnnError_t vkGetDeviceProperties(vkdnnDeviceProp* properties, int device)
 {
     if (!properties) { return vkdnnErrorInvalidValue; }
     if (device < 0) { return vkdnnErrorInvalidDevice; }
@@ -7783,7 +7816,7 @@ vkdnnError_t vkdnnGetDeviceProperties(vkdnnDeviceProp* properties, int device)
     }
 }
 
-vkdnnError_t vkdnnGetDeviceLuid(void* luid, int device)
+vkdnnError_t vkGetDeviceLuid(void* luid, int device)
 {
     if (!luid) { return vkdnnErrorInvalidValue; }
     if (device < 0) { return vkdnnErrorInvalidDevice; }

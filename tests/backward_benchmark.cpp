@@ -11,7 +11,7 @@ static void check(bool success)
 int main()
 {
     vkdnnDeviceProp prop{};
-    check(vkdnnGetDeviceProperties(&prop, 0) == vkdnnSuccess);
+    check(vkGetDeviceProperties(&prop, 0) == vkdnnSuccess);
     std::printf("GPU: %s driver=%u API=%u; synchronous host us; 10 warmup, 51 samples x 5 calls\n", prop.name, prop.driverVersion, prop.apiVersion);
     vkdnnHandle_t handle = nullptr;
     vkdnnTensorDescriptor_t t = nullptr;
@@ -50,15 +50,15 @@ int main()
         size_t count = size_t(n) * c * h * w;
         check(vkdnnSetTensor4dDescriptor(t, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, h, w) == VKDNN_STATUS_SUCCESS);
         void *x = nullptr, *y = nullptr, *dy = nullptr, *dx = nullptr;
-        for (void** p : { &x, &y, &dy, &dx }) { check(vkdnnMalloc(p, count * 4) == vkdnnSuccess); }
+        for (void** p : { &x, &y, &dy, &dx }) { check(vkMalloc(p, count * 4) == vkdnnSuccess); }
         std::vector<float> input(count), gradient(count);
         for (size_t i = 0; i < count; ++i)
         {
             input[i] = float(int(i % 97) - 48) / 17;
             gradient[i] = float(int(i % 29) - 14) / 19;
         }
-        check(vkdnnMemcpy(x, input.data(), count * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
-        check(vkdnnMemcpy(dy, gradient.data(), count * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        check(vkMemcpy(x, input.data(), count * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+        check(vkMemcpy(dy, gradient.data(), count * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
         float alpha = 1, beta = 0;
         auto mode = VKDNN_SOFTMAX_MODE_INSTANCE;
         if (scenario == 1) { mode = VKDNN_SOFTMAX_MODE_CHANNEL; }
@@ -88,10 +88,10 @@ int main()
         }
         std::sort(samples.begin(), samples.end());
         std::printf("case=%d NCHW=%d,%d,%d,%d median=%.3f p10=%.3f p90=%.3f\n", scenario, n, c, h, w, samples[25], samples[5], samples[45]);
-        for (void* p : { x, y, dy, dx }) { check(vkdnnFree(p) == vkdnnSuccess); }
+        for (void* p : { x, y, dy, dx }) { check(vkFree(p) == vkdnnSuccess); }
     }
     check(vkdnnDestroyActivationDescriptor(a) == VKDNN_STATUS_SUCCESS);
     check(vkdnnDestroyTensorDescriptor(t) == VKDNN_STATUS_SUCCESS);
     check(vkdnnDestroy(handle) == VKDNN_STATUS_SUCCESS);
-    check(vkdnnDeviceReset() == vkdnnSuccess);
+    check(vkDeviceReset() == vkdnnSuccess);
 }

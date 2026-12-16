@@ -36,9 +36,9 @@ vkblasStatus_t vkblasCreate(vkblasHandle_t* handle)
 {
     if (!handle) { return VKBLAS_STATUS_INVALID_VALUE; }
     int device;
-    auto result = vkdnnGetDevice(&device);
+    auto result = vkGetDevice(&device);
     if (result != vkdnnSuccess) { return status(result); }
-    result = vkdnnDeviceSynchronize();
+    result = vkDeviceSynchronize();
     if (result != vkdnnSuccess) { return status(result); }
     auto context = new (std::nothrow) vkblasContext{ device };
     if (!context) { return VKBLAS_STATUS_ALLOC_FAILED; }
@@ -66,7 +66,7 @@ vkblasStatus_t vkblasSscal(vkblasHandle_t handle, int n, const float* alpha, flo
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
     int device;
-    auto result = vkdnnGetDevice(&device);
+    auto result = vkGetDevice(&device);
     if (result != vkdnnSuccess) { return status(result); }
     if (device != handle->device) { return VKBLAS_STATUS_INVALID_VALUE; }
     if (n <= 0 || incx <= 0) { return VKBLAS_STATUS_SUCCESS; }
@@ -89,7 +89,7 @@ static vkblasStatus_t reduceVector(vkblasHandle_t handle, int n, const float* x,
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
     int device = -1;
-    auto error = vkdnnGetDevice(&device);
+    auto error = vkGetDevice(&device);
     if (error != vkdnnSuccess) { return status(error); }
     if (device != handle->device || !result) { return VKBLAS_STATUS_INVALID_VALUE; }
     if (n <= 0 || incx <= 0 || (!absolute && incy <= 0))
@@ -145,7 +145,7 @@ static vkblasStatus_t gemmStrided(vkblasHandle_t handle, vkblasOperation_t trans
         || ldb < std::max(1, transb == VKBLAS_OP_N ? k : n)
         || ldc < std::max(1, m)) { return VKBLAS_STATUS_INVALID_VALUE; }
     int device;
-    auto result = vkdnnGetDevice(&device);
+    auto result = vkGetDevice(&device);
     if (result != vkdnnSuccess) { return status(result); }
     if (device != handle->device) { return VKBLAS_STATUS_INVALID_VALUE; }
     if (!m || !n || !batchCount) { return VKBLAS_STATUS_SUCCESS; }

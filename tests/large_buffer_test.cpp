@@ -15,12 +15,12 @@ void require(bool ok, const char* label)
 }
 void upload(float* ptr, float x)
 {
-    require(vkdnnMemcpy(ptr, &x, sizeof(x), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+    require(vkMemcpy(ptr, &x, sizeof(x), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
 }
 void expect(const float* ptr, float expected)
 {
     float x = 0;
-    require(vkdnnMemcpy(&x, ptr, sizeof(x), vkdnnMemcpyDeviceToHost) == vkdnnSuccess && x == expected, "readback");
+    require(vkMemcpy(&x, ptr, sizeof(x), vkdnnMemcpyDeviceToHost) == vkdnnSuccess && x == expected, "readback");
 }
 }    //namespace
 
@@ -29,11 +29,11 @@ int main()
     static_assert(sizeof(size_t) >= 8);
     vkdnnHandle_t dnn = nullptr;
     vkblasHandle_t blas = nullptr;
-    require(vkdnnSetDevice(0) == vkdnnSuccess && vkdnnCreate(&dnn) == VKDNN_STATUS_SUCCESS && vkblasCreate(&blas) == VKBLAS_STATUS_SUCCESS, "device");
+    require(vkSetDevice(0) == vkdnnSuccess && vkdnnCreate(&dnn) == VKDNN_STATUS_SUCCESS && vkblasCreate(&blas) == VKBLAS_STATUS_SUCCESS, "device");
     constexpr size_t step = size_t(1) << 30;
     void *large = nullptr, *small = nullptr;
-    require(vkdnnMalloc(&large, (2 * step + 1024) * sizeof(float)) == vkdnnSuccess, "large allocation");
-    require(vkdnnMalloc(&small, 1024 * sizeof(float)) == vkdnnSuccess, "small allocation");
+    require(vkMalloc(&large, (2 * step + 1024) * sizeof(float)) == vkdnnSuccess, "large allocation");
+    require(vkMalloc(&small, 1024 * sizeof(float)) == vkdnnSuccess, "small allocation");
     auto* x = static_cast<float*>(large);
     auto* y = static_cast<float*>(small);
     upload(x, 1);
@@ -78,7 +78,7 @@ int main()
         expect(high + 15 + 2 * width, 6);
         expect(high + 16 + 2 * width, 42);
     }
-    require(vkdnnFree(large) == vkdnnSuccess && vkdnnFree(small) == vkdnnSuccess, "free");
+    require(vkFree(large) == vkdnnSuccess && vkFree(small) == vkdnnSuccess, "free");
     require(vkblasDestroy(blas) == VKBLAS_STATUS_SUCCESS && vkdnnDestroy(dnn) == VKDNN_STATUS_SUCCESS, "destroy");
     return 0;
 }

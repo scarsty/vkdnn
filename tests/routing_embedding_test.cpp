@@ -28,24 +28,24 @@ struct Buffer
     explicit Buffer(size_t size) : size(size)
     {
         void* ptr = nullptr;
-        check(vkdnnMalloc(&ptr, (size + 2) * sizeof(float)) == vkdnnSuccess, "allocate");
+        check(vkMalloc(&ptr, (size + 2) * sizeof(float)) == vkdnnSuccess, "allocate");
         raw = static_cast<float*>(ptr);
         const std::vector<float> initial(size + 2, -321.0f);
-        check(vkdnnMemcpy(raw, initial.data(), initial.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize guards");
+        check(vkMemcpy(raw, initial.data(), initial.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize guards");
     }
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
-    ~Buffer() { vkdnnFree(raw); }
+    ~Buffer() { vkFree(raw); }
     float* data() const { return raw + 1; }
     void put(const std::vector<float>& values) const
     {
         check(values.size() <= size, "upload length");
-        check(vkdnnMemcpy(data(), values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+        check(vkMemcpy(data(), values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
     }
     std::vector<float> get() const
     {
         std::vector<float> values(size + 2);
-        check(vkdnnMemcpy(values.data(), raw, values.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
+        check(vkMemcpy(values.data(), raw, values.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
         check(values.front() == -321.0f && values.back() == -321.0f, "guard elements");
         return { values.begin() + 1, values.end() - 1 };
     }
@@ -274,8 +274,8 @@ void embedding(vkdnnHandle_t handle)
 int main()
 {
     int count = 0;
-    if (vkdnnGetDeviceCount(&count) != vkdnnSuccess || count == 0) { return 77; }
-    check(vkdnnSetDevice(0) == vkdnnSuccess, "set device");
+    if (vkGetDeviceCount(&count) != vkdnnSuccess || count == 0) { return 77; }
+    check(vkSetDevice(0) == vkdnnSuccess, "set device");
     vkdnnHandle_t handle = nullptr;
     ok(vkdnnCreate(&handle));
     routing(handle, 1);

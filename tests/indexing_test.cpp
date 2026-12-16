@@ -33,26 +33,26 @@ public:
     explicit Buffer(size_t size, float initial = -321.0f) : size_(size)
     {
         void* ptr = nullptr;
-        check(vkdnnMalloc(&ptr, (size + 2) * sizeof(float)) == vkdnnSuccess, "allocate");
+        check(vkMalloc(&ptr, (size + 2) * sizeof(float)) == vkdnnSuccess, "allocate");
         device_ = static_cast<float*>(ptr);
         std::vector<float> values(size + 2, initial);
         values.front() = values.back() = -321.0f;
-        check(vkdnnMemcpy(device_, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize");
+        check(vkMemcpy(device_, values.data(), values.size() * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "initialize");
     }
     Buffer(std::initializer_list<float> values) : Buffer(values.size()) { put(std::vector<float>(values)); }
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
-    ~Buffer() { vkdnnFree(device_); }
+    ~Buffer() { vkFree(device_); }
     float* data() const { return device_ + 1; }
     void put(const std::vector<float>& values)
     {
         check(values.size() == size_, "upload length");
-        check(vkdnnMemcpy(data(), values.data(), size_ * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+        check(vkMemcpy(data(), values.data(), size_ * sizeof(float), vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
     }
     std::vector<float> get() const
     {
         std::vector<float> values(size_ + 2);
-        check(vkdnnMemcpy(values.data(), device_, values.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
+        check(vkMemcpy(values.data(), device_, values.size() * sizeof(float), vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "download");
         check(values.front() == -321.0f && values.back() == -321.0f, "guard elements");
         return { values.begin() + 1, values.end() - 1 };
     }
@@ -203,7 +203,7 @@ void embeddingBackwardWidth(vkdnnHandle_t handle, int width)
     for (size_t i = 0; i < sums.size(); ++i) { doubled[i] = 2 * (sums[i] - initial[i]); }
     for (auto mode : { vkdnnExecutionAsynchronous, vkdnnExecutionSynchronous })
     {
-        check(vkdnnSetExecutionMode(mode) == vkdnnSuccess, "execution mode");
+        check(vkSetExecutionMode(mode) == vkdnnSuccess, "execution mode");
         for (int step = 0; step < 3; ++step)
         {
             ok(vkdnnEmbeddingBackwardEx(handle, index, table, output, 0));
@@ -211,7 +211,7 @@ void embeddingBackwardWidth(vkdnnHandle_t handle, int width)
         }
         dw.expect(doubled);
     }
-    check(vkdnnSetExecutionMode(vkdnnExecutionAsynchronous) == vkdnnSuccess, "restore execution mode");
+    check(vkSetExecutionMode(vkdnnExecutionAsynchronous) == vkdnnSuccess, "restore execution mode");
 }
 
 void tile(vkdnnHandle_t handle)
@@ -355,7 +355,7 @@ void nearestForwardPair(vkdnnHandle_t handle)
 int main()
 {
     int count = 0;
-    if (vkdnnGetDeviceCount(&count) != vkdnnSuccess || !count) { return 77; }
+    if (vkGetDeviceCount(&count) != vkdnnSuccess || !count) { return 77; }
     vkdnnHandle_t handle = nullptr;
     ok(vkdnnCreate(&handle));
     attention(handle);

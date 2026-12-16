@@ -17,8 +17,8 @@ void check(bool ok, const char* label)
 struct Buffer
 {
     float* p = nullptr;
-    explicit Buffer(size_t n) { check(vkdnnMalloc(reinterpret_cast<void**>(&p), n * sizeof(float)) == vkdnnSuccess, "allocate"); }
-    ~Buffer() { vkdnnFree(p); }
+    explicit Buffer(size_t n) { check(vkMalloc(reinterpret_cast<void**>(&p), n * sizeof(float)) == vkdnnSuccess, "allocate"); }
+    ~Buffer() { vkFree(p); }
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
 };
@@ -83,7 +83,7 @@ void run(vkdnnHandle_t handle, int w, int h, int c, int b, int k, float scale, c
         return reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(data.p) + size_t(j) * sizeof(float));
     };
     const size_t bytes = storage.size() * sizeof(float);
-    check(vkdnnMemcpy(data.p, storage.data(), bytes, vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
+    check(vkMemcpy(data.p, storage.data(), bytes, vkdnnMemcpyHostToDevice) == vkdnnSuccess, "upload");
     vkdnnTensorView features{ b, c, h, w, ptr(f0), nullptr }, boxes{ b, 1, r, 4, ptr(b0), nullptr }, output{ b * r, c, k, k, ptr(y0), nullptr };
     auto invalidBoxes = boxes;
     invalidBoxes.w = 3;
@@ -103,7 +103,7 @@ void run(vkdnnHandle_t handle, int w, int h, int c, int b, int k, float scale, c
     {
         check(vkdnnRoiAlignBackwardEx(handle, features, boxes, output, scale) == VKDNN_STATUS_SUCCESS, "backward");
     }
-    check(vkdnnMemcpy(storage.data(), data.p, bytes, vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "readback");
+    check(vkMemcpy(storage.data(), data.p, bytes, vkdnnMemcpyDeviceToHost) == vkdnnSuccess, "readback");
     for (size_t j = 0; j < storage.size(); ++j)
     {
         const float want = reference[j], actual = storage[j];
@@ -119,11 +119,11 @@ void run(vkdnnHandle_t handle, int w, int h, int c, int b, int k, float scale, c
 int main()
 {
     int devices = 0;
-    if (vkdnnGetDeviceCount(&devices) != vkdnnSuccess || !devices) { return 77; }
+    if (vkGetDeviceCount(&devices) != vkdnnSuccess || !devices) { return 77; }
     vkdnnHandle_t handle = nullptr;
     try
     {
-        check(vkdnnSetDevice(0) == vkdnnSuccess && vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS, "device");
+        check(vkSetDevice(0) == vkdnnSuccess && vkdnnCreate(&handle) == VKDNN_STATUS_SUCCESS, "device");
         run(handle, 5, 3, 3, 2, 3, 0.5f,
             { 1, 2, 7, 5, 1, 2, 7, 5, -5, 0, 1, 8, 11, 7, 11, 7, 11.25f, 7, 11.25f, 7,
                 7, 4, 1, 0, -1, -1, -1, -1, -1.25f, -1, -1.25f, -1, 10, 6, 11, 7, 0.75f, -4, 7, 1 });
