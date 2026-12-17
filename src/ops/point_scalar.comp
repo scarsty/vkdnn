@@ -36,25 +36,25 @@ const bool interleaved = general || variant == 21 || variant == 7 || variant == 
 const bool scattered = mode == 1 && !partial;
 const bool aligned = variant == 9;
 layout(constant_id = 1) const uint fixedChannels = 1;
-uint channelsValue() { return (sampled || mode == 3 || variant == 2) ? fixedChannels : p.c; }
+uint channelsValue() { return (sampled || mode == 3) ? fixedChannels : p.c; }
 layout(constant_id = 2) const uint fixedFilters = 1;
-uint filtersValue() { return (sampled || mode == 3 || variant == 2) ? fixedFilters : p.k; }
+uint filtersValue() { return (sampled || mode == 3) ? fixedFilters : p.k; }
 layout(constant_id = 3) const uint fixedInputWidth = 1;
-uint inputWidthValue() { return (sampled || mode == 3 || variant == 2) ? fixedInputWidth : p.w; }
+uint inputWidthValue() { return (sampled || mode == 3) ? fixedInputWidth : p.w; }
 layout(constant_id = 4) const uint fixedInputHeight = 1;
-uint inputHeightValue() { return (sampled || mode == 3 || variant == 2) ? fixedInputHeight : p.h; }
+uint inputHeightValue() { return (sampled || mode == 3) ? fixedInputHeight : p.h; }
 layout(constant_id = 5) const uint fixedOutputWidth = 1;
-uint outputWidthValue() { return (sampled || mode == 3 || variant == 2) ? fixedOutputWidth : p.ow; }
+uint outputWidthValue() { return (sampled || mode == 3) ? fixedOutputWidth : p.ow; }
 layout(constant_id = 6) const uint fixedOutputHeight = 1;
-uint outputHeightValue() { return (sampled || mode == 3 || variant == 2) ? fixedOutputHeight : p.oh; }
+uint outputHeightValue() { return (sampled || mode == 3) ? fixedOutputHeight : p.oh; }
 layout(constant_id = 7) const uint fixedGroupDepth = 1;
-uint groupDepthValue() { return (sampled || mode == 3 || variant == 2) ? fixedGroupDepth : p.fc; }
+uint groupDepthValue() { return (sampled || mode == 3) ? fixedGroupDepth : p.fc; }
 layout(constant_id = 8) const uint fixedStride = 1;
-uint strideValue() { return (sampled || mode == 3 || variant == 2) ? fixedStride : p.sh; }
+uint strideValue() { return (sampled || mode == 3) ? fixedStride : p.sh; }
 layout(constant_id = 9) const uint fixedGroupCount = 1;
-uint groupCountValue() { return (sampled || mode == 3 || variant == 2) ? fixedGroupCount : p.groups; }
+uint groupCountValue() { return (sampled || mode == 3) ? fixedGroupCount : p.groups; }
 layout(constant_id = 10) const uint fixedBatchCount = 1;
-uint batchCountValue() { return (sampled || mode == 3 || variant == 2) ? fixedBatchCount : p.n; }
+uint batchCountValue() { return (sampled || mode == 3) ? fixedBatchCount : p.n; }
 shared vec4 aa[32][mode == 3 ? 16 : 17];
 shared vec4 bb[32][16];
 // The channel and spatial index are already known before flattening.
@@ -99,7 +99,7 @@ float sampleInput(uint feature, uint pos)
             uint tap = feature % 9;
             row += tap / 3 - 1;
             col += tap % 3 - 1;
-            if ((variant == 41 || variant == 21) && fixedStride == 2)
+            if (variant == 41 && fixedStride == 2)
             {
                 uint at = ((feature / 9) * fixedInputHeight + min(row, fixedInputHeight - 1)) * fixedInputWidth + min(col, fixedInputWidth - 1);
                 float pixel = x[VKDNN_INDEX(p.aOffset + at)];
@@ -547,62 +547,47 @@ void main()
             }
         }
         barrier();
-        // Omit zero-padded products on short, unaligned output channel tails.
-        if ((variant == 2 || variant == 38 || variant == 14) && fixedFilters % 32 != 0 && fixedFilters % 32 <= 16 && base + 32 > depth)
+        // Avoid a full 32-step tile for the last few spatial positions.
+        if (variant == 19 && fixedStride == 2 && fixedOutputHeight * fixedOutputWidth % 32 > 0 && fixedOutputHeight * fixedOutputWidth % 32 <= 4 && base + 32 > depth)
         {
-            [[unroll]] for (uint k = 0; k < fixedFilters % 32; k++)
+            [[unroll]] for (uint k = 0; k < 4; k++)
             {
-                vec4 a = aa[k][r];
-                vec4 lo = bb[k][2 * c], hi = bb[k][2 * c + 1];
-                [[unroll]] for (uint j = 0; j < 4; j++)
+                if (k < fixedOutputHeight * fixedOutputWidth % 32)
                 {
-                    sums[j] = fma(a, vec4(lo[j]), sums[j]);
-                    sums[4 + j] = fma(a, vec4(hi[j]), sums[4 + j]);
-                }
-            }
-        }
-        else
-            // Avoid a full 32-step tile for the last few spatial positions.
-            if (variant == 19 && fixedStride == 2 && fixedOutputHeight * fixedOutputWidth % 32 > 0 && fixedOutputHeight * fixedOutputWidth % 32 <= 4 && base + 32 > depth)
-            {
-                [[unroll]] for (uint k = 0; k < 4; k++)
-                {
-                    if (k < fixedOutputHeight * fixedOutputWidth % 32)
-                    {
-                        vec4 a = aa[k][r];
-                        vec4 lo = bb[k][c], hi = bb[k][c + 8];
-                        [[unroll]] for (uint j = 0; j < 4; ++j)
-                        {
-                            sums[j] = fma(a, vec4(lo[j]), sums[j]);
-                            sums[j + 4] = fma(a, vec4(hi[j]), sums[j + 4]);
-                        }
-                    }
-                }
-            }
-            // A partial filter tile can omit its upper 32 columns entirely.
-            else if (spatial && second + 32 >= stop)
-            {
-                [[unroll]] for (uint k = 0; k < 32; ++k)
-                {
-                    vec4 a = aa[k][mode == 3 ? r ^ (k / 4) : r];
-                    vec4 lo = bb[k][c ^ (k / 4)];
-                    [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = fma(a, vec4(lo[j]), sums[j]); }
-                }
-            }
-            else
-            {
-                [[unroll]] for (uint k = 0; k < 32; k++)
-                {
-                    vec4 a = aa[k][mode == 3 ? r ^ (k / 4) : r];
-                    uint swizzle = mode == 2 ? 0 : k / 4;
-                    vec4 lo = bb[k][(interleaved ? c : 2 * c) ^ swizzle], hi = bb[k][(interleaved ? c + 8 : 2 * c + 1) ^ swizzle];
-                    [[unroll]] for (uint j = 0; j < 4; j++)
+                    vec4 a = aa[k][r];
+                    vec4 lo = bb[k][c], hi = bb[k][c + 8];
+                    [[unroll]] for (uint j = 0; j < 4; ++j)
                     {
                         sums[j] = fma(a, vec4(lo[j]), sums[j]);
                         sums[j + 4] = fma(a, vec4(hi[j]), sums[j + 4]);
                     }
                 }
             }
+        }
+        // A partial filter tile can omit its upper 32 columns entirely.
+        else if (spatial && second + 32 >= stop)
+        {
+            [[unroll]] for (uint k = 0; k < 32; ++k)
+            {
+                vec4 a = aa[k][mode == 3 ? r ^ (k / 4) : r];
+                vec4 lo = bb[k][c ^ (k / 4)];
+                [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = fma(a, vec4(lo[j]), sums[j]); }
+            }
+        }
+        else
+        {
+            [[unroll]] for (uint k = 0; k < 32; k++)
+            {
+                vec4 a = aa[k][mode == 3 ? r ^ (k / 4) : r];
+                uint swizzle = mode == 2 ? 0 : k / 4;
+                vec4 lo = bb[k][(interleaved ? c : 2 * c) ^ swizzle], hi = bb[k][(interleaved ? c + 8 : 2 * c + 1) ^ swizzle];
+                [[unroll]] for (uint j = 0; j < 4; j++)
+                {
+                    sums[j] = fma(a, vec4(lo[j]), sums[j]);
+                    sums[j + 4] = fma(a, vec4(hi[j]), sums[j + 4]);
+                }
+            }
+        }
         barrier();
     }
     [[unroll]] for (uint j = 0; j < 8; j++)

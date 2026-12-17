@@ -1277,7 +1277,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         const auto& p = *static_cast<const GemmParams*>(params);
         spec = { p.m, p.n, p.k, p.lda, p.ldb, p.ldc };
     }
-    const bool scalarSpec = (code == convolutionScalarSpirv && (tileExtent >= 13 || tileExtent == 2 || tileExtent % 4 == 3)) || (code == convolutionPatchPanelSpirv && (tileExtent == 17 || tileExtent == 18 || tileExtent == 28));
+    const bool scalarSpec = (code == convolutionScalarSpirv && (tileExtent >= 13 || tileExtent % 4 == 3)) || (code == convolutionPatchPanelSpirv && (tileExtent == 17 || tileExtent == 18 || tileExtent == 28));
     if (scalarSpec)
     {
         const auto& p = *static_cast<const ConvolutionParams*>(params);
@@ -4039,7 +4039,7 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
         return dispatchBuffers(context, io, 4, code, &stage, sizeof(stage), width, uint32_t((groups - 1) / width + 1), variant);
     };
     stage.fc = wideParts * widePasses * 32;
-    auto status = runStage(transform, (wideTransforms + 63) / 64, params.dh == 1 && params.dw == 1 && params.ph == 1 && params.pw == 1 ? (params.ow | params.oh << 12) : 0);
+    auto status = runStage(transform, (wideTransforms + 63) / 64, 0);
     if (status != vkdnnSuccess)
     {
         return status;
@@ -4049,7 +4049,7 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
     stage.mode = params.groups;
     stage.groups = wideParts;
     stage.cOffset = uint32_t(wideTransforms * 36);
-    status = runStage(product, wideGrid, widePasses | (rows << 8) | (cols << 16) | (inputs % rows == 0 && outputs % cols == 0 && rows == 64 && cols == 64 ? 1u << 24 : 0u));
+    status = runStage(product, wideGrid, widePasses | (rows << 8) | (cols << 16));
     if (status != vkdnnSuccess)
     {
         return status;
@@ -4274,7 +4274,7 @@ static vkdnnError_t convolutionScalarPanel(ContextHandle context, vkdnnMemory_t 
         const uint32_t blocks = ((stageParams.c + 63) / 64) * groupsY * params.n;
         while (chunks < 32 && chunks * blocks < 320 && chunks * 128 <= area) { chunks *= 2; }
         // Split long spatial reductions on mid-sized grids to limit the time per workgroup.
-        if (!general && context->properties.vendorID == 0x10de && params.groups == 1 && params.sh == 2 && params.kh == 3 && area >= 768 && blocks >= (area >= 896 ? 320u : 512u) && blocks < 1024)
+        if (!general && context->properties.vendorID == 0x10de && params.groups == 1 && params.sh == 2 && params.kh == 3 && area >= 768 && blocks >= 320 && blocks < 896)
         {
             chunks = 2;
         }
@@ -7445,10 +7445,6 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
             {
                 parts = std::min(parts, 340u / panels);
             }
-        }
-        if (properties.vendorID == 0x10de && alignedPanel && panels >= 56 && panels <= 128 && params.k > 8192 && params.k <= 16384)
-        {
-            parts = std::max(2u, 340u / panels);
         }
         // Merge mode 8 adds slices four at a time, then adds the remainder to lane zero.
         // Keep these four sums in workgroups and store only the sums and trailing slices.
