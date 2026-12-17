@@ -348,9 +348,10 @@ typedef enum vkdnnConvolutionBwdFilterAlgo_t
 VKDNN_API vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* handle);
 VKDNN_API vkdnnStatus_t vkdnnDestroy(vkdnnHandle_t handle);
 VKDNN_API vkdnnStatus_t vkdnnSetConvolutionFindFast(vkdnnHandle_t handle, int enabled);
-/* Set to 0 to execute the requested forward algorithm without timing its
- * internal implementations. The default is 1. Explicit Find calls still time
- * candidates. Configure the handle before using it for convolution. */
+/* Set to 0 to execute requested convolution algorithms without timing internal
+ * implementations (reusing already-measured routes for the same geometry when
+ * available, otherwise using baseline implementation 0). The default is 1.
+ * Explicit Find calls still time candidates and record their winning routes. */
 VKDNN_API vkdnnStatus_t vkdnnSetConvolutionForwardTuning(vkdnnHandle_t handle, int enabled);
 VKDNN_API vkdnnStatus_t vkdnnCreateTensorDescriptor(vkdnnTensorDescriptor_t* tensorDesc);
 VKDNN_API vkdnnStatus_t vkdnnDestroyTensorDescriptor(vkdnnTensorDescriptor_t tensorDesc);

@@ -265,7 +265,7 @@ vkdnnStatus_t backwardExecute(vkdnnHandle_t handle, const void* alpha, const voi
         bb = 0;
         extraBytes = 0;
     }
-    return mapStatus(runtimeConvolution(handle->device, a, ab, b, bb, out, bytes, q, extra, extraBytes, timings, handle->fastFind, bestOnly));
+    return mapStatus(runtimeConvolution(handle->device, a, ab, b, bb, out, bytes, q, extra, extraBytes, timings, handle->fastFind, bestOnly, timings != nullptr || handle->forwardTuning));
 }
 bool groupedImage(vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p)
 {
