@@ -6,6 +6,27 @@
   </PropertyGroup>
   <ItemGroup>
     <VkDnnShader Include="forward;backward;gemm;gemm_tn;rms;rms_backward_dx;spatial;local_attention" />
+    <VkDnnShader Include="ctc_loss;prelu;gemm_batch_panel;flow_warp;expert_linear" Flags="-O" />
+    <VkDnnShader Include="flow_warp_atomic" Source="ops\flow_warp.comp" Flags="-O -DWARP_NATIVE_ATOMIC" />
+    <VkDnnShader Include="tiled_attention" Flags="-O" ExtraInputs="ops\attention_options.glsl" />
+    <VkDnnShader Include="gemm_nn_tail" Source="ops\gemm_nn_register_tile.comp" Preserve="true" Flags="-NnTile tail" />
+    <VkDnnShader Include="gemm_nn_k16" Source="ops\gemm_nn_register_tile.comp" Preserve="true" Flags="-NnTile k16" />
+    <VkDnnShader Include="gemm_nn_plain" Source="ops\gemm_nn_register_tile.comp" Preserve="true" Flags="-NnTile plain" />
+    <VkDnnShader Include="gemm_nn_reuse" Source="ops\gemm_nn_block.comp" Preserve="true" Flags="-NnTile reuse" />
+    <VkDnnShader Include="gemm_nn_packed" Source="ops\gemm_nn_block.comp" Preserve="true" Flags="-NnTile packed" />
+    <VkDnnShader Include="gemm_nn_direct" Source="ops\gemm_nn_block.comp" Preserve="true" Flags="-NnTile direct" />
+    <VkDnnShader Include="gemm_split_panel_32" Source="ops\gemm_split_panel.comp" Flags="-O -DTILE_ROWS=32" />
+    <VkDnnShader Include="gemm_split_panel_64" Source="ops\gemm_split_panel.comp" Flags="-O -DTILE_ROWS=64" />
+    <VkDnnShader Include="gemm_split_vector_32" Source="ops\gemm_split_panel.comp" Flags="-O -DVECTOR_A -DTILE_ROWS=32" />
+    <VkDnnShader Include="gemm_split_vector_64" Source="ops\gemm_split_panel.comp" Flags="-O -DVECTOR_A -DTILE_ROWS=64" />
+    <VkDnnShader Include="gemm_split_wide" Source="ops\gemm_split_panel.comp" Flags="-O -DTILE_ROWS=32 -DTILE_COLS=128" />
+    <VkDnnShader Include="gemm_split_tall" Flags="-O" />
+    <VkDnnShader Include="gemm_split_tall_tn" Source="ops\gemm_split_tall.comp" Flags="-O -DTRANSPOSE_A" />
+    <VkDnnShader Include="gemm_split_tall_vector" Source="ops\gemm_split_tall.comp" Flags="-O -DVECTOR_A" />
+    <VkDnnShader Include="gemm_split_tall_tail" Source="ops\gemm_split_tall.comp" Flags="-O -DVECTOR_A -DCOLUMNS=56" />
+    <VkDnnShader Include="gemm_split_small;gemm_split_rect" />
+    <VkDnnShader Include="group_filter_strip;layer_warp;gemm_patch_tile;pool_plane_reduce" Preserve="true" />
+    <VkDnnShader Include="narrow_flat;narrow_fused" Preserve="true" ExtraInputs="ops\narrow_fused.glsl" />
     <VkDnnShader Include="activation_extended_forward;activation_extended_backward" Flags="-O" />
     <VkDnnShader Include="activation_extended_backward_pair" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR" />
     <VkDnnShader Include="activation_extended_backward_wide" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR -DACTIVATION_BACKWARD_WIDE" />

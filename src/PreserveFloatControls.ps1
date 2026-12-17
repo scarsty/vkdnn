@@ -8,7 +8,8 @@ param(
     [switch]$SoftmaxBackward,
     [switch]$CrossEntropyAligned,
     [switch]$CrossEntropyBinary,
-    [switch]$PointFilter
+    [switch]$PointFilter,
+    [ValidateSet('tail', 'k16', 'plain', 'reuse', 'packed', 'direct')][string]$NnTile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,7 @@ $binary = "$Output.spv"
 try {
     $flags = @('--target-env=vulkan1.2', '-O')
     if ($Index64) { $flags += '-DVKDNN_INDEX64' }
+    if ($NnTile) { $flags += "-DNN_$($NnTile.ToUpperInvariant())" }
     if ($Weights) { $flags += '-DDX_F43_WEIGHTS=1' }
     if ($SoftmaxVector) { $flags += '-DSOFTMAX_VECTOR' }
     if ($SoftmaxBackward) { $flags += '-DSOFTMAX_BACKWARD' }
