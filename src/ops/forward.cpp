@@ -11,6 +11,7 @@ struct vkdnnDnnContext
 {
     int device = 0;
     bool fastFind = false;
+    bool forwardTuning = true;
 };
 struct vkdnnTensorStruct
 {
@@ -619,6 +620,17 @@ vkdnnStatus_t vkdnnSetConvolutionFindFast(vkdnnHandle_t handle, int enabled)
         });
 }
 
+vkdnnStatus_t vkdnnSetConvolutionForwardTuning(vkdnnHandle_t handle, int enabled)
+{
+    return guarded([&]
+        {
+            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
+            if (enabled != 0 && enabled != 1) { return VKDNN_STATUS_BAD_PARAM; }
+            handle->forwardTuning = enabled != 0;
+            return VKDNN_STATUS_SUCCESS;
+        });
+}
+
 vkdnnStatus_t vkdnnDestroy(vkdnnHandle_t h)
 {
     return guarded([&]
@@ -950,7 +962,8 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
                 xb = size_t(x->count) * 4;
                 fb = size_t(f->count) * 4;
             }
-            return mapStatus(runtimeConvolution(handle->device, xp, xb, fp, fb, yp, size_t(y->count) * 4, q));
+            return mapStatus(runtimeConvolution(handle->device, xp, xb, fp, fb, yp, size_t(y->count) * 4, q,
+                nullptr, 0, nullptr, false, false, handle->forwardTuning));
         });
 }
 vkdnnStatus_t vkdnnCreatePoolingDescriptor(vkdnnPoolingDescriptor_t* t)

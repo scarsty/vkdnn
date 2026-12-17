@@ -27,7 +27,7 @@ vkdnnFindConvolutionBackwardDataAlgorithmViewEx 和 vkdnnFindConvolutionBackward
 这三个入口共享同一描述符准备对象，返回标准算法性能结果，不保存 cccc 类型或算法缓存。
 cccc 仅负责 Matrix 适配、首次或 batch 数变化时显式 Find，以及在各方向 method 中缓存结果。
 
-卷积选优只由显式 `FindConvolution*AlgorithmEx` 请求触发，普通执行直接使用调用方传入算法。
+前向卷积执行使用调用方传入的算法枚举。部分算法默认会实测内部实现，并按形状缓存结果。检测等对首次延迟敏感的场景可在初始化句柄后调用 `vkdnnSetConvolutionForwardTuning(handle, 0)`。此时 `vkdnnConvolutionForward` 和 `vkdnnConvolutionForwardEx` 使用所传算法的默认实现，并按当前输入检查适用条件。设置为 `1` 可恢复内部实测。显式 Find 和反向卷积沿用各自的选型行为。
 三个 FindEx 每次使用传入的真实显存输入重新执行所有适用候选，不读取形状计时缓存。
 在临时输出上以直接算法作数值基准，通过后预热并计时，返回按实测毫秒升序排列的结果；
 每个候选测三组、每组四次取中位数，支持GPU时间戳时累计全部变换/merge dispatch时间，

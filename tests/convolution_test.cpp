@@ -192,6 +192,11 @@ int main()
         RT(vkFree(dy));
     };
     // Complete spatial tiles with partial input and output channel tiles.
+    REQUIRE(vkdnnSetConvolutionForwardTuning(handle, 2) == VKDNN_STATUS_BAD_PARAM);
+    OK(vkdnnSetConvolutionForwardTuning(handle, 0));
+    checkTiles(24, 40, 16, 32, 3, 3, 1, 1, 1);
+    checkTiles(3, 19, 32, 64, 5, 5, 2, 2, 2, 1, 1, 0, 0, 0.f);
+    OK(vkdnnSetConvolutionForwardTuning(handle, 1));
     checkTiles(1, 67, 1, 809, 1, 10, 1, 0, 0, 1, 1, 5);
     checkTiles(3, 35, 1, 1051, 1, 7, 1, 0, 3, 1, 1, 8);
     checkTiles(8, 17, 31, 29, 4, 5, 3, 0, 1, 1, 1, 5);

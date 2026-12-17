@@ -42,5 +42,5 @@ vkdnnError_t bf16GemmBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnM
 vkdnnError_t reduceBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, float*, const GemmParams&);
 vkdnnError_t checkPointPanel(ContextHandle, const ConvolutionParams&);
 vkdnnError_t convolutionBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const ConvolutionParams&,
-    std::vector<std::pair<uint32_t, double>>* timings = nullptr, bool fastFind = false, bool bestOnly = false);
+    std::vector<std::pair<uint32_t, double>>* timings = nullptr, bool fastFind = false, bool bestOnly = false, bool forwardTuning = true);
 }    //namespace vkdnn

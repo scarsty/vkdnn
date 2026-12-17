@@ -6327,7 +6327,7 @@ static vkdnnError_t convolutionBiasChunks(ContextHandle context, vkdnnMemory_t x
         &merge, sizeof(merge), params.k, 1);
 }
 vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params,
-    std::vector<std::pair<uint32_t, double>>* timings, bool fastFind, bool bestOnly)
+    std::vector<std::pair<uint32_t, double>>* timings, bool fastFind, bool bestOnly, bool forwardTuning)
 {
 #if defined(VKDNN_GPU_LABELS) || defined(VKDNN_STAGE_PROFILE)
     struct LabelScope
@@ -6489,6 +6489,7 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                 return convolutionBiasChunks(context, x, y, params, planeElements, chunksPerPlane, uint32_t(chunksPerChannel));
             }
         }
+        const int implementation = params.op == 0 && !forwardTuning ? 0 : -1;
         uint32_t candidate = 1;
         if ((params.op == 1 || params.op == 2) && params.nan) { candidate = params.nan; }
         if (params.op == 0 && (params.nan == pointPanel || params.nan == pointBatch)) { candidate = params.nan; }
@@ -6544,14 +6545,14 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
             }
         }
 #endif
-        auto result = convolutionCandidate(context, x, w, y, params, candidate);
+        auto result = convolutionCandidate(context, x, w, y, params, candidate, implementation);
 #ifdef VKDNN_H8_FINITE_PROBE
         if (probe && result == vkdnnSuccess) { result = inspect("dx", y, params.cOffset, params.count); }
 #endif
         activeConvolution.clear();
         return result;
 #else
-        return convolutionCandidate(context, x, w, y, params, candidate);
+        return convolutionCandidate(context, x, w, y, params, candidate, implementation);
 #endif
     }
     uint64_t length = params.n * uint64_t(params.oh) * params.ow;
