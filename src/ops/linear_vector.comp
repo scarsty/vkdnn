@@ -34,7 +34,9 @@ void main()
         return;
     }
     // Variant 6 keeps the packed split-K layout and masks the last vector tile.
-    const bool split = kind == 3 || kind == 6;
+    // Short batches use four output columns per lane instead of eight.
+    const bool compact = kind == 7 || kind == 8;
+    const bool split = kind == 3 || kind == 6 || compact;
     uint partIndex = 0;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 64;
     if (split)
@@ -57,21 +59,25 @@ void main()
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
     uint depth = split ? p.c / p.groups : p.c;
+    if (kind == 8)
+    {
+        depth = ((p.c + 32 * p.groups - 1) / (32 * p.groups)) * 32;
+    }
     for (uint base = partIndex * depth; base < (partIndex + 1) * depth; base += 32)
     {
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            tileA[ak][rowLane] = (kind == 6 && rowGroup + rowLane >= lda) ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
+            tileA[ak][rowLane] = ((kind == 6 && rowGroup + rowLane >= lda) || (kind == 8 && base + ak >= p.c)) ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
         }
         uint bk = lane % 8;
         uint group = lane / 8;
         uint slot = group ^ bk;
         uint offset = bStart + base / 4;
-        vec4 v0 = (colGroup + 4 * group + 0 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset)];
-        vec4 v1 = (colGroup + 4 * group + 1 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
-        vec4 v2 = (colGroup + 4 * group + 2 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
-        vec4 v3 = (colGroup + 4 * group + 3 >= p.k) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
+        vec4 v0 = (colGroup + 4 * group + 0 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset)];
+        vec4 v1 = (colGroup + 4 * group + 1 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
+        vec4 v2 = (colGroup + 4 * group + 2 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
+        vec4 v3 = (colGroup + 4 * group + 3 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
         tileB[4 * bk][slot] = vec4(v0.x, v1.x, v2.x, v3.x);
         tileB[4 * bk + 1][slot] = vec4(v0.y, v1.y, v2.y, v3.y);
         tileB[4 * bk + 2][slot] = vec4(v0.z, v1.z, v2.z, v3.z);
@@ -86,16 +92,19 @@ void main()
                     uint block = first + u;
                     uint k = block * 4 + j;
                     vec4 av = tileA[k][rowLane];
-                    vec4 lo = tileB[k][(2 * colLane) ^ block];
+                    vec4 lo = tileB[k][(compact ? colLane : 2 * colLane) ^ block];
                     vec4 hi = tileB[k][(2 * colLane + 1) ^ block];
                     sums[0] = fma(av, vec4(lo.x), sums[0]);
                     sums[1] = fma(av, vec4(lo.y), sums[1]);
                     sums[2] = fma(av, vec4(lo.z), sums[2]);
                     sums[3] = fma(av, vec4(lo.w), sums[3]);
-                    sums[4] = fma(av, vec4(hi.x), sums[4]);
-                    sums[5] = fma(av, vec4(hi.y), sums[5]);
-                    sums[6] = fma(av, vec4(hi.z), sums[6]);
-                    sums[7] = fma(av, vec4(hi.w), sums[7]);
+                    if (!compact)
+                    {
+                        sums[4] = fma(av, vec4(hi.x), sums[4]);
+                        sums[5] = fma(av, vec4(hi.y), sums[5]);
+                        sums[6] = fma(av, vec4(hi.z), sums[6]);
+                        sums[7] = fma(av, vec4(hi.w), sums[7]);
+                    }
                 }
             }
         }
@@ -104,9 +113,9 @@ void main()
 
     if (kind == 6 && rowGroup + rowLane >= ldc) { return; }
     vec4 bval = split ? vec4(0) : bias[VKDNN_INDEX(p.fc / 4 + rowGroup + rowLane)];
-    [[unroll]] for (uint i = 0; i < 8; i++)
+    [[unroll]] for (uint i = 0; i < (compact ? 4 : 8); i++)
     {
-        uint col = colGroup + (8 * colLane + i);
+        uint col = colGroup + ((compact ? 4 : 8) * colLane + i);
         if (col < p.k)
         {
             c[VKDNN_INDEX((split ? partIndex * p.k * ldc : p.cOffset / 4) + rowGroup + rowLane + col * ldc)] = sums[i] + bval;

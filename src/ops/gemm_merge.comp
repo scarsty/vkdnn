@@ -16,6 +16,35 @@ void main()
 {
     uint index = gl_GlobalInvocationID.x;
     uint count = p.m * p.n;
+    // Keep four independent sums and fold the scalar tail into the first one.
+    // Mode 12 also restores row order after the transposed split product.
+    if (p.transa == 11 || p.transa == 12)
+    {
+        uint lane = gl_LocalInvocationIndex, pos = gl_WorkGroupID.x * 64 + lane % 64;
+        float acc = 0;
+        if (pos < count)
+        {
+            for (uint j = lane / 64; j < p.transb / 4 * 4; j += 4)
+            {
+                acc += partial[VKDNN_INDEX(pos + count * j)];
+            }
+            if (lane < 64)
+            {
+                for (uint j = p.transb / 4 * 4; j < p.transb; j++)
+                {
+                    acc += partial[VKDNN_INDEX(pos + count * j)];
+                }
+            }
+        }
+        sums[lane] = acc;
+        barrier();
+        if (lane < 64 && pos < count)
+        {
+            uint dst = p.transa == 12 ? (pos % p.n * p.m + pos / p.n) : pos;
+            c[VKDNN_INDEX(p.cOffset + dst)] = (sums[lane] + sums[lane + 64]) + (sums[lane + 128] + sums[lane + 192]);
+        }
+        return;
+    }
     // Eight sets of lanes reduce disjoint K partitions for each 32-element strip.
     if (p.transa == 9)
     {

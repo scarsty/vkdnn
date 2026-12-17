@@ -1,0 +1,99 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Params
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb, aOffset, bOffset, cOffset;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint mode = 1;
+// Packed forward, input gradient and weight gradient use modes 1, 2 and 3.
+// Only forward benefits from the longer reduction on RDNA 3.
+const uint stepK = mode == 1 ? 16 : 8;
+shared vec4 aa[stepK][33], bb[stepK][16];
+void main()
+{
+    uint l = gl_LocalInvocationIndex, row = gl_WorkGroupID.x * 32, col = gl_WorkGroupID.y % (p.n / 64) * 16;
+    uint panel = gl_WorkGroupID.y / (p.n / 64), k0 = panel * p.k;
+    uint dst = p.cOffset + panel * p.ldc * p.n;
+    vec4 acc[8][2];
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        acc[j][0] = vec4(0);
+        acc[j][1] = vec4(0);
+    }
+    for (uint base = 0; base < p.k; base += stepK)
+    {
+        [[unroll]] for (uint q = 0; q < stepK / 8; q++)
+        {
+            if (mode == 3)
+            {
+                [[unroll]] for (uint j = 0; j < 2; j++)
+                {
+                    uint r = l / 2 + j * 64;
+                    vec4 v = a[VKDNN_INDEX((p.aOffset + (mode == 3 ? k0 : k0 * p.lda)) / 4 + (row * 4 + r) * (p.lda / 4) + base / 4 + l % 2 + q * 2)];
+                    [[unroll]] for (uint t = 0; t < 4; t++)
+                    {
+                        aa[l % 2 * 4 + t + q * 8][r / 4][r % 4] = v[t];
+                    }
+                }
+            }
+            else
+            {
+                [[unroll]] for (uint j = 0; j < 2; j++)
+                {
+                    uint k = l / 32 + j * 4 + q * 8;
+                    aa[k][l % 32] = a[VKDNN_INDEX((p.aOffset + (mode == 3 ? k0 : k0 * p.lda)) / 4 + (base + k) * (p.lda / 4) + row + l % 32)];
+                }
+            }
+            if (mode == 2)
+            {
+                bb[l / 16 + q * 8][l % 16] = b[VKDNN_INDEX((p.bOffset + k0) / 4 + (base + l / 16 + q * 8) * (p.ldb / 4) + col + l % 16)];
+            }
+            else
+            {
+                uint r = l / 2;
+                vec4 v = b[VKDNN_INDEX((p.bOffset + k0) / 4 + (col * 4 + r) * (p.ldb / 4) + base / 4 + l % 2 + q * 2)];
+                [[unroll]] for (uint t = 0; t < 4; t++)
+                {
+                    bb[l % 2 * 4 + t + q * 8][r / 4][r % 4] = v[t];
+                }
+            }
+        }
+        barrier();
+        [[unroll]] for (uint z = 0; z < stepK; z++)
+        {
+            vec4 left = aa[z][l % 16], right = aa[z][l % 16 + 16];
+            [[unroll]] for (uint q = 0; q < 2; q++)
+            {
+                vec4 weight = bb[z][l / 16 + q * 8];
+                [[unroll]] for (uint j = 0; j < 4; j++)
+                {
+                    acc[q * 4 + j][0] = fma(left, vec4(weight[j]), acc[q * 4 + j][0]);
+                    acc[q * 4 + j][1] = fma(right, vec4(weight[j]), acc[q * 4 + j][1]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        uint cc = col * 4 + l / 16 * 4 + j % 4 + j / 4 * 32;
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            uint at = dst / 4 + cc * (p.ldc / 4) + row + l % 16 + i * 16;
+            precise vec4 val = p.alpha * acc[j][i];
+            if (p.beta != 0)
+            {
+                val += p.beta * c[VKDNN_INDEX(at)];
+            }
+            c[VKDNN_INDEX(at)] = val;
+        }
+    }
+}

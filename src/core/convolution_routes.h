@@ -146,9 +146,11 @@ struct ConvolutionRoutes
             // Grouped forward and filter tiles use local channels. Aggregate channel
             // counts are already bounded by the index and grid checks.
             const bool groupedPanel = p.groups > 1 && p.k / p.groups <= 256;
-            if (p.fc > 256 || (!groupedPanel && (p.c > 512 || p.k > 512))) { return false; }
+            // A dense stride-two filter gradient masks both channel tails without packing.
+            const bool wideFilter = p.groups == 1 && p.op == 2 && p.sh == 2;
+            if ((!wideFilter && p.fc > 256) || (!groupedPanel && (p.c > 512 || p.k > 512))) { return false; }
             // Fully aligned wide kernels reuse the packed matrix across output tiles.
-            if (p.groups == 1 && !compactFilter && p.c % 32 == 0 && p.k % 64 == 0 && p.c >= 64 && p.op == 2 && area <= 256) { return false; }
+            if (p.groups == 1 && !compactFilter && p.c % 32 == 0 && p.k % 64 == 0 && p.c >= 64 && p.op == 2 && area <= 128) { return false; }
         }
         const uint64_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
         const uint64_t features = uint64_t(p.fc) * p.kh * p.kw;

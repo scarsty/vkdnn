@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 512) in;
+layout(binding = 0, std430) readonly buffer X { vec4 x[]; };
+
+layout(push_constant) uniform Params { uint pairs, rowWidth, xOffset, dOffset, yOffset, accumulate; }
+p;
+vec4 maskNan(vec4 inputValue, vec4 gradient)
+{
+    bvec4 bad = greaterThan(floatBitsToUint(inputValue) & uvec4(0x7fffffffu), uvec4(0x7f800000u));
+    return mix(gradient, vec4(0.0), bad);
+}
+
+// Aligned global average pooling. Each group reduces one plane.
+layout(binding = 2) buffer Dest { float dst[]; };
+shared float part[512];
+void main()
+{
+    uint l = gl_LocalInvocationIndex, plane = gl_WorkGroupID.x;
+    uint n = p.rowWidth / 4, base = p.xOffset / 4 + plane * n;
+    vec4 acc = vec4(0);
+    for (uint i = l; i < n; i += 512)
+    {
+        vec4 v = x[VKDNN_INDEX(base + i)];
+        acc += maskNan(v, v);
+    }
+    part[l] = (acc.x + acc.y) + (acc.z + acc.w);
+    for (uint step = 256; step > 0; step /= 2)
+    {
+        barrier();
+        if (l < step)
+        {
+            part[l] += part[l + step];
+        }
+    }
+    if (l == 0)
+    {
+        dst[VKDNN_INDEX(p.yOffset + plane)] = part[0] / float(p.rowWidth);
+    }
+}

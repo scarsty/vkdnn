@@ -17,11 +17,134 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-shared vec4 wide[16][mode >= 2 ? 8 : 16];
-shared float narrow[16][mode >= 2 ? 65 : 32];
+const uint packedWidth = mode == 4 ? 10 : 8;
+const uint depth = mode >= 6 ? 8 : 16;
+shared vec4 wide[depth][mode >= 2 && mode <= 4 ? packedWidth : 16];
+shared float narrow[depth][mode >= 2 ? 65 : 32];
+layout(binding = 1) readonly buffer PackedB { vec4 pb[]; };
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
+    // TN with aligned dot products. Each lane computes a 5 by 5 patch.
+    if (mode == 4)
+    {
+        uint tiles = (p.n + 39) / 40, image = gl_WorkGroupID.y / tiles, row = gl_WorkGroupID.x * 40, col = (gl_WorkGroupID.y % tiles) * 40;
+        float acc[25];
+        [[unroll]] for (uint i = 0; i < 25; i++)
+        {
+            acc[i] = 0;
+        }
+        for (uint base = 0; base < p.k; base += 16)
+        {
+            [[unroll]] for (uint j = 0; j < 3; j++)
+            {
+                uint id = lane + j * 64, k = id % 4 * 4, idx = id / 4;
+                if (idx < 40)
+                {
+                    vec4 u = idx + row < p.m ? b[VKDNN_INDEX((p.aOffset + image * p.strideA + (row + idx) * p.lda + base + k) / 4)] : vec4(0);
+                    vec4 v = idx + col < p.n ? pb[VKDNN_INDEX((p.bOffset + image * p.strideB + (col + idx) * p.ldb + base + k) / 4)] : vec4(0);
+                    [[unroll]] for (uint i = 0; i < 4; i++)
+                    {
+                        wide[k + i][idx / 4][idx % 4] = u[i];
+                        narrow[k + i][idx] = v[i];
+                    }
+                }
+            }
+            barrier();
+            [[unroll]] for (uint k = 0; k < 16; k++)
+            {
+                [[unroll]] for (uint i = 0; i < 5; i++)
+                {
+                    float x = wide[k][lane % 8 / 4 + i * 2][lane % 4];
+                    [[unroll]] for (uint j = 0; j < 5; j++) { acc[i + j * 5] = fma(x, narrow[k][lane / 8 + j * 8], acc[i + j * 5]); }
+                }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint j = 0; j < 5; j++)
+        {
+            uint cc = col + lane / 8 + j * 8;
+            [[unroll]] for (uint i = 0; i < 5; i++)
+            {
+                uint rr = row + lane % 8 + i * 8;
+                if (rr < p.m && cc < p.n)
+                {
+                    c[VKDNN_INDEX(p.cOffset + image * p.strideC + cc * p.ldc + rr)] = p.alpha * acc[i + j * 5];
+                }
+            }
+        }
+        return;
+    }
+    // A 64 by 40 panel. Mode 7 exchanges operands and restores the original output order.
+    if (mode >= 5)
+    {
+        uint cols = mode == 7 ? p.m : p.n;
+        uint left = mode == 7 ? p.ldb : p.lda, right = mode == 7 ? p.lda : p.ldb;
+        uint tiles = (cols + 39) / 40, image = gl_WorkGroupID.y / tiles, row = gl_WorkGroupID.x * 16, col = (gl_WorkGroupID.y % tiles) * 40;
+        uint start = ((mode == 7 ? p.bOffset + image * p.strideB : p.aOffset + image * p.strideA)) / 4 + row;
+        uint rhs = mode == 7 ? p.aOffset + image * p.strideA : p.bOffset + image * p.strideB;
+        vec4 sums[10];
+        [[unroll]] for (uint j = 0; j < 10; j++)
+        {
+            sums[j] = vec4(0);
+        }
+        for (uint base = 0; base < p.k; base += depth)
+        {
+            [[unroll]] for (uint j = 0; j < depth / 4; j++)
+            {
+                uint k = lane / 16 + j * 4;
+                wide[k][lane % 16] = base + k < p.k ? b[VKDNN_INDEX(start + (base + k) * (left / 4) + lane % 16)] : vec4(0);
+            }
+            [[unroll]] for (uint j = 0; j < depth * 5 / 8; j++)
+            {
+                uint k = lane % 16, offset = lane / 16 + j * 4;
+                if (mode >= 6)
+                {
+                    if (j < 4)
+                    {
+                        k = lane / 32 + j * 2;
+                        offset = lane % 32;
+                    }
+                    else
+                    {
+                        k = lane / 8 + (j - 4) * 8;
+                        offset = lane % 8 + 32;
+                    }
+                }
+                uint idx = mode == 5 ? (col + offset) * right + base + k : (base + k) * right + col + offset;
+                narrow[k][offset] = base + k < p.k && col + offset < cols ? a[VKDNN_INDEX(rhs + idx)] : 0;
+            }
+            barrier();
+            [[unroll]] for (uint k = 0; k < depth; k++)
+            {
+                vec4 v = wide[k][lane % 16];
+                [[unroll]] for (uint j = 0; j < 10; j++)
+                {
+                    sums[j] = fma(v, vec4(narrow[k][lane / 16 + j * 4]), sums[j]);
+                }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint j = 0; j < 10; j++)
+        {
+            uint dest = col + lane / 16 + j * 4;
+            if (mode == 7)
+            {
+                if (dest < cols)
+                {
+                    [[unroll]] for (uint i = 0; i < 4; i++)
+                    {
+                        c[VKDNN_INDEX(p.cOffset + image * p.strideC + dest + ((row + lane % 16) * 4 + i) * p.ldc)] = p.alpha * sums[j][i];
+                    }
+                }
+            }
+            else if (dest < p.n)
+            {
+                cv[VKDNN_INDEX((p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % 16)] = p.alpha * sums[j];
+            }
+        }
+        return;
+    }
     // A packed 32-row slab paired with a masked panel of up to 64 columns.
     if (mode >= 2)
     {

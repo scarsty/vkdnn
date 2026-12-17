@@ -869,7 +869,8 @@ vkdnnStatus_t vkdnnGetConvolutionForwardWorkspaceSize(vkdnnHandle_t handle, vkdn
                 if (p->sh != 1 || p->sw != 1 || width * height > 1024 || y->count / y->n / y->c > 1024) { return VKDNN_STATUS_NOT_SUPPORTED; }
             }
             if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)
+                && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && vkdnn::phaseWinogradGeometry(backwardParams(x, f, p, y, 0)))) { return VKDNN_STATUS_NOT_SUPPORTED; }
             int device;
             s = mapStatus(vkGetDevice(&device));
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
@@ -906,7 +907,8 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
                 if (p->sh != 1 || p->sw != 1 || width * height > 1024 || y->count / y->n / y->c > 1024) { return VKDNN_STATUS_NOT_SUPPORTED; }
             }
             if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)
+                && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && vkdnn::phaseWinogradGeometry(backwardParams(x, f, p, y, 0)))) { return VKDNN_STATUS_NOT_SUPPORTED; }
             // DIRECT requires no workspace; the optional pointer/size are intentionally unused.
             (void)workspace;
             (void)workspaceBytes;
@@ -940,7 +942,7 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT) { q.nan = 306; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING) { q.nan = 307; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM) { q.nan = 23; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD) { q.nan = 18; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && (f->h != 5 || q.alpha != 0)) { q.nan = 18; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) { q.nan = 22; }
             size_t xb = 0, fb = 0;
             if (q.alpha != 0)

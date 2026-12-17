@@ -23,7 +23,7 @@ const uint width = spec / 4;
 const uint direction = spec % 4;
 shared float tile[spec >= 128 ? 1 : 4 * 324];
 shared float filterTile[spec >= 128 ? 1 : 144];
-shared vec3 tmp[spec == 138 ? 512 : 128];
+shared vec3 tmp[(spec == 138 || spec == 142) ? 512 : 128];
 void store(uint i, float v)
 {
     precise float val = p.alpha * v;
@@ -42,8 +42,8 @@ const uint outputChannels = (spec == 141 || spec == 145 || spec == 152 || spec =
 // Each spatial block shares a one-pixel halo and up to 32 output filters.
 const uint rowPitch = tileWidth + 2;
 const uint plane = rowPitch * (tileHeight + 2);
-shared float pixels[spec >= 128 && spec != 138 ? 4 * plane : 1];
-shared float coeff[spec >= 128 && spec != 138 ? 36 * (outputChannels + 1) : 1];
+shared float pixels[spec >= 128 && spec != 138 && spec != 142 ? 4 * plane : 1];
+shared float coeff[spec >= 128 && spec != 138 && spec != 142 ? 36 * (outputChannels + 1) : 1];
 void tiled()
 {
     uint lane = gl_LocalInvocationID.x;
@@ -129,17 +129,47 @@ void filterPair()
     uint channel = ch / (p.k / p.groups) * p.fc + ci;
     vec3 sums[4];
     [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = vec3(0); }
-    for (uint i = lane; i < p.n * area; i += 128)
+    if (spec == 142)
     {
-        uint batch = i / area, offset = i % area, row = offset / p.w + ky - 1, col = offset % p.w;
-        if (row >= p.h) { continue; }
-        uint index = p.bOffset + (batch * p.k + ch) * area + offset;
-        vec2 grad = vec2(w[VKDNN_INDEX(index)], w[VKDNN_INDEX(index + area)]);
-        [[unroll]] for (uint j = 0; j < 2; ++j)
+        // Each lane covers four adjacent sites. Load the halo once for all three taps.
+        for (uint i = lane * 4; i < p.n * area; i += 512)
         {
-            uint a = p.aOffset + ((batch * p.c + channel + j) * p.h + row) * p.w + col;
-            vec3 patchValue = vec3(col > 0 ? x[VKDNN_INDEX(a - 1)] : 0, x[VKDNN_INDEX(a)], col + 1 < p.w ? x[VKDNN_INDEX(a + 1)] : 0);
-            [[unroll]] for (uint k = 0; k < 2; ++k) { sums[k * 2 + j] = fma(patchValue, vec3(grad[k]), sums[k * 2 + j]); }
+            uint batch = i / area, offset = i % area, row = offset / p.w + ky - 1, col = offset % p.w;
+            if (row >= p.h) { continue; }
+            uint index = p.bOffset + (batch * p.k + ch) * area + offset;
+            vec4 grad[2];
+            [[unroll]] for (uint k = 0; k < 2; ++k)
+            {
+                uint g = index + k * area;
+                grad[k] = vec4(w[VKDNN_INDEX(g)], w[VKDNN_INDEX(g + 1)], w[VKDNN_INDEX(g + 2)], w[VKDNN_INDEX(g + 3)]);
+            }
+            [[unroll]] for (uint j = 0; j < 2; ++j)
+            {
+                uint a = p.aOffset + ((batch * p.c + channel + j) * p.h + row) * p.w + col;
+                vec4 mid = vec4(x[VKDNN_INDEX(a)], x[VKDNN_INDEX(a + 1)], x[VKDNN_INDEX(a + 2)], x[VKDNN_INDEX(a + 3)]);
+                vec4 left = vec4(col > 0 ? x[VKDNN_INDEX(a - 1)] : 0, mid.xyz);
+                vec4 right = vec4(mid.yzw, col + 4 < p.w ? x[VKDNN_INDEX(a + 4)] : 0);
+                [[unroll]] for (uint k = 0; k < 2; ++k)
+                {
+                    sums[k * 2 + j] += vec3(dot(left, grad[k]), dot(mid, grad[k]), dot(right, grad[k]));
+                }
+            }
+        }
+    }
+    else
+    {
+        for (uint i = lane; i < p.n * area; i += 128)
+        {
+            uint batch = i / area, offset = i % area, row = offset / p.w + ky - 1, col = offset % p.w;
+            if (row >= p.h) { continue; }
+            uint index = p.bOffset + (batch * p.k + ch) * area + offset;
+            vec2 grad = vec2(w[VKDNN_INDEX(index)], w[VKDNN_INDEX(index + area)]);
+            [[unroll]] for (uint j = 0; j < 2; ++j)
+            {
+                uint a = p.aOffset + ((batch * p.c + channel + j) * p.h + row) * p.w + col;
+                vec3 patchValue = vec3(col > 0 ? x[VKDNN_INDEX(a - 1)] : 0, x[VKDNN_INDEX(a)], col + 1 < p.w ? x[VKDNN_INDEX(a + 1)] : 0);
+                [[unroll]] for (uint k = 0; k < 2; ++k) { sums[k * 2 + j] = fma(patchValue, vec3(grad[k]), sums[k * 2 + j]); }
+            }
         }
     }
     [[unroll]] for (uint j = 0; j < 4; ++j) { tmp[j * 128 + lane] = sums[j]; }
@@ -160,7 +190,7 @@ void filterPair()
 }
 void main()
 {
-    if (spec == 138)
+    if ((spec == 138 || spec == 142))
     {
         filterPair();
         return;

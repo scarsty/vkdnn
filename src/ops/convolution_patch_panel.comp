@@ -48,6 +48,8 @@ uint outputIndex(uint token, uint ch)
 
 // Modes 1 and 4 transpose patch features. Modes 2 and 3 move dense output planes.
 shared float tile[16][17];
+layout(binding = 2) buffer OutVec { vec4 vecOut[]; };
+layout(binding = 2) writeonly buffer OutPair { vec2 pairs[]; };
 void main()
 {
     // For grouped dX the matrix offset and pitch fields still hold fc and groups.
@@ -177,6 +179,53 @@ void main()
         precise float result = p.alpha * sum;
         if (p.beta != 0) { result += p.beta * yout[VKDNN_INDEX(dst)]; }
         yout[VKDNN_INDEX(dst)] = result;
+        return;
+    }
+    // An aligned pair covers a sampled pixel and its horizontal gap.
+    // The last row of an odd-height plane has no vertical neighbor.
+    // Larger outputs favor contiguous four-element stores below.
+    if (mode == 17 && p.beta == 0 && (p.cOffset & 1) == 0 && widthValue() % 2 == 0 && outputWidthValue() == widthValue() / 2 && p.count < 4 * 1024 * 1024)
+    {
+        if (token >= tokens)
+        {
+            return;
+        }
+        uint area = outputHeightValue() * outputWidthValue(), pos = token % area;
+        uint row = pos / outputWidthValue() * 2;
+        uint start = p.cOffset / 2 + ((token / area * channelsValue() + feature) * heightValue() + row) * outputWidthValue() + pos % outputWidthValue();
+        pairs[VKDNN_INDEX(start)] = p.alpha * vec2(a[VKDNN_INDEX(feature * stride + token)], 0);
+        if (row + 1 < heightValue()) { pairs[VKDNN_INDEX(start + outputWidthValue())] = p.alpha * vec2(0); }
+        return;
+    }
+    // Expand dense gradients with contiguous vector writes, including odd planes.
+    if (mode == 17 && p.beta == 0 && (p.cOffset & 3) == 0 && p.count >= 1024 * 1024)
+    {
+        uint id = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationIndex;
+        if (id > (p.count - 1) / 4)
+        {
+            return;
+        }
+        vec4 val = vec4(0);
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint pos = id * 4 + i, plane = pos / (widthValue() * heightValue()), x = pos % widthValue(), yy = pos / widthValue() % heightValue();
+            if (pos < p.count && (x | yy) % 2 == 0)
+            {
+                uint src = (plane % channelsValue()) * stride + plane / channelsValue() * outputHeightValue() * outputWidthValue() + yy / 2 * outputWidthValue() + x / 2;
+                val[i] = a[VKDNN_INDEX(src)];
+            }
+        }
+        if (id < p.count / 4)
+        {
+            vecOut[VKDNN_INDEX(p.cOffset / 4 + id)] = p.alpha * val;
+        }
+        else
+        {
+            for (uint i = 0; i < p.count % 4; i++)
+            {
+                yout[VKDNN_INDEX(p.cOffset + id * 4 + i)] = p.alpha * val[i];
+            }
+        }
         return;
     }
     // A single invocation owns a clipped 2x2 input tile. The four

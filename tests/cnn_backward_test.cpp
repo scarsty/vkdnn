@@ -1144,7 +1144,7 @@ int main(int argc, char** argv)
         }
         for (auto algorithm : { VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_GEMM, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED })
         {
-            if (taps != 3 && (algorithm == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algorithm == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED)) { continue; }
+            if (taps != 3 && algorithm == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) { continue; }
             size_t workspace = SIZE_MAX;
             OK(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, algorithm, &workspace));
             REQUIRE(workspace == 0);
@@ -1270,8 +1270,12 @@ int main(int argc, char** argv)
         if (taps == 5)
         {
             size_t workspace = 123;
-            REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
             REQUIRE(workspace == 123);
+            const float zero = 0;
+            output.put(initial);
+            OK(vkdnnConvolutionForward(handle, &zero, xd, nullptr, fd, nullptr, cd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, nullptr, 0, &beta, yd, output.p));
+            for (float value : output.get()) { REQUIRE(value == -1); }
         }
     }
     {
@@ -1279,6 +1283,11 @@ int main(int argc, char** argv)
         set(yd, 2, 5, 5, 6);
         OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, 5, 3, 5, 5));
         OK(vkdnnSetConvolution2dDescriptor(cd, 2, 2, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        {
+            size_t workspace = 123;
+            REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
+            REQUIRE(workspace == 123);
+        }
         std::vector<float> source(594), weights(375), initial(300, 2);
         for (size_t index = 0; index < source.size(); ++index) { source[index] = float(int(index % 17) - 8) * 0.03f; }
         for (size_t index = 0; index < weights.size(); ++index) { weights[index] = float(int(index % 13) - 6) * 0.07f; }

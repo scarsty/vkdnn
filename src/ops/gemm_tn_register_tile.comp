@@ -83,10 +83,10 @@ void main()
                 bOffset += (image + imageBase * batches) * p.n * ldb;
             }
 
-            vec4 b0 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset)];
-            vec4 b1 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + ldb)];
-            vec4 b2 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 2 * ldb)];
-            vec4 b3 = (betaZero == 4 && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || (maskedImage && 4 * (colGroup + loadCoordinate) >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 3 * ldb)];
+            vec4 b0 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset)];
+            vec4 b1 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + ldb)];
+            vec4 b2 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 2 * ldb)];
+            vec4 b3 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 3 * ldb)];
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 tileB[4 * loadK + j][loadCoordinate ^ loadK] = vec4(b0[j], b1[j], b2[j], b3[j]);

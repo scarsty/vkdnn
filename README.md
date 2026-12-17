@@ -38,7 +38,7 @@ ctest --test-dir build -C Debug --output-on-failure
 
 函数前缀按所属库划分。基础运行时使用 `vk`，DNN 使用 `vkdnn`，BLAS 使用 `vkblas`。句柄、描述符和算法查询沿用所属库的前缀。详见[接口命名](DEVELOPMENT.md#命名与签名)。
 
-Windows x64 的 Release 构建可选用 [SM120 FP32 GEMM](tools/sm120/README.md)，默认构建无需 CUDA 工具链。
+vkdnn 的 GEMM 使用 Vulkan 和 SPIR-V，构建与运行无需 CUDA 工具链。RTX 5090 上两项严格 FP32 大矩阵测试的耗时比 cuBLAS 高约 5%～6%，现阶段接受这一差距，暂停专项优化。详见[测试与实验结论](docs/NOT_CONVOLUTION.md#gemm-sm120)。
 
 ### Visual Studio
 

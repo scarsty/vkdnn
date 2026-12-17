@@ -18,25 +18,30 @@ layout(push_constant) uniform Params
 }
 p;
 
-// Each workgroup multiplies a 64 by 32 panel by a 32 by 64 panel for one Winograd component.
+// Each workgroup handles one Winograd component. Shared tiles retain a fixed pitch.
 shared vec4 aTile[512], bTile[512];
-layout(constant_id = 0) const uint passes = 8;
+layout(constant_id = 0) const uint variant = 8u | (64u << 8) | (64u << 16);
+// Low byte: passes (at most 24). The next two bytes hold the tile dimensions.
+const uint passes = variant & 255u, height = (variant >> 8) & 255u, width = (variant >> 16) & 255u;
+const bool complete = (variant >> 24) != 0;
+const uint span = height == 64 && width == 64 ? 8 : 4;
+
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
     uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    const uint side = 64, vectors = side / 4;
+    const uint vectors = height / 4;
     // mode carries the group count, groups carries the reduction partitions.
     uint inputs = p.c / p.mode, outputs = p.k / p.mode;
-    uint rows = (inputs + 63) / side, cols = (outputs + 63) / side;
+    uint rows = (inputs + height - 1) / height, cols = (outputs + width - 1) / width;
     uint block = groupIndex / 36;
     uint sliceIndex = block / (rows * cols), part = sliceIndex / p.mode, group = sliceIndex % p.mode;
     if (part >= p.groups) { return; }
-    uint comp = groupIndex % 36, ic = block % rows * side, oc = block / rows % cols * side;
-    // Each lane owns four input channels and two rows of four output channels.
+    uint comp = groupIndex % 36, ic = block % rows * height, oc = block / rows % cols * width;
+    // Each lane owns four input channels. Surplus lanes in a compact tile still participate in barriers.
     uint u = lane % vectors, v = lane / vectors;
-    vec4 total[8], err[8];
-    [[unroll]] for (uint j = 0; j < 8; ++j)
+    vec4 total[span], err[span];
+    [[unroll]] for (uint j = 0; j < span; ++j)
     {
         total[j] = vec4(0);
         err[j] = vec4(0);
@@ -47,38 +52,46 @@ void main()
         uint kPart = lane % 8, ch = lane / 8;
         uint ia = base * p.c + (group * inputs + ic) * 8 + ch * 32 + kPart;
         uint ib = p.groups * passes * 288 * p.c + base * p.k + (group * outputs + oc) * 8 + ch * 32 + kPart;
-        vec4 ax[4], bx[4];
-        [[unroll]] for (uint j = 0; j < 4; j++)
+        if (ch < max(height, width) / 4)
         {
-            ax[j] = ic + ch * 4 + j < inputs ? lookupData[VKDNN_INDEX(ia + j * 8)] : vec4(0);
-            bx[j] = oc + ch * 4 + j < outputs ? lookupData[VKDNN_INDEX(ib + j * 8)] : vec4(0);
-        }
-        [[unroll]] for (uint j = 0; j < 4; j++)
-        {
-            uint slot = (kPart * 4 + j) * 16 + (ch ^ kPart);
-            aTile[slot] = vec4(ax[0][j], ax[1][j], ax[2][j], ax[3][j]);
-            bTile[slot] = vec4(bx[0][j], bx[1][j], bx[2][j], bx[3][j]);
+            vec4 ax[4], bx[4];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                ax[j] = complete || ic + ch * 4 + j < inputs ? lookupData[VKDNN_INDEX(ia + j * 8)] : vec4(0);
+                bx[j] = complete || oc + ch * 4 + j < outputs ? lookupData[VKDNN_INDEX(ib + j * 8)] : vec4(0);
+            }
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                uint slot = (kPart * 4 + j) * 16 + (ch ^ kPart);
+                aTile[slot] = vec4(ax[0][j], ax[1][j], ax[2][j], ax[3][j]);
+                bTile[slot] = vec4(bx[0][j], bx[1][j], bx[2][j], bx[3][j]);
+            }
         }
         barrier();
-        // Each lane accumulates four input by eight output channels, compensating every 32 samples.
+        // Keep the same compensation order for full and compact tiles.
         [[dont_unroll]] for (uint first = 0; first < 32; first += 32)
         {
-            vec4 sum[8];
-            [[unroll]] for (uint j = 0; j < 8; ++j)
+            vec4 sum[span];
+            [[unroll]] for (uint j = 0; j < span; ++j)
             {
                 sum[j] = vec4(0);
             }
             [[unroll]] for (uint j = 0; j < 32; ++j)
             {
-                uint at = (first + j) * vectors;
-                vec4 a = aTile[at + (u ^ ((first + j) / 4))], b = bTile[at + (v ^ ((first + j) / 4))], c = bTile[at + ((v + 8) ^ ((first + j) / 4))];
+                uint at = (first + j) * 16;
+                vec4 a = aTile[at + (u ^ ((first + j) / 4))], b = bTile[at + ((v % (width / 4)) ^ ((first + j) / 4))];
+                vec4 c = vec4(0);
+                if (span == 8) { c = bTile[at + ((v + 8) ^ ((first + j) / 4))]; }
                 [[unroll]] for (uint t = 0; t < 4; ++t)
                 {
                     sum[t] = fma(a, vec4(b[t]), sum[t]);
-                    sum[4 + t] = fma(a, vec4(c[t]), sum[4 + t]);
+                    if (span == 8)
+                    {
+                        sum[4 + t] = fma(a, vec4(c[t]), sum[4 + t]);
+                    }
                 }
             }
-            [[unroll]] for (uint j = 0; j < 8; ++j)
+            [[unroll]] for (uint j = 0; j < span; ++j)
             {
                 vec4 val = sum[j] - err[j], next = total[j] + val;
                 err[j] = (next - total[j]) - val;
@@ -87,15 +100,15 @@ void main()
         }
         barrier();
     }
-    [[unroll]] for (uint j = 0; j < 8; ++j)
+    [[unroll]] for (uint j = 0; j < span; ++j)
     {
         uint channel = oc + v * 4 + (j / 4) * 32 + j % 4;
         uint addr = p.cOffset + (((part * 36 + comp) * p.k + group * outputs + channel) * inputs + ic + u * 4);
-        if (channel < outputs)
+        if (complete || (v < width / 4 && channel < outputs))
         {
             [[unroll]] for (uint z = 0; z < 4; z++)
             {
-                if (ic + 4 * u + z < inputs)
+                if (complete || ic + 4 * u + z < inputs)
                 {
                     outputData[VKDNN_INDEX(addr + z)] = total[j][z];
                 }

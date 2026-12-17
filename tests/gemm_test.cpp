@@ -115,11 +115,13 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
 }
 
 // Check the short last panel as well as the short-K fallback. Two outer products give an exact reference.
-template <int m, int n, int k>
-static void rowPanelTail(vkblasHandle_t handle)
+template <int m, int n, int k, bool transposeB = false, bool packed = transposeB>
+static void panelEdges(vkblasHandle_t handle)
 {
-    constexpr int lda = m + 4, ldb = k + 4, ldc = m + 4;
-    std::vector<float> a(4 + lda * k, 0.f), b(4 + ldb * n, 0.f), c(4 + ldc * n);
+    constexpr int lda = packed ? m : m + 4, ldb = transposeB ? n : (packed ? k : k + 4), ldc = packed ? m : m + 4;
+    constexpr int columnsB = transposeB ? k : n;
+    constexpr float alpha = packed ? 1.f : -0.5f;
+    std::vector<float> a(4 + lda * k, 0.f), b(4 + ldb * columnsB, 0.f), c(4 + ldc * n);
     for (int i = 0; i < m; ++i)
     {
         a[4 + i] = float(i + 1);
@@ -127,8 +129,27 @@ static void rowPanelTail(vkblasHandle_t handle)
     }
     for (int j = 0; j < n; ++j)
     {
-        b[4 + j * ldb] = 1.f;
-        b[4 + j * ldb + k - 1] = float(-1024 * j);
+        b[4 + (transposeB ? j : j * ldb)] = 1.f;
+        b[4 + (transposeB ? j + (k - 1) * ldb : j * ldb + k - 1)] = float(-1024 * j);
+    }
+    // Weight all interior positions in packed panels so dropped or repeated K ranges affect the exact integer result.
+    int interior = 0;
+    if constexpr (packed)
+    {
+        for (int q = 1; q < k - 1; ++q)
+        {
+            const int weight = 1 + q % 7;
+            std::fill_n(a.begin() + 4 + q * lda, m, 1.f);
+            if constexpr (transposeB) { std::fill_n(b.begin() + 4 + q * ldb, n, float(weight)); }
+            interior += weight;
+        }
+        if constexpr (!transposeB)
+        {
+            for (int j = 0; j < n; ++j)
+            {
+                for (int q = 1; q < k - 1; ++q) { b[4 + q + j * ldb] = float(1 + q % 7); }
+            }
+        }
     }
     void *da = nullptr, *db = nullptr, *dc = nullptr;
     RT(vkMalloc(&da, a.size() * sizeof(float)));
@@ -136,7 +157,6 @@ static void rowPanelTail(vkblasHandle_t handle)
     RT(vkMalloc(&dc, c.size() * sizeof(float)));
     RT(vkMemcpy(da, a.data(), a.size() * sizeof(float), vkdnnMemcpyHostToDevice));
     RT(vkMemcpy(db, b.data(), b.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-    constexpr float alpha = -0.5f;
     for (float beta : { -0.f, 0.25f })
     {
         std::fill(c.begin(), c.end(), 8.f);
@@ -145,12 +165,12 @@ static void rowPanelTail(vkblasHandle_t handle)
             for (int j = 0; j < n; ++j) { std::fill_n(c.begin() + 4 + j * ldc, m, std::numeric_limits<float>::quiet_NaN()); }
         }
         RT(vkMemcpy(dc, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        OK(vkblasSgemm(handle, VKBLAS_OP_N, VKBLAS_OP_N, m, n, k, &alpha, static_cast<float*>(da) + 4, lda, static_cast<float*>(db) + 4, ldb, &beta, static_cast<float*>(dc) + 4, ldc));
+        OK(vkblasSgemm(handle, VKBLAS_OP_N, transposeB ? VKBLAS_OP_T : VKBLAS_OP_N, m, n, k, &alpha, static_cast<float*>(da) + 4, lda, static_cast<float*>(db) + 4, ldb, &beta, static_cast<float*>(dc) + 4, ldc));
         RT(vkMemcpy(c.data(), dc, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         for (int i = 0; i < 4; ++i) { REQUIRE(c[i] == 8.f); }
         for (int j = 0; j < n; ++j)
         {
-            for (int i = 0; i < m; ++i) { REQUIRE(c[4 + j * ldc + i] == alpha * float(i + 1 - 1024 * j) + beta * 8.f); }
+            for (int i = 0; i < m; ++i) { REQUIRE(c[4 + j * ldc + i] == alpha * float(i + 1 - 1024 * j + interior) + beta * 8.f); }
             for (int i = m; i < ldc; ++i) { REQUIRE(c[4 + j * ldc + i] == 8.f); }
         }
     }
@@ -567,6 +587,13 @@ int main()
             numerical(handle, ta, tb, 3, 5, 7, 1.f, 0.f);
         }
     }
+    // Vector-aligned rows, incomplete column quartets and short reduction tails.
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 516, 13, 1028, 1, 0, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 1024, 9, 768, 1, 0, true, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 516, 524, 9, 1, 0, true, true);
+    // Long NT reductions with exchanged panels and an uneven final split.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 96, 128, 32768, 1, 0, true, true);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 96, 96, 33001, 1, 0, true, true);
     // Dense linear gradients, including partial output tiles and split reductions.
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 132, 156, 16, 0.7f, -0.4f, true, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 516, 548, 21, 1, 0, true, true);
@@ -684,13 +711,56 @@ int main()
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 160, -0.75f, -0.5f, true);
     // Complete TN panels with alternating K buffers and padded leading dimensions.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
-    rowPanelTail<104, 151, 52267>(handle);
-    rowPanelTail<116, 129, 52109>(handle);
+    panelEdges<104, 151, 52267>(handle);
+    panelEdges<116, 129, 52109>(handle);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 101, 107, 41991, -0.5f, 0.25f);
-    rowPanelTail<105, 117, 65791>(handle);
-    rowPanelTail<4224, 3968, 512>(handle);
-    rowPanelTail<4224, 3968, 3072>(handle);
-    rowPanelTail<4096, 4096, 4096>(handle);
+    panelEdges<105, 117, 65791>(handle);
+    panelEdges<4224, 3968, 512>(handle);
+    panelEdges<4224, 3968, 3072>(handle);
+    // Compressed NN grids with a longer remainder and with only 136-row panels.
+    panelEdges<3968, 4224, 3072>(handle);
+    panelEdges<3968, 4224, 4096, false, true>(handle);
+    panelEdges<2176, 7808, 3072, false, true>(handle);
+    panelEdges<4096, 4096, 4096>(handle);
+    // Contiguous NN, aligned subviews and signed zero beta exercise the full-tile path.
+    panelEdges<4096, 4096, 4096, false, true>(handle);
+    panelEdges<3840, 4096, 4128, false, true>(handle);
+    // Full panels with an aligned B pitch, including the first fragment and final prefetch.
+    panelEdges<3840, 4096, 4096, false, true>(handle);
+    // Scalar views with misaligned bases, odd strides and an odd number of K8 slabs.
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 1024, 264, -0.75f, 0.25f);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 1024, 1024, 264, 1.f, 0.f);
+    // Packed NT with a partial column panel and nonzero offsets, inside and beyond the long-K range.
+    // Cover both split schedules and the unsplit paths outside the long-K range.
+    panelEdges<768, 1536, 6272, true>(handle);
+    // Partial last K slab and a full grid with an odd number of column tiles.
+    panelEdges<384, 1152, 6272, true>(handle);
+    // Split NT reductions with an incomplete slab and a short final partition.
+    panelEdges<768, 768, 6304, true>(handle);
+    panelEdges<512, 1152, 12545, true>(handle);
+    // Folded NT merge with 20 complete partitions and 19 uneven partitions.
+    panelEdges<640, 1280, 10240, true>(handle);
+    panelEdges<640, 1280, 9421, true>(handle);
+    // Check split TN with two and four partitions and a partial last panel.
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 384, 2100, 1024, 1.f, 0.f, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 768, 2052, 1088, 1.f, 0.f, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 8320, 116, 1024, 1.f, 0.f, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 768, 7300, 1024, 1.f, 0.f, true, true);
+    // Mask the last TN column quartet without reading past B.
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 1024, 4100, 384, 1.f, 0.f, true, true);
+    panelEdges<768, 3136, 1536, false, true>(handle);
+    panelEdges<2048, 1024, 2048, true>(handle);
+    panelEdges<2048, 1024, 4096, true>(handle);
+    panelEdges<2048, 1024, 4128, true>(handle);
+    panelEdges<1024, 2048, 4096, true>(handle);
+    // An odd number of row panels must retain the four-way 128-row path.
+    panelEdges<384, 5504, 3584, true>(handle);
+    panelEdges<1664, 1280, 3584, true>(handle);
+    panelEdges<2176, 1024, 4608, true>(handle);
+    panelEdges<1024, 2048, 7168, true>(handle);
+    panelEdges<2048, 1024, 7200, true>(handle);
+    // The 88-column AMD grid has 192 groups above and 195 here.
+    panelEdges<1664, 1280, 4096, true>(handle);
     // Column panels with padded leading dimensions and both beta specializations.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
     // An odd number of 128-row panels keeps the shorter column kernel.
@@ -807,6 +877,21 @@ int main()
     scaling(handle);
     // Odd reduction tails, both packed orientations and an unaligned output fallback.
     // Scaled attention panels, ragged tails, and packed NT reductions with a nonzero output offset.
+    // Unbiased linear panels and two-way NT splits with a partial depth panel.
+    panelEdges<768, 3008, 768, false, true>(handle);
+    panelEdges<1024, 1024, 816, true>(handle);
+    numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 192, 384, 12292, 1, 0, true, true);
+    // Short scalar tails after whole 16-element shared panels.
+    for (int k : { 33, 34, 35, 36 })
+    {
+        batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, k, 32, 3, false, false, 49, false, -0.5f);
+        batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, k, 51, 3, false, true, 32, false, 0.25f);
+    }
+    // Attention products with incomplete spatial tiles, padded strides and a displaced output.
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 48, 193, 3, true, true, 199, false, -0.5f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 131, 64, 256, false, false, 194, false, -0.25f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 131, 64, 3, false, false, 193, false, 0.5f);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 131, 193, 3, false, true, 64, false, -0.5f);
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 64, 96, 3, false, false, 320, false, 0.25f);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 77, 40, 3, false, false, 321, false, -0.5f);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 516, 32, 3, false, true, 129, true, 0.125f);

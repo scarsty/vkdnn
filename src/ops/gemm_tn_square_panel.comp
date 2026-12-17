@@ -14,7 +14,8 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
+// 0 accumulates, 1 overwrites, 2 masks the last columns, 3 also splits K.
+layout(constant_id = 0) const uint writeMode = 0;
 
 layout(constant_id = 1) const uint transposeA = 1;
 shared vec4 tileA[32][32];
@@ -23,6 +24,13 @@ void main()
 {
     // Each lane owns eight rows and four groups of four columns.
     uint lane = gl_LocalInvocationIndex, rowGroup = gl_WorkGroupID.x * 32, colGroup = gl_WorkGroupID.y * 32;
+    uint slice = 0;
+    if (writeMode == 3)
+    {
+        uint groups = (p.n + 127) / 128;
+        slice = gl_WorkGroupID.y / groups;
+        colGroup = gl_WorkGroupID.y % groups * 32;
+    }
     uint row = lane % 4 + lane / 32 * 4, col = lane / 4 % 8;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
     precise vec4 sums[16], upper[16];
@@ -35,6 +43,13 @@ void main()
     uint loadK = lane % 4, coordinate = lane / 4;
     uint aStart = p.aOffset / 4 + 4 * (rowGroup + coordinate) * lda + loadK;
     uint bStart = p.bOffset / 4 + 4 * (colGroup + coordinate) * ldb + loadK;
+    // Incomplete TN panels load a valid column quartet for inactive lanes.
+    if (writeMode >= 2 && 4 * (colGroup + coordinate) >= p.n)
+    {
+        bStart = p.bOffset / 4 + loadK;
+    }
+    aStart += slice * (p.k / 4);
+    bStart += slice * (p.k / 4);
     for (uint base = 0; base < p.k; base += 16)
     {
         uint ping = base % 32;
@@ -87,9 +102,13 @@ void main()
     }
     [[unroll]] for (uint i = 0; i < 16; i++)
     {
-        uint index = p.cOffset / 4 + rowGroup + row + (4 * (colGroup + col) + i % 4 + i / 4 * 32) * ldc;
+        if (writeMode >= 2 && 4 * (colGroup + col) + i % 4 + i / 4 * 32 >= p.n)
+        {
+            continue;
+        }
+        uint index = p.cOffset / 4 + slice * (p.m / 4) * p.n + rowGroup + row + (4 * (colGroup + col) + i % 4 + i / 4 * 32) * ldc;
         precise vec4 val = p.alpha * sums[i], top = p.alpha * upper[i];
-        if (betaZero == 0)
+        if (writeMode == 0)
         {
             val += p.beta * c[VKDNN_INDEX(index)];
             top += p.beta * c[VKDNN_INDEX(index + 16)];

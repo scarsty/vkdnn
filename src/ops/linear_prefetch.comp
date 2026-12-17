@@ -18,10 +18,12 @@ p;
 layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
 layout(constant_id = 0) const uint panel = 128;
 const uint N = panel & 255;
-const uint channels = panel >> 8;
-// Each lane keeps two groups of four rows in registers. Stage the next
+// Bit 31 disables bias. Bit 30 selects a 96 by 128 panel with bias.
+// Bit 29 passes the depth per partition. Bit 28 shifts the last 128-row panel inside the input.
+const uint channels = (panel & 0x0fffffffu) >> 8;
+// Each lane keeps two or three row vectors in registers. Stage the next
 // reduction slab while the current slab is consumed from shared memory.
-const uint M = 128, T = 256, K = 32, span = 16;
+const uint M = (panel & 0x40000000u) != 0 ? 96 : 128, T = 256, K = 32, span = 16;
 // Swizzle the shared columns in groups of four on full panels.
 const uint bankMask = N == 128 ? 3u : 7u;
 shared vec4 A[K][M / 4];
@@ -31,11 +33,27 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     uint gx = gl_WorkGroupID.x, gy = gl_WorkGroupID.y;
     uint id = gx + gy * gl_NumWorkGroups.x;
-    gx = id / gl_NumWorkGroups.y;
-    gy = id % gl_NumWorkGroups.y;
+    // For many partitions keep adjacent output features in neighboring groups.
+    if ((panel & 0x20000000u) == 0 || p.groups <= 2)
+    {
+        gx = id / gl_NumWorkGroups.y;
+        gy = id % gl_NumWorkGroups.y;
+    }
+    const bool split = (panel & 0x20000000u) != 0;
+    uint part = 0;
+    if (split)
+    {
+        part = gy / (gl_NumWorkGroups.y / p.groups);
+        gy %= gl_NumWorkGroups.y / p.groups;
+    }
     uint r = lane % 2 + lane / 32 * 2, s = lane / 2 % 16;
     uint row = gx * M / 4, col = gy * N;
-    uint lda = p.w / 4, ldb = channels / 4, ldc = lda, depth = channels, cols = p.k;
+    // Shift a partial panel inside the matrix. Only its new rows are stored.
+    if (M == 96 || (panel & 0x10000000u) != 0)
+    {
+        row = min(row, p.w / 4 - M / 4);
+    }
+    uint lda = p.w / 4, ldb = p.c / 4, ldc = lda, depth = channels, cols = p.k;
     precise vec4 sum[16];
     [[unroll]] for (uint j = 0; j < 16; j++)
     {
@@ -47,7 +65,7 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (base + k) * lda)] : vec4(0);
+            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (part * depth + base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < (K * N / 16 + T - 1) / T; j++)
         {
@@ -59,7 +77,7 @@ void main()
                 [[unroll]] for (uint z = 0; z < 4; z++)
                 {
                     uint ch = col + 4 * cc + z;
-                    vb[4 * j + z] = ch < cols ? b[VKDNN_INDEX(p.bOffset / 4 + ch * ldb + base / 4 + k)] : vec4(0);
+                    vb[4 * j + z] = ch < cols ? b[VKDNN_INDEX(p.bOffset / 4 + ch * ldb + (part * depth + base) / 4 + k)] : vec4(0);
                 }
             }
         }
@@ -87,7 +105,7 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (base + k) * lda)] : vec4(0);
+            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (part * depth + base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < (K * N / 16 + T - 1) / T; j++)
         {
@@ -99,7 +117,7 @@ void main()
                 [[unroll]] for (uint z = 0; z < 4; z++)
                 {
                     uint ch = col + 4 * cc + z;
-                    vb[4 * j + z] = ch < cols ? b[VKDNN_INDEX(p.bOffset / 4 + ch * ldb + base / 4 + k)] : vec4(0);
+                    vb[4 * j + z] = ch < cols ? b[VKDNN_INDEX(p.bOffset / 4 + ch * ldb + (part * depth + base) / 4 + k)] : vec4(0);
                 }
             }
         }
@@ -109,6 +127,19 @@ void main()
             [[unroll]] for (uint j = 0; j < span; j++)
             {
                 uint k = block + j;
+                if (M == 96)
+                {
+                    vec4 coeff = B[k][lane / 8 ^ ((k / 4) & bankMask)];
+                    [[unroll]] for (uint i = 0; i < 3; i++)
+                    {
+                        vec4 value = A[k][lane % 8 + i * 8];
+                        [[unroll]] for (uint z = 0; z < 4; z++)
+                        {
+                            sum[i * 4 + z] = fma(value, vec4(coeff[z]), sum[i * 4 + z]);
+                        }
+                    }
+                    continue;
+                }
                 vec4 a0 = A[k][r], a1 = A[k][r + M / 8];
                 if (N == 96)
                 {
@@ -141,10 +172,33 @@ void main()
         }
         barrier();
     }
+    if (M == 96)
+    {
+        [[unroll]] for (uint i = 0; i < 3; i++)
+        {
+            uint rr = row + lane % 8 + i * 8;
+            // The preceding full panel owns overlapping rows.
+            if (rr < gx * 24)
+            {
+                continue;
+            }
+            vec4 addend = bias[VKDNN_INDEX(p.fc / 4 + rr)];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                uint cc = col + lane / 8 * 4 + j;
+                if (cc < cols)
+                {
+                    c[VKDNN_INDEX(p.cOffset / 4 + rr + cc * ldc)] = sum[i * 4 + j] + addend;
+                }
+            }
+        }
+        return;
+    }
     const uint columns = N / 16;
     [[unroll]] for (uint j = 0; j < 2; j++)
     {
         uint rr = row + r + j * 16;
+        if ((panel & 0x10000000u) != 0 && rr < gx * 32) { continue; }
         [[unroll]] for (uint z = 0; z < columns; z++)
         {
             uint cc = col + s * 4 + z % 4 + z / 4 * 64;
@@ -154,7 +208,7 @@ void main()
             }
             if (cc < cols)
             {
-                c[VKDNN_INDEX(p.cOffset / 4 + cc * ldc + rr)] = sum[j * columns + z] + bias[VKDNN_INDEX(p.fc / 4 + rr)];
+                c[VKDNN_INDEX(p.cOffset / 4 + (part * cols + cc) * ldc + rr)] = sum[j * columns + z] + ((panel & 0x80000000u) != 0 ? vec4(0) : bias[VKDNN_INDEX(p.fc / 4 + rr)]);
             }
         }
     }

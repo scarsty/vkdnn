@@ -30,7 +30,7 @@ void main()
     {
         [[unroll]] for (uint i = 0; i < 32u / 8; i++) { sums[j][i] = 0; }
     }
-    for (uint base = 0; base < p.k; base += 16)
+    for (uint base = 0; base < p.k - (p.k % 16 <= 3 ? p.k % 16 : 0); base += 16)
     {
         [[unroll]] for (uint t = 0; t < 32u / 4; t++)
         {
@@ -60,6 +60,29 @@ void main()
             }
         }
         barrier();
+    }
+    // Read a short scalar remainder directly instead of another shared tile.
+    if (p.k % 16 <= 3)
+    {
+        for (uint k = p.k / 16 * 16; k < p.k; k++)
+        {
+            float aa[4], bb[4];
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint row = r + lane % 8 + i * 8, col = s + lane / 8 + i * 8;
+                uint ia = mode == 1 ? row * p.lda + k : k * p.lda + row;
+                uint ib = mode == 2 ? k * p.ldb + col : col * p.ldb + k;
+                aa[i] = row < p.m ? a[VKDNN_INDEX(startA + ia)] : 0;
+                bb[i] = col < p.n ? b[VKDNN_INDEX(startB + ib)] : 0;
+            }
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                [[unroll]] for (uint i = 0; i < 4; i++)
+                {
+                    sums[j][i] = fma(aa[i], bb[j], sums[j][i]);
+                }
+            }
+        }
     }
     [[unroll]] for (uint j = 0; j < 32u / 8; j++)
     {

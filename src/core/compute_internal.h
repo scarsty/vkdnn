@@ -73,9 +73,14 @@ vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const 
 
 namespace vkdnn
 {
-inline bool groupImageGeometry(uint32_t n, uint32_t c, uint32_t k, uint32_t h, uint32_t w, uint32_t groups)
+inline bool groupImageGeometry(uint32_t n, uint32_t c, uint32_t k, uint32_t h, uint32_t w, uint32_t groups, bool allowFused = true)
 {
     if (groups < 2 || groups > 16 || !n || n > 64 || c > 2048 || k > 2048 || c % groups || k % groups || c / groups < 16 || k / groups < 16 || h < 16 || w < 16 || h > 2048 || w > 2048) { return false; }
+    // The fused transform only stores padded filter tiles. The device checks grid and scratch limits separately.
+    if (allowFused && c / groups <= 128 && k / groups <= 128)
+    {
+        return true;
+    }
     // Limit the three transformed matrices for either image direction.
     const uint64_t tiles = uint64_t(n) * ((h + 3) / 4) * ((w + 3) / 4);
     const uint64_t pitch = (tiles + 63) / 64 * 64;
@@ -102,6 +107,15 @@ struct ConvolutionParams
     uint32_t op, n, nan;
     float gamma, delta;
 };
+namespace vkdnn
+{
+inline bool phaseWinogradGeometry(const ConvolutionParams& p)
+{
+    return p.c >= 1 && p.c <= 3 && p.fc == p.c && p.groups == 1 && p.mode == 1
+        && p.kh == 5 && p.kw == 5 && p.ph == 2 && p.pw == 2 && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1
+        && p.oh % 8 == 0 && p.ow % 16 == 0 && p.h == 2ull * p.oh && p.w == 2ull * p.ow;
+}
+}    //namespace vkdnn
 vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams&);
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,
     void* y, size_t yBytes, ConvolutionParams params, const void* extra = nullptr, size_t extraBytes = 0,

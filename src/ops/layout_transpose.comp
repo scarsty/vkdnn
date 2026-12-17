@@ -23,6 +23,24 @@ layout(constant_id = 0) const uint route = 0;
 layout(binding = 0) readonly buffer PairInput { vec2 pairInput[]; };
 void main()
 {
+    if (route >= 32 && route < 64)
+    {
+        const uint channels = route % 16;
+        const bool pack = route < 48;
+        uint i = gl_GlobalInvocationID.x, size = pack ? p.h : p.w;
+        if (i >= size)
+        {
+            return;
+        }
+        uint base = gl_WorkGroupID.y * (p.h * p.w);
+        for (uint c = 0; c < channels; c++)
+        {
+            uint interleaved = base + i * channels + c, planar = base + c * size + i;
+            float v = loadX(pack ? planar : interleaved);
+            y[VKDNN_INDEX(p.yOffset + (pack ? interleaved : planar))] = isNanBits(v) ? uintBitsToFloat(0x7fc00000u) : v;
+        }
+        return;
+    }
     // Route 64 + width transposes channel pairs, including odd plane sizes.
     if (route >= 64)
     {

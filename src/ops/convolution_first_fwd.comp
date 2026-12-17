@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer X { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer W { float w[]; };
@@ -20,8 +21,226 @@ float product(float a, float b)
     if (nanBits(a) || nanBits(b)) { return uintBitsToFloat(0x7fc00000u); }
     return a * b;
 }
+// Values 1..3 specify stride-two Winograd input channels. Modes 4 and 5 use direct RGB tiles.
+layout(constant_id = 0) const uint phaseChannels = 0;
+shared vec4 kernelTile[phaseChannels >= 4 ? 1 : 48][8];
+vec4 transformInput(vec4 a) { return vec4(a.x - a.z, a.y + a.z, a.z - a.y, a.y - a.w); }
+vec4 transformWeight(vec3 a) { return vec4(a.x, 0.5 * (a.x + a.z + a.y), 0.5 * (a.x + a.z - a.y), a.z); }
+vec2 inverseOutput(vec4 a) { return vec2(a.x + a.y + a.z, a.y - a.z - a.w); }
+// Recompute only the affected pixels so nonfinite values in neighboring
+// taps of a transformed tile do not leak into otherwise finite outputs.
+float directPixel(uint batch, uint channel, uint row, uint col)
+{
+    precise float sum = 0;
+    [[dont_unroll]] for (uint tap = 0; tap < p.c * p.kh * p.kw; ++tap)
+    {
+        uint iy = row * p.sh + tap % (p.kh * p.kw) / p.kw - p.ph, ix = col * p.sw + tap % p.kw - p.pw;
+        if (iy < p.h && ix < p.w)
+        {
+            float inputValue = x[VKDNN_INDEX(p.aOffset + ((batch * p.c + tap / (p.kh * p.kw)) * p.h + iy) * p.w + ix)];
+            sum += product(inputValue, w[VKDNN_INDEX(p.bOffset + channel * p.c * p.kh * p.kw + tap)]);
+        }
+    }
+    return sum;
+}
+// The four stride-two sublattices use 3x3, 3x2, 2x3 and 2x2 filters.
+void phaseForward()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint block = gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y;
+    uint tiles = (p.ow / 16) * (p.oh / 8);
+    uint panel = block / tiles, batch = panel / ((p.k + 7) / 8), oc = panel % ((p.k + 7) / 8) * 8;
+    if (batch >= p.n) { return; }
+    uint ox = block % (p.ow / 16) * 16 + lane % 8 * 2, oy = block % tiles / (p.ow / 16) * 8 + lane % 32 / 8 * 2;
+    uint retry = 0;
+    mat4 sums[4];
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        sums[j] = mat4(0);
+    }
+    for (uint slot = lane; slot < p.c * 32; slot += 64)
+    {
+        uint t = slot / 8, phaseY = t / 2 % 2, phaseX = t % 2, ch = t / 4;
+        mat3x4 kr;
+        [[unroll]] for (uint r = 0; r < 3; r++)
+        {
+            vec3 values = vec3(0);
+            [[unroll]] for (uint k = 0; k < 3; k++)
+            {
+                uint u = 2 * r + phaseY, v = 2 * k + phaseX;
+                if (u < 5 && v < 5 && oc + slot % 8 < p.k)
+                {
+                    values[k] = w[VKDNN_INDEX(p.bOffset + ((oc + slot % 8) * phaseChannels + ch) * 25 + u * 5 + v)];
+                }
+            }
+            kr[r] = transformWeight(values);
+        }
+        mat4x3 tc = transpose(kr);
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            kernelTile[t * 4 + j][slot % 8] = transformWeight(tc[j]);
+        }
+    }
+
+    barrier();
+    // Both columns share the bounds check because the input width is even.
+    for (uint t = 0; t < p.c * 4; t += 2)
+    {
+        uint phaseY = t / 2 % 2, ch = t / 4;
+        mat4 firstTile, secondTile;
+        [[unroll]] for (uint r = 0; r < 4; r++)
+        {
+            uint row = oy * 2 + phaseY + r * 2 - 2;
+            vec4 a = vec4(0), b = vec4(0);
+            [[unroll]] for (uint k = 0; k < 4; k++)
+            {
+                uint col = ox * 2 + 2 * k - 2;
+                if (row < p.h && col < p.w)
+                {
+                    uint addr = p.aOffset + ((batch * phaseChannels + ch) * p.h + row) * p.w + col;
+                    a[k] = x[VKDNN_INDEX(addr)];
+                    b[k] = x[VKDNN_INDEX(addr + 1)];
+                }
+            }
+            firstTile[r] = transformInput(a);
+            secondTile[r] = transformInput(b);
+        }
+        [[unroll]] for (uint parity = 0; parity < 2; parity++)
+        {
+            mat4 inputTile = transpose(parity == 0 ? firstTile : secondTile);
+            [[unroll]] for (uint r = 0; r < 4; r++)
+            {
+                inputTile[r] = transformInput(inputTile[r]);
+            }
+
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                [[unroll]] for (uint i = 0; i < 4; i++)
+                {
+                    sums[j][i] = fma(inputTile[i], kernelTile[(t + parity) * 4 + i][lane / 32 * 4 + j], sums[j][i]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        uint channel = oc + lane / 32 * 4 + j;
+        if (channel >= p.k)
+        {
+            continue;
+        }
+        mat4x2 v;
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            v[i] = inverseOutput(sums[j][i]);
+        }
+        mat2x4 q = transpose(v);
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            vec2 z = inverseOutput(q[i]);
+            [[unroll]] for (uint k = 0; k < 2; k++)
+            {
+                uint idx = p.cOffset + ((batch * p.k + channel) * p.oh + oy + i) * p.ow + ox + k;
+                float pixel = z[k];
+                if (isinf(pixel) || isnan(pixel))
+                {
+                    retry |= 1u << (j * 4 + i * 2 + k);
+                    continue;
+                }
+                precise float value = p.alpha * pixel;
+                if (p.beta != 0)
+                {
+                    value += p.beta * y[VKDNN_INDEX(idx)];
+                }
+                y[VKDNN_INDEX(idx)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+            }
+        }
+    }
+    // Keep the uncommon scalar loop outside the unrolled output tile.
+    while (retry != 0)
+    {
+        uint bit = uint(findLSB(retry));
+        retry &= retry - 1;
+        uint channel = oc + lane / 32 * 4 + bit / 4;
+        uint row = oy + bit / 2 % 2, col = ox + bit % 2;
+        uint idx = p.cOffset + ((batch * p.k + channel) * p.oh + row) * p.ow + col;
+        precise float value = product(p.alpha, directPixel(batch, channel, row, col));
+        if (p.beta != 0) { value += product(p.beta, y[VKDNN_INDEX(idx)]); }
+        y[VKDNN_INDEX(idx)] = nanBits(value) ? uintBitsToFloat(0x7fc00000u) : value;
+    }
+}
+
+// Eight adjacent filters share the same four-pixel input strip.
+shared float rgbWeight[phaseChannels >= 4 ? 600 : 1];
+void rgbForward()
+{
+    uint l = gl_LocalInvocationID.x;
+    const uint step = phaseChannels == 5 ? 2 : 1;
+    const uint size = phaseChannels == 5 ? 3 : 5;
+    const uint taps = size * size * 3;
+    uint panels = (p.k + 7) / 8, batch = gl_WorkGroupID.y / panels, oc = gl_WorkGroupID.y % panels * 8;
+    uint ox = gl_WorkGroupID.x % (p.ow / 32) * 32 + l % 8 * 4, oy = gl_WorkGroupID.x / (p.ow / 32) * 8 + l / 8;
+    for (uint i = l; i < taps * 8; i += 64) { rgbWeight[i] = oc + i / taps < p.k ? w[VKDNN_INDEX(p.bOffset + oc * taps + i)] : 0; }
+    barrier();
+    vec4 sums[8];
+    [[unroll]] for (uint j = 0; j < 8; j++) { sums[j] = vec4(0); }
+    [[dont_unroll]] for (uint q = 0; q < size * 3; q++)
+    {
+        uint row = oy * step + q % size - size / 2;
+        if (row >= p.h) { continue; }
+        float values[9];
+        [[unroll]] for (uint i = 0; i < size + step * 3; i++)
+        {
+            uint col = ox * step + i - size / 2;
+            values[i] = col < p.w ? x[VKDNN_INDEX(p.aOffset + ((batch * 3 + q / size) * p.h + row) * p.w + col)] : 0;
+        }
+        [[unroll]] for (uint i = 0; i < size; i++)
+        {
+            vec4 v = vec4(values[i], values[i + step], values[i + step * 2], values[i + step * 3]);
+            [[unroll]] for (uint j = 0; j < 8; j++) { sums[j] = fma(v, vec4(rgbWeight[j * taps + q * size + i]), sums[j]); }
+        }
+    }
+    uint retry = 0;
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        if (oc + j < p.k)
+        {
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint idx = p.cOffset + ((batch * p.k + oc + j) * p.oh + oy) * p.ow + ox + i;
+                if (nanBits(sums[j][i]))
+                {
+                    retry |= 1u << (j * 4 + i);
+                    continue;
+                }
+                precise float val = p.alpha * sums[j][i];
+                if (p.beta != 0) { val += p.beta * y[VKDNN_INDEX(idx)]; }
+                y[VKDNN_INDEX(idx)] = val;
+            }
+        }
+    }
+    while (retry != 0)
+    {
+        uint bit = uint(findLSB(retry));
+        retry &= retry - 1;
+        uint ch = oc + bit / 4, col = ox + bit % 4, idx = p.cOffset + ((batch * p.k + ch) * p.oh + oy) * p.ow + col;
+        precise float val = product(p.alpha, directPixel(batch, ch, oy, col));
+        if (p.beta != 0) { val += product(p.beta, y[VKDNN_INDEX(idx)]); }
+        y[VKDNN_INDEX(idx)] = val;
+    }
+}
 void main()
 {
+    if (phaseChannels >= 4)
+    {
+        rgbForward();
+        return;
+    }
+    if (phaseChannels != 0)
+    {
+        phaseForward();
+        return;
+    }
     uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x, channelTiles = (p.k + 31) / 32;
     uint tile = group / channelTiles, oc = group % channelTiles * 32, columns = p.ow / 8;
     uint ox = tile % columns * 8, oy = tile / columns % (p.oh / 4) * 4, batch = tile / columns / (p.oh / 4);

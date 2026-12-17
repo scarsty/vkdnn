@@ -1,0 +1,96 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// A strip of 32 gradient values shares the three input rows and both horizontal halo pixels.
+shared float halo[16 * 3 * 35], dyTile[16 * 33];
+void main()
+{
+    uint filters = p.k / p.groups, panels = (filters + 15) / 16;
+    uint l = gl_LocalInvocationIndex, block = gl_WorkGroupID.x * 16, g = gl_WorkGroupID.y / panels % p.groups, oc = gl_WorkGroupID.y % panels * 16;
+    uint ng = gl_NumWorkGroups.y / (p.groups * panels), part = gl_WorkGroupID.y / (p.groups * panels);
+    uint strips = (p.w + 31) / 32, ci = l % 16, co = l / 16;
+    vec2 accum[9];
+    [[unroll]] for (uint j = 0; j < 9; j++)
+    {
+        accum[j] = vec2(0);
+    }
+    for (uint id = part; id < p.n * p.h * strips; id += ng)
+    {
+        uint b = id / (strips * p.h), row = id / strips % p.h, first = id % strips * 32;
+        [[unroll]] for (uint t = 0; t < 13; t++)
+        {
+            uint j = t * 128 + l, m = j / 34, yy = row + m % 3 - 1, xx = first + j % 34 - 1;
+            if (m < 48)
+            {
+                uint at = p.aOffset + ((b * p.c + g * p.fc + min(block + m / 3, p.fc - 1)) * p.h + min(yy, p.h - 1)) * p.w + min(xx, p.w - 1);
+                float v = x[VKDNN_INDEX(at)];
+                halo[m * 35 + j % 34] = (yy < p.h && xx < p.w) ? v : 0;
+            }
+        }
+        [[unroll]] for (uint t = 0; t < 4; t++)
+        {
+            uint c = l / 32 + t * 4, col = first + l % 32;
+            uint at = p.bOffset + ((b * p.k + g * filters + min(oc + c, filters - 1)) * p.h + row) * p.w + min(col, p.w - 1);
+            float v = w[VKDNN_INDEX(at)];
+            dyTile[c * 33 + l % 32] = col < p.w ? v : 0;
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 32; k++)
+        {
+            vec2 v = vec2(dyTile[co * 33 + k], dyTile[(co + 8) * 33 + k]);
+            [[unroll]] for (uint j = 0; j < 9; j++)
+            {
+                float u = halo[(ci * 3 + j / 3) * 35 + k + j % 3];
+                accum[j] = fma(vec2(u), v, accum[j]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 9; j++)
+    {
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            if (block + ci >= p.fc || oc + co + 8 * i >= filters)
+            {
+                continue;
+            }
+            uint at = part * p.count + ((g * filters + oc + co + 8 * i) * p.fc + block + ci) * 9 + j;
+            float sum = accum[j][i];
+            // Zero padding must skip nonfinite products outside the image or the last strip.
+            if (isnan(sum) || isinf(sum))
+            {
+                sum = 0;
+                [[dont_unroll]] for (uint id = part; id < p.n * p.h * strips; id += ng)
+                {
+                    uint b = id / (strips * p.h), row = id / strips % p.h, first = id % strips * 32;
+                    uint yy = row + j / 3 - 1;
+                    [[dont_unroll]] for (uint k = 0; k < 32; k++)
+                    {
+                        uint col = first + k, xx = col + j % 3 - 1;
+                        if (col < p.w && yy < p.h && xx < p.w)
+                        {
+                            float a = x[VKDNN_INDEX(p.aOffset + ((b * p.c + g * p.fc + block + ci) * p.h + yy) * p.w + xx)];
+                            float d = w[VKDNN_INDEX(p.bOffset + ((b * p.k + g * filters + oc + co + 8 * i) * p.h + row) * p.w + col)];
+                            sum = fma(a, d, sum);
+                        }
+                    }
+                }
+            }
+            y[VKDNN_INDEX(at)] = sum;
+        }
+    }
+}

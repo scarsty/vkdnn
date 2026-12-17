@@ -60,10 +60,29 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         RT(vkFree(raw));
     }
 
-    // Split depth with a partial vector tile and a partial row tile.
+    // Cover split depth and a long sequence with a partial final column panel.
+    for (int cols : { 96, 132, 160, 256, 320, 512, 576, 384 })
     {
-        constexpr int rows = 11, depth = 512, cols = 132;
-        constexpr int inputs = rows * depth, weights = depth * cols, outputs = rows * cols;
+        int rows = cols % 32 == 0 && cols % 64 != 0 ? 8197 : 11;
+        int depth = cols == 132 ? 512 : 576;
+        if (cols == 96 || cols == 160) { depth = 128; }
+        // Split the reduction or shift the last panel, with a partial sequence tile.
+        if (cols == 512 || cols == 576)
+        {
+            rows = 2179;
+            depth = 512;
+        }
+        // More than two reduction partitions and an incomplete last tile.
+        if (cols == 384)
+        {
+            rows = 113;
+            depth = 9216;
+        }
+        if (cols == 320)
+        {
+            depth = 1028;
+        }
+        const int inputs = rows * depth, weights = depth * cols, outputs = rows * cols;
         std::vector<float> data(inputs + weights + cols + outputs + 4, -777);
         std::vector<float> expected(outputs);
         for (int i = 0; i < inputs + weights + cols; ++i) { data[i] = float((i * 7) % 13 - 6); }
@@ -81,6 +100,31 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         RT(vkMemcpy(result.data(), y, result.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         expected.resize(outputs + 4, -777);
         compare(result, expected);
+        RT(vkFree(raw));
+    }
+
+    // Thin planes include a partial last workgroup and unaligned offsets.
+    for (int channels : { 2, 3, 5, 6, 8, 9 })
+    {
+        constexpr int span = 131;
+        int count = 6 * channels * span;
+        std::vector<float> input(count), expected(count), actual(count);
+        for (int i = 0; i < count; i++)
+        {
+            input[i] = float(i - count / 2);
+            expected[i / (channels * span) * (channels * span) + i % channels * span + (i / channels) % span] = input[i];
+        }
+        void* raw = nullptr;
+        RT(vkMalloc(&raw, (2 * count + 1) * sizeof(float)));
+        auto x = static_cast<float*>(raw) + 1, y = x + count;
+        RT(vkMemcpy(x, input.data(), count * sizeof(float), vkdnnMemcpyHostToDevice));
+        vkdnnTensorView u{ 2, 3, span, channels, x, x }, v{ 2, 3, channels, span, y, y };
+        OK(vkdnnPermute4dEx(handle, u, v, 1, 0, 2, 3, 0));
+        RT(vkMemcpy(actual.data(), y, count * sizeof(float), vkdnnMemcpyDeviceToHost));
+        compare(actual, expected);
+        OK(vkdnnPermute4dEx(handle, v, u, 1, 0, 2, 3, 0));
+        RT(vkMemcpy(actual.data(), x, count * sizeof(float), vkdnnMemcpyDeviceToHost));
+        compare(actual, input);
         RT(vkFree(raw));
     }
 
@@ -541,11 +585,12 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         check(dx, { root * (-2.f / 3), root * (-11.f / 3), root * (13.f / 3), 5.f / 3, -4.f / 3, -1.f / 3 });
         RT(vkFree(raw));
         // Aligned and fallback widths, with disjoint subranges of a single allocation.
-        for (int width : { 96, 255, 256, 320, 384, 385, 1024, 1025 })
+        for (int width : { 96, 255, 256, 320, 384, 385, 768, 1024, 1025, 1536 })
         {
             int rows = width >= 384 && width <= 385 ? 4097 : 129;
             // Include a final partial block of the eight-way column loop.
             if (width == 96) { rows = 32773; }
+            if (width == 768 || width == 1536) { rows = 2051; }
             int size = width * rows;
             RT(vkMalloc(&raw, (1 + 5 * size + 4 * width + rows) * sizeof(float)));
             x = static_cast<float*>(raw) + 1;
@@ -1733,6 +1778,30 @@ int main()
     OK(vkdnnPoolingForward(handle, pool, &alpha, xd, xp, &beta, yd, yp));
     download(1);
     REQUIRE(actual[0] == alpha * -7);
+    // Aligned global averages with a partial final vector iteration.
+    {
+        constexpr int area = 8196;
+        std::vector<float> host(2 * area, 2.f);
+        host[1] = std::numeric_limits<float>::quiet_NaN();
+        host.back() = -6.f;
+        float result[3] = {};
+        void *in = nullptr, *out = nullptr;
+        RT(vkMalloc(&in, host.size() * sizeof(float)));
+        RT(vkMalloc(&out, sizeof(result)));
+        RT(vkMemcpy(in, host.data(), host.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemset(out, 0, sizeof(result)));
+        OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 2, 4, area / 4));
+        OK(vkdnnSetTensor4dDescriptor(yd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 2, 1, 1));
+        OK(vkdnnSetPooling2dDescriptor(pool, VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, VKDNN_NOT_PROPAGATE_NAN, 4, area / 4, 0, 0, 1, 1));
+        const float scale = 1, clear = 0;
+        OK(vkdnnPoolingForward(handle, pool, &scale, xd, in, &clear, yd, out));
+        RT(vkMemcpy(result, out, sizeof(result), vkdnnMemcpyDeviceToHost));
+        REQUIRE(std::abs(result[0] - (2.f * area - 2) / area) < 1e-6f);
+        REQUIRE(std::abs(result[1] - (2.f * area - 8) / area) < 1e-6f);
+        REQUIRE(result[2] == 0);
+        RT(vkFree(out));
+        RT(vkFree(in));
+    }
     // Aligned single-sample averages must not take the channel reduction path.
     {
         constexpr int elements = 516;

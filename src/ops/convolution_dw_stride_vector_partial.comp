@@ -16,13 +16,24 @@ layout(push_constant) uniform Params
     float gamma, delta;
 }
 p;
+layout(constant_id = 0) const uint inputWidth = 1;
+layout(constant_id = 1) const uint inputHeight = 1;
+layout(constant_id = 2) const uint outputWidth = 1;
+layout(constant_id = 3) const uint outputHeight = 1;
+layout(constant_id = 4) const uint inputChannels = 1;
+layout(constant_id = 5) const uint outputChannels = 1;
+layout(constant_id = 6) const uint padHeight = 1;
+layout(constant_id = 7) const uint padWidth = 1;
+layout(constant_id = 8) const uint batchCount = 1;
+layout(constant_id = 9) const uint kernelSize = 1;
+layout(constant_id = 10) const uint partitions = 1;
 shared vec4 gradPanel[32][17];
 shared vec4 inputPanel[32][17];
 
 void main()
 {
     uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint tileCount = ((p.c + 63) / 64) * (p.k / 64) * p.kh * p.kw;
+    uint tileCount = ((inputChannels + 63) / 64) * ((outputChannels + 63) / 64) * kernelSize * kernelSize;
     // The host supplies a multiple of 4 partitions. Interleave neighboring partitions for locality.
     uint part, tile;
     {
@@ -30,20 +41,27 @@ void main()
         part = block * 4 + group % 4;
         tile = group / 4 % tileCount;
     }
-    if (part >= p.cOffset) { return; }
-    uint taps = p.kh * p.kw;
-    uint tap = tile % taps, cTiles = (p.c + 63) / 64, ic = tile / taps % cTiles * 64, oc = tile / taps / cTiles * 64;
-    if (oc >= p.k) { return; }
+    if (part >= partitions) { return; }
+    uint taps = kernelSize * kernelSize;
+    uint tap = tile % taps, cTiles = (inputChannels + 63) / 64, ic = tile / taps % cTiles * 64, oc = tile / taps / cTiles * 64;
+    // Keep one tap active across channel tiles on wide grids.
+    if (tileCount >= 512 && partitions == 4)
+    {
+        tap = tile / cTiles / ((outputChannels + 63) / 64);
+        ic = tile % cTiles * 64;
+        oc = tile / cTiles % ((outputChannels + 63) / 64) * 64;
+    }
+    if (oc >= outputChannels) { return; }
     uint physicalTap = p.mode == 0 ? taps - 1 - tap : tap;
-    int jy = int(physicalTap / p.kw) - int(p.ph), jx = int(physicalTap % p.kw) - int(p.pw);
-    int y0 = clamp((1 - jy) / 2, 0, int(p.oh)), x0 = clamp((1 - jx) / 2, 0, int(p.ow));
-    int y1 = clamp((int(p.h) - jy + 1) / 2, y0, int(p.oh));
-    int x1 = clamp((int(p.w) - jx + 1) / 2, x0, int(p.ow));
-    uint width = uint(x1 - x0), rows = uint(y1 - y0), area = width * rows, reduction = p.n * area;
+    int jy = int(physicalTap / kernelSize) - int(padHeight), jx = int(physicalTap % kernelSize) - int(padWidth);
+    int y0 = clamp((1 - jy) / 2, 0, int(outputHeight)), x0 = clamp((1 - jx) / 2, 0, int(outputWidth));
+    int y1 = clamp((int(inputHeight) - jy + 1) / 2, y0, int(outputHeight));
+    int x1 = clamp((int(inputWidth) - jx + 1) / 2, x0, int(outputWidth));
+    uint width = uint(x1 - x0), rows = uint(y1 - y0), area = width * rows, reduction = batchCount * area;
     // Share complete 32-position blocks evenly. Only the last block can be partial.
     uint strips = (reduction + 31) / 32;
-    uint start = (strips * part / p.cOffset) * 32, end = min(reduction, (strips * (part + 1) / p.cOffset) * 32);
-    uint inputArea = p.h * p.w, gradArea = p.oh * p.ow;
+    uint start = (strips * part / partitions) * 32, end = min(reduction, (strips * (part + 1) / partitions) * 32);
+    uint inputArea = inputHeight * inputWidth, gradArea = outputHeight * outputWidth;
     uint row = lane % 16, col = lane / 16;
     vec4 sums[8];
     [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = vec4(0); }
@@ -53,8 +71,8 @@ void main()
         if (t < end)
         {
             uint bn = t / area, yr = (t % area) / width + uint(y0), xr = (t % area) % width + uint(x0);
-            uint srcX = p.aOffset + (bn * p.c + ic) * inputArea + uint(int(2 * yr) + jy) * p.w + uint(int(2 * xr) + jx);
-            uint srcY = p.bOffset + (bn * p.k + oc) * gradArea + yr * p.ow + xr;
+            uint srcX = p.aOffset + (bn * inputChannels + ic) * inputArea + uint(int(2 * yr) + jy) * inputWidth + uint(int(2 * xr) + jx);
+            uint srcY = p.bOffset + (bn * outputChannels + oc) * gradArea + yr * outputWidth + xr;
             // The final input tile may contain only its first half.
             uint channel = lane / 32;
             [[unroll]] for (uint j = channel; j < channel + 16; j += 4)
@@ -63,8 +81,8 @@ void main()
                 vec4 value, grads;
                 [[unroll]] for (uint i = 0; i < 4; ++i)
                 {
-                    value[i] = ic + first < p.c ? x[VKDNN_INDEX(srcX + (first + i) * inputArea)] : 0;
-                    grads[i] = dy[VKDNN_INDEX(srcY + (j + i * 16) * gradArea)];
+                    value[i] = inputChannels % 64 == 0 || ic + first < inputChannels ? x[VKDNN_INDEX(srcX + (first + i) * inputArea)] : 0;
+                    grads[i] = outputChannels % 64 == 0 || oc + j + i * 16 < outputChannels ? dy[VKDNN_INDEX(srcY + (j + i * 16) * gradArea)] : 0;
                 }
                 inputPanel[spatial][j] = value;
                 gradPanel[spatial][j] = grads;
@@ -102,10 +120,11 @@ void main()
     [[unroll]] for (uint r = 0; r < 4; ++r)
     {
         uint k = oc + row + 16 * r;
+        if (outputChannels % 64 != 0 && k >= outputChannels) { continue; }
         uint channel = ic + col * 4;
-        uint address = (part * p.count + tap * (p.count / taps) + k * p.c + channel) / 4;
+        uint address = (part * p.count + tap * (p.count / taps) + k * inputChannels + channel) / 4;
         partial[VKDNN_INDEX(address)] = sums[2 * r];
-        if (ic + 32 < p.c)
+        if (ic + 32 < inputChannels)
         {
             partial[VKDNN_INDEX(address + 8)] = sums[2 * r + 1];
         }

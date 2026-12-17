@@ -130,11 +130,33 @@ int main()
         void* result = destination(out.size());
         OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, result));
         compare(result, out);
+        if (c <= 3 && groups == 1 && r == 5 && s == 5 && stride == 2 && strideW == 2 && padH == 2 && padW == 2 && dilation == 1 && dilationW == 1 && h % 16 == 0 && w % 32 == 0)
+        {
+            size_t bytes = 1;
+            OK(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, &bytes));
+            REQUIRE(bytes == 0);
+            result = destination(out.size());
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, nullptr, 0, &beta, yd, result));
+            compare(result, out, true);
+            // A NaN in the neighboring window must not contaminate the first pixel of the tile.
+            if (c == 1)
+            {
+                float invalid = NAN;
+                RT(vkMemcpy(static_cast<float*>(x) + 4, &invalid, sizeof(float), vkdnnMemcpyHostToDevice));
+                result = destination(out.size());
+                OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD, nullptr, 0, &beta, yd, result));
+                float pair[2];
+                RT(vkMemcpy(pair, result, sizeof(pair), vkdnnMemcpyDeviceToHost));
+                REQUIRE(pair[0] == alpha * out[0] + beta * 2 && std::isnan(pair[1]));
+                RT(vkFree(result));
+                RT(vkMemcpy(static_cast<float*>(x) + 4, input.data() + 4, sizeof(float), vkdnnMemcpyHostToDevice));
+            }
+        }
         result = destination(dx.size());
         OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, result));
         compare(result, dx);
         // Check group-local weights, nonzero beta and both channel tails.
-        if (groups > 1 && groups <= 16 && width >= 16 && k / groups >= 16 && r == 3 && s == 3 && stride == 1 && strideW == 1 && dilation == 1 && dilationW == 1 && padH == 1 && padW == 1 && h >= 16 && w >= 16)
+        if ((groups > 1 || (c >= 32 && k >= 32 && h % 8 == 0 && w % 16 == 0)) && groups <= 16 && width >= 16 && k / groups >= 16 && r == 3 && s == 3 && stride == 1 && strideW == 1 && dilation == 1 && dilationW == 1 && padH == 1 && padW == 1 && h >= 16 && w >= 16)
         {
             result = destination(out.size());
             OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, yd, result));
@@ -143,7 +165,7 @@ int main()
             OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, result));
             compare(result, dx, true);
         }
-        if (groups == 1 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && k >= 64 && ((c >= 32 && std::min(h, w) >= 8 && h * w >= 256) || (c >= 16 && std::min(h, w) >= 3 && h * w >= 96 && dilation == 1 && dilationW == 1 && strideW == 1)))
+        if (groups == 1 && r == 3 && s == 3 && stride == 1 && padH == 1 && padW == 1 && k >= 64 && ((c >= 4 && c <= 16 && h >= 16 && w >= 16 && strideW == 1 && dilation == 1 && dilationW == 1) || (c >= 32 && std::min(h, w) >= 8 && h * w >= 256) || (c >= 16 && std::min(h, w) >= 3 && h * w >= 96 && dilation == 1 && dilationW == 1 && strideW == 1)))
         {
             result = destination(dx.size());
             OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, xd, result));
@@ -186,6 +208,18 @@ int main()
     checkTiles(23, 59, 16, 19, 3, 5, 1, 1, 2, 1, 1, 2);
     checkTiles(37, 41, 19, 23, 5, 3, 2, 2, 1, 1, 1, 1);
     checkTiles(11, 13, 11, 15, 1, 7, 1, 0, 3);
+    // Odd spatial tails in the flat transform and incomplete group tiles.
+    checkTiles(7, 73, 25, 33, 3, 3, 1, 1, 1);
+    checkTiles(16, 71, 19, 35, 3, 3, 1, 1, 1);
+    // A thin image with multiple channel slices, and partial tiles across three groups.
+    checkTiles(23, 69, 21, 27, 3, 3, 1, 3, 4, 1, 3, 1, 4);
+    checkTiles(29, 71, 3, 57, 3, 3, 1, 1, 1);
+    checkTiles(64, 256, 9, 17, 1, 1, 1, 0, 0);
+    checkTiles(81, 73, 83, 79, 1, 1, 2, 0, 0, 1, 1, 2, 1, 0.f);
+    checkTiles(35, 137, 3, 53, 3, 3, 1, 1, 1);
+    checkTiles(111, 105, 17, 21, 3, 3, 1, 1, 1, 3);
+    checkTiles(38, 46, 23, 37, 3, 3, 1, 1, 1, 2);
+    checkTiles(35, 51, 24, 32, 3, 3, 1, 1, 1);
     checkTiles(41, 47, 13, 17, 3, 3, 1, 4, 4, 1, 4);
     checkTiles(17, 53, 17, 13, 3, 5, 2, 3, 4, 1, 3, 1, 2);
     // Exercise local channel padding, independent batch pitches, and
@@ -194,6 +228,13 @@ int main()
     checkTiles(12, 76, 22, 20, 1, 1, 1, 0, 0);
     checkTiles(7, 81, 41, 43, 3, 3, 2, 1, 1);
     checkTiles(45, 9, 32, 40, 3, 3, 2, 1, 1);
+    checkTiles(1, 13, 32, 32, 5, 5, 2, 2, 2);
+    checkTiles(2, 19, 16, 64, 5, 5, 2, 2, 2);
+    checkTiles(3, 25, 32, 64, 5, 5, 2, 2, 2);
+    // RGB patches with an incomplete final group of eight filters and nonzero beta.
+    checkTiles(3, 27, 24, 64, 5, 5, 1, 2, 2);
+    checkTiles(3, 19, 32, 128, 3, 3, 2, 1, 1);
+    checkTiles(64, 64, 11, 20, 3, 3, 1, 1, 1, 8);
     checkTiles(64, 71, 7, 63, 3, 3, 1, 1, 1);
     checkTiles(35, 37, 5, 413, 3, 3, 1, 1, 1);
     checkTiles(32, 35, 257, 8, 3, 3, 1, 1, 1);
@@ -235,6 +276,8 @@ int main()
     checkTiles(41, 53, 17, 19, 1, 1, 1, 0, 0);
     checkTiles(27, 39, 23, 26, 3, 3, 2, 1, 1);
     checkTiles(67, 81, 37, 39, 1, 1, 2, 0, 0);
+    // Direct accumulation into the sampled lattice with odd spatial and channel tails.
+    checkTiles(137, 71, 89, 91, 1, 1, 2, 0, 0, 1, 1, 0, 0, 1.f);
     // Even spatial dimensions allow direct sampled GEMM. The larger case
     // also exercises multiple input-gradient and filter-gradient tiles.
     checkTiles(64, 64, 18, 20, 1, 1, 2, 0, 0);
@@ -242,7 +285,20 @@ int main()
     checkTiles(64, 64, 36, 38, 1, 1, 2, 0, 0, 1, 1, 0, 0, 1.f);
     checkTiles(64, 64, 90, 92, 1, 1, 2, 0, 0);
     checkTiles(96, 64, 32, 34, 3, 3, 2, 1, 1);
+    // Compact grouped Winograd filter products with tails on both axes.
+    checkTiles(134, 138, 46, 45, 3, 3, 1, 1, 1, 2);
+    checkTiles(78, 94, 46, 45, 3, 3, 1, 1, 1, 2);
+    checkTiles(94, 78, 46, 45, 3, 3, 1, 1, 1, 2);
+    checkTiles(102, 64, 46, 45, 3, 3, 1, 1, 1, 2);
+    checkTiles(64, 102, 46, 45, 3, 3, 1, 1, 1, 2);
+    // Rectangular input gradients: narrow plane, split reduction and four phases.
+    checkTiles(3, 39, 27, 35, 3, 5, 2, 1, 2, 1, 1, 1);
+    checkTiles(35, 41, 25, 28, 5, 3, 2, 2, 1, 1, 1, 1);
+    checkTiles(27, 37, 47, 45, 3, 5, 2, 1, 2);
     checkTiles(71, 97, 17, 20, 1, 1, 2, 0, 0);
+    // Paired stride-two dX stores, with and without a final unpaired row.
+    checkTiles(71, 97, 17, 20, 1, 1, 2, 0, 0, 1, 1, 0, 0, 0.f);
+    checkTiles(63, 81, 22, 26, 1, 1, 2, 0, 0, 1, 1, 0, 0, 0.f);
     checkTiles(128, 128, 9, 11, 1, 1, 2, 0, 0);
     checkTiles(64, 128, 9, 10, 3, 3, 2, 1, 1);
     checkTiles(96, 128, 9, 11, 3, 3, 2, 1, 1);
@@ -575,6 +631,56 @@ int main()
             value += double(a) * input[i] * output[i];
         }
         REQUIRE(std::abs(filter[side * side / 2] - value) < value * 1e-5);
+        RT(vkFree(x));
+        RT(vkFree(weights));
+        RT(vkFree(y));
+    }
+    // Wide stride-two dW: both channel tails, split reduction and three final sites.
+    for (bool vectorTile : { false, true })
+    {
+        constexpr int side = 3, rows = 35, cols = 33, n = 3;
+        const int c = vectorTile ? 384 : 260, k = vectorTile ? 323 : 145;
+        OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, rows * 2, cols * 2));
+        OK(vkdnnSetTensor4dDescriptor(yd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, k, rows, cols));
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c, side, side));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        std::vector<float> input(n * c * 4 * rows * cols, 1), filter(k * c * side * side, 1), output(n * k * rows * cols, 1);
+        for (int batch = 0; batch < n; ++batch)
+        {
+            for (int channel = 0; channel < k; ++channel) { output[((batch * k + channel) + 1) * rows * cols - 1] += float(batch + channel % 5); }
+        }
+        void *x, *weights, *y;
+        RT(vkMalloc(&x, input.size() * sizeof(float)));
+        RT(vkMalloc(&weights, filter.size() * sizeof(float)));
+        RT(vkMalloc(&y, output.size() * sizeof(float)));
+        RT(vkMemcpy(x, input.data(), input.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(weights, filter.data(), filter.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        const float a = 0.015625f, b = 1;
+        if (vectorTile)
+        {
+            // Check the full reduction, masked output channels and the last spatial tile.
+            OK(vkdnnConvolutionForward(handle, &a, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &b, yd, y));
+            std::vector<float> values(output.size());
+            RT(vkMemcpy(values.data(), y, values.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+            for (size_t i = 0; i < values.size(); ++i)
+            {
+                int taps = (i % cols == 0 ? 2 : 3) * (i / cols % rows == 0 ? 2 : 3);
+                REQUIRE(values[i] == output[i] + a * c * taps);
+            }
+            RT(vkMemcpy(y, output.data(), output.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        }
+        OK(vkdnnConvolutionBackwardFilter(handle, &a, xd, x, yd, y, cd, vectorTile ? VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &b, fd, weights));
+        RT(vkMemcpy(filter.data(), weights, filter.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        for (int channel = 0; channel < k; ++channel)
+        {
+            for (int feature = 0; feature < c * 9; ++feature)
+            {
+                int pixels = (rows - (feature % 9 / 3 == 0)) * (cols - (feature % 3 == 0));
+                int total = n * (pixels + channel % 5) + n * (n - 1) / 2;
+                REQUIRE(filter[channel * c * 9 + feature] == b + a * total);
+            }
+        }
         RT(vkFree(x));
         RT(vkFree(weights));
         RT(vkFree(y));

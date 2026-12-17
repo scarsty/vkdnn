@@ -158,6 +158,24 @@ void main()
     {
         return;
     }
+    // Fetch accumulated values ahead of the inverse transform.
+    vec4 previous[4];
+    if (p.beta != 0)
+    {
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint ry = row + j * p.dh, rx = col + i * p.dw;
+                if (ry >= p.oh || rx >= p.ow)
+                {
+                    continue;
+                }
+                uint addr = p.cOffset + (((batch * groups + group) * p.k + ch) * p.oh + ry) * p.ow + rx;
+                previous[j][i] = y[VKDNN_INDEX(addr)];
+            }
+        }
+    }
     float tmp[24];
     [[unroll]] for (uint j = 0; j < 6; j++)
     {
@@ -213,7 +231,7 @@ void main()
             precise float s = p.alpha * value;
             if (p.beta != 0)
             {
-                s += p.beta * y[VKDNN_INDEX(addr)];
+                s += p.beta * previous[j][i];
             }
             y[VKDNN_INDEX(addr)] = s;
         }

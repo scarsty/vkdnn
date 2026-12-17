@@ -1,0 +1,81 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint span = 4;
+layout(binding = 0, std430) readonly buffer X { float x[]; };
+layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 2, std430) writeonly buffer Y { float y[]; };
+layout(binding = 3, std430) writeonly buffer Aux { float aux[]; };
+layout(binding = 4, std430) buffer Inv { float iv[]; };
+layout(binding = 5, std430) readonly buffer Dy { float dy[]; };
+layout(binding = 6, std430) buffer Bias { float bias[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, width, backward, off[7];
+    float eps;
+    uint stats;
+}
+p;
+
+// Each lane holds six elements from every 32-column strip of the virtual workgroup.
+// Fold strips in the same order as the shared-memory reduction.
+float reduceRow(float v[8])
+{
+    [[unroll]] for (uint step = 4; step > 0; step /= 2)
+    {
+        if (step < span)
+        {
+            [[unroll]] for (uint j = 0; j < step; ++j) { v[j] += v[j + step]; }
+        }
+    }
+    float t = v[0];
+    [[unroll]] for (uint delta = 16; delta > 0; delta /= 2) { t += subgroupShuffleXor(t, delta); }
+    return subgroupShuffle(t, 0);
+}
+void main()
+{
+    uint row = gl_WorkGroupID.x * 4 + gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    if (row >= p.rows) { return; }
+    uint base = row * p.width;
+    float values[span * 6], v[8];
+    [[unroll]] for (uint j = 0; j < span; ++j)
+    {
+        v[j] = 0;
+        [[unroll]] for (uint i = 0; i < 6; ++i)
+        {
+            uint slot = i * span + j;
+            float a = x[VKDNN_INDEX(p.off[0] + base + lane + 32 * slot)];
+            values[slot] = a;
+            v[j] += a;
+        }
+    }
+    precise float total = reduceRow(v);
+    precise float estimate = total / float(p.width);
+    float mean = estimate + fma(-estimate, float(p.width), total) / float(p.width);
+    [[unroll]] for (uint j = 0; j < span; ++j)
+    {
+        v[j] = 0;
+        [[unroll]] for (uint i = 0; i < 6; ++i)
+        {
+            uint slot = i * span + j;
+            values[slot] -= mean;
+            v[j] += values[slot] * values[slot];
+        }
+    }
+    float inv = inversesqrt(reduceRow(v) / float(p.width) + p.eps);
+    if (lane == 0)
+    {
+        iv[VKDNN_INDEX(p.off[4] + row)] = inv;
+    }
+    [[unroll]] for (uint i = 0; i < span * 6; ++i)
+    {
+        uint col = lane + 32 * i;
+        float norm = values[i] * inv;
+        aux[VKDNN_INDEX(p.off[3] + base + col)] = norm;
+        y[VKDNN_INDEX(p.off[2] + base + col)] = norm * scale[VKDNN_INDEX(p.off[1] + col)] + bias[VKDNN_INDEX(p.off[6] + col)];
+    }
+}

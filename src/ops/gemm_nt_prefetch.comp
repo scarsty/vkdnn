@@ -18,34 +18,12 @@ layout(constant_id = 0) const uint panel = 128;
 const uint N = panel & 255u;
 // Each lane keeps two groups of four rows in registers. Stage the next
 // reduction slab while the current slab is consumed from shared memory.
-const uint M = 128, T = 256, K = 32, span = 16;
+// Bit 9 selects a half-depth slab for two concurrent 128 by 128 tiles.
+const uint M = 128, T = 256, K = (panel & 512u) != 0 ? 16 : 32, span = 16;
 shared vec4 A[K][M / 4];
 shared vec4 B[K][N / 4];
-void main()
+void product(uint lane, uint r, uint s, uint row, uint col, uint lda, uint ldb, uint start, uint depth, out vec4 sum[16])
 {
-    uint lane = gl_LocalInvocationIndex;
-    uint gx = gl_WorkGroupID.x, gy = gl_WorkGroupID.y;
-    if (N == 96)
-    {
-        uint id = gx + gy * gl_NumWorkGroups.x;
-        gx = id / gl_NumWorkGroups.y;
-        gy = id % gl_NumWorkGroups.y;
-    }
-    // Bit 8 packs split-K parts into Y. The original reduction length is in strideA.
-    uint part = 0, start = 0, depth = p.k;
-    if ((panel & 256u) != 0)
-    {
-        uint groups = p.n / N;
-        part = gy / groups;
-        gy %= groups;
-        start = part * p.k;
-        depth = min(p.k, p.strideA - min(start, p.strideA));
-    }
-    const uint split = 2;
-    uint r = lane % split + lane / (split * 16) * split, s = lane / split % 16;
-    uint row = gx * M / 4, col = gy * N;
-    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4, cols = p.n;
-    precise vec4 sum[16];
     [[unroll]] for (uint j = 0; j < 16; j++)
     {
         sum[j] = vec4(0);
@@ -125,6 +103,54 @@ void main()
         }
         barrier();
     }
+}
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint gx = gl_WorkGroupID.x, gy = gl_WorkGroupID.y;
+    // Interleave row tiles to share the right panel of a split reduction in cache.
+    if (N == 96 && (panel & 256u) == 0)
+    {
+        uint id = gx + gy * gl_NumWorkGroups.x;
+        gx = id / gl_NumWorkGroups.y;
+        gy = id % gl_NumWorkGroups.y;
+    }
+    // Bit 8 packs split-K parts into Y. The original reduction length is in strideA.
+    uint part = 0, start = 0, depth = p.k;
+    if ((panel & 256u) != 0)
+    {
+        uint groups = p.n / N;
+        part = gy / groups;
+        gy %= groups;
+        start = part * p.k;
+        depth = min(p.k, p.strideA - min(start, p.strideA));
+    }
+    const uint split = 2;
+    uint r = lane % split + lane / (split * 16) * split, s = lane / split % 16;
+    uint row = gx * M / 4, col = gy * N;
+    uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4, cols = p.n;
+    const bool fold = (panel & 1024u) != 0;
+    precise vec4 acc[16];
+    [[unroll]] for (uint j = 0; j < 16; ++j)
+    {
+        acc[j] = vec4(0);
+    }
+    // Bit 10 passes the original split count in strideB.
+    uint slices = fold ? p.strideB / 4 : 1;
+    uint rounds = part < 4 ? slices : 1;
+    if (!fold) { product(lane, r, s, row, col, lda, ldb, start, depth, acc); }
+    else
+    {
+        for (uint t = 0; t < rounds; t++)
+        {
+            uint logical = part < 4 ? part + 4 * t : 4 * slices + (part - 4);
+            start = logical * p.k;
+            depth = min(p.k, p.strideA - min(start, p.strideA));
+            precise vec4 sum[16];
+            product(lane, r, s, row, col, lda, ldb, start, depth, sum);
+            [[unroll]] for (uint j = 0; j < 16; ++j) { acc[j] += sum[j]; }
+        }
+    }
     const uint columns = N / 16;
     [[unroll]] for (uint j = 0; j < 2; j++)
     {
@@ -136,7 +162,7 @@ void main()
             {
                 cc = col + 64 + s % 8 * 4 + 2 * (s / 8) + z - 4;
             }
-            c[VKDNN_INDEX(p.cOffset / 4 + (cc + part * p.n) * ldc + rr)] = p.alpha * sum[j * columns + z];
+            c[VKDNN_INDEX(p.cOffset / 4 + (cc + part * p.n) * ldc + rr)] = p.alpha * acc[j * columns + z];
         }
     }
 }

@@ -22,11 +22,12 @@ p;
 // fc is the padded tile count. Zero-fill the last block before reduction.
 uint extent(uint n, uint d) { return n / (4 * d) * d + min(n % (4 * d), d); }
 uint origin(uint a, uint d) { return a / d * (4 * d) + a % d; }
+layout(constant_id = 0) const uint unit = 0;
 void main()
 {
     uint linear = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
 
-    uint tw = extent(p.ow, p.dw), tiles = tw * extent(p.oh, p.dh);
+    uint tw = unit != 0 ? ((unit & 4095u) + 3) / 4 : extent(p.ow, p.dw), tiles = tw * (unit != 0 ? ((unit >> 12) + 3) / 4 : extent(p.oh, p.dh));
     uint inputTiles = p.fc * p.c;
     if (linear >= p.fc * (p.c + p.k))
     {
@@ -40,14 +41,14 @@ void main()
     uint sampleIndex = localIndex / stride * 32 + localIndex % 32;
     uint addr = (inputTransform ? 0 : 36 * inputTiles) + localIndex / stride * 36 * stride + localIndex % stride;
     uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
-    uint row = origin(tile / tw, p.dh), col = origin(tile % tw, p.dw);
+    uint row = unit != 0 ? tile / tw * 4 : origin(tile / tw, p.dh), col = unit != 0 ? tile % tw * 4 : origin(tile % tw, p.dw);
     float tmp[36];
     [[unroll]] for (uint j = 0; j < 6; j++)
     {
         float x[6], z[6];
         [[unroll]] for (uint i = 0; i < 6; i++)
         {
-            uint r = row + j * p.dh, c = col + i * p.dw;
+            uint r = row + j * (unit != 0 ? 1u : p.dh), c = col + i * (unit != 0 ? 1u : p.dw);
             x[i] = 0;
             if (batch >= p.n)
             {
@@ -55,8 +56,8 @@ void main()
             }
             if (inputTransform)
             {
-                r -= p.ph;
-                c -= p.pw;
+                r -= unit != 0 ? 1u : p.ph;
+                c -= unit != 0 ? 1u : p.pw;
                 if (r < p.h && c < p.w)
                 {
                     x[i] = inputData[VKDNN_INDEX(p.aOffset + ((batch * p.c + channel) * p.h + r) * p.w + c)];
