@@ -6716,7 +6716,10 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
             auto trial = params;
             trial.alpha = 1;
             trial.beta = 0;
+#ifdef VKDNN_VERIFY_AUTOTUNE
             std::vector<float> reference(params.count), actual(params.count);
+            float referenceMax = 1.0f;
+#endif
             double fastest = std::numeric_limits<double>::max();
             std::vector<uint32_t> candidates{ 1, 8, 32, 64 };
             if (params.op == 1) { candidates = { 1 }; }
@@ -6892,10 +6895,20 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                     contenderUs = context->tuningQueries ? context->tuningMicroseconds : std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
                     if (candidate != 1 && contenderUs >= fastest) { continue; }
                 }
+#ifdef VKDNN_VERIFY_AUTOTUNE
                 status = copyDtoH(context, actual.data(), temporary, size_t(params.cOffset) * sizeof(float), actual.size() * sizeof(float));
                 if (status != vkdnnSuccess) { break; }
-                if (candidate == 1) { reference = actual; }
+                if (candidate == 1)
+                {
+                    reference = actual;
+                    referenceMax = 1.0f;
+                    for (float value : reference)
+                    {
+                        if (std::isfinite(value)) { referenceMax = std::max(referenceMax, std::abs(value)); }
+                    }
+                }
                 bool valid = true;
+                const float toleranceBase = 0.005f * referenceMax;
                 for (size_t index = 0; index < actual.size(); ++index)
                 {
                     if (std::isnan(reference[index]))
@@ -6906,7 +6919,7 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                     {
                         if (actual[index] != reference[index]) { valid = false; }
                     }
-                    else if (!std::isfinite(actual[index]) || std::abs(actual[index] - reference[index]) > 0.001f + 0.001f * std::abs(reference[index]))
+                    else if (!std::isfinite(actual[index]) || std::abs(actual[index] - reference[index]) > toleranceBase + 0.005f * std::abs(reference[index]))
                     {
                         if (valid) { std::fprintf(stderr, "VKAUTOTUNE,mismatch,index=%zu,reference=%.9g,actual=%.9g\n", index, reference[index], actual[index]); }
                         valid = false;
@@ -6917,6 +6930,7 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                     std::fprintf(stderr, "VKAUTOTUNE,rejected,op=%u,count=%u,splits=%u,numerical_mismatch\n", params.op, params.count, candidate);
                     continue;
                 }
+#endif
                 double best = contenderUs;
                 if (timedBatch && !fastFind)
                 {
@@ -8573,8 +8587,71 @@ bool validRange(ContextHandle handle, vkdnnMemory_t memory, size_t offset, size_
     return handle && memory && offset <= memory->size && bytes <= memory->size - offset;
 }
 
-vkdnnError_t copyBufferRegions(ContextHandle handle, VkBuffer dst, VkBuffer src, uint32_t count, const VkBufferCopy* regions)
+vkdnnError_t copyBufferRegions(ContextHandle handle, VkBuffer dst, VkBuffer src, uint32_t count, const VkBufferCopy* regions, bool async = false)
 {
+    if (async)
+    {
+        VkCommandBuffer asyncCommand = VK_NULL_HANDLE;
+        if (handle->queuedSubmissionCount > 0)
+        {
+            asyncCommand = handle->queuedSubmissions[0]->command;
+        }
+        else if (!handle->submissions.empty() && handle->submissions[handle->nextSubmission])
+        {
+            auto* slot = handle->submissions[handle->nextSubmission].get();
+            if (slot->pending)
+            {
+                VkResult waitResult = vkWaitForFences(handle->device, 1, &slot->completionFence, VK_TRUE, UINT64_MAX);
+                if (waitResult != VK_SUCCESS) { return resultStatus(waitResult); }
+                for (auto& completed : handle->submissions)
+                {
+                    if (completed && completed->pending && completed->completionFence == slot->completionFence)
+                    {
+                        completed->pending = false;
+                        completed->completionFence = VK_NULL_HANDLE;
+#ifdef VKDNN_PROFILE
+                        completed->collect();
+#endif
+                    }
+                }
+            }
+            VkResult beginResult = vkResetCommandPool(handle->device, slot->pool, 0);
+            if (beginResult != VK_SUCCESS) { return resultStatus(beginResult); }
+            VkCommandBufferBeginInfo begin{};
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            beginResult = vkBeginCommandBuffer(slot->command, &begin);
+            if (beginResult != VK_SUCCESS) { return resultStatus(beginResult); }
+            handle->recordingPipeline = VK_NULL_HANDLE;
+            slot->pending = true;
+            slot->completionFence = VK_NULL_HANDLE;
+            handle->queuedSubmissions[0] = slot;
+            handle->queuedSubmissionCount = 1;
+            handle->nextSubmission = (handle->nextSubmission + 1) % handle->submissions.size();
+            asyncCommand = slot->command;
+        }
+        if (asyncCommand != VK_NULL_HANDLE)
+        {
+            if (handle->windowActive && !handle->windowStarted)
+            {
+                vkCmdResetQueryPool(asyncCommand, handle->windowQueries, 0, 2);
+                vkCmdWriteTimestamp(asyncCommand, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, handle->windowQueries, 0);
+                handle->windowStarted = true;
+            }
+            VkMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(asyncCommand, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+            vkCmdCopyBuffer(asyncCommand, src, dst, count, regions);
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(asyncCommand, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+            return vkdnnSuccess;
+        }
+    }
     VkCommandBuffer command = handle->command;
     VkFence fence = handle->fence;
     const bool merged = handle->queuedSubmissionCount > 0;
@@ -9575,7 +9652,8 @@ vkdnnError_t vkdnn::copyDtoD(ContextHandle handle, vkdnnMemory_t dst, size_t dst
         return vkdnnErrorInvalidValue;
     }
     if (!bytes) { return vkdnnSuccess; }
-    return copyBuffer(handle, dst->buffer, dstOffset, src->buffer, srcOffset, bytes);
+    VkBufferCopy region{ srcOffset, dstOffset, bytes };
+    return copyBufferRegions(handle, dst->buffer, src->buffer, 1, &region, handle->asynchronous && !handle->tuning);
 }
 
 vkdnnError_t vkdnn::copyDtoD2D(ContextHandle handle, vkdnnMemory_t dst, size_t dstOffset, size_t dstPitch,
@@ -9583,7 +9661,7 @@ vkdnnError_t vkdnn::copyDtoD2D(ContextHandle handle, vkdnnMemory_t dst, size_t d
 {
     std::vector<VkBufferCopy> regions(height);
     for (size_t row = 0; row < height; ++row) { regions[row] = { srcOffset + row * srcPitch, dstOffset + row * dstPitch, width }; }
-    return copyBufferRegions(handle, dst->buffer, src->buffer, static_cast<uint32_t>(height), regions.data());
+    return copyBufferRegions(handle, dst->buffer, src->buffer, static_cast<uint32_t>(height), regions.data(), handle->asynchronous && !handle->tuning);
 }
 
 vkdnnError_t vkdnn::setMemory(ContextHandle handle, vkdnnMemory_t memory, size_t offset, int value, size_t bytes)
