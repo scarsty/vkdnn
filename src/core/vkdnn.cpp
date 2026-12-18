@@ -2419,37 +2419,49 @@ static vkdnnError_t measuredRoute(ContextHandle context, const vkdnnContext::Rou
     if (found != context->measuredRoutes.end()) { return dispatch(found->second, output, offset); }
     if (batchIndex >= 0)
     {
-        int largerSelected = -1;
-        uint32_t largerBatch = UINT32_MAX;
-        int smallerSelected = -1;
-        uint32_t smallerBatch = 0;
-        for (const auto& entry : context->measuredRoutes)
+        auto searchCached = [&](bool ignoreTrailingVariants) -> int
         {
-            if (entry.second < 0 || entry.second >= variants) { continue; }
-            bool same = true;
-            for (size_t i = 0; i < key.size(); ++i)
+            int largerSelected = -1;
+            uint32_t largerBatch = UINT32_MAX;
+            int smallerSelected = -1;
+            uint32_t smallerBatch = 0;
+            for (const auto& entry : context->measuredRoutes)
             {
-                if (int(i) != batchIndex && entry.first[i] != key[i])
+                if (entry.second < 0 || entry.second >= variants) { continue; }
+                bool same = true;
+                for (size_t i = 0; i < key.size(); ++i)
                 {
-                    same = false;
-                    break;
+                    if (int(i) == batchIndex) { continue; }
+                    if (ignoreTrailingVariants && i == 19) { continue; }
+                    if (entry.first[i] != key[i])
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                if (!same) { continue; }
+                const uint32_t cachedBatch = entry.first[batchIndex];
+                if (cachedBatch >= key[batchIndex] && cachedBatch < largerBatch)
+                {
+                    largerBatch = cachedBatch;
+                    largerSelected = entry.second;
+                }
+                else if (cachedBatch < key[batchIndex] && cachedBatch > smallerBatch)
+                {
+                    smallerBatch = cachedBatch;
+                    smallerSelected = entry.second;
                 }
             }
-            if (!same) { continue; }
-            const uint32_t cachedBatch = entry.first[batchIndex];
-            if (cachedBatch >= key[batchIndex] && cachedBatch < largerBatch)
-            {
-                largerBatch = cachedBatch;
-                largerSelected = entry.second;
-            }
-            else if (cachedBatch < key[batchIndex] && cachedBatch > smallerBatch)
-            {
-                smallerBatch = cachedBatch;
-                smallerSelected = entry.second;
-            }
+            if (largerSelected >= 0) { return largerSelected; }
+            if (allowSmallerBatch && smallerSelected >= 0) { return smallerSelected; }
+            return -1;
+        };
+        int cached = searchCached(false);
+        if (cached < 0 && !allowTuning && key[0] >= 100 && key[0] <= 102)
+        {
+            cached = searchCached(true);
         }
-        if (largerSelected >= 0) { return dispatch(largerSelected, output, offset); }
-        if (allowSmallerBatch && smallerSelected >= 0) { return dispatch(smallerSelected, output, offset); }
+        if (cached >= 0) { return dispatch(cached, output, offset); }
     }
     if (!allowTuning) { return dispatch(0, output, offset); }
     vkdnnMemory_t scratch = nullptr;
@@ -6012,7 +6024,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             const bool imageEligible = narrow || wide;
             if ((localInput || padLocal || imageEligible) && implementation < 0)
             {
-                return chooseImplementation(imageIndex + int(narrow) + int(wide), canRegister && transformed.ow % 2 == 0, (uint32_t(narrow) << 4) | (uint32_t(imageEligible) << 2));
+                return chooseImplementation(imageIndex + int(narrow) + int(wide), canRegister && transformed.ow % 2 == 0, (uint32_t(narrow) << 4) | (uint32_t(localInput) << 5) | (uint32_t(padLocal) << 6) | (uint32_t(canRegister) << 7) | (uint32_t(dxF43) << 8));
             }
             if (imageEligible && implementation >= imageIndex)
             {
