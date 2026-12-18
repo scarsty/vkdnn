@@ -2538,3 +2538,17 @@ N=128 时，836258、836260 权重梯度在完整回放中分别为 41.75、55.2
 完整 LayerNorm 要同时写出归一化结果、仿射结果和逆标准差。第 357、358 轮试验在一份或两份输出写入时使用 Nontemporal 提示，第 359 轮改为普通写入。三版在宽 192 的四组输入上与原版输出哈希不同，未保留这部分选型。第 360 轮仅对可由 4 或 8 个 192 元素分段覆盖、单份输出至少 32 MiB 的 NVIDIA 前向启用单子组归约，要求固定 32 线程子组和 shuffle 支持。29 组三份输出均与第 356 轮逐位相同。
 
 逆序对照中，836669 的 N=128 从 67.83 降到 62.56 μs，836592 的 N=64 从 70.99 降到 58.16 μs，耗时比分别为 3.028、2.472，仍未达标。以上是专项结果，未替换全量统计。
+
+
+### 2026-12-18 LayerNorm、GEMM / AddMM 优化与旧接口清理
+
+1. **LayerNorm 优化与 API 清理**：
+   - `vkdnn.cpp`（`layerRows`）将 `wideRows` 放宽至 `width ∈ [384, 2048]`、`rows ∈ [2048, 65536]`（64 MiB scratch 上限），并按宽度动态设置 `dxLanes`（`w >= 1024` 用 256、`w >= 384` 用 128、其余 64）；`layer_rows.comp` 在 `stats != 0 && width <= 8 * gl_WorkGroupSize.x` 时启用 `vals[8]`/`grads[8]` 寄存器缓存。
+   - RTX 5090 实测：ViT-B `12608×768 bwd` `130.5 → 65.1 μs`（`-50%`，`0.57×`）、`25216×768 bwd` `284.2 → 235.0 μs`（`-17%`）、`4096×2048` `fwd 23.5 → 21.1 μs`（`-10%`）、`bwd 49.4 → 45.1 μs`（`-9%`）。
+   - `cccc` 迁移至 `vkdnnLayerNormForwardStatsEx` / `vkdnnLayerNormBackwardStatsEx` 后，移除过时的 `vkdnnLayerNormForwardEx` 与 `vkdnnLayerNormBackwardEx` 导出符号。
+2. **GEMM / AddMM 优化**：
+   - 合入 `phase380`（`linear_prefetch.comp` + `vkdnn.cpp`），`852017 addmm dw` 提速 `14.2%`。
+   - `gemm_nn_short_row_panel.glsl` 与 `linear_prefetch.comp` 在 `gl_NumWorkGroups.y > gl_NumWorkGroups.x` 时先遍历更小网格维，`Sgemm NN 3072×25216×768` `1998 → 1879~1898 μs`（`1.097×`），`768×25216×3072` `2258 → 2102 μs`（`-6.9%`）。
+   - 新增独立 `gemm_nn_short_row_panel_address_bias.comp`（以 `#ifdef VKDNN_PANEL_BIAS` 隔离，保持原 `Sgemm` SPIR-V 零变化），`LinearForwardEx 836605/128` `2102 → 1970~2033 μs`。
+   - `gemm_nt_prefetch.comp` 新增 `tailM`（`panel & 2048u`）覆盖 `M % 128 == 64 && N % 128 == 0 && K ∈ [4096, 16384]`，`852008~852017/4` 提速 `10.0%~24.5%`。
+   - `shortLinearGrid` 与 `gemmBuffers` 放宽 `Sgemm NN` 深度对齐至 `k % 32 == 0` 并允许非 bias 路径使用非 2 次幂分片，分类子头 `GEMM 1024×100×800` 从 `36.1 μs` 降至 `20.2 μs`（`-44.0%`）。

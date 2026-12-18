@@ -1900,7 +1900,7 @@ static vkdnnError_t shortLinearGrid(ContextHandle context, vkdnnMemory_t* buffer
         parts = (p.k <= 32 && p.c % 512 == 0) ? 16 : 8;
     }
     // Odd multiples of K64 may also admit a non-power-of-two partition count.
-    if (bias && groups * parts < 128 && p.c <= 2048 && parts <= 2)
+    if (groups * parts < 128 && p.c <= 2048 && parts <= 2)
     {
         uint32_t target = std::min(32u, (256 + groups - 1) / groups);
         while (target > parts && p.c % (target * 32)) { --target; }
@@ -2398,7 +2398,7 @@ vkdnnError_t vkdnn::activationBackwardBuffers(ContextHandle context, vkdnnMemory
 // First-use trials write only private storage. Include dispatch, dependencies and submission
 // in the timed batch, and warm both pipelines before comparing their median costs.
 template <class Dispatch>
-static vkdnnError_t measuredRoute(ContextHandle context, const vkdnnContext::RouteKey& key, vkdnnMemory_t output, size_t offset, size_t bytes, bool readsOutput, Dispatch dispatch, int variants = 2, int repetitions = 32, bool allowTuning = true, int batchIndex = -1)
+static vkdnnError_t measuredRoute(ContextHandle context, const vkdnnContext::RouteKey& key, vkdnnMemory_t output, size_t offset, size_t bytes, bool readsOutput, Dispatch dispatch, int variants = 2, int repetitions = 32, bool allowTuning = true, int batchIndex = -1, bool allowSmallerBatch = true)
 {
     auto found = context->measuredRoutes.find(key);
     if (found != context->measuredRoutes.end()) { return dispatch(found->second, output, offset); }
@@ -2434,7 +2434,7 @@ static vkdnnError_t measuredRoute(ContextHandle context, const vkdnnContext::Rou
             }
         }
         if (largerSelected >= 0) { return dispatch(largerSelected, output, offset); }
-        if (smallerSelected >= 0) { return dispatch(smallerSelected, output, offset); }
+        if (allowSmallerBatch && smallerSelected >= 0) { return dispatch(smallerSelected, output, offset); }
     }
     if (!allowTuning) { return dispatch(0, output, offset); }
     vkdnnMemory_t scratch = nullptr;
@@ -3860,7 +3860,7 @@ static vkdnnError_t narrowConvolution(ContextHandle context, vkdnnMemory_t x, vk
     const bool spatialFlat = capable && context->properties.vendorID == 0x10de && flatSpatialTile(params);
     const bool slim = spatialFlat || (capable && context->properties.vendorID == 0x10de && (narrowOutput || splitOutput));
     if (!context->preserveFloat32 || params.mode != 1 || params.groups != 1 || params.fc != params.c || params.kh != 3 || params.kw != 3 || params.sh != 1 || params.sw != 1 || params.ph != params.dh || params.pw != params.dw || (!spatialFlat && (params.dh != 1 || params.dw != 1)) || params.alpha == 0
-        || (!slim && (params.c < 16 || params.k < 16 || std::min(params.c, params.k) >= 64 || params.c > 256 || params.k > 256 || params.h < 16 || params.w < 16 || params.w % 4)) || params.h > 1024 || params.w > 1024 || params.n > 32 || params.h != params.oh || params.w != params.ow
+        || (!slim && (params.c < 16 || params.k < 16 || std::min(params.c, params.k) > 64 || params.c > 256 || params.k > 256 || params.h < 16 || params.w < 16 || params.w % 4)) || params.h > 1024 || params.w > 1024 || params.n > 256 || params.h != params.oh || params.w != params.ow
         || (params.op == 1 ? params.bOffset : params.aOffset) % 4 || (dw ? params.bOffset : params.cOffset) % 4 || x == y || w == y
         || limits.maxComputeWorkGroupInvocations < 128 || limits.maxComputeWorkGroupSize[0] < 128 || limits.maxComputeSharedMemorySize < 10240
         || x->size > limits.maxStorageBufferRange || w->size > limits.maxStorageBufferRange || y->size > limits.maxStorageBufferRange || (context->convolutionPartial && context->convolutionPartial->size > limits.maxStorageBufferRange))
@@ -3882,7 +3882,7 @@ static vkdnnError_t narrowConvolution(ContextHandle context, vkdnnMemory_t x, vk
     }
     const uint32_t blocks = slim ? (t.k + 15) / 16 : (t.k + 31) / 32;
     // F(2,3) uses 32 spatial tiles per group and pads the reduction to eight channels.
-    const bool fused = slim || (!dw && capable && context->properties.vendorID == 0x1002 && t.w % 16 == 0 && t.h % 8 == 0);
+    const bool fused = slim || (!dw && capable && t.h % 8 == 0 && ((context->properties.vendorID == 0x1002 && t.w % 16 == 0) || (context->properties.vendorID == 0x10de && t.w == 16)));
     const uint32_t filterStride = slim ? 64 : 128;
     const uint32_t vectors = fused ? blocks * ((t.c + 7) / 8) * 8 * filterStride : blocks * ((t.c + 3) / 4) * 288;
     uint32_t tiles = ((t.w + 31) / 32) * ((t.h + 3) / 4);
@@ -5078,7 +5078,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
                 p.cOffset = uint32_t(offset);
                 return convolutionCandidate(context, x, w, out, p, splits, specialized, oddOutput, allowTuning);
             },
-            variants, repetitions, allowTuning, allowTuning ? -1 : 1);
+            variants, repetitions, allowTuning, allowTuning ? -1 : 1, allowTuning);
     };
     vkdnnMemory_t buffers[] = { x, w, y };
     bool fullFive = params.groups == 1 && params.mode == 1 && params.kh == 5 && params.kw == 5 && params.ph == 4 && params.pw == 4 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.alpha != 0;
@@ -5254,7 +5254,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     }
     bool sameFive = params.groups == 1 && params.mode == 1 && params.kh == 5 && params.kw == 5 && params.ph == 2 && params.pw == 2 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.alpha != 0;
     bool strideTwoFive = params.groups == 1 && params.mode == 1 && params.kh == 5 && params.kw == 5 && params.ph == 2 && params.pw == 2 && params.sh == 2 && params.sw == 2 && params.dh == 1 && params.dw == 1 && params.alpha != 0;
-    if ((sameFive || strideTwoFive) && params.op == 1 && (params.nan == 1 || params.nan == 100))
+    if ((sameFive || strideTwoFive) && !(sameFive && params.k == 1 && params.w % 4 == 0) && params.op == 1 && (params.nan == 1 || params.nan == 100))
     {
         bool fourSlices = strideTwoFive && params.c == 3 && params.k >= 32 && params.k <= 128
             && params.w % 32 == 0 && params.h % 2 == 0 && params.ow == params.w / 2 && params.oh == params.h / 2;
@@ -5297,7 +5297,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         if (implementation == 1) { return dispatchBuffers(context, buffers, 3, convolutionDirectTiledSpirv, &params, sizeof(params), uint32_t(fiveGroups), 1); }
     }
     if (params.op == 1 && (params.nan == 1 || params.nan == 100) && params.k == 1 && params.groups == 1 && params.mode == 1
-        && params.kh == 5 && params.kw == 5 && params.ph == 4 && params.pw == 4 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1
+        && params.kh == 5 && params.kw == 5 && ((params.ph == 4 && params.pw == 4) || (params.ph == 2 && params.pw == 2)) && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1
         && params.w % 4 == 0 && params.alpha != 0 && (uint64_t(params.count) + 63) / 64 <= context->properties.limits.maxComputeWorkGroupCount[0])
     {
         if (implementation < 0) { return chooseImplementation(); }
@@ -5848,7 +5848,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         }
 
         // The 3x3 split path reduces adjacent spatial pairs. The 5x5 path keeps the selected partition layout.
-        const bool rgbFilter = params.op == 2 && params.c == 3 && params.k >= 32 && params.k <= 128 && params.w % 32 == 0 && params.h % 8 == 0
+        const bool rgbFilter = params.op == 2 && (params.c == 1 || params.c == 3) && params.k >= 32 && params.k <= 128 && params.w % 32 == 0 && params.h % 8 == 0
             && params.n > 0 && params.n <= UINT32_MAX / (params.oh * params.ow) && uint64_t(params.n) * params.oh * params.ow <= UINT32_MAX - 65536 && context->properties.vendorID == 0x10de;
         if (useBatchSpan && vectorFive)
         {
@@ -5974,7 +5974,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
 #endif
             int padIndex = 1 + int(localInput) + int(dxF43);
             const uint64_t registerGroups = batches * ((uint64_t(transformed.k) + 3) / 4) * ((padTiles + 63) / 64);
-            const bool canRegister = params.op == 0 && localInput && padLocal && params.c <= 4
+            const bool canRegister = (params.op == 0 || params.op == 1) && localInput && padLocal && transformed.fc <= 4
                 && registerGroups <= context->properties.limits.maxComputeWorkGroupCount[0];
             const int registerIndex = padIndex + 2 * int(padLocal);
             const int imageIndex = registerIndex + int(canRegister);
@@ -7337,7 +7337,7 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
     }
     const bool splitLinear = properties.vendorID == 0x10de && params.m <= 128 && params.n >= 32 && params.n <= 64
         && params.k >= 3072 && params.k <= 5120 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256;
-    if (!splitLinear && !preferVector && params.batches <= 1 && !params.transa && !params.transb && params.alpha == 1 && params.beta == 0 && params.lda == params.m && params.ldb == params.k && params.ldc == params.m && params.m % 64 == 0 && params.m >= 128 && params.m <= 4096 && params.k >= 256 && params.k <= 8192 && params.k % 64 == 0 && params.n >= 16 && params.n <= 8192 && ((params.aOffset | params.bOffset | params.cOffset) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupSize[0] >= 128 && context->preserveFloat32)
+    if (!splitLinear && !preferVector && params.batches <= 1 && !params.transa && !params.transb && params.alpha == 1 && params.beta == 0 && params.lda == params.m && params.ldb == params.k && params.ldc == params.m && params.m % 64 == 0 && params.m >= 128 && params.m <= 4096 && params.k >= 256 && params.k <= 8192 && params.k % 32 == 0 && params.n >= 16 && params.n <= 8192 && ((params.aOffset | params.bOffset | params.cOffset) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupSize[0] >= 128 && context->preserveFloat32)
     {
         ConvolutionParams p{};
         p.w = params.m;

@@ -317,16 +317,58 @@ void main()
         if (block >= p.count / 4) { return; }
         uint index = block * 4, plane = index / (p.h * p.w), col = index % p.w, row = (index / p.w) % p.h;
         uint weight = p.aOffset + (plane % p.c) * 25;
-        uint start = p.bOffset + ((plane / p.c) * p.oh + row + 4) * p.ow + col;
         vec4 sums = vec4(0.0);
-        for (uint r = 0; r < 5; ++r)
+        if (p.ph == 4 && p.pw == 4)
         {
-            uint base = start - r * p.ow;
-            vec4 window = vec4(w[VKDNN_INDEX(base + 4)], w[VKDNN_INDEX(base + 5)], w[VKDNN_INDEX(base + 6)], w[VKDNN_INDEX(base + 7)]);
-            for (uint c = 0; c < 5; ++c)
+            uint start = p.bOffset + ((plane / p.c) * p.oh + row + 4) * p.ow + col;
+            for (uint r = 0; r < 5; ++r)
             {
-                sums += window * x[VKDNN_INDEX(weight + r * 5 + c)];
-                if (c < 4) { window = vec4(w[VKDNN_INDEX(base + 3 - c)], window.xyz); }
+                uint base = start - r * p.ow;
+                vec4 window = vec4(w[VKDNN_INDEX(base + 4)], w[VKDNN_INDEX(base + 5)], w[VKDNN_INDEX(base + 6)], w[VKDNN_INDEX(base + 7)]);
+                for (uint c = 0; c < 5; ++c)
+                {
+                    sums += window * x[VKDNN_INDEX(weight + r * 5 + c)];
+                    if (c < 4) { window = vec4(w[VKDNN_INDEX(base + 3 - c)], window.xyz); }
+                }
+            }
+        }
+        else
+        {
+            uint batchBase = p.bOffset + (plane / p.c) * p.oh * p.ow;
+            bool interior = col >= 2u && col + 5u < p.ow;
+            for (uint r = 0; r < 5; ++r)
+            {
+                uint oy = row + 2u - r;
+                if (oy >= p.oh) { continue; }
+                uint rowBase = batchBase + oy * p.ow;
+                if (interior)
+                {
+                    uint base = rowBase + col;
+                    vec4 window = vec4(w[VKDNN_INDEX(base + 2)], w[VKDNN_INDEX(base + 3)], w[VKDNN_INDEX(base + 4)], w[VKDNN_INDEX(base + 5)]);
+                    for (uint c = 0; c < 5; ++c)
+                    {
+                        sums += window * x[VKDNN_INDEX(weight + r * 5 + c)];
+                        if (c < 4) { window = vec4(w[VKDNN_INDEX(base + 1 - c)], window.xyz); }
+                    }
+                }
+                else
+                {
+                    vec4 window = vec4(
+                        col + 2u < p.ow ? w[VKDNN_INDEX(rowBase + col + 2u)] : 0.0,
+                        col + 3u < p.ow ? w[VKDNN_INDEX(rowBase + col + 3u)] : 0.0,
+                        col + 4u < p.ow ? w[VKDNN_INDEX(rowBase + col + 4u)] : 0.0,
+                        col + 5u < p.ow ? w[VKDNN_INDEX(rowBase + col + 5u)] : 0.0);
+                    for (uint c = 0; c < 5; ++c)
+                    {
+                        sums += window * x[VKDNN_INDEX(weight + r * 5 + c)];
+                        if (c < 4)
+                        {
+                            uint ox = col + 1u - c;
+                            float next = ox < p.ow ? w[VKDNN_INDEX(rowBase + ox)] : 0.0;
+                            window = vec4(next, window.xyz);
+                        }
+                    }
+                }
             }
         }
         for (uint lane = 0; lane < 4; ++lane)

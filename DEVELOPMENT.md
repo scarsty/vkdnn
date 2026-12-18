@@ -1481,3 +1481,21 @@ RTX 5090，N8，严格 FP32，关闭 TF32。旧库 four-formal 与新库 cross-f
 | 2 | 4096³ | 0.950 / 0.974 | 1.070 / 1.037 |
 
 正序数据在 crossgemm-1、crossgemm-2 的 pair.csv，反序数据在 cross-formal 的 reverse1.csv 和 reverse2.csv。无一致收益，保留原实现。未重跑全套 GEMM，覆盖表仍使用上次正式全表。
+
+
+### 2026-12-18 实验合入、LayerNorm/GEMM 优化与分割/分类形状路由调优
+
+本轮在 RTX 5090 与 RX 7900 XTX 上完成多组实测合入与定向调优，核心改动与结果摘要如下（详细数据见 `docs/CONVOLUTION.md` 与 `docs/NOT_CONVOLUTION.md`）：
+
+1. **实验轮次合入**：合入 `phase369`、`phase373+374`、`phase375+376`、`phase378`、`phase380` 中经实测更快的卷积与 AddMM 优化（`convolution_dw_stride_vector_partial.comp`、`point_scalar.comp`、`winograd_filter_product.comp`、`winograd_filter_transform.comp`、`linear_prefetch.comp`、`vkdnn.cpp`）。
+2. **LayerNorm 优化与旧接口清理**：
+   - `layerRows` 放宽 `wideRows` 范围（`width ∈ [384, 2048]`、`rows ∈ [2048, 65536]`，64 MiB scratch 上限）并按宽度动态选择 `dxLanes`；`layer_rows.comp` 在 `stats != 0 && width <= 8 * local_size_x` 时启用 `vals[8]`/`grads[8]` 寄存器缓存。ViT-B `12608×768 bwd` `130.5 → 65.1 us`（`-50%`），`4096×2048` `fwd 23.5 → 21.1 us`、`bwd 49.4 → 45.1 us`。
+   - `cccc` 已切换至 `vkdnnLayerNormForwardStatsEx` / `vkdnnLayerNormBackwardStatsEx`，`vkdnn` 移除过时的 `vkdnnLayerNormForwardEx` 与 `vkdnnLayerNormBackwardEx` 导出接口。
+3. **GEMM / AddMM 优化**：
+   - `gemm_nn_short_row_panel.glsl` 与 `linear_prefetch.comp` 在 `gl_NumWorkGroups.y > gl_NumWorkGroups.x` 时按更小网格维优先遍历；新增隔离的 `gemm_nn_short_row_panel_address_bias.comp`；`gemm_nt_prefetch.comp` 补齐 `tailM`；`shortLinearGrid` 放宽 `k % 32 == 0` 且允许无 bias 时使用非 2 次幂分片（`GEMM 1024×100×800` `36.1 → 20.2 us`，`-44%`）。
+4. **AMD RX 7900 XTX 与 `will-extension2` 分割/分类形状优化**：
+   - AMD `narrow_fused.glsl` 非 `slim` 路径内层 `k=0..7` 改为显式 4 连续对齐 LDS 读，`conv2004/dx2004` `82.3 → 74.9/74.4 us`（`-9.0%/-9.6%`，零误差）。
+   - `vkdnn.cpp` 放开 `canRegister` 至 `dX (transformed.fc <= 4)`、放宽 `narrowConvolution` 至 `n <= 256` 与 `min(c,k) <= 64`、允许 NVIDIA `t.w == 16` 走 `narrow_fused`、并将 `rgbFilter` 从 `c == 3` 扩展为 `c == 1 || c == 3`。RTX 5090 `Batch=100` 下 `128² 50→1 dX` `401.0 → 230.6 us`（`-42.5%`）、`64² 50→50 fwd/dX` `-33%~-40%`、`32²/16² 50→50 fwd/dX` `-22%~-36%`、`64² 1→50 dW` `119.9 → 57.7 us`（`-51.9%`），主流内置分割配置整体反超 cuDNN（TF32）约 `12%~29%`。
+
+验证：修改文件全部通过 VS2026 `clang-format --dry-run --Werror` 校验，CMake Release `ctest` 核心套件 `10/10` 通过，原生 VS2026 `vkdnn.sln`（`Release|x64`）编译通过。
+- 追加完成 `5×5, K=1, pad=2` 反向 `dX`（`convolution.comp` `op == 33` 扩展 `pad=2` 分支并在 `vkdnn.cpp` 放行 `sameFive && k == 1`）：`N=8/50/100` `128² 50→1 5×5 P2 dX` 提速 `5.9×~6.8×`（`N=50` `1765.3 → 271.3 us`，反超 cuDNN `332.6 us`，`maxerr = 0`），并复测确认 `N=50` 全组分割/分类卷积与 GEMM 均命中快路径且整体领先 cuDNN/cuBLAS TF32。
