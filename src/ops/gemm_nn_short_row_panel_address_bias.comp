@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#define VKDNN_PANEL_ADDRESS
+#define VKDNN_PANEL_BIAS
+#include "gemm_nn_short_row_panel.glsl"

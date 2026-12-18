@@ -214,19 +214,35 @@ void main()
         }
         else
         {
+            uint swiz = (part & 1u) * 4u;
+            uint aBase = part * 256u + r * 8u;
+            uint bBase = 4096u + part * 256u + col * 8u;
             [[unroll]] for (uint k = 0; k < 8; k++)
             {
-                vec4 a[2];
-                [[unroll]] for (uint i = 0; i < 8; i++)
-                {
-                    a[i / 4][i % 4] = buf[part * 256 + k * 32 + r * 8 + (i ^ (part % 2 * 4))];
-                }
-                [[unroll]] for (uint j = 0; j < 8; j++)
-                {
-                    float coeff = buf[4096 + part * 256 + k * 32 + col * 8 + (j ^ (part % 2 * 4))];
-                    acc[j][0] = fma(a[0], vec4(coeff), acc[j][0]);
-                    acc[j][1] = fma(a[1], vec4(coeff), acc[j][1]);
-                }
+                uint a0 = aBase + k * 32u + swiz;
+                uint a1 = aBase + k * 32u + (4u - swiz);
+                vec4 av0 = vec4(buf[a0], buf[a0 + 1u], buf[a0 + 2u], buf[a0 + 3u]);
+                vec4 av1 = vec4(buf[a1], buf[a1 + 1u], buf[a1 + 2u], buf[a1 + 3u]);
+                uint b0 = bBase + k * 32u + swiz;
+                uint b1 = bBase + k * 32u + (4u - swiz);
+                vec4 bv0 = vec4(buf[b0], buf[b0 + 1u], buf[b0 + 2u], buf[b0 + 3u]);
+                vec4 bv1 = vec4(buf[b1], buf[b1 + 1u], buf[b1 + 2u], buf[b1 + 3u]);
+                acc[0][0] = fma(av0, vec4(bv0.x), acc[0][0]);
+                acc[0][1] = fma(av1, vec4(bv0.x), acc[0][1]);
+                acc[1][0] = fma(av0, vec4(bv0.y), acc[1][0]);
+                acc[1][1] = fma(av1, vec4(bv0.y), acc[1][1]);
+                acc[2][0] = fma(av0, vec4(bv0.z), acc[2][0]);
+                acc[2][1] = fma(av1, vec4(bv0.z), acc[2][1]);
+                acc[3][0] = fma(av0, vec4(bv0.w), acc[3][0]);
+                acc[3][1] = fma(av1, vec4(bv0.w), acc[3][1]);
+                acc[4][0] = fma(av0, vec4(bv1.x), acc[4][0]);
+                acc[4][1] = fma(av1, vec4(bv1.x), acc[4][1]);
+                acc[5][0] = fma(av0, vec4(bv1.y), acc[5][0]);
+                acc[5][1] = fma(av1, vec4(bv1.y), acc[5][1]);
+                acc[6][0] = fma(av0, vec4(bv1.z), acc[6][0]);
+                acc[6][1] = fma(av1, vec4(bv1.z), acc[6][1]);
+                acc[7][0] = fma(av0, vec4(bv1.w), acc[7][0]);
+                acc[7][1] = fma(av1, vec4(bv1.w), acc[7][1]);
             }
         }
         barrier();

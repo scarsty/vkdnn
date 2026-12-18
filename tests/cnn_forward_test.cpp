@@ -567,15 +567,7 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         put(s, scale);
         put(b, bias);
         put(g, dy);
-        OK(vkdnnLayerNormForwardEx(handle, 2, 3, x, s, b, 1.f / 3, y, z, inv));
-        OK(vkdnnLayerNormBackwardEx(handle, 2, 3, z, s, inv, g, dx, ds, db));
-        check(z, { 0, 0, 0, -1, 0, 1 });
-        check(y, { 1, 2, -1, 0, 2, 1 });
         float root = std::sqrt(3.f);
-        check(inv, { root, 1 });
-        check(ds, { -4, 0, -1 });
-        check(db, { 5, 3, 2 });
-        check(dx, { root * (-2.f / 3), root * (-11.f / 3), root * (13.f / 3), 5.f / 3, -4.f / 3, -1.f / 3 });
         OK(vkdnnLayerNormForwardStatsEx(handle, 2, 3, x, s, b, 1.f / 3, y, z));
         check(z, { root, 1, 3, 2 });
         check(y, { 1, 2, -1, 0, 2, 1 });
@@ -585,7 +577,7 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         check(dx, { root * (-2.f / 3), root * (-11.f / 3), root * (13.f / 3), 5.f / 3, -4.f / 3, -1.f / 3 });
         RT(vkFree(raw));
         // Aligned and fallback widths, with disjoint subranges of a single allocation.
-        for (int width : { 96, 255, 256, 320, 384, 385, 768, 1024, 1025, 1536 })
+        for (int width : { 96, 255, 256, 320, 384, 385, 768, 1024, 1025, 1536, 2048 })
         {
             int rows = width >= 384 && width <= 385 ? 4097 : 129;
             // Include a final partial block of the eight-way column loop.
@@ -603,20 +595,10 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
             dx = g + size;
             ds = dx + size;
             db = ds + width;
-            put(x, std::vector<float>(size, 2));
+            put(x, std::vector<float>(size, 3));
             put(s, std::vector<float>(width, 3));
             put(b, std::vector<float>(width, 4));
             put(g, std::vector<float>(size, 1));
-            OK(vkdnnLayerNormForwardEx(handle, rows, width, x, s, b, 0.25f, y, z, inv));
-            OK(vkdnnLayerNormBackwardEx(handle, rows, width, z, s, inv, g, dx, ds, db));
-            check(y, std::vector<float>(size, 4));
-            check(z, std::vector<float>(size, 0));
-            check(inv, std::vector<float>(rows, 2));
-            check(dx, std::vector<float>(size, 0));
-            check(ds, std::vector<float>(width, 0));
-            check(db, std::vector<float>(width, rows));
-            put(x, std::vector<float>(size, 3));
-            // Use the former full-sized intermediate only as a source of disjoint storage.
             OK(vkdnnLayerNormForwardStatsEx(handle, rows, width, x, s, b, 0.25f, y, z));
             check(z, std::vector<float>(rows, 2));
             check(z + rows, std::vector<float>(rows, 3));

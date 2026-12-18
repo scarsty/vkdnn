@@ -33,8 +33,9 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     uint gx = gl_WorkGroupID.x, gy = gl_WorkGroupID.y;
     uint id = gx + gy * gl_NumWorkGroups.x;
-    // For many partitions keep adjacent output features in neighboring groups.
-    if ((panel & 0x20000000u) == 0 || p.groups <= 2)
+    // Traverse along the smaller grid dimension first to keep the smaller matrix
+    // resident in L2 and avoid re-streaming the larger matrix across waves.
+    if (((panel & 0x20000000u) == 0 || p.groups <= 2) && gl_NumWorkGroups.y <= gl_NumWorkGroups.x)
     {
         gx = id / gl_NumWorkGroups.y;
         gy = id % gl_NumWorkGroups.y;

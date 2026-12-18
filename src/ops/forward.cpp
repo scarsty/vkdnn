@@ -1650,31 +1650,6 @@ static vkdnnStatus_t reversePool(vkdnnHandle_t handle, vkdnnTensorView low, vkdn
 }
 vkdnnStatus_t vkdnnReversePoolingForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, int kh, int kw, int sh, int sw, int ph, int pw, float a, float b) { return reversePool(h, x, y, kh, kw, sh, sw, ph, pw, a, b, false); }
 vkdnnStatus_t vkdnnReversePoolingBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, int kh, int kw, int sh, int sw, int ph, int pw, float a, float b) { return reversePool(h, x, y, kh, kw, sh, sw, ph, pw, a, b, true); }
-vkdnnStatus_t vkdnnLayerNormForwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* bias, float epsilon, float* y, float* normalized, float* inverse)
-{
-    return guarded([&]()
-        {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
-            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX || !(epsilon > 0 && std::isfinite(epsilon))) { return VKDNN_STATUS_BAD_PARAM; }
-            RmsParams p{};
-            p.rows = rows;
-            p.width = width;
-            p.epsilon = epsilon;
-            return mapStatus(runtimeRms(handle->device, p, x, scale, inverse, nullptr, y, normalized, false, true, bias));
-        });
-}
-vkdnnStatus_t vkdnnLayerNormBackwardEx(vkdnnHandle_t handle, int rows, int width, const float* normalized, const float* scale, const float* inverse, const float* dy, float* dx, float* dscale, float* dbias)
-{
-    return guarded([&]()
-        {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
-            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX) { return VKDNN_STATUS_BAD_PARAM; }
-            RmsParams p{};
-            p.rows = rows;
-            p.width = width;
-            return mapStatus(runtimeRms(handle->device, p, normalized, scale, inverse, dy, dx, dscale, true, true, dbias));
-        });
-}
 vkdnnStatus_t vkdnnLayerNormForwardStatsEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* bias, float epsilon, float* y, float* stats)
 {
     return guarded([&]()

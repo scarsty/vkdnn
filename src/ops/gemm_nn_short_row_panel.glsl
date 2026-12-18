@@ -15,6 +15,9 @@ layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
 #define PANEL_INPUT_B b
 #endif
 layout(binding = 2) buffer MatrixC { vec4 c[]; };
+#ifdef VKDNN_PANEL_BIAS
+layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
+#endif
 layout(push_constant) uniform Parameters
 {
     uint m, n, k, lda, ldb, ldc, transa, transb;
@@ -53,7 +56,7 @@ void accumulatePairReverse(vec2 a, vec2 b, inout vec2 u, inout vec2 v)
 }
 
 // Mode three carries both input fragments across the K loop on full panels.
-void loadInputs(uint rowGroup, uint bStart, uint start, out vec4 left[4], out vec4 right[4])
+void loadInputs(uint rowGroup, uint colGroup, uint coordinate, uint bStart, uint start, out vec4 left[4], out vec4 right[4])
 {
     uint lane = gl_LocalInvocationIndex, lda = p.lda / 4, ldb = p.ldb / 4;
     [[unroll]] for (uint i = 0; i < 4; i++)
@@ -61,6 +64,13 @@ void loadInputs(uint rowGroup, uint bStart, uint start, out vec4 left[4], out ve
         uint k = lane / 32 + i * 4;
         left[i] = PANEL_INPUT_A[VKDNN_INDEX(p.aOffset / 4 + rowGroup + lane % 32 + (start + k) * lda)];
     }
+#ifdef VKDNN_PANEL_BIAS
+    if (panelMode == 2 && 4 * (colGroup + coordinate) >= p.n)
+    {
+        [[unroll]] for (uint i = 0; i < 4; ++i) { right[i] = vec4(0.0); }
+        return;
+    }
+#endif
     uint bOffset = bStart + start / 4;
     vec4 b0 = PANEL_INPUT_B[VKDNN_INDEX(bOffset)], b1 = PANEL_INPUT_B[VKDNN_INDEX(bOffset + ldb)], b2 = PANEL_INPUT_B[VKDNN_INDEX(bOffset + 2 * ldb)], b3 = PANEL_INPUT_B[VKDNN_INDEX(bOffset + 3 * ldb)];
     [[unroll]] for (uint i = 0; i < 4; ++i) { right[i] = vec4(b0[i], b1[i], b2[i], b3[i]); }
@@ -91,11 +101,11 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
         nextTail = PANEL_INPUT_A[VKDNN_INDEX(p.aOffset / 4 + rowGroup + 32 + lane % 8 / 4 + (lane / 8) * lda)][lane % 4];
     }
     vec4 left[4], right[4];
-    if (panelMode == 3) { loadInputs(rowGroup, bStart, 0, left, right); }
+    if (panelMode == 3) { loadInputs(rowGroup, colGroup, coordinate, bStart, 0, left, right); }
     for (uint start = 0; start < p.k; start += 16)
     {
         uint ping = start % 32;
-        if (panelMode != 3) { loadInputs(rowGroup, bStart, start, left, right); }
+        if (panelMode != 3) { loadInputs(rowGroup, colGroup, coordinate, bStart, start, left, right); }
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint q = lane % 32, k = lane / 32 + i * 4;
@@ -148,15 +158,25 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
             }
         }
         // Repeat a valid fragment on the final iteration.
-        if (panelMode == 3) { loadInputs(rowGroup, bStart, min(start + 16, p.k - 16), left, right); }
+        if (panelMode == 3) { loadInputs(rowGroup, colGroup, coordinate, bStart, min(start + 16, p.k - 16), left, right); }
     }
 
+#ifdef VKDNN_PANEL_BIAS
+    vec4 biasVec[4];
+    [[unroll]] for (uint v = 0; v < 4; v++)
+    {
+        biasVec[v] = bias[VKDNN_INDEX(p.strideA / 4 + rowGroup + rowLane + 8 * v)];
+    }
+#endif
     // Transpose the register blocks into column-major vectors.
     [[unroll]] for (uint j = 0; j < 2; j++)
     {
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint y = 4 * (colGroup + columnVector + 16 * j) + i;
+#ifdef VKDNN_PANEL_BIAS
+            if (panelMode == 2 && y >= p.n) { continue; }
+#endif
             [[unroll]] for (uint v = 0; v < 4; v++)
             {
                 uint x = rowGroup + rowLane + 8 * v;
@@ -167,10 +187,14 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
                     sum[z] = j == 0 ? sums[4 * v + z][i] : upper[4 * v + z][i];
                 }
                 precise vec4 val = p.alpha * sum;
+#ifdef VKDNN_PANEL_BIAS
+                val += biasVec[v];
+#else
                 if (panelMode == 0)
                 {
                     val += p.beta * c[VKDNN_INDEX(idx)];
                 }
+#endif
                 c[VKDNN_INDEX(idx)] = val;
             }
             if (extended)
@@ -178,10 +202,14 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
                 uint x = rowGroup + 32 + rowLane / 4;
                 uint idx = p.cOffset / 4 + x + y * ldc;
                 precise float val = p.alpha * (j == 0 ? sums[16][i] : upper[16][i]);
+#ifdef VKDNN_PANEL_BIAS
+                val += bias[VKDNN_INDEX(p.strideA / 4 + x)][rowLane % 4];
+#else
                 if (panelMode == 0)
                 {
                     val += p.beta * c[VKDNN_INDEX(idx)][rowLane % 4];
                 }
+#endif
                 c[VKDNN_INDEX(idx)][rowLane % 4] = val;
             }
         }
@@ -193,8 +221,11 @@ void main()
     // Full 128-row grids have no strips. On compressed grids each of the
     // first few panels takes eight extra rows, up to 136 rows per panel.
     uint index = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint row = index / gl_NumWorkGroups.y;
-    uint colGroup = (index % gl_NumWorkGroups.y) * 32;
+    uint row = gl_NumWorkGroups.y > gl_NumWorkGroups.x ? gl_WorkGroupID.x : index / gl_NumWorkGroups.y;
+    uint colGroup = (gl_NumWorkGroups.y > gl_NumWorkGroups.x ? gl_WorkGroupID.y : index % gl_NumWorkGroups.y) * 32;
+#ifdef VKDNN_PANEL_BIAS
+    computePanel(row * 32, colGroup, false, 1);
+#else
     uint strips = (p.m - gl_NumWorkGroups.x * 128) / 8;
     if (panelMode != 3 && row < strips)
     {
@@ -208,6 +239,7 @@ void main()
             computePanel(row * 32 + strips * 2, colGroup, false, 2);
         }
     }
+#endif
 }
 #undef PANEL_INPUT_A
 #undef PANEL_INPUT_B

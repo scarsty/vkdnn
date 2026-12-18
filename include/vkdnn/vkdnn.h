@@ -772,10 +772,6 @@ VKDNN_API vkdnnStatus_t vkdnnPoolingBackwardEx(vkdnnHandle_t handle, vkdnnTensor
 /* FP32 training helpers. Reverse pooling uses exclude-padding averages; Adam writes both moments and the update direction. */
 /* Dense [rows,width] FP32. Forward saves one inverse RMS per row. Backward
  * overwrites dx and dscale. All participating storage ranges must be disjoint. */
-/* LayerNorm saves normalized values [rows,width] and population inverse std
- * [rows]. Gradients overwrite dx, dscale and dbias. Buffers must be disjoint. */
-VKDNN_API vkdnnStatus_t vkdnnLayerNormForwardEx(vkdnnHandle_t, int rows, int width, const float* x, const float* scale, const float* bias, float epsilon, float* y, float* normalized, float* inverse);
-VKDNN_API vkdnnStatus_t vkdnnLayerNormBackwardEx(vkdnnHandle_t, int rows, int width, const float* normalized, const float* scale, const float* inverse, const float* dy, float* dx, float* dscale, float* dbias);
 /* Compact LayerNorm training. stats[2*rows] stores inverse standard deviations
  * followed by means. Preserve x, scale and stats until backward. All ranges
  * must be disjoint. Returns NOT_SUPPORTED if the row kernel cannot run. */

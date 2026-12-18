@@ -43,8 +43,14 @@ void main()
     }
     if (part >= partitions) { return; }
     uint taps = kernelSize * kernelSize;
-    uint cTiles = (inputChannels + 63) / 64;
-    uint tap = tile / cTiles / ((outputChannels + 63) / 64), ic = tile % cTiles * 64, oc = tile / cTiles % ((outputChannels + 63) / 64) * 64;
+    uint tap = tile % taps, cTiles = (inputChannels + 63) / 64, ic = tile / taps % cTiles * 64, oc = tile / taps / cTiles * 64;
+    // Keep one tap active across channel tiles on wide grids.
+    if (tileCount >= 512 && partitions == 4)
+    {
+        tap = tile / cTiles / ((outputChannels + 63) / 64);
+        ic = tile % cTiles * 64;
+        oc = tile / cTiles % ((outputChannels + 63) / 64) * 64;
+    }
     if (oc >= outputChannels) { return; }
     uint physicalTap = p.mode == 0 ? taps - 1 - tap : tap;
     int jy = int(physicalTap / kernelSize) - int(padHeight), jx = int(physicalTap % kernelSize) - int(padWidth);

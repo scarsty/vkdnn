@@ -20,6 +20,7 @@ const uint N = panel & 255u;
 // reduction slab while the current slab is consumed from shared memory.
 // Bit 9 selects a half-depth slab for two concurrent 128 by 128 tiles.
 const uint M = 128, T = 256, K = (panel & 512u) != 0 ? 16 : 32, span = 16;
+const bool tailM = (panel & 2048u) != 0;
 shared vec4 A[K][M / 4];
 shared vec4 B[K][N / 4];
 void product(uint lane, uint r, uint s, uint row, uint col, uint lda, uint ldb, uint start, uint depth, out vec4 sum[16])
@@ -34,7 +35,7 @@ void product(uint lane, uint r, uint s, uint row, uint col, uint lda, uint ldb, 
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (start + base + k) * lda)] : vec4(0);
+            va[j] = (!tailM || row + rr < lda) && base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (start + base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
         {
@@ -58,7 +59,7 @@ void product(uint lane, uint r, uint s, uint row, uint col, uint lda, uint ldb, 
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (start + base + k) * lda)] : vec4(0);
+            va[j] = (!tailM || row + rr < lda) && base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (start + base + k) * lda)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < K * N / 4 / T; j++)
         {
@@ -162,7 +163,10 @@ void main()
             {
                 cc = col + 64 + s % 8 * 4 + 2 * (s / 8) + z - 4;
             }
-            c[VKDNN_INDEX(p.cOffset / 4 + (cc + part * p.n) * ldc + rr)] = p.alpha * acc[j * columns + z];
+            if (!tailM || rr < ldc)
+            {
+                c[VKDNN_INDEX(p.cOffset / 4 + (cc + part * p.n) * ldc + rr)] = p.alpha * acc[j * columns + z];
+            }
         }
     }
 }

@@ -225,6 +225,69 @@ void main()
         }
         return;
     }
+    // Retain up to eight elements per lane for wider rows such as width=2048.
+    if (p.stats != 0 && p.width <= gl_WorkGroupSize.x * 8)
+    {
+        float vals[8], grads[8];
+        [[unroll]] for (uint i = 0; i < 8; ++i)
+        {
+            uint j = lane + i * gl_WorkGroupSize.x;
+            if (j < p.width)
+            {
+                if (p.backward == 0)
+                {
+                    vals[i] = x[VKDNN_INDEX(p.off[0] + base + j)];
+                    sum.x += vals[i];
+                }
+                else
+                {
+                    vals[i] = normalizedValue(base + j, row);
+                    precise float g = dy[VKDNN_INDEX(p.off[5] + base + j)] * scale[VKDNN_INDEX(p.off[1] + j)];
+                    grads[i] = g;
+                    sum += vec2(g, g * vals[i]);
+                }
+            }
+        }
+        vec2 total = reduceRows(sum, lane, 1);
+        if (p.backward != 0)
+        {
+            vec2 avg = total / p.width;
+            float inv = iv[VKDNN_INDEX(p.off[4] + row)];
+            [[unroll]] for (uint i = 0; i < 8; ++i)
+            {
+                uint j = lane + i * gl_WorkGroupSize.x;
+                if (j < p.width) { y[VKDNN_INDEX(p.off[2] + base + j)] = inv * ((grads[i] - avg.x) - vals[i] * avg.y); }
+            }
+            return;
+        }
+        precise float estimate = total.x / float(p.width);
+        float mean = estimate + fma(-estimate, float(p.width), total.x) / float(p.width);
+        sum.x = 0;
+        [[unroll]] for (uint i = 0; i < 8; ++i)
+        {
+            if (lane + i * gl_WorkGroupSize.x < p.width)
+            {
+                vals[i] -= mean;
+                sum.x += vals[i] * vals[i];
+            }
+        }
+        float inv = inversesqrt(reduceRows(sum, lane, 1).x / p.width + p.eps);
+        if (lane == 0)
+        {
+            iv[VKDNN_INDEX(p.off[4] + row)] = inv;
+            iv[VKDNN_INDEX(p.off[4] + p.rows + row)] = mean;
+        }
+        [[unroll]] for (uint i = 0; i < 8; ++i)
+        {
+            uint j = lane + i * gl_WorkGroupSize.x;
+            if (j < p.width)
+            {
+                float z = vals[i] * inv;
+                y[VKDNN_INDEX(p.off[2] + base + j)] = z * scale[VKDNN_INDEX(p.off[1] + j)] + bias[VKDNN_INDEX(p.off[6] + j)];
+            }
+        }
+        return;
+    }
     if (p.backward == 0)
     {
         for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
