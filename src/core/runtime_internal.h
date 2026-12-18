@@ -10,6 +10,8 @@ using vkdnnMemory_t = struct vkdnnMemory*;
 
 vkdnnError_t createContext(ContextHandle*, int);
 vkdnnError_t destroyContext(ContextHandle);
+vkdnnError_t createStreamContext(ContextHandle primary, ContextHandle* out);
+vkdnnError_t destroyStreamContext(ContextHandle);
 vkdnnError_t synchronizeContext(ContextHandle);
 vkdnnError_t setExecutionMode(ContextHandle, vkdnnExecutionMode);
 #ifdef VKDNN_WINDOW_TIMING

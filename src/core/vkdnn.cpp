@@ -1106,8 +1106,13 @@ struct vkdnnContext
     bool firstDwShuffleSupported = false;
 
     bool firstDwShuffleReported = false;
+    vkdnnContext* primary = nullptr;
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
+    std::mutex* queueMutex = nullptr;
+    std::vector<VkQueue> queues;
+    std::vector<std::unique_ptr<std::mutex>> queueMutexes;
+    std::atomic<uint32_t> nextQueue{ 1 };
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer command = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -1160,14 +1165,24 @@ struct vkdnnContext
             if (reduction.allocation) { vkFreeMemory(device, reduction.allocation, nullptr); }
             if (fence) { vkDestroyFence(device, fence, nullptr); }
             if (pool) { vkDestroyCommandPool(device, pool, nullptr); }
-            vkDestroyDevice(device, nullptr);
+            if (!primary) { vkDestroyDevice(device, nullptr); }
         }
-        if (instance) { vkDestroyInstance(instance, nullptr); }
+        if (!primary && instance) { vkDestroyInstance(instance, nullptr); }
     }
 };
 
 }    //namespace vkdnn
 using namespace vkdnn;
+
+static VkResult submitQueue(ContextHandle context, const VkSubmitInfo* submit, VkFence fence)
+{
+    if (context->queueMutex)
+    {
+        std::lock_guard<std::mutex> lock(*context->queueMutex);
+        return vkQueueSubmit(context->queue, 1, submit, fence);
+    }
+    return vkQueueSubmit(context->queue, 1, submit, fence);
+}
 
 static vkdnnError_t flushSubmissions(ContextHandle context)
 {
@@ -1188,7 +1203,7 @@ static vkdnnError_t flushSubmissions(ContextHandle context)
     VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &command;
-    result = vkQueueSubmit(context->queue, 1, &submit, fence);
+    result = submitQueue(context, &submit, fence);
     if (result == VK_ERROR_DEVICE_LOST) { return vkdnnErrorDeviceLost; }
     if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) { return vkdnnErrorMemoryAllocation; }
     if (result != VK_SUCCESS) { return vkdnnErrorUnknown; }
@@ -1801,7 +1816,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &command;
-    result = vkQueueSubmit(context->queue, 1, &submit, fence);
+    result = submitQueue(context, &submit, fence);
     if (result != VK_SUCCESS)
     {
         return status(result);
@@ -8533,8 +8548,7 @@ vkdnnError_t allocateBuffer(ContextHandle handle, VkDeviceSize bytes,
 
 bool validRange(ContextHandle handle, vkdnnMemory_t memory, size_t offset, size_t bytes)
 {
-    return handle && memory && handle->allocations.count(memory)
-        && offset <= memory->size && bytes <= memory->size - offset;
+    return handle && memory && offset <= memory->size && bytes <= memory->size - offset;
 }
 
 vkdnnError_t copyBufferRegions(ContextHandle handle, VkBuffer dst, VkBuffer src, uint32_t count, const VkBufferCopy* regions)
@@ -8567,7 +8581,7 @@ vkdnnError_t copyBufferRegions(ContextHandle handle, VkBuffer dst, VkBuffer src,
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &handle->command;
-    result = vkQueueSubmit(handle->queue, 1, &submit, handle->fence);
+    result = submitQueue(handle, &submit, handle->fence);
     if (result != VK_SUCCESS) { return resultStatus(result); }
     return resultStatus(vkWaitForFences(handle->device, 1, &handle->fence, VK_TRUE, UINT64_MAX));
 }
@@ -8939,12 +8953,13 @@ vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
             }
         }
         if (family == count) { return vkdnnErrorNotSupported; }
-        float priority = 1.0f;
+        const uint32_t requestedQueues = std::min<uint32_t>(queues[family].queueCount, 8u);
+        std::array<float, 8> priorities{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
         VkDeviceQueueCreateInfo queueInfo{};
         queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
         queueInfo.queueFamilyIndex = family;
-        queueInfo.queueCount = 1;
-        queueInfo.pQueuePriorities = &priority;
+        queueInfo.queueCount = requestedQueues;
+        queueInfo.pQueuePriorities = priorities.data();
         VkDeviceCreateInfo deviceInfo{};
         deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         deviceInfo.queueCreateInfoCount = 1;
@@ -9077,7 +9092,15 @@ vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
         context->endLabel = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(vkGetDeviceProcAddr(context->device, "vkCmdEndDebugUtilsLabelEXT"));
         if (!context->beginLabel || !context->endLabel) { return vkdnnErrorNotSupported; }
 #endif
-        vkGetDeviceQueue(context->device, family, 0, &context->queue);
+        context->queues.resize(requestedQueues);
+        context->queueMutexes.reserve(requestedQueues);
+        for (uint32_t qi = 0; qi < requestedQueues; ++qi)
+        {
+            vkGetDeviceQueue(context->device, family, qi, &context->queues[qi]);
+            context->queueMutexes.push_back(std::make_unique<std::mutex>());
+        }
+        context->queue = context->queues[0];
+        context->queueMutex = context->queueMutexes[0].get();
         VkCommandPoolCreateInfo pool{};
         pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         pool.queueFamilyIndex = family;
@@ -9102,6 +9125,73 @@ vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
     {
         return vkdnnErrorUnknown;
     }
+}
+
+vkdnnError_t vkdnn::createStreamContext(ContextHandle primary, ContextHandle* out)
+{
+    if (!primary || !out) { return vkdnnErrorInvalidValue; }
+    try
+    {
+        auto child = std::make_unique<vkdnnContext>();
+        child->primary = primary;
+        child->instance = primary->instance;
+        child->physical = primary->physical;
+        child->properties = primary->properties;
+        child->preserveFloat32 = primary->preserveFloat32;
+        child->storageFloat32AtomicAdd = primary->storageFloat32AtomicAdd;
+        child->biasChunkSupported = primary->biasChunkSupported;
+        child->batchTrainPlaneSupported = primary->batchTrainPlaneSupported;
+        child->softmaxSubgroupSupported = primary->softmaxSubgroupSupported;
+        child->pointDwSubgroupSupported = primary->pointDwSubgroupSupported;
+        child->wideIndexingSupported = primary->wideIndexingSupported;
+        child->gemmInputAddresses = primary->gemmInputAddresses;
+        child->bf16CooperativeSupported = primary->bf16CooperativeSupported;
+        child->bf16WorkgroupDepth = primary->bf16WorkgroupDepth;
+        child->bf16ColumnPanel = primary->bf16ColumnPanel;
+        child->firstDwShuffleSupported = primary->firstDwShuffleSupported;
+        child->device = primary->device;
+        child->family = primary->family;
+        child->index = primary->index;
+        child->asynchronous = primary->asynchronous;
+        const uint32_t qIdx = primary->nextQueue.fetch_add(1) % static_cast<uint32_t>(primary->queues.size());
+        child->queue = primary->queues[qIdx];
+        child->queueMutex = primary->queueMutexes[qIdx].get();
+        VkCommandPoolCreateInfo pool{};
+        pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pool.queueFamilyIndex = child->family;
+        auto result = vkCreateCommandPool(child->device, &pool, nullptr, &child->pool);
+        if (result != VK_SUCCESS) { return resultStatus(result); }
+        VkCommandBufferAllocateInfo command{};
+        command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        command.commandPool = child->pool;
+        command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        command.commandBufferCount = 1;
+        result = vkAllocateCommandBuffers(child->device, &command, &child->command);
+        if (result != VK_SUCCESS) { return resultStatus(result); }
+        VkFenceCreateInfo fence{};
+        fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        result = vkCreateFence(child->device, &fence, nullptr, &child->fence);
+        if (result != VK_SUCCESS) { return resultStatus(result); }
+        *out = child.release();
+        return vkdnnSuccess;
+    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; } catch (const std::system_error&)
+    {
+        return vkdnnErrorUnknown;
+    }
+}
+
+vkdnnError_t vkdnn::destroyStreamContext(ContextHandle streamContext)
+{
+    if (!streamContext) { return vkdnnSuccess; }
+    auto status = synchronizeContext(streamContext);
+    std::vector<vkdnnMemory_t> owned(streamContext->allocations.begin(), streamContext->allocations.end());
+    for (auto mem : owned)
+    {
+        auto freed = freeMemory(streamContext, mem);
+        if (status == vkdnnSuccess && freed != vkdnnSuccess) { status = freed; }
+    }
+    delete streamContext;
+    return status;
 }
 
 #ifdef VKDNN_REDUCE_SAMPLE
@@ -9299,7 +9389,7 @@ static vkdnnError_t batchWindowEnd(ContextHandle handle, double* microseconds)
     VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &handle->command;
-    result = vkQueueSubmit(handle->queue, 1, &submit, handle->fence);
+    result = submitQueue(handle, &submit, handle->fence);
     if (result != VK_SUCCESS) { return resultStatus(result); }
     result = vkWaitForFences(handle->device, 1, &handle->fence, VK_TRUE, UINT64_MAX);
     if (result != VK_SUCCESS) { return resultStatus(result); }

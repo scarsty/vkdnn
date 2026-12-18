@@ -5,6 +5,7 @@
 #include <cmath>
 #include <mutex>
 #include <new>
+#include <shared_mutex>
 #include <unordered_set>
 
 struct vkdnnDnnContext
@@ -50,7 +51,7 @@ struct vkdnnOpTensorStruct
 
 namespace
 {
-std::mutex mutex;
+std::shared_mutex mutex;
 std::unordered_set<vkdnnHandle_t> handles;
 std::unordered_set<vkdnnTensorDescriptor_t> tensors;
 std::unordered_set<vkdnnActivationDescriptor_t> activations;
@@ -64,7 +65,19 @@ vkdnnStatus_t guarded(F function)
 {
     try
     {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::shared_lock<std::shared_mutex> lock(mutex);
+        return function();
+    } catch (const std::bad_alloc&) { return VKDNN_STATUS_ALLOC_FAILED; } catch (...)
+    {
+        return VKDNN_STATUS_INTERNAL_ERROR;
+    }
+}
+template <class F>
+vkdnnStatus_t guardedExclusive(F function)
+{
+    try
+    {
+        std::unique_lock<std::shared_mutex> lock(mutex);
         return function();
     } catch (const std::bad_alloc&) { return VKDNN_STATUS_ALLOC_FAILED; } catch (...)
     {
@@ -589,7 +602,7 @@ vkdnnStatus_t vkdnnPoolingBackward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_
 
 vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* h)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!h)
             {
@@ -611,7 +624,7 @@ vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* h)
 }
 vkdnnStatus_t vkdnnSetConvolutionFindFast(vkdnnHandle_t handle, int enabled)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (enabled != 0 && enabled != 1) { return VKDNN_STATUS_BAD_PARAM; }
@@ -622,7 +635,7 @@ vkdnnStatus_t vkdnnSetConvolutionFindFast(vkdnnHandle_t handle, int enabled)
 
 vkdnnStatus_t vkdnnSetConvolutionForwardTuning(vkdnnHandle_t handle, int enabled)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (enabled != 0 && enabled != 1) { return VKDNN_STATUS_BAD_PARAM; }
@@ -633,28 +646,28 @@ vkdnnStatus_t vkdnnSetConvolutionForwardTuning(vkdnnHandle_t handle, int enabled
 
 vkdnnStatus_t vkdnnDestroy(vkdnnHandle_t h)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return destroy(h, handles);
         });
 }
 vkdnnStatus_t vkdnnCreateTensorDescriptor(vkdnnTensorDescriptor_t* t)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return create(t, tensors);
         });
 }
 vkdnnStatus_t vkdnnDestroyTensorDescriptor(vkdnnTensorDescriptor_t t)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return destroy(t, tensors);
         });
 }
 vkdnnStatus_t vkdnnSetTensor4dDescriptor(vkdnnTensorDescriptor_t t, vkdnnTensorFormat_t format, vkdnnDataType_t type, int n, int c, int h, int w)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!tensors.count(t) || n <= 0 || c <= 0 || h <= 0 || w <= 0)
             {
@@ -679,21 +692,21 @@ vkdnnStatus_t vkdnnSetTensor4dDescriptor(vkdnnTensorDescriptor_t t, vkdnnTensorF
 }
 vkdnnStatus_t vkdnnCreateActivationDescriptor(vkdnnActivationDescriptor_t* t)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return create(t, activations);
         });
 }
 vkdnnStatus_t vkdnnDestroyActivationDescriptor(vkdnnActivationDescriptor_t t)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return destroy(t, activations);
         });
 }
 vkdnnStatus_t vkdnnSetActivationDescriptor(vkdnnActivationDescriptor_t t, vkdnnActivationMode_t mode, vkdnnNanPropagation_t nan, double coef)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!activations.count(t) || !nanOption(nan) || !std::isfinite(coef))
             {
@@ -771,14 +784,14 @@ vkdnnStatus_t vkdnnAddTensor(vkdnnHandle_t handle, const void* alpha, vkdnnTenso
 
 vkdnnStatus_t vkdnnCreateFilterDescriptor(vkdnnFilterDescriptor_t* f)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return create(f, filters);
         });
 }
 vkdnnStatus_t vkdnnDestroyFilterDescriptor(vkdnnFilterDescriptor_t f)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return destroy(f, filters);
         });
@@ -786,7 +799,7 @@ vkdnnStatus_t vkdnnDestroyFilterDescriptor(vkdnnFilterDescriptor_t f)
 vkdnnStatus_t vkdnnSetFilter4dDescriptor(vkdnnFilterDescriptor_t f, vkdnnDataType_t type,
     vkdnnTensorFormat_t format, int k, int c, int h, int w)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!filters.count(f) || k <= 0 || c <= 0 || h <= 0 || w <= 0) { return VKDNN_STATUS_BAD_PARAM; }
             if (type != VKDNN_DATA_FLOAT || format != VKDNN_TENSOR_NCHW) { return VKDNN_STATUS_NOT_SUPPORTED; }
@@ -802,14 +815,14 @@ vkdnnStatus_t vkdnnSetFilter4dDescriptor(vkdnnFilterDescriptor_t f, vkdnnDataTyp
 }
 vkdnnStatus_t vkdnnCreateConvolutionDescriptor(vkdnnConvolutionDescriptor_t* p)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return create(p, convolutions);
         });
 }
 vkdnnStatus_t vkdnnDestroyConvolutionDescriptor(vkdnnConvolutionDescriptor_t p)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return destroy(p, convolutions);
         });
@@ -817,7 +830,7 @@ vkdnnStatus_t vkdnnDestroyConvolutionDescriptor(vkdnnConvolutionDescriptor_t p)
 vkdnnStatus_t vkdnnSetConvolution2dDescriptor(vkdnnConvolutionDescriptor_t p, int ph, int pw,
     int sh, int sw, int dh, int dw, vkdnnConvolutionMode_t mode, vkdnnDataType_t type)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!convolutions.count(p) || ph < 0 || pw < 0 || sh <= 0 || sw <= 0 || dh <= 0 || dw <= 0
                 || (mode != VKDNN_CONVOLUTION && mode != VKDNN_CROSS_CORRELATION)) { return VKDNN_STATUS_BAD_PARAM; }
@@ -828,7 +841,7 @@ vkdnnStatus_t vkdnnSetConvolution2dDescriptor(vkdnnConvolutionDescriptor_t p, in
 }
 vkdnnStatus_t vkdnnSetConvolutionGroupCount(vkdnnConvolutionDescriptor_t p, int groups)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!convolutions.count(p) || groups <= 0) { return VKDNN_STATUS_BAD_PARAM; }
             p->groups = uint32_t(groups);
@@ -837,7 +850,7 @@ vkdnnStatus_t vkdnnSetConvolutionGroupCount(vkdnnConvolutionDescriptor_t p, int 
 }
 vkdnnStatus_t vkdnnSetConvolutionMathType(vkdnnConvolutionDescriptor_t p, vkdnnMathType_t type)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!convolutions.count(p)) { return VKDNN_STATUS_BAD_PARAM; }
             if (type != VKDNN_DEFAULT_MATH) { return VKDNN_STATUS_NOT_SUPPORTED; }
@@ -968,14 +981,14 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
 }
 vkdnnStatus_t vkdnnCreatePoolingDescriptor(vkdnnPoolingDescriptor_t* t)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return create(t, pools);
         });
 }
 vkdnnStatus_t vkdnnDestroyPoolingDescriptor(vkdnnPoolingDescriptor_t t)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return destroy(t, pools);
         });
@@ -983,7 +996,7 @@ vkdnnStatus_t vkdnnDestroyPoolingDescriptor(vkdnnPoolingDescriptor_t t)
 vkdnnStatus_t vkdnnSetPooling2dDescriptor(vkdnnPoolingDescriptor_t t, vkdnnPoolingMode_t mode, vkdnnNanPropagation_t nan,
     int kh, int kw, int ph, int pw, int sh, int sw)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!pools.count(t) || !nanOption(nan) || kh <= 0 || kw <= 0 || ph < 0 || pw < 0 || sh <= 0 || sw <= 0 || ph >= kh || pw >= kw)
             {
@@ -1793,14 +1806,14 @@ vkdnnStatus_t vkdnnSetTensor(vkdnnHandle_t handle, vkdnnTensorDescriptor_t yd, v
 }
 vkdnnStatus_t vkdnnCreateOpTensorDescriptor(vkdnnOpTensorDescriptor_t* d)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return create(d, tensorOps);
         });
 }
 vkdnnStatus_t vkdnnDestroyOpTensorDescriptor(vkdnnOpTensorDescriptor_t d)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             return destroy(d, tensorOps);
         });
@@ -1808,7 +1821,7 @@ vkdnnStatus_t vkdnnDestroyOpTensorDescriptor(vkdnnOpTensorDescriptor_t d)
 vkdnnStatus_t vkdnnSetOpTensorDescriptor(vkdnnOpTensorDescriptor_t d, vkdnnOpTensorOp_t op,
     vkdnnDataType_t type, vkdnnNanPropagation_t nan)
 {
-    return guarded([&]
+    return guardedExclusive([&]
         {
             if (!tensorOps.count(d) || !nanOption(nan)) { return VKDNN_STATUS_BAD_PARAM; }
             if (type != VKDNN_DATA_FLOAT || (op != VKDNN_OP_TENSOR_ADD && op != VKDNN_OP_TENSOR_MUL))

@@ -1499,3 +1499,7 @@ RTX 5090，N8，严格 FP32，关闭 TF32。旧库 four-formal 与新库 cross-f
 
 验证：修改文件全部通过 VS2026 `clang-format --dry-run --Werror` 校验，CMake Release `ctest` 核心套件 `10/10` 通过，原生 VS2026 `vkdnn.sln`（`Release|x64`）编译通过。
 - 追加完成 `5×5, K=1, pad=2` 反向 `dX`（`convolution.comp` `op == 33` 扩展 `pad=2` 分支并在 `vkdnn.cpp` 放行 `sameFive && k == 1`）：`N=8/50/100` `128² 50→1 5×5 P2 dX` 提速 `5.9×~6.8×`（`N=50` `1765.3 → 271.3 us`，反超 cuDNN `332.6 us`，`maxerr = 0`），并复测确认 `N=50` 全组分割/分类卷积与 GEMM 均命中快路径且整体领先 cuDNN/cuBLAS TF32。
+- **单卡多流并发支持（`mp=2, mp_device=0,0` 无互相阻塞）**：
+  - `vkdnn` 新增 `vkStreamCreate` / `vkStreamDestroy` / `vkStreamSynchronize` / `vkSetCurrentStream`；`createContext` 按队列族可用数量申请最多 8 个独立 compute `VkQueue`；每个流拥有独立的子 `vkdnnContext`（独立 `VkCommandPool`、`VkFence`、`submissions`、临时 scratch 与 `measuredRoutes`），共享同一 `VkDevice` 与已分配显存；
+  - `runtime.cpp` 引入 `runOnStream`，仅在查表校验阶段短暂持有 `Runtime::mutex`，释放后再加单流锁执行 GPU 调度与 `vkWaitForFences`，彻底消除跨流阻塞与死锁风险；`forward.cpp` 改为 `std::shared_mutex`（执行路径共享读锁并发）；
+  - `cccc`（`GpuControl` + `vulkan_libs.inc`）为每个 Vulkan `GpuControl` 绑定独立 `vkdnnStream_t`，`synchronize()` 改调 `vkStreamSynchronize`。双线程同卡并发压力测试（800 次卷积 + 100 次同步）零错误、精度无污染且并发吞吐正向扩展（`1.06×`）。

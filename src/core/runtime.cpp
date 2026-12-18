@@ -4,10 +4,13 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <stdexcept>
 #include <system_error>
+#include <unordered_set>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -18,6 +21,13 @@
 #endif
 
 using namespace vkdnn;
+
+struct vkdnnStream
+{
+    ContextHandle context = nullptr;
+    int device = 0;
+    std::mutex mutex;
+};
 
 namespace
 {
@@ -30,10 +40,18 @@ struct Allocation
     int device;
 };
 
+struct StreamExec
+{
+    ContextHandle context = nullptr;
+    std::mutex* mutex = nullptr;
+};
+
 struct Runtime
 {
     std::mutex mutex;
     std::map<int, ContextHandle> contexts;
+    std::map<int, std::unique_ptr<std::mutex>> defaultStreamMutexes;
+    std::unordered_set<vkdnnStream_t> streams;
     std::map<uintptr_t, Allocation> allocations;
 };
 
@@ -44,6 +62,7 @@ Runtime& runtime()
 }
 
 thread_local int currentDevice = 0;
+thread_local vkdnnStream_t currentStream = nullptr;
 
 template <typename Function>
 vkdnnError_t guarded(Function function)
@@ -53,6 +72,37 @@ vkdnnError_t guarded(Function function)
         auto& state = runtime();
         std::lock_guard<std::mutex> lock(state.mutex);
         return function(state);
+    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; } catch (const std::length_error&)
+    {
+        return vkdnnErrorMemoryAllocation;
+    } catch (const std::system_error&) { return vkdnnErrorUnknown; }
+}
+
+StreamExec resolveStream(Runtime& state, int device, ContextHandle fallback)
+{
+    if (currentStream && state.streams.count(currentStream) && currentStream->device == device)
+    {
+        return { currentStream->context, &currentStream->mutex };
+    }
+    auto& mtx = state.defaultStreamMutexes[device];
+    if (!mtx) { mtx = std::make_unique<std::mutex>(); }
+    return { fallback, mtx.get() };
+}
+
+template <typename Prepare, typename Execute>
+vkdnnError_t runOnStream(Prepare&& prepare, Execute&& execute)
+{
+    try
+    {
+        StreamExec exec{};
+        {
+            auto& state = runtime();
+            std::lock_guard<std::mutex> lock(state.mutex);
+            auto status = prepare(state, exec);
+            if (status != vkdnnSuccess) { return status; }
+        }
+        std::lock_guard<std::mutex> streamLock(*exec.mutex);
+        return execute(exec.context);
     } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; } catch (const std::length_error&)
     {
         return vkdnnErrorMemoryAllocation;
@@ -151,7 +201,9 @@ vkdnnError_t vkSetDevice(int device)
 vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params)
 {
     VKDNN_PROFILE_SCOPE("api.compute." + std::to_string(params.op));
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t srcMem = nullptr, dstMem = nullptr;
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             auto source = locate(state, x);
@@ -161,7 +213,6 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
             if (source.allocation->device != device || destination.allocation->device != device) { return vkdnnErrorInvalidDevice; }
             if (source.offset % 4 || destination.offset % 4) { return vkdnnErrorInvalidValue; }
             if ((source.offset + xBytes) / 4 > UINT32_MAX || (destination.offset + yBytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-            // Softmax groups reduce disjoint rows; each lane exclusively reads and writes its own elements.
             bool exactInPlace = (params.op == 2 || params.op == 3 || params.op == 13) && source.offset == destination.offset && xBytes == yBytes;
             if (xBytes && source.allocation == destination.allocation && !exactInPlace)
             {
@@ -172,7 +223,14 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
             }
             params.xOffset = static_cast<uint32_t>(source.offset / 4);
             params.yOffset = static_cast<uint32_t>(destination.offset / 4);
-            return computeBuffers(source.allocation->context, source.allocation->memory, destination.allocation->memory, params);
+            srcMem = source.allocation->memory;
+            dstMem = destination.allocation->memory;
+            exec = resolveStream(state, device, source.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return computeBuffers(ctx, srcMem, dstMem, params);
         });
 }
 
@@ -180,7 +238,9 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
     void* dx, size_t bytes, ActivationBackwardParams params)
 {
     VKDNN_PROFILE_SCOPE("api.activation_backward");
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t mems[4]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer output = locate(state, dx);
@@ -213,8 +273,16 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
             params.yOffset = static_cast<uint32_t>(inputs[1].offset / 4);
             params.dyOffset = static_cast<uint32_t>(inputs[2].offset / 4);
             params.dxOffset = static_cast<uint32_t>(output.offset / 4);
-            return activationBackwardBuffers(output.allocation->context, inputs[0].allocation->memory,
-                inputs[1].allocation->memory, inputs[2].allocation->memory, output.allocation->memory, params);
+            mems[0] = inputs[0].allocation->memory;
+            mems[1] = inputs[1].allocation->memory;
+            mems[2] = inputs[2].allocation->memory;
+            mems[3] = output.allocation->memory;
+            exec = resolveStream(state, device, output.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return activationBackwardBuffers(ctx, mems[0], mems[1], mems[2], mems[3], params);
         });
 }
 
@@ -478,7 +546,9 @@ template <class Params, class Dispatch>
 vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
     void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t mems[3]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer output = locate(state, c);
@@ -506,8 +576,15 @@ vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void
             params.aOffset = static_cast<uint32_t>(inputs[0].offset / inputElementBytes);
             params.bOffset = static_cast<uint32_t>(inputs[1].offset / inputElementBytes);
             params.cOffset = static_cast<uint32_t>(output.offset / 4);
-            return dispatch(output.allocation->context, inputs[0].allocation->memory, inputs[1].allocation->memory,
-                output.allocation->memory, params);
+            mems[0] = inputs[0].allocation->memory;
+            mems[1] = inputs[1].allocation->memory;
+            mems[2] = output.allocation->memory;
+            exec = resolveStream(state, device, output.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return dispatch(ctx, mems[0], mems[1], mems[2], params);
         });
 }
 
@@ -565,7 +642,9 @@ vkdnnError_t runtimeReduce(int device, const void* x, size_t xBytes, const void*
     float* result, GemmParams params)
 {
     VKDNN_PROFILE_SCOPE("api.reduce");
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t firstMem = nullptr, secondMem = nullptr;
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             if (!result || locate(state, result).allocation) { return vkdnnErrorInvalidValue; }
@@ -583,7 +662,14 @@ vkdnnError_t runtimeReduce(int device, const void* x, size_t xBytes, const void*
             }
             params.aOffset = static_cast<uint32_t>(first.offset / 4);
             params.bOffset = static_cast<uint32_t>(second.offset / 4);
-            return reduceBuffers(first.allocation->context, first.allocation->memory, second.allocation->memory, result, params);
+            firstMem = first.allocation->memory;
+            secondMem = second.allocation->memory;
+            exec = resolveStream(state, device, first.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return reduceBuffers(ctx, firstMem, secondMem, result, params);
         });
 }
 
@@ -661,16 +747,121 @@ vkdnnError_t vkDiagnosticWindowEnd(double* microseconds)
 }
 #endif
 
-vkdnnError_t vkDeviceSynchronize(void)
+vkdnnError_t vkStreamCreate(vkdnnStream_t* stream)
 {
-    VKDNN_PROFILE_SCOPE("api.synchronize");
-    return guarded([](Runtime& state)
+    if (!stream) { return vkdnnErrorInvalidValue; }
+    return guarded([&](Runtime& state)
         {
+            ContextHandle primary = nullptr;
+            auto status = contextFor(state, primary);
+            if (status != vkdnnSuccess) { return status; }
+            ContextHandle child = nullptr;
+            status = createStreamContext(primary, &child);
+            if (status != vkdnnSuccess) { return status; }
+            auto st = std::make_unique<vkdnnStream>();
+            st->context = child;
+            st->device = currentDevice;
+            auto raw = st.get();
+            state.streams.insert(raw);
+            *stream = st.release();
+            return vkdnnSuccess;
+        });
+}
+
+vkdnnError_t vkStreamDestroy(vkdnnStream_t stream)
+{
+    if (!stream) { return vkdnnSuccess; }
+    ContextHandle child = nullptr;
+    auto status = guarded([&](Runtime& state)
+        {
+            if (!state.streams.erase(stream)) { return vkdnnErrorInvalidValue; }
+            if (currentStream == stream) { currentStream = nullptr; }
+            child = stream->context;
+            return vkdnnSuccess;
+        });
+    if (status != vkdnnSuccess) { return status; }
+    {
+        std::lock_guard<std::mutex> lock(stream->mutex);
+        status = destroyStreamContext(child);
+    }
+    delete stream;
+    return status;
+}
+
+vkdnnError_t vkSetCurrentStream(vkdnnStream_t stream)
+{
+    if (!stream)
+    {
+        currentStream = nullptr;
+        return vkdnnSuccess;
+    }
+    return guarded([&](Runtime& state)
+        {
+            if (!state.streams.count(stream)) { return vkdnnErrorInvalidValue; }
+            currentStream = stream;
+            return vkdnnSuccess;
+        });
+}
+
+vkdnnError_t vkStreamSynchronize(vkdnnStream_t stream)
+{
+    VKDNN_PROFILE_SCOPE("api.stream_synchronize");
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
+        {
+            if (stream)
+            {
+                if (!state.streams.count(stream)) { return vkdnnErrorInvalidValue; }
+                exec = { stream->context, &stream->mutex };
+                return vkdnnSuccess;
+            }
             ContextHandle context = nullptr;
             auto status = contextFor(state, context);
             if (status != vkdnnSuccess) { return status; }
-            return synchronizeContext(context);
+            exec = resolveStream(state, currentDevice, context);
+            return vkdnnSuccess;
+        },
+        [](ContextHandle ctx)
+        {
+            return synchronizeContext(ctx);
         });
+}
+
+vkdnnError_t vkDeviceSynchronize(void)
+{
+    VKDNN_PROFILE_SCOPE("api.synchronize");
+    try
+    {
+        std::vector<StreamExec> targets;
+        {
+            auto& state = runtime();
+            std::lock_guard<std::mutex> lock(state.mutex);
+            ContextHandle primary = nullptr;
+            auto status = contextFor(state, primary);
+            if (status != vkdnnSuccess) { return status; }
+            auto& defMtx = state.defaultStreamMutexes[currentDevice];
+            if (!defMtx) { defMtx = std::make_unique<std::mutex>(); }
+            targets.push_back({ primary, defMtx.get() });
+            for (auto st : state.streams)
+            {
+                if (st->device == currentDevice)
+                {
+                    targets.push_back({ st->context, &st->mutex });
+                }
+            }
+        }
+        vkdnnError_t finalStatus = vkdnnSuccess;
+        for (auto& t : targets)
+        {
+            std::lock_guard<std::mutex> slock(*t.mutex);
+            auto status = synchronizeContext(t.context);
+            if (finalStatus == vkdnnSuccess && status != vkdnnSuccess) { finalStatus = status; }
+        }
+        return finalStatus;
+    } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; } catch (const std::system_error&)
+    {
+        return vkdnnErrorUnknown;
+    }
 }
 
 vkdnnError_t vkDeviceReset(void)
@@ -681,6 +872,21 @@ vkdnnError_t vkDeviceReset(void)
             if (status != vkdnnSuccess) { return status; }
             auto context = state.contexts.find(currentDevice);
             if (context == state.contexts.end()) { return vkdnnSuccess; }
+            for (auto it = state.streams.begin(); it != state.streams.end();)
+            {
+                if ((*it)->device == currentDevice)
+                {
+                    auto st = *it;
+                    if (currentStream == st) { currentStream = nullptr; }
+                    destroyStreamContext(st->context);
+                    delete st;
+                    it = state.streams.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
             status = synchronizeContext(context->second);
             if (status != vkdnnSuccess && status != vkdnnErrorDeviceLost) { return status; }
             for (auto entry = state.allocations.begin(); entry != state.allocations.end();)
@@ -767,7 +973,12 @@ vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpy
     if (kind < vkdnnMemcpyHostToHost || kind > vkdnnMemcpyDefault) { return vkdnnErrorInvalidMemcpyDirection; }
     if (!count) { return vkdnnSuccess; }
     if (!dst || !src) { return vkdnnErrorInvalidValue; }
-    return guarded([&](Runtime& state)
+    vkdnnMemcpyKind inferred = vkdnnMemcpyHostToHost;
+    vkdnnMemory_t dstMem = nullptr, srcMem = nullptr;
+    size_t dstOff = 0, srcOff = 0;
+    bool h2hDone = false;
+    auto status = runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             auto destination = locate(state, dst);
             auto source = locate(state, src);
@@ -777,7 +988,6 @@ vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpy
             {
                 return vkdnnErrorInvalidValue;
             }
-            vkdnnMemcpyKind inferred = vkdnnMemcpyHostToHost;
             if (dstDevice && srcDevice) { inferred = vkdnnMemcpyDeviceToDevice; }
             else if (dstDevice) { inferred = vkdnnMemcpyHostToDevice; }
             else if (srcDevice) { inferred = vkdnnMemcpyDeviceToHost; }
@@ -792,20 +1002,34 @@ vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpy
                 }
                 if (d < s + count && s < d + count) { return vkdnnErrorInvalidValue; }
                 std::memcpy(dst, src, count);
-                return vkdnnSuccess;
+                h2hDone = true;
+                return vkdnnErrorNotSupported;
             }
-            if (inferred == vkdnnMemcpyHostToDevice)
+            if (inferred == vkdnnMemcpyDeviceToDevice && destination.allocation->device != source.allocation->device)
             {
-                return copyHtoD(destination.allocation->context, destination.allocation->memory, destination.offset, src, count);
+                return vkdnnErrorNotSupported;
             }
-            if (inferred == vkdnnMemcpyDeviceToHost)
+            const auto* owner = dstDevice ? destination.allocation : source.allocation;
+            if (dstDevice)
             {
-                return copyDtoH(source.allocation->context, dst, source.allocation->memory, source.offset, count);
+                dstMem = destination.allocation->memory;
+                dstOff = destination.offset;
             }
-            if (destination.allocation->device != source.allocation->device) { return vkdnnErrorNotSupported; }
-            return copyDtoD(destination.allocation->context, destination.allocation->memory, destination.offset,
-                source.allocation->memory, source.offset, count);
+            if (srcDevice)
+            {
+                srcMem = source.allocation->memory;
+                srcOff = source.offset;
+            }
+            exec = resolveStream(state, owner->device, owner->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            if (inferred == vkdnnMemcpyHostToDevice) { return copyHtoD(ctx, dstMem, dstOff, src, count); }
+            if (inferred == vkdnnMemcpyDeviceToHost) { return copyDtoH(ctx, dst, srcMem, srcOff, count); }
+            return copyDtoD(ctx, dstMem, dstOff, srcMem, srcOff, count);
         });
+    return h2hDone ? vkdnnSuccess : status;
 }
 
 static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, bool asynchronous)
@@ -861,11 +1085,21 @@ vkdnnError_t vkMemset(void* devPtr, int value, size_t count)
     VKDNN_PROFILE_SCOPE("api.memset");
     if (!count) { return vkdnnSuccess; }
     if (!devPtr) { return vkdnnErrorInvalidValue; }
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t mem = nullptr;
+    size_t off = 0;
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             auto pointer = locate(state, devPtr);
             if (!fits(pointer, count)) { return vkdnnErrorInvalidValue; }
-            return setMemory(pointer.allocation->context, pointer.allocation->memory, pointer.offset, value, count);
+            mem = pointer.allocation->memory;
+            off = pointer.offset;
+            exec = resolveStream(state, pointer.allocation->device, pointer.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return setMemory(ctx, mem, off, value, count);
         });
 }
 

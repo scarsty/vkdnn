@@ -119,6 +119,10 @@ VKDNN_API vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum v
  * multiples of four. Overlapping bounding ranges are rejected. */
 VKDNN_API vkdnnError_t vkMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind);
 typedef struct vkdnnStream* vkdnnStream_t;
+VKDNN_API vkdnnError_t vkStreamCreate(vkdnnStream_t* stream);
+VKDNN_API vkdnnError_t vkStreamDestroy(vkdnnStream_t stream);
+VKDNN_API vkdnnError_t vkStreamSynchronize(vkdnnStream_t stream);
+VKDNN_API vkdnnError_t vkSetCurrentStream(vkdnnStream_t stream);
 /* Same alignment/range restrictions as Memcpy2D. Only the NULL default stream
  * is supported. Ordered with compute; free/reset/synchronous copies wait for it.
  * In synchronous execution mode the call completes before returning. */
