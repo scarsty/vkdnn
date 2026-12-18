@@ -8,6 +8,7 @@ struct vkblasContext
 {
     int device;
     vkblasPointerMode_t mode = VKBLAS_POINTER_MODE_HOST;
+    vkdnnStream_t stream = nullptr;
 };
 
 namespace
@@ -42,6 +43,11 @@ vkblasStatus_t vkblasCreate(vkblasHandle_t* handle)
     if (result != vkdnnSuccess) { return status(result); }
     auto context = new (std::nothrow) vkblasContext{ device };
     if (!context) { return VKBLAS_STATUS_ALLOC_FAILED; }
+    auto inherited = currentExecutionStream();
+    if (inherited && validateStreamForDevice(inherited, device) == vkdnnSuccess)
+    {
+        context->stream = inherited;
+    }
     *handle = context;
     return VKBLAS_STATUS_SUCCESS;
 }
@@ -50,6 +56,15 @@ vkblasStatus_t vkblasDestroy(vkblasHandle_t handle)
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
     delete handle;
+    return VKBLAS_STATUS_SUCCESS;
+}
+
+vkblasStatus_t vkblasSetStream(vkblasHandle_t handle, vkdnnStream_t stream)
+{
+    if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    auto result = validateStreamForDevice(stream, handle->device);
+    if (result != vkdnnSuccess) { return status(result); }
+    handle->stream = stream;
     return VKBLAS_STATUS_SUCCESS;
 }
 
@@ -65,6 +80,7 @@ vkblasStatus_t vkblasSetPointerMode(vkblasHandle_t handle, vkblasPointerMode_t m
 vkblasStatus_t vkblasSscal(vkblasHandle_t handle, int n, const float* alpha, float* x, int incx)
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    ScopedExecutionContext scope(handle->device, handle->stream);
     int device;
     auto result = vkGetDevice(&device);
     if (result != vkdnnSuccess) { return status(result); }
@@ -88,6 +104,7 @@ static vkblasStatus_t reduceVector(vkblasHandle_t handle, int n, const float* x,
     const float* y, int incy, float* result, bool absolute)
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    ScopedExecutionContext scope(handle->device, handle->stream);
     int device = -1;
     auto error = vkGetDevice(&device);
     if (error != vkdnnSuccess) { return status(error); }
@@ -123,6 +140,7 @@ vkblasStatus_t vkblasSdot(vkblasHandle_t handle, int n, const float* x, int incx
 vkblasStatus_t vkblasIsamax(vkblasHandle_t handle, int n, const float* x, int incx, int* result)
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    ScopedExecutionContext scope(handle->device, handle->stream);
     return status(runtimeIsamax(handle->device, n, x, incx, result));
 }
 
@@ -138,6 +156,7 @@ static vkblasStatus_t gemmStrided(vkblasHandle_t handle, vkblasOperation_t trans
     const float* beta, void* C, int ldc, long long strideC, int batchCount, bool bf16)
 {
     if (!handle) { return VKBLAS_STATUS_NOT_INITIALIZED; }
+    ScopedExecutionContext scope(handle->device, handle->stream);
     if (batchCount < 0) { return VKBLAS_STATUS_INVALID_VALUE; }
     if (strideA < 0 || strideB < 0 || strideC < 0) { return VKBLAS_STATUS_NOT_SUPPORTED; }
     if (!operation(transa) || !operation(transb) || m < 0 || n < 0 || k < 0

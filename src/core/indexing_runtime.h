@@ -9,11 +9,12 @@ vkdnnError_t indexingDispatch(ContextHandle, vkdnnMemory_t*, const IndexingParam
 
 vkdnnError_t runtimeIndexing(int device, IndexingParams p, const void* const* address, const uint32_t* sizes, bool clear)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t buffers[4]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer pointers[4]{};
-            vkdnnMemory_t buffers[4]{};
             const bool pairForward = p.op == IndexingParams::RoutePairForward;
             for (int i : { 2, 1, 0, 3 })
             {
@@ -39,7 +40,11 @@ vkdnnError_t runtimeIndexing(int device, IndexingParams p, const void* const* ad
                     p.offset[i] = offset;
                 }
             }
-            auto context = pointers[2].allocation->context;
-            return indexingDispatch(context, buffers, p, clear ? sizes[2] : 0);
+            exec = resolveStream(state, device, pointers[2].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return indexingDispatch(ctx, buffers, p, clear ? sizes[2] : 0);
         });
 }

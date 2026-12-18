@@ -5,12 +5,8 @@ namespace vkdnn
 {
 static vkdnnStatus_t submitStep(vkdnnHandle_t handle, StepParams p, const StepBuffers& data)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle))
-            {
-                return VKDNN_STATUS_NOT_INITIALIZED;
-            }
             return mapStatus(runSteps(handle->device, p, data));
         });
 }

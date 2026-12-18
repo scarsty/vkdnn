@@ -7,11 +7,14 @@ vkdnnError_t localAttentionDispatch(ContextHandle, vkdnnMemory_t*, const LocalAt
 }
 vkdnnError_t runtimeLocalAttention(int device, LocalAttentionParams p, const void* const* addr, const float* beta, bool back)
 {
-    return guarded([&](Runtime& state)
+    const uint32_t n = p.width * p.tokens, e = p.edges;
+    const size_t sizes[] = { n, n, n, e / p.heads, e, n, 2ull * e + 1, n, n, n, e };
+    vkdnnMemory_t mems[11]{};
+    size_t offsets[11]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
-            const uint32_t n = p.width * p.tokens, e = p.edges;
-            const size_t sizes[] = { n, n, n, e / p.heads, e, n, 2ull * e + 1, n, n, n, e };
             Pointer ptr[11]{};
             for (int i = 0; i < (back ? 11 : 7); ++i)
             {
@@ -26,8 +29,14 @@ vkdnnError_t runtimeLocalAttention(int device, LocalAttentionParams p, const voi
                     if (j >= 7 && addr[i] == addr[j] && sizes[i] == sizes[j] && beta[i - 7] == beta[j - 7]) { continue; }
                     return vkdnnErrorNotSupported;
                 }
+                mems[i] = ptr[i].allocation->memory;
+                offsets[i] = ptr[i].offset;
             }
-            auto ctx = ptr[0].allocation->context;
+            exec = resolveStream(state, device, ptr[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
             auto run = [&](uint32_t op, uint32_t count, int a, int b, int c, int d)
             {
                 p.op = op;
@@ -36,18 +45,17 @@ vkdnnError_t runtimeLocalAttention(int device, LocalAttentionParams p, const voi
                 vkdnnMemory_t mem[4];
                 for (int z = 0; z < 4; ++z)
                 {
-                    const auto& x = ptr[roles[z]];
-                    mem[z] = x.allocation->memory;
-                    p.offset[z] = uint32_t(x.offset / 4);
+                    mem[z] = mems[roles[z]];
+                    p.offset[z] = uint32_t(offsets[roles[z]] / 4);
                 }
                 return localAttentionDispatch(ctx, mem, p);
             };
-            const auto flag = ptr[6].offset + size_t(e) * 8;
-            auto status = setMemory(ctx, ptr[6].allocation->memory, flag, 0, 4);
+            const auto flag = offsets[6] + size_t(e) * 8;
+            auto status = setMemory(ctx, mems[6], flag, 0, 4);
             if (status == vkdnnSuccess) { status = run(0, e, 0, 1, 3, 6); }
             if (status == vkdnnSuccess) { status = run(1, p.tokens * p.heads, 4, 3, 6, 6); }
             uint32_t invalid = 0;
-            if (status == vkdnnSuccess) { status = copyDtoH(ctx, &invalid, ptr[6].allocation->memory, flag, 4); }
+            if (status == vkdnnSuccess) { status = copyDtoH(ctx, &invalid, mems[6], flag, 4); }
             if (status != vkdnnSuccess) { return status; }
             if (invalid) { return vkdnnErrorInvalidValue; }
             if (!back) { return run(2, n, 2, 3, 6, 5); }

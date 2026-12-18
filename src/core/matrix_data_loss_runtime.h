@@ -20,19 +20,42 @@ vkdnnError_t runtimeConvertData(int device, size_t count, const void* src, vkdnn
 {
     const size_t srcSize = conversionTypeSize(srcType), dstSize = conversionTypeSize(dstType);
     if (!srcSize || !dstSize) { return vkdnnErrorNotSupported; }
-    return guarded([&](Runtime& state)
+    if (!count)
+    {
+        return guarded([&](Runtime&)
+            {
+                return device != currentDevice ? vkdnnErrorInvalidDevice : vkdnnSuccess;
+            });
+    }
+    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
+    bool sameNoOp = false;
+    bool copyOnly = false;
+    vkdnnMemory_t buffers[2]{};
+    size_t srcOffset = 0, dstOffset = 0, srcBytes = 0;
+    ConvertDataParams p{};
+    auto status = runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
-            if (!count) { return vkdnnSuccess; }
-            if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
             auto source = locate(state, src), destination = locate(state, dst);
-            const size_t srcBytes = count * srcSize, dstBytes = count * dstSize;
+            srcBytes = count * srcSize;
+            const size_t dstBytes = count * dstSize;
             if (!fits(source, srcBytes) || !fits(destination, dstBytes) || source.offset % srcSize || destination.offset % dstSize) { return vkdnnErrorInvalidValue; }
             if (source.allocation->device != device || destination.allocation->device != device) { return vkdnnErrorInvalidDevice; }
+            buffers[0] = source.allocation->memory;
+            buffers[1] = destination.allocation->memory;
+            srcOffset = source.offset;
+            dstOffset = destination.offset;
             if (srcType == dstType)
             {
-                if (source.allocation == destination.allocation && source.offset == destination.offset) { return vkdnnSuccess; }
-                return copyDtoD(source.allocation->context, destination.allocation->memory, destination.offset, source.allocation->memory, source.offset, srcBytes);
+                if (source.allocation == destination.allocation && source.offset == destination.offset)
+                {
+                    sameNoOp = true;
+                    return vkdnnErrorNotSupported;
+                }
+                copyOnly = true;
+                exec = resolveStream(state, device, source.allocation->context);
+                return vkdnnSuccess;
             }
             if (source.allocation == destination.allocation)
             {
@@ -42,19 +65,33 @@ vkdnnError_t runtimeConvertData(int device, size_t count, const void* src, vkdnn
                 if ((source.offset & ~size_t(3)) < dstEnd && (destination.offset & ~size_t(3)) < srcEnd) { return vkdnnErrorNotSupported; }
             }
             if (source.offset / srcSize > uint64_t(UINT32_MAX) + 1 - count || destination.offset / dstSize > uint64_t(UINT32_MAX) + 1 - count) { return vkdnnErrorNotSupported; }
-            ConvertDataParams p{ uint32_t(count), uint32_t(source.offset / srcSize), uint32_t(destination.offset / dstSize), uint32_t(srcType), uint32_t(dstType) };
-            vkdnnMemory_t buffers[]{ source.allocation->memory, destination.allocation->memory };
-            return convertDataBuffers(source.allocation->context, buffers, p);
+            p = { uint32_t(count), uint32_t(source.offset / srcSize), uint32_t(destination.offset / dstSize), uint32_t(srcType), uint32_t(dstType) };
+            exec = resolveStream(state, device, source.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            if (copyOnly) { return copyDtoD(ctx, buffers[1], dstOffset, buffers[0], srcOffset, srcBytes); }
+            return convertDataBuffers(ctx, buffers, p);
         });
+    return sameNoOp ? vkdnnSuccess : status;
 }
 
 vkdnnError_t runtimeCrossEntropy(int device, size_t count, const float* prediction, const float* target, float* output, CrossEntropyParams p)
 {
-    return guarded([&](Runtime& state)
+    if (!count)
+    {
+        return guarded([&](Runtime&)
+            {
+                return device != currentDevice ? vkdnnErrorInvalidDevice : vkdnnSuccess;
+            });
+    }
+    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
+    vkdnnMemory_t buffers[3]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
-            if (!count) { return vkdnnSuccess; }
-            if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
             const size_t bytes = count * sizeof(float);
             Pointer pointers[]{ locate(state, prediction), locate(state, target), locate(state, output) };
             for (const auto& view : pointers)
@@ -73,7 +110,14 @@ vkdnnError_t runtimeCrossEntropy(int device, size_t count, const float* predicti
             p.predictionOffset = uint32_t(pointers[0].offset / sizeof(float));
             p.targetOffset = uint32_t(pointers[1].offset / sizeof(float));
             p.outputOffset = uint32_t(to.offset / sizeof(float));
-            vkdnnMemory_t buffers[]{ pointers[0].allocation->memory, pointers[1].allocation->memory, to.allocation->memory };
-            return crossEntropyBuffers(to.allocation->context, buffers, p);
+            buffers[0] = pointers[0].allocation->memory;
+            buffers[1] = pointers[1].allocation->memory;
+            buffers[2] = to.allocation->memory;
+            exec = resolveStream(state, device, to.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return crossEntropyBuffers(ctx, buffers, p);
         });
 }

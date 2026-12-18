@@ -33,6 +33,7 @@ typedef enum vkdnnError
     vkdnnErrorNotSupported = 7,
     vkdnnErrorDeviceLost = 8,
     vkdnnErrorNotImplemented = 9,
+    vkdnnErrorNotReady = 10,
     vkdnnErrorUnknown = 999
 } vkdnnError_t;
 
@@ -122,6 +123,7 @@ typedef struct vkdnnStream* vkdnnStream_t;
 VKDNN_API vkdnnError_t vkStreamCreate(vkdnnStream_t* stream);
 VKDNN_API vkdnnError_t vkStreamDestroy(vkdnnStream_t stream);
 VKDNN_API vkdnnError_t vkStreamSynchronize(vkdnnStream_t stream);
+VKDNN_API vkdnnError_t vkStreamQuery(vkdnnStream_t stream);
 VKDNN_API vkdnnError_t vkSetCurrentStream(vkdnnStream_t stream);
 /* Same alignment/range restrictions as Memcpy2D. Only the NULL default stream
  * is supported. Ordered with compute; free/reset/synchronous copies wait for it.
@@ -163,6 +165,7 @@ typedef enum vkblasPointerMode_t
  * Destroyed handles must not be reused. */
 VKDNN_API vkblasStatus_t vkblasCreate(vkblasHandle_t* handle);
 VKDNN_API vkblasStatus_t vkblasDestroy(vkblasHandle_t handle);
+VKDNN_API vkblasStatus_t vkblasSetStream(vkblasHandle_t handle, vkdnnStream_t stream);
 VKDNN_API vkblasStatus_t vkblasSetPointerMode(vkblasHandle_t handle, vkblasPointerMode_t mode);
 /* In-place FP32 scaling: x[i*incx] *= *alpha (0 <= i < n).
  * Completion follows vkSetExecutionMode.
@@ -351,6 +354,7 @@ typedef enum vkdnnConvolutionBwdFilterAlgo_t
  * SetTensor, OpTensor ADD/MUL and FAST/ACCURATE/LOG softmax backward are implemented. */
 VKDNN_API vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* handle);
 VKDNN_API vkdnnStatus_t vkdnnDestroy(vkdnnHandle_t handle);
+VKDNN_API vkdnnStatus_t vkdnnSetStream(vkdnnHandle_t handle, vkdnnStream_t stream);
 VKDNN_API vkdnnStatus_t vkdnnSetConvolutionFindFast(vkdnnHandle_t handle, int enabled);
 /* Set to 0 to execute requested convolution algorithms without timing internal
  * implementations (reusing already-measured routes for the same geometry when

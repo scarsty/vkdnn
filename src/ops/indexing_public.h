@@ -6,9 +6,8 @@ namespace
 {
 vkdnnStatus_t embedding(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output, bool backward, int accumulate)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto ni = viewCount(ids), nw = viewCount(weights), no = viewCount(output);
             if (!ni || !nw || !no || ids.h != 1 || ids.c != 1 || weights.h != 1 || weights.c != 1
                 || output.c != 1 || output.n != ids.n || output.h != ids.w || output.w != weights.w)
@@ -28,9 +27,8 @@ vkdnnStatus_t embedding(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorVi
 
 vkdnnStatus_t repeatTensor(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, bool backward, bool nearest, float value)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto ni = viewCount(input, UINT32_MAX), no = viewCount(output, UINT32_MAX);
             if (!ni || !no || output.w % input.w || output.h % input.h || output.c % input.c || output.n % input.n
                 || (nearest && (output.c != input.c || output.n != input.n)))
@@ -62,9 +60,8 @@ vkdnnStatus_t repeatTensor(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTen
 
 vkdnnStatus_t vkdnnCausalMaskEx(vkdnnHandle_t handle, vkdnnTensorView scores, int positionOffset, float maskedValue)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto count = viewCount(scores);
             if (!count || scores.c != 1) { return VKDNN_STATUS_BAD_PARAM; }
             IndexingParams p{};
@@ -163,9 +160,8 @@ bool canFuseRouteSelect(uint32_t count, const vkdnnRouteSelectBranch& first, con
 
 vkdnnStatus_t vkdnnRouteSelectEx(vkdnnHandle_t handle, vkdnnTensorView branch, const float* ids, vkdnnTensorView output, int branchIndex, int backward, float beta)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto count = viewCount(branch);
             if (!count || branchIndex < 0 || !routeSelectSameShape(branch, output)) { return VKDNN_STATUS_BAD_PARAM; }
             return routeSelectDispatch(handle->device, count, { branch, branchIndex, beta }, nullptr, ids, output, backward != 0);
@@ -175,9 +171,8 @@ vkdnnStatus_t vkdnnRouteSelectEx(vkdnnHandle_t handle, vkdnnTensorView branch, c
 vkdnnStatus_t vkdnnRouteSelectPairEx(vkdnnHandle_t handle, vkdnnTensorView first, vkdnnTensorView second,
     const float* ids, vkdnnTensorView output, int firstIndex, int secondIndex, int backward, float beta)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto count = viewCount(first);
             if (!count || firstIndex < 0 || secondIndex < 0 || firstIndex == secondIndex
                 || !routeSelectSameShape(first, second) || !routeSelectSameShape(first, output)
@@ -193,9 +188,8 @@ vkdnnStatus_t vkdnnRouteSelectPairEx(vkdnnHandle_t handle, vkdnnTensorView first
 vkdnnStatus_t vkdnnRouteSelectBatchEx(vkdnnHandle_t handle, size_t branchCount, const vkdnnRouteSelectBranch* branches,
     const float* ids, vkdnnTensorView output, int backward)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (branchCount == 0) { return VKDNN_STATUS_SUCCESS; }
             const auto count = viewCount(output);
             if (!count || !branches) { return VKDNN_STATUS_BAD_PARAM; }

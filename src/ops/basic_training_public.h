@@ -7,9 +7,8 @@ namespace
 vkdnnStatus_t runBasicTraining(vkdnnHandle_t handle, size_t count, BasicTrainingOp op, float alpha, float beta, float gamma,
     const void* const (&addresses)[5], uint32_t inputs, uint32_t outputs, uint32_t inPlaceOutputs = 0, bool sharedOutputs = false)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             BasicTrainingParams p{ op, 0, {}, 0, alpha, beta, gamma };
             return mapStatus(runtimeBasicTraining(handle->device, count, p, addresses, inputs, outputs, inPlaceOutputs, sharedOutputs));
         });

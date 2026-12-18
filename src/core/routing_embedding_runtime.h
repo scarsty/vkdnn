@@ -13,11 +13,12 @@ namespace
 template <size_t N, typename Dispatch>
 vkdnnError_t routingEmbeddingBuffers(int device, const void* const* addresses, const uint32_t* sizes, uint32_t (&offsets)[N], bool inPlace, Dispatch dispatch)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t buffers[N]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer pointers[N]{};
-            vkdnnMemory_t buffers[N]{};
             for (size_t i = 0; i < N; ++i)
             {
                 const auto ptr = locate(state, addresses[i]);
@@ -39,7 +40,12 @@ vkdnnError_t routingEmbeddingBuffers(int device, const void* const* addresses, c
                 buffers[i] = ptr.allocation->memory;
                 offsets[i] = uint32_t(ptr.offset / sizeof(float));
             }
-            return dispatch(pointers[0].allocation->context, buffers);
+            exec = resolveStream(state, device, pointers[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return dispatch(ctx, buffers);
         });
 }
 }    //namespace

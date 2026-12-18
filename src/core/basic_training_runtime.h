@@ -10,16 +10,23 @@ vkdnnError_t basicTrainingDispatch(ContextHandle, vkdnnMemory_t*, const BasicTra
 vkdnnError_t runtimeBasicTraining(int device, size_t count, BasicTrainingParams p, const void* const* addresses,
     uint32_t inputs, uint32_t outputs, uint32_t inPlaceOutputs, bool sharedOutputs)
 {
-    return guarded([&](Runtime& state)
+    if (!count || !outputs)
+    {
+        return guarded([&](Runtime&)
+            {
+                return device != currentDevice ? vkdnnErrorInvalidDevice : vkdnnSuccess;
+            });
+    }
+    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
+    vkdnnMemory_t buffers[5]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
-            if (!count || !outputs) { return vkdnnSuccess; }
-            if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
             p.count = uint32_t(count);
             p.flags = outputs;
             const size_t bytes = count * sizeof(float);
             Pointer pointers[5]{};
-            vkdnnMemory_t buffers[5];
             for (uint32_t i = 0; i < 5; ++i)
             {
                 const auto bit = 1u << i;
@@ -50,6 +57,11 @@ vkdnnError_t runtimeBasicTraining(int device, size_t count, BasicTrainingParams 
                 buffers[i] = current.allocation->memory;
                 p.offset[i] = uint32_t(current.offset / sizeof(float));
             }
-            return basicTrainingDispatch(pointers[0].allocation->context, buffers, p);
+            exec = resolveStream(state, device, pointers[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return basicTrainingDispatch(ctx, buffers, p);
         });
 }

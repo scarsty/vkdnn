@@ -6,9 +6,8 @@ vkdnnStatus_t vkdnnMoeGlobalGroupForwardEx(vkdnnHandle_t handle, vkdnnTensorView
     float* routeIds, float* features, float* centroids, float* batchCounts, float* nextCentroids,
     int groupCount, int pyramidGrid, float ema, int initialize, int updateCentroids)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto count = viewCount(input);
             if (!count || input.n != output.n || input.c != output.c || input.h != output.h || input.w != output.w
                 || groupCount < 1 || groupCount > (1 << 24) || input.n > (1 << 24)
@@ -40,9 +39,8 @@ vkdnnStatus_t vkdnnMoeGlobalGroupForwardEx(vkdnnHandle_t handle, vkdnnTensorView
 
 vkdnnStatus_t vkdnnSinTimeEmbedForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float base)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto count = viewCount(output);
             if (!count || input.n != output.n || input.c != 1 || input.h != 1 || input.w != 1
                 || output.c != 1 || output.h != 1 || !std::isfinite(base) || base <= 0)

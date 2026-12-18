@@ -6,9 +6,8 @@ namespace
 {
 vkdnnStatus_t roiAlign(vkdnnHandle_t handle, vkdnnTensorView features, vkdnnTensorView boxes, vkdnnTensorView output, float spatialScale, bool backward)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             const auto nf = viewCount(features), nb = viewCount(boxes), no = viewCount(output);
             if (!nf || !nb || !no || boxes.w != 4 || boxes.c != 1 || boxes.n != features.n
                 || output.c != features.c || output.w != output.h || output.n != int64_t(features.n) * boxes.h)

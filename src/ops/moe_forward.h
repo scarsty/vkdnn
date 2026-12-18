@@ -71,12 +71,8 @@ vkdnnStatus_t vkdnnGetMoeLayout(vkdnnMoeKind kind, const vkdnnMoeShape* d, vkdnn
 }
 static vkdnnStatus_t moeExecute(vkdnnHandle_t handle, vkdnnMoeKind kind, const vkdnnMoeShape* d, const vkdnnMoeParams* v, void* arena, bool backward)
 {
-    return guarded([&]()
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle))
-            {
-                return VKDNN_STATUS_NOT_INITIALIZED;
-            }
             if (!v || !arena)
             {
                 return VKDNN_STATUS_BAD_PARAM;

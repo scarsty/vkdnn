@@ -8690,6 +8690,7 @@ const char* vkGetErrorString(vkdnnError_t status)
     {
     case vkdnnSuccess: return "Success";
     case vkdnnErrorNotImplemented: return "Not implemented";
+    case vkdnnErrorNotReady: return "Not ready";
     case vkdnnErrorInvalidValue: return "Invalid value";
     case vkdnnErrorNoDevice: return "No device";
     case vkdnnErrorNotSupported: return "Not supported";
@@ -9330,17 +9331,62 @@ vkdnnError_t vkdnn::synchronizeContext(ContextHandle handle)
     if (!handle) { return vkdnnErrorInvalidValue; }
     auto status = flushSubmissions(handle);
     if (status != vkdnnSuccess) { return status; }
-    auto result = vkDeviceWaitIdle(handle->device);
-#ifdef VKDNN_PROFILE
+    std::vector<VkFence> fences;
+    for (auto& submission : handle->submissions)
+    {
+        if (submission && submission->pending && submission->completionFence != VK_NULL_HANDLE)
+        {
+            if (std::find(fences.begin(), fences.end(), submission->completionFence) == fences.end())
+            {
+                fences.push_back(submission->completionFence);
+            }
+        }
+    }
+    VkResult result = VK_SUCCESS;
+    if (!fences.empty())
+    {
+        result = vkWaitForFences(handle->device, static_cast<uint32_t>(fences.size()), fences.data(), VK_TRUE, UINT64_MAX);
+    }
     if (result == VK_SUCCESS)
     {
         for (auto& submission : handle->submissions)
         {
+            if (submission && submission->pending)
+            {
+                submission->pending = false;
+                submission->completionFence = VK_NULL_HANDLE;
+            }
+#ifdef VKDNN_PROFILE
             if (submission) { submission->collect(); }
+#endif
         }
     }
-#endif
     return resultStatus(result);
+}
+
+vkdnnError_t vkdnn::queryContext(ContextHandle handle)
+{
+    if (!handle) { return vkdnnErrorInvalidValue; }
+    auto status = flushSubmissions(handle);
+    if (status != vkdnnSuccess) { return status; }
+    for (auto& submission : handle->submissions)
+    {
+        if (submission && submission->pending && submission->completionFence != VK_NULL_HANDLE)
+        {
+            auto result = vkGetFenceStatus(handle->device, submission->completionFence);
+            if (result == VK_NOT_READY) { return vkdnnErrorNotReady; }
+            if (result != VK_SUCCESS) { return resultStatus(result); }
+            for (auto& other : handle->submissions)
+            {
+                if (other && other->pending && other->completionFence == submission->completionFence)
+                {
+                    other->pending = false;
+                    other->completionFence = VK_NULL_HANDLE;
+                }
+            }
+        }
+    }
+    return vkdnnSuccess;
 }
 
 static vkdnnError_t batchWindowBegin(ContextHandle handle)

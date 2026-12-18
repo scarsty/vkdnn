@@ -288,7 +288,10 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
 
 vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra, bool stats)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t mems[7]{};
+    size_t offsets[7]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             const void* addresses[] = { x, scale, output, auxiliary, inverse, dy, extra };
@@ -318,18 +321,25 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                 {
                     if (ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + sizes[j] * 4 && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
                 }
+                mems[i] = ptr[i].allocation->memory;
+                offsets[i] = ptr[i].offset;
             }
+            exec = resolveStream(state, device, ptr[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
             auto dispatch = [&](uint32_t mode, uint32_t count, int a, int b, int c, int d)
             {
                 int indices[] = { a, b, c, d };
                 vkdnnMemory_t buffers[4];
                 for (int i = 0; i < 4; ++i)
                 {
-                    p.offset[i] = uint32_t(ptr[indices[i]].offset / 4);
-                    buffers[i] = ptr[indices[i]].allocation->memory;
+                    p.offset[i] = uint32_t(offsets[indices[i]] / 4);
+                    buffers[i] = mems[indices[i]];
                 }
                 p.mode = mode;
-                return rmsBuffers(ptr[0].allocation->context, buffers, p, count);
+                return rmsBuffers(ctx, buffers, p, count);
             };
             if (layer)
             {
@@ -339,11 +349,11 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                     vkdnnMemory_t buffers[7];
                     for (int i = 0; i < 7; i++)
                     {
-                        auto& entry = ptr[!backward && (i == 5 || (stats && i == 3)) ? 0 : i];
-                        buffers[i] = entry.allocation->memory;
-                        lp.offset[i] = uint32_t(entry.offset / 4);
+                        const int srcIdx = !backward && (i == 5 || (stats && i == 3)) ? 0 : i;
+                        buffers[i] = mems[srcIdx];
+                        lp.offset[i] = uint32_t(offsets[srcIdx] / 4);
                     }
-                    auto status = layerRows(ptr[0].allocation->context, buffers, lp);
+                    auto status = layerRows(ctx, buffers, lp);
                     if (stats || status != vkdnnErrorNotSupported)
                     {
                         return status;
@@ -364,18 +374,17 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             if (!backward) { return dispatch(0, p.rows, 0, 1, 2, 3); }
             auto result = dispatch(1, p.width, 0, 5, 3, 4);
             if (result != vkdnnSuccess) { return result; }
-            auto context = ptr[0].allocation->context;
-            if (useRmsBackwardDx(context, p.rows, p.width))
+            if (useRmsBackwardDx(ctx, p.rows, p.width))
             {
                 RmsBackwardDxParams params{ p.width, {} };
                 constexpr int indices[] = { 0, 1, 4, 5, 2 };
                 vkdnnMemory_t buffers[5];
                 for (int i = 0; i < 5; ++i)
                 {
-                    params.offset[i] = uint32_t(ptr[indices[i]].offset / 4);
-                    buffers[i] = ptr[indices[i]].allocation->memory;
+                    params.offset[i] = uint32_t(offsets[indices[i]] / 4);
+                    buffers[i] = mems[indices[i]];
                 }
-                return rmsBackwardDxBuffers(context, buffers, params, p.rows);
+                return rmsBackwardDxBuffers(ctx, buffers, params, p.rows);
             }
             result = dispatch(2, p.rows, 5, 1, 2, 4);
             if (result != vkdnnSuccess) { return result; }
@@ -385,11 +394,12 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
 
 vkdnnError_t vkdnn::runtimeCtc(int device, const void* const* addresses, const size_t* elements, CtcParams p)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t buffers[6]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer ptr[6]{};
-            vkdnnMemory_t buffers[6]{};
             for (int i = 0; i < 6; ++i)
             {
                 if (!elements[i])
@@ -409,17 +419,27 @@ vkdnnError_t vkdnn::runtimeCtc(int device, const void* const* addresses, const s
                 buffers[i] = ptr[i].allocation->memory;
                 p.offsets[i] = uint32_t(ptr[i].offset / 4);
             }
-            return ctcBuffers(ptr[0].allocation->context, buffers, p);
+            exec = resolveStream(state, device, ptr[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return ctcBuffers(ctx, buffers, p);
         });
 }
 
 vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams p)
 {
-    return guarded([&](Runtime& state)
+    const bool multiJoin = (p.op == 23 || p.op == 24) && p.interleaved > 3;
+    vkdnnMemory_t joinMems[maxConcatInputs + 1]{};
+    size_t joinOffsets[maxConcatInputs + 1]{};
+    vkdnnMemory_t buffers[5]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             // Validate all ranges before dispatching any part of a multi-input join.
-            if ((p.op == 23 || p.op == 24) && p.interleaved > 3)
+            if (multiJoin)
             {
                 const uint32_t count = p.interleaved;
                 if (count > maxConcatInputs) { return vkdnnErrorInvalidValue; }
@@ -437,62 +457,15 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                         const auto& prev = views[k];
                         if (prev.allocation == v.allocation && v.offset < prev.offset + elements[k] * 4 && prev.offset < v.offset + bytes) { return vkdnnErrorNotSupported; }
                     }
+                    joinMems[i] = v.allocation->memory;
+                    joinOffsets[i] = v.offset;
                 }
-                auto ctx = views[0].allocation->context;
-                // A wider initial tensor followed by equal-width features can be
-                // addressed directly with one workgroup per contiguous tile.
-                bool dense = count <= 31 && (!p.beta || p.op == 23);
-                for (uint32_t i = 0; i <= count; ++i)
-                {
-                    if (views[i].offset || elements[i] / p.n % 4 || (i > 2 && elements[i] != elements[2])) { dense = false; }
-                }
-                if (dense)
-                {
-                    vkdnnMemory_t all[32];
-                    for (uint32_t i = 0; i < 32; ++i) { all[i] = views[i <= count ? i : 0].allocation->memory; }
-                    auto fast = p;
-                    fast.op = 32;
-                    fast.c = p.op == 24 ? 1 : 0;
-                    auto result = spatialBuffers(ctx, all, fast);
-                    if (result != vkdnnErrorNotSupported) { return result; }
-                }
-                uint32_t start = uint32_t(views[0].offset / 4);
-                for (uint32_t i = 1; i <= count; i += 3)
-                {
-                    auto chunk = p;
-                    chunk.interleaved = p.position;
-                    chunk.offset[0] = start;
-                    uint32_t widths[3] = {};
-                    vkdnnMemory_t buffers[4] = { views[0].allocation->memory };
-                    for (uint32_t k = 0; k < 3; ++k)
-                    {
-                        if (i + k <= count)
-                        {
-                            auto& v = views[i + k];
-                            widths[k] = uint32_t(elements[i + k] / p.n);
-                            chunk.offset[k + 1] = uint32_t(v.offset / 4);
-                            buffers[k + 1] = v.allocation->memory;
-                        }
-                        else
-                        {
-                            buffers[k + 1] = buffers[0];
-                        }
-                    }
-                    chunk.w = widths[0];
-                    chunk.h = widths[1];
-                    chunk.c = widths[2];
-                    chunk.position = chunk.w + chunk.h + chunk.c;
-                    chunk.count = chunk.position * p.n;
-                    auto status = spatialBuffers(ctx, buffers, chunk);
-                    if (status != vkdnnSuccess) { return status; }
-                    start += chunk.position;
-                }
+                exec = resolveStream(state, device, views[0].allocation->context);
                 return vkdnnSuccess;
             }
             if (p.op == 23 || p.op == 24) { p.interleaved = p.position; }
             const int bindings = p.op == 47 ? 5 : 4;
             Pointer ptr[5]{};
-            vkdnnMemory_t buffers[5];
             for (int i = 0; i < bindings; ++i)
             {
                 if (!elements[i])
@@ -516,7 +489,63 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                     p.offset[i] = uint32_t(ptr[i].offset / 4);
                 }
             }
-            auto ctx = ptr[0].allocation->context;
+            exec = resolveStream(state, device, ptr[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            if (multiJoin)
+            {
+                const uint32_t count = p.interleaved;
+                // A wider initial tensor followed by equal-width features can be
+                // addressed directly with one workgroup per contiguous tile.
+                bool dense = count <= 31 && (!p.beta || p.op == 23);
+                for (uint32_t i = 0; i <= count; ++i)
+                {
+                    if (joinOffsets[i] || elements[i] / p.n % 4 || (i > 2 && elements[i] != elements[2])) { dense = false; }
+                }
+                if (dense)
+                {
+                    vkdnnMemory_t all[32];
+                    for (uint32_t i = 0; i < 32; ++i) { all[i] = joinMems[i <= count ? i : 0]; }
+                    auto fast = p;
+                    fast.op = 32;
+                    fast.c = p.op == 24 ? 1 : 0;
+                    auto result = spatialBuffers(ctx, all, fast);
+                    if (result != vkdnnErrorNotSupported) { return result; }
+                }
+                uint32_t start = uint32_t(joinOffsets[0] / 4);
+                for (uint32_t i = 1; i <= count; i += 3)
+                {
+                    auto chunk = p;
+                    chunk.interleaved = p.position;
+                    chunk.offset[0] = start;
+                    uint32_t widths[3] = {};
+                    vkdnnMemory_t chunkBuffers[4] = { joinMems[0] };
+                    for (uint32_t k = 0; k < 3; ++k)
+                    {
+                        if (i + k <= count)
+                        {
+                            widths[k] = uint32_t(elements[i + k] / p.n);
+                            chunk.offset[k + 1] = uint32_t(joinOffsets[i + k] / 4);
+                            chunkBuffers[k + 1] = joinMems[i + k];
+                        }
+                        else
+                        {
+                            chunkBuffers[k + 1] = chunkBuffers[0];
+                        }
+                    }
+                    chunk.w = widths[0];
+                    chunk.h = widths[1];
+                    chunk.c = widths[2];
+                    chunk.position = chunk.w + chunk.h + chunk.c;
+                    chunk.count = chunk.position * p.n;
+                    auto status = spatialBuffers(ctx, chunkBuffers, chunk);
+                    if (status != vkdnnSuccess) { return status; }
+                    start += chunk.position;
+                }
+                return vkdnnSuccess;
+            }
             if (p.op == 2)
             {
                 auto phase = p;
@@ -827,6 +856,29 @@ vkdnnError_t vkStreamSynchronize(vkdnnStream_t stream)
         });
 }
 
+vkdnnError_t vkStreamQuery(vkdnnStream_t stream)
+{
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
+        {
+            if (stream)
+            {
+                if (!state.streams.count(stream)) { return vkdnnErrorInvalidValue; }
+                exec = { stream->context, &stream->mutex };
+                return vkdnnSuccess;
+            }
+            ContextHandle context = nullptr;
+            auto status = contextFor(state, context);
+            if (status != vkdnnSuccess) { return status; }
+            exec = resolveStream(state, currentDevice, context);
+            return vkdnnSuccess;
+        },
+        [](ContextHandle ctx)
+        {
+            return queryContext(ctx);
+        });
+}
+
 vkdnnError_t vkDeviceSynchronize(void)
 {
     VKDNN_PROFILE_SCOPE("api.synchronize");
@@ -956,6 +1008,28 @@ vkdnnError_t vkFree(void* devPtr)
 {
     VKDNN_PROFILE_SCOPE("api.free");
     if (!devPtr) { return vkdnnSuccess; }
+    std::vector<StreamExec> targets;
+    auto checkStatus = guarded([&](Runtime& state)
+        {
+            auto entry = state.allocations.find(reinterpret_cast<uintptr_t>(devPtr));
+            if (entry == state.allocations.end()) { return vkdnnErrorInvalidValue; }
+            const int targetDevice = entry->second.device;
+            for (auto* st : state.streams)
+            {
+                if (st && st->device == targetDevice)
+                {
+                    targets.push_back({ st->context, &st->mutex });
+                }
+            }
+            return vkdnnSuccess;
+        });
+    if (checkStatus != vkdnnSuccess) { return checkStatus; }
+    for (auto& target : targets)
+    {
+        std::lock_guard<std::mutex> streamLock(*target.mutex);
+        auto syncStatus = synchronizeContext(target.context);
+        if (syncStatus != vkdnnSuccess) { return syncStatus; }
+    }
     return guarded([&](Runtime& state)
         {
             auto entry = state.allocations.find(reinterpret_cast<uintptr_t>(devPtr));
@@ -1032,7 +1106,7 @@ vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpy
     return h2hDone ? vkdnnSuccess : status;
 }
 
-static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, bool asynchronous)
+static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, bool asynchronous, vkdnnStream_t explicitStream = nullptr)
 {
     if (kind != vkdnnMemcpyDeviceToDevice && kind != vkdnnMemcpyDefault) { return vkdnnErrorInvalidMemcpyDirection; }
     if (!width || !height) { return vkdnnSuccess; }
@@ -1041,7 +1115,11 @@ static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spi
     if (height - 1 > (limit - width) / dpitch || height - 1 > (limit - width) / spitch) { return vkdnnErrorInvalidValue; }
     size_t dstBytes = (height - 1) * dpitch + width;
     size_t srcBytes = (height - 1) * spitch + width;
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t dstMem = nullptr, srcMem = nullptr;
+    size_t dstOff = 0, srcOff = 0;
+    GemmParams params{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             auto destination = locate(state, dst);
             auto source = locate(state, src);
@@ -1053,7 +1131,6 @@ static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spi
             {
                 if ((destination.offset + dstBytes) / 4 > UINT32_MAX || (source.offset + srcBytes) / 4 > UINT32_MAX
                     || dpitch / 4 > UINT32_MAX || spitch / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-                GemmParams params{};
                 params.transa = 5;
                 params.m = static_cast<uint32_t>(width / 4);
                 params.n = static_cast<uint32_t>(height);
@@ -1061,11 +1138,32 @@ static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spi
                 params.ldc = static_cast<uint32_t>(dpitch / 4);
                 params.aOffset = static_cast<uint32_t>(source.offset / 4);
                 params.cOffset = static_cast<uint32_t>(destination.offset / 4);
-                return gemmBuffers(destination.allocation->context, source.allocation->memory,
-                    source.allocation->memory, destination.allocation->memory, params);
             }
-            return copyDtoD2D(destination.allocation->context, destination.allocation->memory, destination.offset, dpitch,
-                source.allocation->memory, source.offset, spitch, width, height);
+            dstMem = destination.allocation->memory;
+            srcMem = source.allocation->memory;
+            dstOff = destination.offset;
+            srcOff = source.offset;
+            if (explicitStream)
+            {
+                if (!state.streams.count(explicitStream) || explicitStream->device != destination.allocation->device)
+                {
+                    return vkdnnErrorInvalidValue;
+                }
+                exec = { explicitStream->context, &explicitStream->mutex };
+            }
+            else
+            {
+                exec = resolveStream(state, destination.allocation->device, destination.allocation->context);
+            }
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            if (asynchronous)
+            {
+                return gemmBuffers(ctx, srcMem, srcMem, dstMem, params);
+            }
+            return copyDtoD2D(ctx, dstMem, dstOff, dpitch, srcMem, srcOff, spitch, width, height);
         });
 }
 
@@ -1076,8 +1174,41 @@ vkdnnError_t vkMemcpy2D(void* dst, size_t dpitch, const void* src, size_t spitch
 
 vkdnnError_t vkMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream)
 {
-    if (stream) { return vkdnnErrorNotSupported; }
-    return copy2D(dst, dpitch, src, spitch, width, height, kind, true);
+    return copy2D(dst, dpitch, src, spitch, width, height, kind, true, stream);
+}
+
+ScopedExecutionContext::ScopedExecutionContext(int device, vkdnnStream_t stream) : previousDevice(currentDevice), previousStream(currentStream), active(stream != nullptr)
+{
+    if (active)
+    {
+        currentDevice = device;
+        currentStream = stream;
+    }
+}
+
+ScopedExecutionContext::~ScopedExecutionContext()
+{
+    if (active)
+    {
+        currentDevice = previousDevice;
+        currentStream = previousStream;
+    }
+}
+
+vkdnnStream_t currentExecutionStream()
+{
+    return currentStream;
+}
+
+vkdnnError_t validateStreamForDevice(vkdnnStream_t stream, int device)
+{
+    if (!stream) { return vkdnnSuccess; }
+    return guarded([&](Runtime& state)
+        {
+            if (!state.streams.count(stream)) { return vkdnnErrorInvalidValue; }
+            if (stream->device != device) { return vkdnnErrorInvalidDevice; }
+            return vkdnnSuccess;
+        });
 }
 
 vkdnnError_t vkMemset(void* devPtr, int value, size_t count)

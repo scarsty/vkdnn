@@ -4,9 +4,8 @@
 #include "vkdnn/vkdnn.h"
 static vkdnnStatus_t localAttention(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView idx, vkdnnTensorView b, vkdnnTensorView y, int heads, void* ws, size_t bytes, const float* beta)
 {
-    return guarded([&]()
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             auto same = [&](vkdnnTensorView x)
             {
                 return x.n == q.n && x.c == 1 && x.h == q.h && x.w == q.w;

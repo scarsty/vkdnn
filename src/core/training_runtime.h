@@ -8,11 +8,12 @@ vkdnnError_t dispatch(ContextHandle, vkdnnMemory_t*, const Params&);
 
 vkdnnError_t run(int device, Params p, const Argument (&args)[8])
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t memory[8]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer ptr[8]{};
-            vkdnnMemory_t memory[8]{};
             const uint32_t bindings = p.op <= GroupBackward ? 8 : 4;
             for (uint32_t i = 0; i < bindings; ++i)
             {
@@ -36,7 +37,12 @@ vkdnnError_t run(int device, Params p, const Argument (&args)[8])
                 memory[i] = ptr[i].allocation->memory;
                 p.offset[i] = uint32_t(ptr[i].offset / sizeof(float));
             }
-            return dispatch(ptr[0].allocation->context, memory, p);
+            exec = resolveStream(state, device, ptr[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return dispatch(ctx, memory, p);
         });
 }
 }    //namespace vkdnn

@@ -68,9 +68,8 @@ vkdnnStatus_t batchForward(vkdnnHandle_t handle, vkdnnBatchNormMode_t mode, cons
     const void* scale, const void* bias, bool inference, double factor, const void* mean, const void* variance,
     double epsilon, void* savedMean, void* savedInv)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if ((!mean != !variance) || (!savedMean != !savedInv) || (inference && !mean) || !(factor >= 0 && factor <= 1))
             {
                 return VKDNN_STATUS_BAD_PARAM;
@@ -127,9 +126,8 @@ uint32_t dropoutReserveWords(uint32_t count) { return (count - 1) / 4 + 2; }
 vkdnnStatus_t dropoutRun(vkdnnHandle_t handle, vkdnnDropoutDescriptor_t descriptor, vkdnnTensorDescriptor_t xd, const void* x,
     vkdnnTensorDescriptor_t yd, void* y, void* reserve, size_t bytes, bool backward)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (!dropoutDescriptors.count(descriptor) || !descriptor->initialized || descriptor->device != handle->device
                 || !tensor(xd) || !tensor(yd) || !equal(xd, yd) || bytes < size_t(dropoutReserveWords(xd->count)) * sizeof(uint32_t))
             {
@@ -186,9 +184,8 @@ vkdnnStatus_t vkdnnBatchNormalizationBackward(vkdnnHandle_t handle, vkdnnBatchNo
     const void* dy, const vkdnnTensorDescriptor_t dxd, void* dx, const vkdnnTensorDescriptor_t bd, const void* scale, void* dscale,
     void* dbias, double epsilon, const void* mean, const void* inv)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (!tensor(dxd) || !tensor(xd) || !equal(xd, dxd) || (!mean != !inv)) { return VKDNN_STATUS_BAD_PARAM; }
             Params p{};
             auto s = batchParams(p, mode, xd, dyd, bd, epsilon, alpha, beta);
@@ -206,9 +203,8 @@ vkdnnStatus_t vkdnnBatchNormalizationBackward(vkdnnHandle_t handle, vkdnnBatchNo
 vkdnnStatus_t vkdnnGroupNormForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
     int groups, float epsilon, const float* scale, const float* bias, float* mean, float* inv)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (!std::isfinite(epsilon) || epsilon < 0) { return VKDNN_STATUS_BAD_PARAM; }
             Params p{};
             auto s = groupParams(p, x, y, groups);
@@ -223,9 +219,8 @@ vkdnnStatus_t vkdnnGroupNormForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, v
 vkdnnStatus_t vkdnnGroupNormBackwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
     int groups, const float* scale, const float* mean, const float* inv, float* dscale, float* dbias)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             Params p{};
             auto s = groupParams(p, x, y, groups);
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
@@ -284,9 +279,8 @@ vkdnnStatus_t vkdnnGetLRNDescriptor(vkdnnLRNDescriptor_t desc, unsigned* width, 
 vkdnnStatus_t vkdnnLRNCrossChannelForward(vkdnnHandle_t handle, vkdnnLRNDescriptor_t desc, vkdnnLRNMode_t mode,
     const void* alpha, const vkdnnTensorDescriptor_t xd, const void* x, const void* beta, const vkdnnTensorDescriptor_t yd, void* y)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             Params p{};
             auto s = lrnParams(p, desc, mode, xd, yd, alpha, beta);
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
@@ -300,9 +294,8 @@ vkdnnStatus_t vkdnnLRNCrossChannelBackward(vkdnnHandle_t handle, vkdnnLRNDescrip
     const void* alpha, const vkdnnTensorDescriptor_t yd, const void* y, const vkdnnTensorDescriptor_t dyd, const void* dy,
     const vkdnnTensorDescriptor_t xd, const void* x, const void* beta, const vkdnnTensorDescriptor_t dxd, void* dx)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (!tensor(dxd) || !tensor(dyd) || !tensor(xd) || !equal(xd, dxd) || !equal(xd, dyd)) { return VKDNN_STATUS_BAD_PARAM; }
             Params p{};
             auto s = lrnParams(p, desc, mode, xd, yd, alpha, beta);
@@ -331,9 +324,8 @@ vkdnnStatus_t vkdnnDestroyDropoutDescriptor(vkdnnDropoutDescriptor_t desc)
 
 vkdnnStatus_t vkdnnDropoutGetStatesSize(vkdnnHandle_t handle, size_t* bytes)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (!bytes) { return VKDNN_STATUS_BAD_PARAM; }
             *bytes = 0;
             return VKDNN_STATUS_SUCCESS;
@@ -353,9 +345,8 @@ vkdnnStatus_t vkdnnDropoutGetReserveSpaceSize(vkdnnTensorDescriptor_t xd, size_t
 vkdnnStatus_t vkdnnSetDropoutDescriptor(vkdnnDropoutDescriptor_t desc, vkdnnHandle_t handle, float probability,
     void* states, size_t stateBytes, unsigned long long seed)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (!dropoutDescriptors.count(desc) || !(probability >= 0 && probability < 1)) { return VKDNN_STATUS_BAD_PARAM; }
             if (states || stateBytes) { return VKDNN_STATUS_NOT_SUPPORTED; }
             *desc = { true, handle->device, probability, seed, 0 };
@@ -366,9 +357,8 @@ vkdnnStatus_t vkdnnSetDropoutDescriptor(vkdnnDropoutDescriptor_t desc, vkdnnHand
 vkdnnStatus_t vkdnnGetDropoutDescriptor(vkdnnDropoutDescriptor_t desc, vkdnnHandle_t handle, float* probability,
     void** states, unsigned long long* seed)
 {
-    return guarded([&]
+    return guarded(handle, [&]
         {
-            if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             if (!dropoutDescriptors.count(desc) || !desc->initialized || desc->device != handle->device || !probability || !states || !seed)
             {
                 return VKDNN_STATUS_BAD_PARAM;

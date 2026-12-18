@@ -13,6 +13,7 @@ vkdnnError_t destroyContext(ContextHandle);
 vkdnnError_t createStreamContext(ContextHandle primary, ContextHandle* out);
 vkdnnError_t destroyStreamContext(ContextHandle);
 vkdnnError_t synchronizeContext(ContextHandle);
+vkdnnError_t queryContext(ContextHandle);
 vkdnnError_t setExecutionMode(ContextHandle, vkdnnExecutionMode);
 #ifdef VKDNN_WINDOW_TIMING
 vkdnnError_t windowBegin(ContextHandle);

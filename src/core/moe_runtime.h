@@ -4,7 +4,9 @@
 vkdnnError_t moeDispatch(vkdnn::ContextHandle, vkdnn::vkdnnMemory_t, const MoePush&);
 vkdnnError_t moeRun(int device, void* arena, size_t bytes, MoePush p, const uint32_t* stages, const uint32_t* counts, unsigned length)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t mem = nullptr;
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice)
             {
@@ -24,11 +26,17 @@ vkdnnError_t moeRun(int device, void* arena, size_t bytes, MoePush p, const uint
                 return vkdnnErrorNotSupported;
             }
             p.base = uint32_t(ptr.offset / 4);
+            mem = ptr.allocation->memory;
+            exec = resolveStream(state, device, ptr.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
             for (unsigned i = 0; i < length; i++)
             {
                 p.stage = stages[i];
                 p.count = counts[i];
-                auto result = moeDispatch(ptr.allocation->context, ptr.allocation->memory, p);
+                auto result = moeDispatch(ctx, mem, p);
                 if (result != vkdnnSuccess)
                 {
                     return result;

@@ -4,7 +4,10 @@ namespace vkdnn
 {
 vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t mems[10]{};
+    size_t offsets[10]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice)
             {
@@ -47,20 +50,26 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                         return vkdnnErrorInvalidValue;
                     }
                 }
+                mems[i] = a.allocation->memory;
+                offsets[i] = a.offset;
             }
+            exec = resolveStream(state, device, ptr[0].allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
             auto send = [&](TrainingStep op, uint32_t groups, unsigned a, unsigned b, unsigned c, unsigned d)
             {
                 unsigned slot[] = { a, b, c, d };
                 vkdnnMemory_t buffers[4];
                 for (unsigned i = 0; i < 4; ++i)
                 {
-                    const auto& t = ptr[slot[i]];
-                    buffers[i] = t.allocation->memory;
-                    p.offset[i] = uint32_t(t.offset / 4);
+                    buffers[i] = mems[slot[i]];
+                    p.offset[i] = uint32_t(offsets[slot[i]] / 4);
                 }
                 StepParams params = p;
                 params.op = op;
-                return dispatchStep(ptr[0].allocation->context, buffers, params, groups);
+                return dispatchStep(ctx, buffers, params, groups);
             };
             using S = TrainingStep;
             if (p.op >= S::swiglu)
@@ -78,29 +87,28 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                     vkdnnMemory_t buffers[5];
                     for (unsigned i = 0; i < 5; ++i)
                     {
-                        auto& t = ptr[slots[i]];
-                        buffers[i] = t.allocation->memory;
+                        buffers[i] = mems[slots[i]];
                         if (i < 4)
                         {
-                            stage.offset[i] = uint32_t(t.offset / 4);
+                            stage.offset[i] = uint32_t(offsets[slots[i]] / 4);
                         }
                         else
                         {
-                            stage.extra[0] = uint32_t(t.offset / 4);
+                            stage.extra[0] = uint32_t(offsets[slots[i]] / 4);
                         }
                     }
-                    return dispatchStep(ptr[0].allocation->context, buffers, stage, uint32_t(groups));
+                    return dispatchStep(ctx, buffers, stage, uint32_t(groups));
                 };
                 if (p.op == S::swiglu || p.op == S::swigluGrad)
                 {
                     return launch(p.op, p.rows, (p.rows + 63) / 64, 0, 1, 0, p.op == S::swiglu ? 1 : 2, 0);
                 }
-                const unsigned offsets = data.count[2] ? 2 : 0;
+                const unsigned offsetsIdx = data.count[2] ? 2 : 0;
                 const uint64_t blocks = p.rows / 16 + p.groupSize;
                 // Packed rows remain on device. Use aligned vector panels only when
                 // both reduction dimensions fit complete tiles and the row count
                 // leaves enough parallelism for the per-weight reduction.
-                const bool panel = p.rows <= uint64_t(p.groupSize) * 128 && p.inner % 32 == 0 && p.width % 64 == 0 && p.inner >= 64 && p.width >= 64 && p.groupSize >= 2 && ((ptr[0].offset | ptr[1].offset | ptr[3].offset | ptr[5].offset | ptr[6].offset | ptr[7].offset) & 15) == 0;
+                const bool panel = p.rows <= uint64_t(p.groupSize) * 128 && p.inner % 32 == 0 && p.width % 64 == 0 && p.inner >= 64 && p.width >= 64 && p.groupSize >= 2 && ((offsets[0] | offsets[1] | offsets[3] | offsets[5] | offsets[6] | offsets[7]) & 15) == 0;
                 const uint64_t panels = p.rows / 4 + p.groupSize;
                 if (p.op == S::expertLinear)
                 {
@@ -108,10 +116,10 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                     {
                         const bool smallPanel = p.rows <= uint64_t(p.groupSize) * 6;
                         const unsigned height = smallPanel ? 4 : 8;
-                        return launch(smallPanel ? S::expertPanelShort : S::expertPanel, p.rows, (p.rows / height + uint64_t(p.groupSize)) * (p.width / 8), 0, 1, offsets, 3, p.queries ? 4 : 0);
+                        return launch(smallPanel ? S::expertPanelShort : S::expertPanel, p.rows, (p.rows / height + uint64_t(p.groupSize)) * (p.width / 8), 0, 1, offsetsIdx, 3, p.queries ? 4 : 0);
                     }
                     bool small = p.rows <= uint64_t(p.groupSize) * 4 && p.inner >= 64;
-                    return launch(small ? S::expertNarrow : S::expertLinear, p.rows, small ? uint64_t(p.rows) * p.width : blocks * ((p.width + 15) / 16), 0, 1, offsets, 3, p.queries ? 4 : 0);
+                    return launch(small ? S::expertNarrow : S::expertLinear, p.rows, small ? uint64_t(p.rows) * p.width : blocks * ((p.width + 15) / 16), 0, 1, offsetsIdx, 3, p.queries ? 4 : 0);
                 }
                 unsigned delta = 3;
                 if (p.queries)
@@ -130,12 +138,12 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 {
                     const bool widePanel = p.rows > uint64_t(p.groupSize) * 24;
                     const unsigned width = widePanel ? 32 : 16;
-                    auto result = launch(widePanel ? S::expertPanelWideDX : S::expertPanelDX, p.rows, panels * (p.inner / width), delta, 1, offsets, 6, 0);
+                    auto result = launch(widePanel ? S::expertPanelWideDX : S::expertPanelDX, p.rows, panels * (p.inner / width), delta, 1, offsetsIdx, 6, 0);
                     if (result != vkdnnSuccess)
                     {
                         return result;
                     }
-                    return launch(S::expertPanelDW, p.rows, channels / 32 * (p.inner / 32) * p.groupSize, 0, delta, offsets, 7, 0);
+                    return launch(S::expertPanelDW, p.rows, channels / 32 * (p.inner / 32) * p.groupSize, 0, delta, offsetsIdx, 7, 0);
                 }
                 bool shortRows = p.rows <= uint64_t(p.groupSize) * 4;
                 bool thin = shortRows && channels >= 64;
@@ -149,16 +157,16 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                     dx = wide ? S::expertWideDX : S::expertNarrowDX;
                     dxGroups = uint64_t(p.rows) * ((p.inner + span - 1) / span);
                 }
-                auto status = launch(dx, p.rows, dxGroups, delta, 1, offsets, 6, 0);
+                auto status = launch(dx, p.rows, dxGroups, delta, 1, offsetsIdx, 6, 0);
                 if (status != vkdnnSuccess)
                 {
                     return status;
                 }
                 if (shortRows)
                 {
-                    return launch(S::expertNarrowDW, p.rows, (channels * p.inner * p.groupSize + 63) / 64, 0, delta, offsets, 7, 0);
+                    return launch(S::expertNarrowDW, p.rows, (channels * p.inner * p.groupSize + 63) / 64, 0, delta, offsetsIdx, 7, 0);
                 }
-                return launch(S::expertDW, p.rows, columns * ((p.width * (1 + p.queries) + 15) / 16) * p.groupSize, 0, delta, offsets, 7, 0);
+                return launch(S::expertDW, p.rows, columns * ((p.width * (1 + p.queries) + 15) / 16) * p.groupSize, 0, delta, offsetsIdx, 7, 0);
             }
             if (p.op == S::planCount)
             {
@@ -204,25 +212,24 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                     vkdnnMemory_t buffers[9];
                     for (unsigned i = 0; i < 8; ++i)
                     {
-                        const auto& t = ptr[slot[i]];
-                        buffers[i] = t.allocation->memory;
+                        buffers[i] = mems[slot[i]];
                         if (i < 4)
                         {
-                            p.offset[i] = uint32_t(t.offset / 4);
+                            p.offset[i] = uint32_t(offsets[slot[i]] / 4);
                         }
                         else
                         {
-                            p.extra[i - 4] = uint32_t(t.offset / 4);
+                            p.extra[i - 4] = uint32_t(offsets[slot[i]] / 4);
                         }
                     }
                     if (op == S::streamTiledGrad)
                     {
-                        buffers[8] = ptr[7].allocation->memory;
+                        buffers[8] = mems[7];
                         // Pass dK separately so offset[3] remains the mask offset.
-                        p.first = uint32_t(ptr[7].offset / 4);
+                        p.first = uint32_t(offsets[7] / 4);
                     }
                     p.op = op;
-                    return dispatchStep(ptr[0].allocation->context, buffers, p, groups, &usedTiles);
+                    return dispatchStep(ctx, buffers, p, groups, &usedTiles);
                 };
 
                 // Forward normalization keeps up to 2048 logits per row in registers.
@@ -236,7 +243,7 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 bool tiled = !localWindow && p.width >= 64 && p.rows >= 64 && (grad || p.rows > 128 || p.width < 512) && p.inner <= 128 && ((vectorDepth && p.width <= (grad ? 4096u : 2048u)) || (grad && p.inner > 64 && p.width <= 1024));
                 for (unsigned j = 0; j < 9; ++j)
                 {
-                    if (data.count[j] && ptr[j].offset % 16)
+                    if (data.count[j] && offsets[j] % 16)
                     {
                         tiled = false;
                     }

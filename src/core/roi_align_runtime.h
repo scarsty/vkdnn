@@ -9,12 +9,13 @@ vkdnnError_t roiAlignDispatch(ContextHandle context, vkdnnMemory_t* buffers, con
 
 vkdnnError_t runtimeRoiAlign(int device, RoiAlignParams params, const void* const* addresses, const uint32_t* counts)
 {
-    return guarded([&](Runtime& state)
+    vkdnnMemory_t buffers[3]{};
+    return runOnStream(
+        [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer pointers[3]{};
             size_t bytes[3];
-            vkdnnMemory_t buffers[3];
             for (int i = 0; i < 3; ++i)
             {
                 auto& ptr = pointers[i];
@@ -35,6 +36,11 @@ vkdnnError_t runtimeRoiAlign(int device, RoiAlignParams params, const void* cons
                     return vkdnnErrorNotSupported;
                 }
             }
-            return vkdnn::roiAlignDispatch(dst.allocation->context, buffers, params);
+            exec = resolveStream(state, device, dst.allocation->context);
+            return vkdnnSuccess;
+        },
+        [&](ContextHandle ctx)
+        {
+            return vkdnn::roiAlignDispatch(ctx, buffers, params);
         });
 }
