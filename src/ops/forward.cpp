@@ -148,7 +148,7 @@ vkdnnStatus_t mapStatus(vkdnnError_t status)
     }
 }
 vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescriptor_t xd, const void* x,
-    const void* beta, vkdnnTensorDescriptor_t yd, void* y, ComputeParams p)
+    const void* beta, vkdnnTensorDescriptor_t yd, void* y, ComputeParams p, bool allowExactInPlace = false)
 {
     if (!handles.count(handle))
     {
@@ -186,7 +186,7 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
     size_t xBytes = size_t(xd->count) * 4;
     if (p.op == 5) { xBytes = 0; }
     if ((p.op == 0 || p.op == 4) && p.alpha == 0) { xBytes = 0; }
-    return mapStatus(runtimeCompute(handle->device, x, xBytes, y, size_t(yd->count) * 4, p));
+    return mapStatus(runtimeCompute(handle->device, x, xBytes, y, size_t(yd->count) * 4, p, allowExactInPlace));
 }
 vkdnnStatus_t convolutionShape(vkdnnConvolutionDescriptor_t p, vkdnnTensorDescriptor_t x,
     vkdnnFilterDescriptor_t f, int& h, int& w)
@@ -762,6 +762,23 @@ vkdnnStatus_t vkdnnActivationForward(vkdnnHandle_t handle, vkdnnActivationDescri
             p.mode = a->mode;
             p.activationCoef = a->coef;
             return execute(handle, alpha, xd, x, beta, yd, y, p);
+        });
+}
+
+vkdnnStatus_t vkdnnActivationForwardInPlace(vkdnnHandle_t handle, vkdnnActivationDescriptor_t a, const void* alpha,
+    vkdnnTensorDescriptor_t xd, const void* x, const void* beta, vkdnnTensorDescriptor_t yd, void* y)
+{
+    return guarded([&]
+        {
+            if (!activations.count(a) || !a->initialized || !tensor(xd) || !tensor(yd) || !equal(xd, yd))
+            {
+                return VKDNN_STATUS_BAD_PARAM;
+            }
+            ComputeParams p{};
+            p.nan = a->nan;
+            p.mode = a->mode;
+            p.activationCoef = a->coef;
+            return execute(handle, alpha, xd, x, beta, yd, y, p, true);
         });
 }
 

@@ -198,7 +198,7 @@ vkdnnError_t vkSetDevice(int device)
         });
 }
 
-vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params)
+vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace)
 {
     VKDNN_PROFILE_SCOPE("api.compute." + std::to_string(params.op));
     vkdnnMemory_t srcMem = nullptr, dstMem = nullptr;
@@ -213,7 +213,7 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
             if (source.allocation->device != device || destination.allocation->device != device) { return vkdnnErrorInvalidDevice; }
             if (source.offset % 4 || destination.offset % 4) { return vkdnnErrorInvalidValue; }
             if ((source.offset + xBytes) / 4 > UINT32_MAX || (destination.offset + yBytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-            bool exactInPlace = (params.op == 2 || params.op == 3 || params.op == 13) && source.offset == destination.offset && xBytes == yBytes;
+            bool exactInPlace = (allowExactInPlace || params.op == 2 || params.op == 3 || params.op == 13) && source.offset == destination.offset && xBytes == yBytes;
             if (xBytes && source.allocation == destination.allocation && !exactInPlace)
             {
                 if (source.offset < destination.offset + yBytes && destination.offset < source.offset + xBytes)

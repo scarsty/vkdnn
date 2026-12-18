@@ -964,6 +964,8 @@ struct vkdnnMemory
     VkDeviceSize size = 0;
     VkDeviceSize capacity = 0;
     VkDeviceAddress address = 0;
+    void* mapped = nullptr;
+    bool coherent = false;
 };
 
 struct vkdnnContext
@@ -1159,6 +1161,7 @@ struct vkdnnContext
             compute.clear();
             if (tuningQueries) { vkDestroyQueryPool(device, tuningQueries, nullptr); }
             if (windowQueries) { vkDestroyQueryPool(device, windowQueries, nullptr); }
+            if (staging.mapped && staging.allocation) { vkUnmapMemory(device, staging.allocation); }
             if (staging.buffer) { vkDestroyBuffer(device, staging.buffer, nullptr); }
             if (staging.allocation) { vkFreeMemory(device, staging.allocation, nullptr); }
             if (reduction.buffer) { vkDestroyBuffer(device, reduction.buffer, nullptr); }
@@ -1328,7 +1331,8 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     if (convolutionSpec)
     {
         const auto& p = *static_cast<const ConvolutionParams*>(params);
-        spec = { p.w, p.h, p.ow, p.oh, p.c, p.k, p.ph, p.pw, p.n };
+        const uint32_t specBatch = (padSpec || code == convolutionDirectTiledSpirv) ? 0u : p.n;
+        spec = { p.w, p.h, p.ow, p.oh, p.c, p.k, p.ph, p.pw, specBatch };
         if (code == convolutionDwStrideVectorPartialSpirv)
         {
             spec[9] = p.kh;
@@ -2461,7 +2465,11 @@ static vkdnnError_t measuredRoute(ContextHandle context, const vkdnnContext::Rou
         {
             cached = searchCached(true);
         }
-        if (cached >= 0) { return dispatch(cached, output, offset); }
+        if (cached >= 0)
+        {
+            context->measuredRoutes.emplace(key, cached);
+            return dispatch(cached, output, offset);
+        }
     }
     if (!allowTuning) { return dispatch(0, output, offset); }
     vkdnnMemory_t scratch = nullptr;
@@ -8489,6 +8497,7 @@ DeviceRegistry& registry()
 
 void releaseBuffer(ContextHandle handle, vkdnnMemory& memory)
 {
+    if (memory.mapped && memory.allocation) { vkUnmapMemory(handle->device, memory.allocation); }
     if (memory.buffer) { vkDestroyBuffer(handle->device, memory.buffer, nullptr); }
     if (memory.allocation) { vkFreeMemory(handle->device, memory.allocation, nullptr); }
     memory = {};
@@ -8548,6 +8557,7 @@ vkdnnError_t allocateBuffer(ContextHandle handle, VkDeviceSize bytes,
     }
     memory.size = bytes;
     memory.capacity = requirements.size;
+    memory.coherent = (properties.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     if (addressable)
     {
         VkBufferDeviceAddressInfo addressInfo{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
@@ -8565,37 +8575,70 @@ bool validRange(ContextHandle handle, vkdnnMemory_t memory, size_t offset, size_
 
 vkdnnError_t copyBufferRegions(ContextHandle handle, VkBuffer dst, VkBuffer src, uint32_t count, const VkBufferCopy* regions)
 {
-    auto status = flushSubmissions(handle);
-    if (status != vkdnnSuccess) { return status; }
-    VkResult result = vkResetCommandPool(handle->device, handle->pool, 0);
-    if (result != VK_SUCCESS) { return resultStatus(result); }
-    VkCommandBufferBeginInfo begin{};
-    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    result = vkBeginCommandBuffer(handle->command, &begin);
-    if (result != VK_SUCCESS) { return resultStatus(result); }
+    VkCommandBuffer command = handle->command;
+    VkFence fence = handle->fence;
+    const bool merged = handle->queuedSubmissionCount > 0;
+    VkResult result = VK_SUCCESS;
+    if (merged)
+    {
+        command = handle->queuedSubmissions[0]->command;
+        fence = handle->queuedSubmissions[0]->fence;
+    }
+    else
+    {
+        result = vkResetCommandPool(handle->device, handle->pool, 0);
+        if (result != VK_SUCCESS) { return resultStatus(result); }
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        result = vkBeginCommandBuffer(command, &begin);
+        if (result != VK_SUCCESS) { return resultStatus(result); }
+    }
     VkMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(handle->command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-    vkCmdCopyBuffer(handle->command, src, dst, count, regions);
+    vkCmdCopyBuffer(command, src, dst, count, regions);
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(handle->command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-    result = vkEndCommandBuffer(handle->command);
+    result = vkEndCommandBuffer(command);
     if (result != VK_SUCCESS) { return resultStatus(result); }
-    result = vkResetFences(handle->device, 1, &handle->fence);
+    result = vkResetFences(handle->device, 1, &fence);
     if (result != VK_SUCCESS) { return resultStatus(result); }
     VkSubmitInfo submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &handle->command;
-    result = submitQueue(handle, &submit, handle->fence);
+    submit.pCommandBuffers = &command;
+    result = submitQueue(handle, &submit, fence);
     if (result != VK_SUCCESS) { return resultStatus(result); }
-    return resultStatus(vkWaitForFences(handle->device, 1, &handle->fence, VK_TRUE, UINT64_MAX));
+    if (merged)
+    {
+        for (uint32_t index = 0; index < handle->queuedSubmissionCount; ++index)
+        {
+            handle->queuedSubmissions[index]->completionFence = fence;
+        }
+        handle->queuedSubmissionCount = 0;
+    }
+    result = vkWaitForFences(handle->device, 1, &fence, VK_TRUE, UINT64_MAX);
+    if (result == VK_SUCCESS)
+    {
+        for (auto& submission : handle->submissions)
+        {
+            if (submission && submission->pending)
+            {
+                submission->pending = false;
+                submission->completionFence = VK_NULL_HANDLE;
+            }
+#ifdef VKDNN_PROFILE
+            if (submission) { submission->collect(); }
+#endif
+        }
+    }
+    return resultStatus(result);
 }
 
 // A padded staging range preserves neighboring bytes for unaligned transfers.
@@ -8613,14 +8656,7 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
 #ifdef VKDNN_TRANSFER_TRACE
     using Clock = std::chrono::steady_clock;
     auto entered = Clock::now();
-#endif
-    if (handle->asynchronous)
-    {
-        auto status = synchronizeContext(handle);
-        if (status != vkdnnSuccess) { return status; }
-    }
-#ifdef VKDNN_TRANSFER_TRACE
-    auto synced = Clock::now();
+    auto synced = entered;
 #endif
     VkDeviceSize start = offset & ~VkDeviceSize(3);
     VkDeviceSize end = (offset + bytes + VkDeviceSize(3)) & ~VkDeviceSize(3);
@@ -8632,7 +8668,8 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
         status = allocateBuffer(handle, end - start, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, staging, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         if (status != vkdnnSuccess) { return status; }
     }
-    if (!upload || start != offset || end != offset + bytes)
+    const bool needReadback = !upload || start != offset || end != offset + bytes;
+    if (needReadback)
     {
         status = copyBuffer(handle, staging.buffer, 0, memory->buffer, start, end - start);
         if (status != vkdnnSuccess) { return status; }
@@ -8640,9 +8677,12 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
 #ifdef VKDNN_TRANSFER_TRACE
     auto prepared = Clock::now();
 #endif
-    void* mapped = nullptr;
-    VkResult result = vkMapMemory(handle->device, staging.allocation, 0, VK_WHOLE_SIZE, 0, &mapped);
-    if (result != VK_SUCCESS) { return resultStatus(result); }
+    VkResult result = VK_SUCCESS;
+    if (!staging.mapped)
+    {
+        result = vkMapMemory(handle->device, staging.allocation, 0, VK_WHOLE_SIZE, 0, &staging.mapped);
+        if (result != VK_SUCCESS) { return resultStatus(result); }
+    }
 #ifdef VKDNN_TRANSFER_TRACE
     auto mappedAt = Clock::now();
 #endif
@@ -8650,21 +8690,27 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
     range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
     range.memory = staging.allocation;
     range.size = VK_WHOLE_SIZE;
-    result = vkInvalidateMappedMemoryRanges(handle->device, 1, &range);
+    if (needReadback && !staging.coherent)
+    {
+        result = vkInvalidateMappedMemoryRanges(handle->device, 1, &range);
+    }
 #ifdef VKDNN_TRANSFER_TRACE
     auto invalidated = Clock::now();
     auto copied = invalidated;
 #endif
     if (result == VK_SUCCESS)
     {
-        auto* data = static_cast<unsigned char*>(mapped) + (offset - start);
+        auto* data = static_cast<unsigned char*>(staging.mapped) + (offset - start);
         if (upload)
         {
             std::memcpy(data, host, bytes);
 #ifdef VKDNN_TRANSFER_TRACE
             copied = Clock::now();
 #endif
-            result = vkFlushMappedMemoryRanges(handle->device, 1, &range);
+            if (!staging.coherent)
+            {
+                result = vkFlushMappedMemoryRanges(handle->device, 1, &range);
+            }
         }
         else
         {
@@ -8677,7 +8723,6 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
 #ifdef VKDNN_TRANSFER_TRACE
     auto flushed = Clock::now();
 #endif
-    vkUnmapMemory(handle->device, staging.allocation);
     if (result != VK_SUCCESS) { return resultStatus(result); }
 #ifdef VKDNN_TRANSFER_TRACE
     auto staged = Clock::now();

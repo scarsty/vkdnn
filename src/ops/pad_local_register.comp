@@ -67,8 +67,8 @@ void main()
     {
         uint cols = (OW + 1) / 2, tiles = cols * ((OH + 1) / 2), blocks = (tiles + 63) / 64, channels = (K + 3) / 4, g = gl_WorkGroupID.x;
         uint n = g / blocks / channels, oc = g / blocks % channels * 4 + lane / 64, t = g % blocks * 64 + lane % 64;
-        if (n >= N || oc >= K || t >= tiles) { return; }
-        uint row = t / cols * 2, col = t % cols * 2, wb = N * C * tiles * 16;
+        if (n >= p.n || oc >= K || t >= tiles) { return; }
+        uint row = t / cols * 2, col = t % cols * 2, wb = p.n * C * tiles * 16;
         float acc[16];
         for (uint i = 0; i < 16; ++i) { acc[i] = 0; }
         bool bad = false;
@@ -123,7 +123,7 @@ void main()
     uint firstTile = groupIndex % blocks * 16;
     uint channel = firstChannel + lane / 16, tile = firstTile + lane % 16;
     uint row = tile / cols * 2, column = tile % cols * 2;
-    uint weightBase = N * C * tiles * 16;
+    uint weightBase = p.n * C * tiles * 16;
     float sums[16];
     bool tileBad = false, channelBad = false;
     if (lane == 0)

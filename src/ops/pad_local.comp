@@ -74,7 +74,7 @@ void main()
     uint firstTile = groupIndex % blocks * 16;
     uint channel = firstChannel + lane / 16, tile = firstTile + lane % 16;
     uint row = tile / cols * 2, column = tile % cols * 2;
-    uint weightBase = N * C * tiles * 16;
+    uint weightBase = p.n * C * tiles * 16;
     float sums[16];
     for (uint entry = 0; entry < 16; ++entry) { sums[entry] = 0.0; }
     if (p.alpha != 0.0)

@@ -1,3 +1,4 @@
+#include "../core/compute_internal.h"
 #include "vkdnn/vkdnn.h"
 #include <cstddef>
 #include <cstdint>
@@ -189,7 +190,7 @@ vkdnnStatus_t vkdnnActivationForwardExWithCoef(vkdnnHandle_t handle, vkdnnTensor
     VKDNN_HELPER_CHECK(set(inputDesc, input));
     VKDNN_HELPER_CHECK(set(outputDesc, output));
     Output temporary;
-    bool direct = (softmax && input.data == output.data) || !overlaps(output.data, bytes(output), input.data, bytes(input));
+    bool direct = (input.data == output.data) || !overlaps(output.data, bytes(output), input.data, bytes(input));
     VKDNN_HELPER_CHECK(temporary.initialize(output, output.data, beta, direct));
     if (softmax)
     {
@@ -201,7 +202,7 @@ vkdnnStatus_t vkdnnActivationForwardExWithCoef(vkdnnHandle_t handle, vkdnnTensor
     }
     else
     {
-        VKDNN_HELPER_CHECK(vkdnnActivationForward(handle, descriptor.value, &alpha, inputDesc.value, input.data, &beta, outputDesc.value, temporary.data));
+        VKDNN_HELPER_CHECK(vkdnnActivationForwardInPlace(handle, descriptor.value, &alpha, inputDesc.value, input.data, &beta, outputDesc.value, temporary.data));
     }
     return temporary.commit();
 }

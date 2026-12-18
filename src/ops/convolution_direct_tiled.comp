@@ -38,7 +38,7 @@ void main()
         uint plane = group / cols / rows, batch = plane / C, ic = plane % C;
         uint col = group % cols * 32 + lane % 32, row = group / cols % rows * 2 + lane / 32;
         if (splitChannels) { row = group / cols % rows; }
-        if (batch >= N || col >= OW || row >= OH) { return; }
+        if (batch >= p.n || col >= OW || row >= OH) { return; }
         vec4 sums = vec4(0);
         uint firstChannel = splitChannels && lane >= 32 ? K / 2 : 0;
         uint lastChannel = splitChannels && lane < 32 ? K / 2 : K;
@@ -88,7 +88,7 @@ void main()
         uint cols = (W + 31) / 32, rows = (H + 7) / 8;
         uint plane = group / cols / rows, batch = plane / ((C + 3) / 4), ic = plane % ((C + 3) / 4) * 4;
         uint col = group % cols * 32 + lane % 32, row = group / cols % rows * 8 + lane / 32 * 4;
-        if (batch >= N || col >= W || row >= H) { return; }
+        if (batch >= p.n || col >= W || row >= H) { return; }
         vec4 sums[4];
         for (uint c = 0; c < 4; ++c) { sums[c] = vec4(0); }
         bool interior = col >= 2 && col + 2 < OW && row >= 2 && row + 5 < OH;
@@ -167,7 +167,7 @@ void main()
         uint part = group / owners, key = group % owners, ic = key % C, oc = key / C * 4;
         vec4 sums[kernelRows * 5];
         for (uint j = 0; j < kernelRows * 5; ++j) { sums[j] = vec4(0); }
-        uint columns = (OW + 1) / 2, pairs = N * OH * columns;
+        uint columns = (OW + 1) / 2, pairs = p.n * OH * columns;
         uint blocks = (pairs + 63) / 64, span = (blocks + p.nan - 1) / p.nan;
         uint begin = part * span * 64, end = min(pairs, (part + 1) * span * 64);
         if (OP == 41)
@@ -254,7 +254,7 @@ void main()
         uint part = group % p.nan, key = group / p.nan, fy = key % 5, ic = key / 5 % C, oc = key / 5 / C * 4;
         vec4 sums[5];
         for (uint j = 0; j < 5; ++j) { sums[j] = vec4(0); }
-        for (uint i = part * 64 + lane; i < N * OH * OW; i += p.nan * 64)
+        for (uint i = part * 64 + lane; i < p.n * OH * OW; i += p.nan * 64)
         {
             uint col = i % OW, row = i / OW % OH + fy - 2, batch = i / OW / OH;
             if (row >= H) { continue; }
@@ -291,7 +291,7 @@ void main()
         group += gl_WorkGroupID.y * gl_NumWorkGroups.x;
         uint cols = (OW + 31) / 32, rows = (OH + 1) / 2, channels = (K + 15) / 16;
         uint tile = group / channels, batch = tile / cols / rows;
-        if (batch >= N) { return; }
+        if (batch >= p.n) { return; }
         uint ox = tile % cols * 32, oy = tile / cols % rows * 2, oc = group % channels * 16;
         uint col = ox + lane % 32, row = oy + lane / 32;
         float sums[16];
@@ -334,7 +334,7 @@ void main()
     {
         uint split = group % p.nan, weight = group / p.nan, fy = weight % 25 / 5, fx = weight % 5, ic = weight / 25 % C, oc = weight / 25 / C;
         float val = 0.0;
-        for (uint i = split * 64 + lane; i < N * H * W; i += p.nan * 64)
+        for (uint i = split * 64 + lane; i < p.n * H * W; i += p.nan * 64)
         {
             uint batch = i / (H * W), row = i / W % H, col = i % W;
             val += x[VKDNN_INDEX(p.aOffset + (batch * C + ic) * H * W + row * W + col)] * w[VKDNN_INDEX(p.bOffset + ((batch * K + oc) * OH + row + 4 - fy) * OW + col + 4 - fx)];
