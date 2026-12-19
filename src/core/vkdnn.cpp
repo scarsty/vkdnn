@@ -2547,10 +2547,10 @@ static vkdnnError_t linearPanel(ContextHandle context, vkdnnMemory_t* buffers, c
 
     // Split a long reduction when two sets of full panels fit in a single wave.
     // Leave shorter grids to shortLinearGrid and merge the bias exactly once.
-    const bool nvidia = context->properties.vendorID == 0x10de;
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
     const uint32_t columns = (p.k - 1) / 128 + 1;
     const uint64_t panels = uint64_t(p.w / 128) * columns;
-    if (nvidia && !rows96 && !tail && p.w >= 2048 && p.w % 128 == 0 && p.k >= 1024 && p.k % 64 == 0 && p.c >= 512 && p.c <= 2048 && p.c % 16 == 0
+    if (vendor == DeviceVendor::Nvidia && !rows96 && !tail && p.w >= 2048 && p.w % 128 == 0 && p.k >= 1024 && p.k % 64 == 0 && p.c >= 512 && p.c <= 2048 && p.c % 16 == 0
         && panels >= 832 && buffers[0]->address && buffers[1]->address
         && limits.maxComputeSharedMemorySize >= 2 * 16 * (136 + 128) * sizeof(float) && context->preserveFloat32)
     {
@@ -2579,13 +2579,13 @@ static vkdnnError_t linearPanel(ContextHandle context, vkdnnMemory_t* buffers, c
         else if (p.w >= 1536) { mode = 3u; }
         return dispatchBuffers(context, buffers, 4, gemmNnShortRowAddressBiasSpirv, &panel, sizeof(panel), p.w / 128, columns, mode);
     }
-    if (prefetch && nvidia && p.c >= 512 && p.c % 64 == 0 && panels >= 64 && panels <= 85)
+    if (prefetch && vendor == DeviceVendor::Nvidia && p.c >= 512 && p.c % 64 == 0 && panels >= 64 && panels <= 85)
     {
         auto status = splitLinearPanel(context, buffers, p, 2);
         if (status != vkdnnErrorNotSupported) { return status; }
     }
     // Compare the 64-row kernel with an overlapping last 128-row panel.
-    const bool shifted = nvidia && resources && limits.maxComputeSharedMemorySize >= 32768 && p.c <= 65536 && p.w % 128 == 64 && p.k >= 2048;
+    const bool shifted = vendor == DeviceVendor::Nvidia && resources && limits.maxComputeSharedMemorySize >= 32768 && p.c <= 65536 && p.w % 128 == 64 && p.k >= 2048;
     auto run = [&](int variant, vkdnnMemory_t out, size_t offset)
     {
         auto stage = p;

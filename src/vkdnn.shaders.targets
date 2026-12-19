@@ -75,6 +75,7 @@
     <VkDnnShader Include="convolution_dw_stride_direct_wide;convolution_dw_stride_slim;convolution_dw_stride_rgb_panel;convolution_dw_stride_packed_merge;convolution_dw_row_aligned;convolution_dw_stride_channel_vector;convolution_dw_stride_vector_partial;convolution_dw_stride_tap_merge;convolution_dw_stride_transpose_merge;gemm_tn_register_tile;gemm_tn_square_panel;gemm_nn_register_tile;gemm_nn_vector_panel;gemm_nn_square_panel;gemm_nn_row_panel;gemm_nn_short_row_panel;gemm_nn_short_row_panel_address;gemm_nn_short_row_panel_address_bias;gemm_scalar_panel;gemm_nn_column_panel;gemm_nn_tall_column_panel;gemm_nt_register_tile;gemm_nt_wide_panel;gemm_nt_square_panel;gemm_nt_column_panel;gemm_nt_split_panel;gemm_nt_split_tall;gemm_nt_column_merge;gemm_nt_compact_panel" Preserve="true" />
     <VkDnnShader Include="convolution_stride_forward_panel;convolution_stride_forward_block;convolution_stride_forward_packed;convolution_stride_forward_rgb;convolution_dx_stride_ordered_phase;convolution_dx_stride_compact_phase;convolution_dx_stride_weight_panel;convolution_dx_stride_packed_phase;convolution_dx_rgb_window;convolution_dx_stride_rgb" Preserve="true" />
     <VkDnnShader Include="convolution_point_panel" Preserve="true" />
+    <VkDnnShader Include="convolution_point_dx_transpose" Preserve="true" />
     <VkDnnShader Include="convolution_point_batch" Preserve="true" />
     <VkDnnShader Include="convolution_point_wide" Preserve="true" />
     <VkDnnShader Include="convolution_point_batch_filter" Source="ops\convolution_point_batch.comp" Preserve="true" Flags="-PointFilter" />
@@ -86,6 +87,7 @@
     <VkDnnShader Include="softmax_subgroup_forward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector" />
 
     <VkDnnShader Include="softmax_subgroup_backward" Source="ops\softmax_subgroup.comp" Preserve="true" Flags="-SoftmaxVector -SoftmaxBackward" />
+    <VkDnnShader Include="loss_mean;stride_pair_image;stride_pair_filter;stride_pair_tail;narrow_image;narrow_filter;winograd_image;winograd_filter_transform;winograd_filter_product;winograd_filter_fold;linear_row_tail;linear_prefetch;gemm_nt_prefetch;linear_vector;linear_forward;linear_weight;point_scalar;stride3_rows;stride3_small_input;group_plane;depthwise_plane;layer_rows;convolution_rgb_seven;convolution_crop_rgb;convolution_dx_crop_rgb;convolution_spatial_panel;convolution_patch_panel;convolution_dw_patch_small;convolution_patch_small;convolution_bias_rows" Preserve="true" />
     <VkDnnShader Include="absmax" Flags="-O" />
     <VkDnnShader Include="block_selection" Source="ops\training_steps.comp" Flags="-O -DSELECT_SUBGROUP" />
     <VkDnnShader Include="streaming_attention" Flags="-O" />
