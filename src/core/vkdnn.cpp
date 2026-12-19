@@ -895,6 +895,13 @@ static constexpr uint32_t convolutionPointPanelSpirv64[] =
 #include "convolution_point_panel_index64_spv.inc"
     ;
 static constexpr vkdnn::ShaderBinary convolutionPointPanelSpirv[] = { convolutionPointPanelSpirv32, convolutionPointPanelSpirv64 };
+static constexpr uint32_t convolutionPointDxTransposeSpirv32[] =
+#include "convolution_point_dx_transpose_spv.inc"
+    ;
+static constexpr uint32_t convolutionPointDxTransposeSpirv64[] =
+#include "convolution_point_dx_transpose_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionPointDxTransposeSpirv[] = { convolutionPointDxTransposeSpirv32, convolutionPointDxTransposeSpirv64 };
 static constexpr uint32_t pointPanel = VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL;
 static_assert(pointPanel == uint32_t(VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL));
 static constexpr uint32_t pointBatch = VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH;
@@ -2328,8 +2335,8 @@ vkdnnError_t vkdnn::layerRows(ContextHandle context, vkdnnMemory_t* buffers, con
                 if (status != vkdnnSuccess) { return status; }
                 stage.backward = 4;    // Compute dX independently per row.
                 uint32_t dxLanes = 64;
-                if (p.width >= 1024) { dxLanes = 256; }
-                else if (p.width >= 384) { dxLanes = 128; }
+                if (p.width >= 1536) { dxLanes = 256; }
+                else if (p.width >= 1024) { dxLanes = 128; }
                 return dispatchBuffers(context, buffers, 7, code, &stage, sizeof(stage), p.rows, 1, dxLanes);
             }
         }
@@ -3087,8 +3094,9 @@ static bool pointPanelGrid(ContextHandle context, const ConvolutionParams& p, ui
     const uint32_t reduction = dx ? p.k : p.c, outputs = dx ? p.c : p.k;
     const uint64_t area = uint64_t(p.h) * p.w;
     const auto& limits = context->properties.limits;
+    const uint32_t panelReduction = dx ? std::min(reduction, 128u) : reduction;
     if (!area || !reduction || !outputs || !p.n || area > UINT32_MAX - 63 || outputs > UINT32_MAX - 15
-        || !context->preserveFloat32 || uint64_t(reduction) * (64 + 16) * sizeof(float) > limits.maxComputeSharedMemorySize
+        || !context->preserveFloat32 || uint64_t(panelReduction) * (64 + 16) * sizeof(float) > limits.maxComputeSharedMemorySize
         || limits.maxComputeWorkGroupSize[0] < 128 || limits.maxComputeWorkGroupInvocations < 128)
     {
         return false;
@@ -4447,7 +4455,7 @@ static vkdnnError_t convolutionScalarPanel(ContextHandle context, vkdnnMemory_t 
 }
 static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, uint32_t splits, int implementation = -1, bool scalarOutput = false, bool allowTuning = true)
 {
-    const ConvolutionRoutes routes{ params, context->properties.limits, context->preserveFloat32 };
+    const ConvolutionRoutes routes{ params, context->properties.limits, context->preserveFloat32, deviceVendorFromId(context->properties.vendorID) };
     static constexpr uint32_t groupPlaneSpirv32[] =
 #include "group_plane_spv.inc"
         ;
@@ -5078,17 +5086,43 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         const uint32_t reduction = dx ? params.k : params.c, outputs = dx ? params.c : params.k;
         struct
         {
-            uint32_t area, channels, outputs, batches, transposeWeights, srcOffset, weightOffset, dstOffset;
+            uint32_t area, channels, outputs, batches, transposeWeights, totalChannels, srcOffset, weightOffset, dstOffset;
             float alpha, beta;
-        } panel{ uint32_t(area), reduction, outputs, params.n, uint32_t(dx), params.aOffset, params.bOffset, params.cOffset, params.alpha, params.beta };
+        } panel{ uint32_t(area), reduction, outputs, params.n, uint32_t(dx), reduction, params.aOffset, params.bOffset, params.cOffset, params.alpha, params.beta };
         vkdnnMemory_t buffers[] = { x, w, y };
         if (dx)
         {
             std::swap(buffers[0], buffers[1]);
             std::swap(panel.srcOffset, panel.weightOffset);
         }
+        if (dx && reduction > 128)
+        {
+            panel.channels = 128;
+        }
+        // Transposed dX tile. It keeps a 16-channel weight panel and a 64-position
+        // dY panel in shared memory, so each weight element is reused across four
+        // contiguous output positions. Keep the original panel for tiny reductions
+        // where its lower launch overhead wins.
+        if (dx && area >= 256 && params.k >= 32 && params.c >= 16
+            && params.k <= UINT32_MAX - 31 && params.c <= UINT32_MAX - 15)
+        {
+            const uint32_t gx = (area + 63) / 64;
+            const uint32_t gy = ((params.c + 31) / 32) * params.n;
+            if (gx <= context->properties.limits.maxComputeWorkGroupCount[0]
+                && gy <= context->properties.limits.maxComputeWorkGroupCount[1])
+            {
+                struct DxPanel
+                {
+                    uint32_t area, channels, outputs, batches, srcOffset, weightOffset, dstOffset;
+                    float alpha, beta;
+                } d{ area, params.c, params.k, params.n, params.bOffset, params.aOffset, params.cOffset, params.alpha, params.beta };
+                vkdnnMemory_t dxBuffers[] = { x, w, y };
+                return dispatchBuffers(context, dxBuffers, 3, convolutionPointDxTransposeSpirv,
+                    &d, sizeof(d), gx, gy);
+            }
+        }
         return dispatchBuffers(context, buffers, 3, convolutionPointPanelSpirv,
-            &panel, sizeof(panel), groupsX, groupsY, reduction);
+            &panel, sizeof(panel), groupsX, groupsY, panel.channels);
     }
     auto chooseImplementation = [&](int variants = 2, bool outputParityMatters = false, uint32_t inputFlags = 0)
     {
@@ -6109,7 +6143,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         const auto& limits = context->properties.limits;
         const uint64_t area = uint64_t(params.oh) * params.ow;
         const uint64_t plane = uint64_t(params.h) * params.w;
-        const uint64_t spatialGroups = area / stridePanelSpatial * params.n;
+        const uint64_t spatialGroups = (area + stridePanelSpatial - 1) / stridePanelSpatial * params.n;
         const uint64_t xLimit = UINT32_MAX - params.aOffset;
         const uint64_t wLimit = UINT32_MAX - params.bOffset;
         if (params.nan == 15 && params.alpha != 0 && params.groups == 1 && params.mode == 1
@@ -6126,11 +6160,11 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         }
         if (params.nan == 15 && params.mode == 1 && params.groups == 1 && params.alpha != 0 && params.fc == params.c
             && params.kh == 3 && params.kw == 3 && params.ph == 1 && params.pw == 1 && params.sh == 2 && params.sw == 2 && params.dh == 1 && params.dw == 1
-            && params.h == 2 * uint64_t(params.oh) && params.w == 2 * uint64_t(params.ow) && area % stridePanelSpatial == 0
-            && area <= UINT32_MAX && plane <= UINT32_MAX && params.n && params.c > 1024 / (3 * 8) && params.c % 16 == 0 && params.k % stridePanelOutputs == 0
+            && params.h == 2 * uint64_t(params.oh) && params.w == 2 * uint64_t(params.ow)
+            && area <= UINT32_MAX && plane <= UINT32_MAX && params.n && params.c >= 16
             && plane <= xLimit / params.n / params.c && params.k && params.k <= wLimit / 9 / params.c
             && params.count <= UINT32_MAX - params.cOffset && spatialGroups && spatialGroups <= limits.maxComputeWorkGroupCount[0]
-            && params.k / stridePanelOutputs <= limits.maxComputeWorkGroupCount[1] && context->preserveFloat32
+            && (params.k + stridePanelOutputs - 1) / stridePanelOutputs <= limits.maxComputeWorkGroupCount[1] && context->preserveFloat32
             && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128
             && limits.maxComputeSharedMemorySize >= 16 * (stridePanelSpatial + stridePanelOutputs) * sizeof(float)
             && x->size <= limits.maxStorageBufferRange && w->size <= limits.maxStorageBufferRange && y->size <= limits.maxStorageBufferRange)
@@ -6143,8 +6177,10 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
                 stage.op = 96;
                 const uint64_t panels = spatialGroups * (params.k / stridePanelOutputs);
                 uint32_t lanes = 0;
-                if (params.c >= 128 && params.c % 32 == 0 && panels <= 336 && limits.maxComputeSharedMemorySize >= 12288) { lanes = 128; }
-                else if (params.c < 128 && params.k % 64 == 0 && panels >= 512 && limits.maxComputeSharedMemorySize >= 8192 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256) { lanes = 256; }
+                if (area % stridePanelSpatial == 0 && params.c >= 128 && params.c % 32 == 0 && params.k % 64 == 0
+                    && panels <= 336 && limits.maxComputeSharedMemorySize >= 12288) { lanes = 128; }
+                else if (area % stridePanelSpatial == 0 && params.c < 128 && params.c % 32 == 0 && params.k % 64 == 0
+                    && panels >= 512 && limits.maxComputeSharedMemorySize >= 8192 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256) { lanes = 256; }
                 if (lanes && params.c % 32 == 0 && limits.maxComputeSharedMemorySize >= 32 * (stridePanelSpatial + lanes / 4) * sizeof(float))
                 {
                     const uint64_t pairs = uint64_t(params.c) * params.k;
@@ -6997,7 +7033,7 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
             // panel in the final even if that one timestamp was an outlier.
             auto direct = params;
             direct.nan = 1;
-            const ConvolutionRoutes routes{ direct, context->properties.limits, context->preserveFloat32 };
+            const ConvolutionRoutes routes{ direct, context->properties.limits, context->preserveFloat32, deviceVendorFromId(context->properties.vendorID) };
             // Bound transform verification by area so thin planes also qualify when the
             // first timing would otherwise eliminate it from a close comparison.
             const bool verifyTransform = verifyPlane && (thinForward || winogradBackward || (params.op == 2 && params.groups > 1)) && choice.microseconds.count(transform);
@@ -7263,7 +7299,12 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
     // Keep a single wave of 104-column panels for aligned NT products. Longer
     // reductions stop benefiting once the inputs outgrow the measured cache window.
     constexpr uint64_t ntColumnInputLimit = 88ull * 1024 * 1024 / sizeof(float);
-    const bool preferColumn = fullPanels && tiles / 4 >= 128 && tiles / 4 <= 168 && params.k >= 1024 && params.k <= 7168
+    // A 128-panel grid with a long, narrow reduction leaves the 5090
+    // under-occupied in the column schedule. The regular prefetch panel keeps
+    // more independent 128x128 tiles active for this range of shapes.
+    const bool narrowLongGrid = tiles / 4 == 128 && params.n <= 1024 && params.k >= 3584 && params.k <= 4608;
+    const bool preferColumn = fullPanels && !narrowLongGrid
+        && tiles / 4 >= 128 && tiles / 4 <= 168 && params.k >= 1024 && params.k <= 7168
         && uint64_t(params.m) + params.n <= ntColumnInputLimit / params.k && uint64_t(groupsM / 2) * ((uint64_t(params.n) + ntPanelColumns - 1) / ntPanelColumns) <= 170;
     // A four-plane split assigns two whole panels per group in the third
     // plane and eight in the last. Keep it within two waves on this grid.

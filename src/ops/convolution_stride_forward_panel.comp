@@ -23,22 +23,25 @@ void main()
 {
     const uint lane = gl_LocalInvocationID.x;
     const uint area = p.oh * p.ow, plane = p.h * p.width;
-    const uint batchesPerGrid = area / spatialTile;
-    const uint batch = gl_WorkGroupID.x / batchesPerGrid;
-    const uint firstPos = gl_WorkGroupID.x % batchesPerGrid * spatialTile;
+    const uint spatialTiles = (area + spatialTile - 1) / spatialTile;
+    const uint batch = gl_WorkGroupID.x / spatialTiles;
+    const uint firstPos = gl_WorkGroupID.x % spatialTiles * spatialTile;
     const uint firstK = gl_WorkGroupID.y * channelTile;
     const uint threadPos = lane % 16, threadK = lane / 16;
     const uvec4 positions = firstPos + 4 * threadPos + uvec4(0, 1, 2, 3);
+    const bvec4 positionValid = lessThan(positions, uvec4(area));
     const uvec4 rows = positions / p.ow * 2, cols = positions % p.ow * 2;
     precise vec4 accum[4] = vec4[4](vec4(0), vec4(0), vec4(0), vec4(0));
     for (uint tap = 0; tap < 9; ++tap)
     {
         const uint ty = tap / 3, tx = tap % 3;
         const uvec4 iy = rows + ty - 1, ix = cols + tx - 1;
-        const bvec4 valid = mix(bvec4(false), lessThan(ix, uvec4(p.width)), lessThan(iy, uvec4(p.h)));
+        const bvec4 spatialValid = mix(bvec4(false), lessThan(ix, uvec4(p.width)), lessThan(iy, uvec4(p.h)));
+        const bvec4 valid = bvec4(positionValid.x && spatialValid.x, positionValid.y && spatialValid.y,
+            positionValid.z && spatialValid.z, positionValid.w && spatialValid.w);
         const uint loadPos = firstPos + lane % spatialTile;
         const uint loadY = loadPos / p.ow * 2 + ty - 1, loadX = loadPos % p.ow * 2 + tx - 1;
-        const bool loadValid = loadY < p.h && loadX < p.width;
+        const bool loadValid = loadPos < area && loadY < p.h && loadX < p.width;
         const uint src = p.aOffset + batch * p.c * plane + loadY * p.width + loadX;
         const uint weightBase = p.bOffset + ((firstK + lane / depth) * p.c + lane % depth) * 9 + tap;
         // Padding validity is constant for every channel of this tap.
@@ -49,11 +52,14 @@ void main()
             [[unroll]] for (uint d = 0; d < depth; d += 2)
             {
                 const uint ch = d + lane / spatialTile;
-                panelX[ch][(lane % spatialTile) / 4][lane % 4] = loadValid ? x[VKDNN_INDEX(src + (base + ch) * plane)] : 0.0;
+                panelX[ch][(lane % spatialTile) / 4][lane % 4] = loadValid && base + ch < p.c ? x[VKDNN_INDEX(src + (base + ch) * plane)] : 0.0;
             }
             [[unroll]] for (uint outK = 0; outK < channelTile; outK += 128 / depth)
             {
-                panelW[outK + lane / depth][lane % depth] = w[VKDNN_INDEX(weightBase + (base + outK * p.c) * 9)];
+                const uint inputChannel = base + lane % depth;
+                const uint outputChannel = firstK + outK + lane / depth;
+                panelW[outK + lane / depth][lane % depth] = inputChannel < p.c && outputChannel < p.k
+                    ? w[VKDNN_INDEX(weightBase + (base + outK * p.c) * 9)] : 0.0;
             }
             barrier();
             [[unroll]] for (uint ch = 0; ch < depth; ++ch)

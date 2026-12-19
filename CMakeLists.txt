@@ -360,6 +360,14 @@ vkdnn_shader("${CONVOLUTION_POINT_PANEL_SPV}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
     DEPENDS src/ops/convolution_point_panel.comp cmake/vkdnn.cmake VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_PANEL_SPV}")
+set(CONVOLUTION_POINT_DX_TRANSPOSE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_dx_transpose_spv.inc")
+vkdnn_shader("${CONVOLUTION_POINT_DX_TRANSPOSE_SPV}"
+    COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}
+        -DSPIRV_DIS=${VKDNN_SPIRV_DIS} -DSPIRV_AS=${VKDNN_SPIRV_AS} -DSPIRV_VAL=${VKDNN_SPIRV_VAL}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_point_dx_transpose.comp -DOUTPUT=${CONVOLUTION_POINT_DX_TRANSPOSE_SPV}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkdnn.cmake"
+    DEPENDS src/ops/convolution_point_dx_transpose.comp cmake/vkdnn.cmake VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_POINT_DX_TRANSPOSE_SPV}")
 set(CONVOLUTION_POINT_WIDE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_point_wide_spv.inc")
 vkdnn_shader("${CONVOLUTION_POINT_WIDE_SPV}"
     COMMAND "${CMAKE_COMMAND}" -DGLSLC=${VKDNN_GLSLC}

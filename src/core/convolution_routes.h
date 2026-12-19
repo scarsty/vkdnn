@@ -5,6 +5,21 @@
 
 namespace vkdnn
 {
+enum class DeviceVendor : uint8_t
+{
+    Unknown,
+    Nvidia,
+    Amd,
+    Other
+};
+
+constexpr DeviceVendor deviceVendorFromId(uint32_t vendorId)
+{
+    if (vendorId == 0x10de) { return DeviceVendor::Nvidia; }
+    if (vendorId == 0x1002) { return DeviceVendor::Amd; }
+    return vendorId ? DeviceVendor::Other : DeviceVendor::Unknown;
+}
+
 // These conditions only admit candidates. Allocation, tuning, and dispatch
 // remain in the caller so an unsupported candidate can fall through.
 struct ConvolutionRoutes
@@ -12,6 +27,7 @@ struct ConvolutionRoutes
     const ConvolutionParams& p;
     const VkPhysicalDeviceLimits& limits;
     bool preserveFloat32;
+    DeviceVendor vendor = DeviceVendor::Unknown;
 
     // nan carries the internal algorithm selector for convolution.
     bool panel() const
@@ -174,8 +190,15 @@ struct ConvolutionRoutes
             return unitStride() && filters <= 32;
         }
         // A partially occupied second tile can reuse the forward sampler.
-        if (p.fc >= 32 && groupInputPanel()) { return false; }
+        if ((p.fc >= 32 || compactGroupInput()) && groupInputPanel()) { return false; }
         return p.op == 1 && p.fc <= 64 && filters < 64 && (unitStride() || (p.fc <= 16 && filters <= 16));
+    }
+    // A narrow image wastes lanes in the 16-wide halo tile. Flatten the
+    // spatial positions instead when each group has a small output panel.
+    bool compactGroupInput() const
+    {
+        return vendor == DeviceVendor::Nvidia && p.op == 1 && p.w <= 16 && p.fc > 8 && p.fc <= 16
+            && p.groups > 1 && p.k / p.groups >= 20 && p.k / p.groups < 64;
     }
     bool groupInputPanel() const
     {
@@ -185,7 +208,7 @@ struct ConvolutionRoutes
         const auto filters = p.k / p.groups;
         const bool wideReduction = filters >= 64 && uint64_t(p.n) * p.groups * ((area + 63) / 64) >= 320;
         const auto room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
-        return p.fc >= (wideReduction ? 24u : 32u) && p.fc <= 256 && filters >= 16 && filters <= 256
+        return (compactGroupInput() || p.fc >= (wideReduction ? 24u : 32u)) && p.fc <= 256 && filters >= 16 && filters <= 256
             && std::max({ area * p.n * std::max(p.c, p.k), uint64_t(p.fc) * p.k * 9 }) <= room;
     }
     bool depthwiseStride() const

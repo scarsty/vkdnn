@@ -10,11 +10,33 @@ The core compute functionality for common FP32 inference and training workloads 
 
 The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
 
-On an RTX 5090, all 12,000 numerical checks across 2,000 convolution shapes passed with strict FP32 and TF32 disabled. Excluding algorithm selection time, vkdnn was faster than cuDNN in 95.65% of cases, tied or up to 10% slower in 2.37%, and more than 10% slower in 1.98%.
+RTX 5090 and RX 7900 XTX were tested with strict FP32 comparisons. The NVIDIA reference libraries are CUDA Runtime/cuBLAS 13.4.0 and cuDNN 9.20. The AMD reference libraries are ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0. A case passes when its numerical result meets the established tolerance and its time ratio is at most 1.10. AMD uses an independent 6,000-case convolution set plus 6 non-convolution checks.
+
+| RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference |
+|---|---:|---:|---:|---:|
+| Convolution | 12,000 | 11,762 | 98.0% | 11,478 (95.7%) |
+| Matrix operations | 296 | 254 | 85.8% | 175 (59.1%) |
+| Normalization | 66 | 48 | 72.7% | 39 (59.1%) |
+| Activation | 6 | 6 | 100% | 4 (66.7%) |
+| Pooling | 2 | 2 | 100% | 2 (100%) |
+| Tensor concatenation | 26 | 26 | 100% | 23 (88.5%) |
+| Tensor transforms | 4 | 4 | 100% | 4 (100%) |
+| Elementwise operations | 2 | 1 | 50.0% | 1 (50.0%) |
+| Reduction operations | 2 | 2 | 100% | 2 (100%) |
+| Non-convolution total | 404 | 343 | 85.0% | 250 (61.9%) |
+
+The 12,000 convolution directions are a separate convolution benchmark and are not added to the operator overview below.
+
+| RX 7900 XTX operator group | Planned | Complete | Passed | Pass rate | Faster than reference |
+|---|---:|---:|---:|---:|---:|
+| Convolution | 6,000 | 5,982 | 3,154 | 52.7% | 2,919 (48.8%) |
+| Non-convolution | 6 | 6 | 5 | 83.3% | 4 (66.7%) |
+
+Known clearly slow cases include large-channel 3x3 stride-2 forward convolutions, some 1x1 input-gradient cases, and large strict-FP32 NT GEMM cases. Full-output LayerNorm and some AddMM weight-gradient cases still have measurable gaps. See the [convolution report](docs/CONVOLUTION.md), [non-convolution report](docs/NOT_CONVOLUTION.md), and [development standards](DEVELOPMENT.md) for details. The AMD 6000-case summary is in the [AMD report](docs/AMD-6000-REPORT.md), with the supplemental AMD non-convolution measurements in the [AMD non-convolution report](docs/AMD-NONCONVOLUTION-REPORT.md).
 
 ## Development Roadmap
 
-In addition to FP32, the library now supports regular and batched matrix multiplication with BF16 inputs and FP32 accumulation and output. Next steps include broader low-precision operator coverage and validation of convolution and full training workflows, while continuing to check FP32 correctness and performance. See the [matrix operations guide (in Chinese)](docs/BLAS.md) for current support and the [development plan (in Chinese)](PLAN.md) for upcoming milestones.
+In addition to FP32, the library now supports regular and batched matrix multiplication with BF16 inputs and FP32 accumulation and output. Current work focuses on closing the known slow cases and expanding matched tests on both GPUs. See the [matrix operations guide](docs/BLAS.md) and the [development standards](DEVELOPMENT.md) for current support and constraints.
 
 ## Technical Direction
 

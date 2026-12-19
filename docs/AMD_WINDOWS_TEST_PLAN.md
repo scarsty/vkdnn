@@ -1,6 +1,6 @@
 # Windows 局域网 AMD 显卡远程测试方案
 
-已在 Windows RX 7900 XTX 上完成 Vulkan 与官方 ROCm 10.1 的首轮对照。见[卷积实测](CONVOLUTION.md#amd-gfx11)。下文保留复测流程和原始计划。
+已在 Windows RX 7900 XTX 上完成 Vulkan 与官方 ROCm 10.1、MIOpen 3.6.1 和 rocBLAS 5.7.0 的对照。正式结果见[卷积实测](CONVOLUTION.md#amd-gfx11)。下文仅保留复测流程和设备限制，不再作为未完成计划。
 
 ## 目标与边界
 

@@ -1,6 +1,15 @@
 # 非卷积算子与训练研究
 
-另见[卷积算子调研、自动选型与性能验收](CONVOLUTION.md)。历史记录保留当时的测试条件和结论，数据文件名对应实验数据归档。
+另见[卷积算子调研、自动选型与性能验收](CONVOLUTION.md)。
+
+## 当前状态
+
+LayerNorm 统计量接口当前没有确认的明显慢项。完整输出 LayerNorm 仍受额外输出流量影响，部分前向形状明显慢于 CUDA。AddMM 的主要剩余差距来自 GEMM 权重梯度。严格 FP32 GEMM 按允许慢于 cuBLAS 5% 判断，大型 NT 规格仍未达标，NN 4096³ 处于 5% 以上边缘。
+
+当前 NVIDIA 对照库为 CUDA Runtime/cuBLAS 13.4.0 和 cuDNN 9.20。严格 FP32 GEMM 使用 cuBLAS 13.4.0，卷积及神经网络算子使用 cuDNN 9.20。AMD 的矩阵和神经网络对照版本分别为 rocBLAS 5.7.0 和 MIOpen 3.6.1，运行环境为 ROCm 10.1。
+
+下方内容按时间倒序保留实验依据。历史轮次中的慢项数量和计划不替代当前状态。
+
 
 - [严格 FP32 GEMM、浮点假设与视图对齐](#study58-gemm)
 - [严格 FP32 GEMM 的调度与预取研究](#study55-gemm)

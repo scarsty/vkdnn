@@ -1,0 +1,81 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#include "indexing.glsl"
+
+// One workgroup computes a 32-channel by 64-position tile of dX for one batch.
+// Binding 0 is the original KxC filter, binding 1 is dY, binding 2 is dX.
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer Filter { float filterData[]; };
+layout(binding = 1, std430) readonly buffer Gradient { float gradient[]; };
+layout(binding = 2, std430) buffer Output { float outputValue[]; };
+
+layout(push_constant) uniform Parameters
+{
+    uint area, channels, outputs, batches;
+    uint srcOffset, weightOffset, dstOffset;
+    float alpha, beta;
+} p;
+
+shared float dyTile[32][64];
+shared float weightTile[32][32];
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint spatialTile = gl_WorkGroupID.x;
+    uint channelTile = gl_WorkGroupID.y % ((p.channels + 31u) / 32u);
+    uint batch = gl_WorkGroupID.y / ((p.channels + 31u) / 32u);
+    if (batch >= p.batches) { return; }
+
+    uint spatial = spatialTile * 64u;
+    uint channel = channelTile * 32u;
+    uint c = lane & 31u;
+    uint s0 = (lane >> 5u) * 8u;
+    vec4 accum0 = vec4(0.0), accum1 = vec4(0.0);
+
+    for (uint first = 0u; first < p.outputs; first += 32u)
+    {
+        uint chunk = min(32u, p.outputs - first);
+        for (uint i = lane; i < 32u * 64u; i += 256u)
+        {
+            uint k = i / 64u, s = i & 63u;
+            uint pos = spatial + s;
+            dyTile[k][s] = (k < chunk && pos < p.area)
+                ? gradient[VKDNN_INDEX(p.weightOffset + (batch * p.outputs + first + k) * p.area + pos)] : 0.0;
+        }
+        for (uint i = lane; i < 32u * 32u; i += 256u)
+        {
+            uint k = i / 32u, cc = i & 31u;
+            uint filterChannel = channel + cc;
+            weightTile[k][cc] = (k < chunk && filterChannel < p.channels)
+                ? filterData[VKDNN_INDEX(p.srcOffset + (first + k) * p.channels + filterChannel)] : 0.0;
+        }
+        barrier();
+        if (channel + c < p.channels)
+        {
+            [[dont_unroll]] for (uint k = 0u; k < chunk; ++k)
+            {
+                float w = weightTile[k][c];
+                accum0 = fma(vec4(dyTile[k][s0 + 0u], dyTile[k][s0 + 1u], dyTile[k][s0 + 2u], dyTile[k][s0 + 3u]), vec4(w), accum0);
+                accum1 = fma(vec4(dyTile[k][s0 + 4u], dyTile[k][s0 + 5u], dyTile[k][s0 + 6u], dyTile[k][s0 + 7u]), vec4(w), accum1);
+            }
+        }
+        barrier();
+    }
+
+    if (channel + c < p.channels)
+    {
+        for (uint j = 0u; j < 8u; ++j)
+        {
+            uint pos = spatial + s0 + j;
+            if (pos >= p.area) { continue; }
+            float sum = j < 4u ? (j == 0u ? accum0.x : (j == 1u ? accum0.y : (j == 2u ? accum0.z : accum0.w)))
+                : (j == 4u ? accum1.x : (j == 5u ? accum1.y : (j == 6u ? accum1.z : accum1.w)));
+            uint index = p.dstOffset + (batch * p.channels + channel + c) * p.area + pos;
+            float value = p.alpha * sum;
+            if (p.beta != 0.0) { value += p.beta * outputValue[VKDNN_INDEX(index)]; }
+            outputValue[VKDNN_INDEX(index)] = value;
+        }
+    }
+}
