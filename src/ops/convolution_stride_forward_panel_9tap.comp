@@ -1,0 +1,93 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+} p;
+
+const uint spatialTile = 64u, channelTile = 32u, depth = 16u;
+shared vec4 panelX[depth][spatialTile / 4u][9];
+shared float panelW[channelTile][depth][9];
+
+void main()
+{
+    const uint lane = gl_LocalInvocationID.x;
+    const uint area = p.oh * p.ow, plane = p.h * p.width;
+    const uint spatialTiles = (area + spatialTile - 1u) / spatialTile;
+    const uint batch = gl_WorkGroupID.x / spatialTiles;
+    const uint firstPos = gl_WorkGroupID.x % spatialTiles * spatialTile;
+    const uint firstK = gl_WorkGroupID.y * channelTile;
+    const uint threadPos = lane % 16u, threadK = lane / 16u;
+    const uvec4 positions = firstPos + 4u * threadPos + uvec4(0u, 1u, 2u, 3u);
+    const bvec4 positionValid = lessThan(positions, uvec4(area));
+    const uvec4 rows = positions / p.ow * 2u, cols = positions % p.ow * 2u;
+    precise vec4 accum[4] = vec4[4](vec4(0), vec4(0), vec4(0), vec4(0));
+    for (uint base = 0u; base < p.c; base += depth)
+    {
+        [[unroll]] for (uint d = 0u; d < depth; d += 2u)
+        {
+            const uint ch0 = d + lane / spatialTile;
+            const uint ch = base + ch0;
+            const uint loadPos = firstPos + lane % spatialTile;
+            const uint loadY = loadPos / p.ow * 2u;
+            const uint loadX = loadPos % p.ow * 2u;
+            [[unroll]] for (uint tap = 0u; tap < 9u; ++tap)
+            {
+                const uint ty = tap / 3u, tx = tap % 3u;
+                const uint iy = loadY + ty - 1u, ix = loadX + tx - 1u;
+                const bool valid = loadPos < area && iy < p.h && ix < p.width && ch < p.c;
+                panelX[ch0][(lane % spatialTile) / 4u][tap][lane % 4u] = valid
+                    ? x[VKDNN_INDEX(p.aOffset + ((batch * p.c + ch) * p.h + iy) * p.width + ix)] : 0.0;
+            }
+        }
+        [[unroll]] for (uint outK = 0u; outK < channelTile; outK += 8u)
+        {
+            const uint inputChannel = base + lane % depth;
+            const uint outputChannel = firstK + outK + lane / depth;
+            [[unroll]] for (uint tap = 0u; tap < 9u; ++tap)
+            {
+                panelW[outK + lane / depth][lane % depth][tap] = inputChannel < p.c && outputChannel < p.k
+                    ? w[VKDNN_INDEX(p.bOffset + (outputChannel * p.c + inputChannel) * 9u + tap)] : 0.0;
+            }
+        }
+        barrier();
+        [[unroll]] for (uint ch = 0u; ch < depth; ++ch)
+        {
+            [[unroll]] for (uint tap = 0u; tap < 9u; ++tap)
+            {
+                const vec4 position = panelX[ch][threadPos][tap];
+                [[unroll]] for (uint j = 0u; j < 4u; ++j)
+                {
+                    const float b = panelW[threadK + j * 8u][ch][tap];
+                    precise vec4 next = accum[j] + position * b;
+                    accum[j] = next;
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0u; j < 4u; ++j)
+    {
+        const uint outputChannel = firstK + threadK + j * 8u;
+        const uint dst = p.cOffset + (batch * p.k + outputChannel) * area;
+        [[unroll]] for (uint i = 0u; i < 4u; ++i)
+        {
+            if (positionValid[i] && outputChannel < p.k)
+            {
+                const uint address = dst + positions[i];
+                precise float result = p.alpha * accum[j][i];
+                if (p.beta != 0.0) { result += p.beta * y[VKDNN_INDEX(address)]; }
+                y[VKDNN_INDEX(address)] = result;
+            }
+        }
+    }
+}

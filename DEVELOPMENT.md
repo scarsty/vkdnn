@@ -89,6 +89,25 @@
 
 ## 变更与验证
 
+### 厂商隔离与编码格式规则
+
+- 不得改动其他厂家的选型规则。研发 AMD 时不得修改 NVIDIA 的选型、路由或适用条件，反之亦然；只有明确证明与厂商无关且不改变另一厂家行为的共享基础修复才可跨厂商修改。
+- C/C++、CUDA `.cu` 和 HIP `.hip` 文件使用 `clang-format.exe`，由 clang-format 自动查找工程配置。保留原有编码和 BOM，只格式化本次修改的文件，并执行 `clang-format.exe --dry-run --Werror <文件>`。
+- Vulkan GLSL `.comp` 文件使用 C++ 模式 clang-format，经标准输入并指定 `--assume-filename=shader.cpp`；必须覆盖 `RemoveSemicolon: false`，推荐：
+  `clang-format.exe --style="{BasedOnStyle: InheritParentConfig, RemoveSemicolon: false}" --assume-filename=shader.cpp < input.comp > output.comp`
+  检查时使用相同参数并加 `--dry-run --Werror`。格式化后必须重新编译 shader 并运行相关测试。
+- 禁止嵌套或连续串联三元表达式；多分支使用 `if/else` 或 `switch`；不静默吞掉错误；不覆盖与当前任务无关的他人修改。
+- 修改 GPU、资源或同步代码后必须运行实际 GPU 测试；有 Vulkan 设备时启用 validation layers 验证资源和同步问题。
+
+### 实际研发工作流与每轮验收
+
+- 性能研发不得只提交计划或静态分析；确认基线后直接实施、构建并验证。AMD 与 NVIDIA 的自动选型统一只按实测性能决定，`VKDNN_VERIFY_AUTOTUNE` 默认关闭，不增加数值复核限制或按厂商分裂的选型规则。
+- 每次修改源码、shader、资源或同步逻辑后，必须重新配置并编译 **Release**，运行相关数值检查和实际 GPU 性能测试；shader 修改还必须重新编译 shader。设备可用时启用 Vulkan validation layers，设备不可用时明确记录跳过，不能以静态检查代替实际 GPU 验证。
+- 性能记录必须包含同一设备、同一 Release 构建和同一形状下 Vulkan 与对照库的中位耗时、实际算法路由、性能比值及数值最大误差。卷积方向按前向、输入梯度和权重梯度分别记录；需要时覆盖 β=0/1，并保留完整原始日志和构建标识。
+- 卷积性能测试必须使用单个常驻进程按批次执行多个形状，共享一次 Vulkan、HIP 和 MIOpen 初始化；严禁为每个形状单独启动进程。单形状进程的墙钟耗时不得作为批量性能结论。
+- AMD 卷积优化优先处理 3×3、5×5 stride=2 及其输入梯度和权重梯度。已知 3×3 stride=2 形状 21236、21384、21841 必须先在当前正式 Release 上完成数值正确性确认，再继续性能改动；发现错误时先修复正确性，再恢复性能攻关。
+- 每轮修改前后检查 diff，确认没有改变其他厂家的选型条件、阈值、路由或 shader；共享路径的变更必须证明对未研发厂商的行为不变，并补做对应回归。
+
 ### 存储缓冲区下标
 
 所有自有计算着色器都包含 `src/ops/indexing.glsl`。对运行时长度存储数组的动态下标使用 `VKDNN_INDEX(expr)`，包括原子操作、ID 数组、向量尾部、工作区和协作矩阵基址。局部数组、共享内存和工作组坐标保留原类型。示例见 `src/ops/absmax.comp`。

@@ -64,6 +64,202 @@ vkdnn_shader("${CONVOLUTION_TILE_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_TILE_SPV}"
     DEPENDS src/ops/convolution.comp VERBATIM)
 set(CONVOLUTION_DW_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_spv.inc")
+set(CONVOLUTION_STRIDE2_PROTO_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_fwd_proto_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_PROTO_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_fwd_proto.comp" -o "${CONVOLUTION_STRIDE2_PROTO_SPV}"
+    DEPENDS src/ops/convolution_stride2_fwd_proto.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_PROTO_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_fwd_proto_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_PROTO_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_fwd_proto.comp" -o "${CONVOLUTION_STRIDE2_PROTO_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_fwd_proto.comp cmake/vkdnn.cmake VERBATIM)
+set(DX_STRIDE2_DIRECT_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/dx_stride2_direct_index64_spv.inc")
+vkdnn_shader("${DX_STRIDE2_DIRECT_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/dx_stride2_direct.comp" -o "${DX_STRIDE2_DIRECT_INDEX64_SPV}"
+    DEPENDS src/ops/dx_stride2_direct.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_TILE2_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_tile2_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_TILE2_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_tile2.comp" -o "${CONVOLUTION_STRIDE2_TILE2_SPV}"
+    DEPENDS src/ops/convolution_stride2_tile2.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_TILE2K8_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_tile2k8_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_TILE2K8_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_tile2k8.comp" -o "${CONVOLUTION_STRIDE2_TILE2K8_SPV}"
+    DEPENDS src/ops/convolution_stride2_tile2k8.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_TILE2_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_tile2_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_TILE2_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_tile2.comp" -o "${CONVOLUTION_STRIDE2_TILE2_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_tile2.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_TILE2K8_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_tile2k8_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_TILE2K8_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_tile2k8.comp" -o "${CONVOLUTION_STRIDE2_TILE2K8_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_tile2k8.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_TILE4_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_tile4_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_TILE4_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_tile4.comp" -o "${CONVOLUTION_STRIDE2_TILE4_SPV}"
+    DEPENDS src/ops/convolution_stride2_tile4.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_TILE4_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_tile4_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_TILE4_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_tile4.comp" -o "${CONVOLUTION_STRIDE2_TILE4_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_tile4.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WEIGHT_SHARE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_weight_share_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WEIGHT_SHARE_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_weight_share.comp" -o "${CONVOLUTION_STRIDE2_WEIGHT_SHARE_SPV}"
+    DEPENDS src/ops/convolution_stride2_weight_share.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WEIGHT_SHARE_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_weight_share_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WEIGHT_SHARE_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_weight_share.comp" -o "${CONVOLUTION_STRIDE2_WEIGHT_SHARE_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_weight_share.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_SMALL_FUSED_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_small_fused_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_SMALL_FUSED_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_small_fused.comp" -o "${CONVOLUTION_STRIDE2_SMALL_FUSED_SPV}"
+    DEPENDS src/ops/convolution_stride2_small_fused.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_SMALL_FUSED_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_small_fused_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_SMALL_FUSED_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_small_fused.comp" -o "${CONVOLUTION_STRIDE2_SMALL_FUSED_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_small_fused.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_SMALL_K8_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_small_k8_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_SMALL_K8_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_small_k8.comp" -o "${CONVOLUTION_STRIDE2_SMALL_K8_SPV}"
+    DEPENDS src/ops/convolution_stride2_small_k8.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_SMALL_K8_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_small_k8_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_SMALL_K8_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_small_k8.comp" -o "${CONVOLUTION_STRIDE2_SMALL_K8_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_small_k8.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WHEEL_PROTO_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_wheel_proto_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WHEEL_PROTO_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_wheel_proto.comp" -o "${CONVOLUTION_STRIDE2_WHEEL_PROTO_SPV}"
+    DEPENDS src/ops/convolution_stride2_wheel_proto.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WHEEL_PROTO_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_wheel_proto_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WHEEL_PROTO_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_wheel_proto.comp" -o "${CONVOLUTION_STRIDE2_WHEEL_PROTO_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_wheel_proto.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WHEEL_PROTO2_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_wheel_proto2_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WHEEL_PROTO2_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_wheel_proto2.comp" -o "${CONVOLUTION_STRIDE2_WHEEL_PROTO2_SPV}"
+    DEPENDS src/ops/convolution_stride2_wheel_proto2.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WHEEL_PROTO2_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_wheel_proto2_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WHEEL_PROTO2_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_wheel_proto2.comp" -o "${CONVOLUTION_STRIDE2_WHEEL_PROTO2_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_wheel_proto2.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WHEEL_PROTO3_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_wheel_proto3_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WHEEL_PROTO3_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_wheel_proto3.comp" -o "${CONVOLUTION_STRIDE2_WHEEL_PROTO3_SPV}"
+    DEPENDS src/ops/convolution_stride2_wheel_proto3.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WHEEL_PROTO3_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_wheel_proto3_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WHEEL_PROTO3_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_wheel_proto3.comp" -o "${CONVOLUTION_STRIDE2_WHEEL_PROTO3_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_wheel_proto3.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride_forward_panel_fast_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride_forward_panel_fast.comp" -o "${CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_SPV}"
+    DEPENDS src/ops/convolution_stride_forward_panel_fast.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride_forward_panel_fast_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride_forward_panel_fast.comp" -o "${CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride_forward_panel_fast.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_SUBGROUP_PROTO_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_subgroup_proto_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_SUBGROUP_PROTO_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_subgroup_proto.comp" -o "${CONVOLUTION_STRIDE2_SUBGROUP_PROTO_SPV}"
+    DEPENDS src/ops/convolution_stride2_subgroup_proto.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_SUBGROUP_PROTO_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_subgroup_proto_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_SUBGROUP_PROTO_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_subgroup_proto.comp" -o "${CONVOLUTION_STRIDE2_SUBGROUP_PROTO_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_subgroup_proto.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_DENSE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_dense_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_DENSE_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_dense.comp" -o "${CONVOLUTION_STRIDE2_DENSE_SPV}"
+    DEPENDS src/ops/convolution_stride2_dense.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_DENSE_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_dense_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_DENSE_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_dense.comp" -o "${CONVOLUTION_STRIDE2_DENSE_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_dense.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_DENSE_SHORT_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_dense_short_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_DENSE_SHORT_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_SHORT_PANEL=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_dense.comp" -o "${CONVOLUTION_STRIDE2_DENSE_SHORT_SPV}"
+    DEPENDS src/ops/convolution_stride2_dense.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_DENSE_SHORT_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_dense_short_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_DENSE_SHORT_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -DVKDNN_SHORT_PANEL=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_dense.comp" -o "${CONVOLUTION_STRIDE2_DENSE_SHORT_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_dense.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WINOGRAD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_winograd_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WINOGRAD_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_winograd.comp" -o "${CONVOLUTION_STRIDE2_WINOGRAD_SPV}"
+    DEPENDS src/ops/convolution_stride2_winograd.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE2_WINOGRAD_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_winograd_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WINOGRAD_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_winograd.comp" -o "${CONVOLUTION_STRIDE2_WINOGRAD_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride2_winograd.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride_forward_panel_9tap_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride_forward_panel_9tap.comp" -o "${CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_SPV}"
+    DEPENDS src/ops/convolution_stride_forward_panel_9tap.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride_forward_panel_9tap_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride_forward_panel_9tap.comp" -o "${CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride_forward_panel_9tap.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride_forward_block_512x64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride_forward_block_512x64.comp" -o "${CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_SPV}"
+    DEPENDS src/ops/convolution_stride_forward_block_512x64.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride_forward_block_512x64_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride_forward_block_512x64.comp" -o "${CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_stride_forward_block_512x64.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PACKED_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_packed_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PACKED_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_packed.comp" -o "${CONVOLUTION_DX_STRIDE2_PACKED_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_packed.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PACKED_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_packed_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PACKED_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_packed.comp" -o "${CONVOLUTION_DX_STRIDE2_PACKED_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_packed.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PHASE_WIDE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_phase_wide_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_DX_WIDE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_phase.comp" -o "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_phase.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PHASE_WIDE_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_phase_wide_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_DX_WIDE=1 -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_phase.comp" -o "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_phase.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PHASE_LONG_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_phase_long_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PHASE_LONG_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_DX_WIDE=1 -DVKDNN_DX_LONG=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_phase.comp" -o "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_phase.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PHASE_LONG_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_phase_long_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PHASE_LONG_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_DX_WIDE=1 -DVKDNN_INDEX64=1 -DVKDNN_DX_LONG=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_phase.comp" -o "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_phase.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DW_STRIDE2_DEPTHWISE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_stride2_depthwise_spv.inc")
+vkdnn_shader("${CONVOLUTION_DW_STRIDE2_DEPTHWISE_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_stride2_depthwise.comp" -o "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_SPV}"
+    DEPENDS src/ops/convolution_dw_stride2_depthwise.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DW_STRIDE2_DEPTHWISE_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dw_stride2_depthwise_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_DW_STRIDE2_DEPTHWISE_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_stride2_depthwise.comp" -o "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_dw_stride2_depthwise.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PHASE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_phase_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PHASE_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_phase.comp" -o "${CONVOLUTION_DX_STRIDE2_PHASE_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_phase.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_PHASE_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_phase_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_PHASE_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_phase.comp" -o "${CONVOLUTION_DX_STRIDE2_PHASE_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_phase.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_grouped_wave_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_grouped_wave.comp" -o "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_grouped_wave.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_grouped_wave_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_grouped_wave.comp" -o "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_grouped_wave.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_grouped_wave1024_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_grouped_wave1024.comp" -o "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_grouped_wave1024.comp cmake/vkdnn.cmake VERBATIM)
+set(CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_INDEX64_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_dx_stride2_grouped_wave1024_index64_spv.inc")
+vkdnn_shader("${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_INDEX64_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DVKDNN_INDEX64=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dx_stride2_grouped_wave1024.comp" -o "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_INDEX64_SPV}"
+    DEPENDS src/ops/convolution_dx_stride2_grouped_wave1024.comp cmake/vkdnn.cmake VERBATIM)
 set(CONVOLUTION_WINOGRAD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_winograd_spv.inc")
 vkdnn_shader("${CONVOLUTION_WINOGRAD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution.comp" -o "${CONVOLUTION_WINOGRAD_SPV}"
@@ -81,7 +277,7 @@ if(VKDNN_BUILD_STATIC)
 else()
     set(VKDNN_LIBRARY_TYPE SHARED)
 endif()
-add_library(vkdnn ${VKDNN_LIBRARY_TYPE} src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${BACKWARD_SPV}")
+add_library(vkdnn ${VKDNN_LIBRARY_TYPE} src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${CONVOLUTION_STRIDE2_PROTO_SPV}" "${CONVOLUTION_STRIDE2_PROTO_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_TILE2_SPV}" "${CONVOLUTION_STRIDE2_TILE2_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_TILE2K8_SPV}" "${CONVOLUTION_STRIDE2_TILE2K8_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_TILE4_SPV}" "${CONVOLUTION_STRIDE2_TILE4_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_WEIGHT_SHARE_SPV}" "${CONVOLUTION_STRIDE2_WEIGHT_SHARE_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_SMALL_FUSED_SPV}" "${CONVOLUTION_STRIDE2_SMALL_FUSED_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_SMALL_K8_SPV}" "${CONVOLUTION_STRIDE2_SMALL_K8_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_WHEEL_PROTO_SPV}" "${CONVOLUTION_STRIDE2_WHEEL_PROTO_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_WHEEL_PROTO2_SPV}" "${CONVOLUTION_STRIDE2_WHEEL_PROTO2_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_WHEEL_PROTO3_SPV}" "${CONVOLUTION_STRIDE2_WHEEL_PROTO3_INDEX64_SPV}" "${CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_SPV}" "${CONVOLUTION_STRIDE_FORWARD_PANEL_FAST_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_SUBGROUP_PROTO_SPV}" "${CONVOLUTION_STRIDE2_SUBGROUP_PROTO_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_DENSE_SPV}" "${CONVOLUTION_STRIDE2_DENSE_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_DENSE_SHORT_SPV}" "${CONVOLUTION_STRIDE2_DENSE_SHORT_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_WINOGRAD_SPV}" "${CONVOLUTION_STRIDE2_WINOGRAD_INDEX64_SPV}" "${CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_SPV}" "${CONVOLUTION_STRIDE_FORWARD_PANEL_9TAP_INDEX64_SPV}" "${CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_SPV}" "${CONVOLUTION_STRIDE_FORWARD_BLOCK_512X64_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PACKED_SPV}" "${CONVOLUTION_DX_STRIDE2_PACKED_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_INDEX64_SPV}" "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_SPV}" "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_SPV}" "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_SPV}" "${CONVOLUTION_DX_STRIDE2_GROUPED_WAVE1024_INDEX64_SPV}" "${BACKWARD_SPV}")
 set(RMS_BACKWARD_DX_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/rms_backward_dx_spv.inc")
 vkdnn_shader("${RMS_BACKWARD_DX_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/rms_backward_dx.comp" -o "${RMS_BACKWARD_DX_SPV}"
@@ -272,7 +468,7 @@ foreach(variant tail k16 plain reuse packed direct)
         DEPENDS "${tile_source}" cmake/vkdnn.cmake VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
-foreach(module loss_mean stride_pair_image stride_pair_filter stride_pair_tail narrow_image narrow_flat narrow_fused narrow_filter winograd_image winograd_filter_transform winograd_filter_product winograd_filter_fold linear_row_tail linear_prefetch gemm_nt_prefetch linear_vector linear_forward linear_weight point_scalar stride3_rows stride3_small_input group_plane group_filter_strip gemm_patch_tile pool_plane_reduce depthwise_plane layer_rows layer_warp convolution_rgb_seven convolution_stride_forward_panel convolution_stride_forward_block convolution_stride_forward_packed convolution_stride_forward_rgb convolution_crop_rgb convolution_dx_crop_rgb convolution_dx_stride_ordered_phase convolution_dx_stride_compact_phase convolution_dx_stride_weight_panel convolution_dx_stride_packed_phase convolution_dx_rgb_window convolution_spatial_panel convolution_patch_panel convolution_dw_patch_small convolution_patch_small convolution_bias_rows convolution_dx_stride_rgb convolution_bias_chunk convolution_bias_merge pool_backward_wide pool_max_overlap layout_transpose concat_channels concat_many channel_elementwise softmax_long_row reverse_pool_backward_pair convolution_dw_stride_direct_wide convolution_dw_stride_slim convolution_dw_stride_rgb_panel convolution_dw_stride_packed_merge convolution_dw_row_aligned convolution_dw_stride_channel_vector convolution_dw_stride_vector_partial convolution_dw_stride_tap_merge convolution_dw_stride_transpose_merge gemm_batch_tail gemm_batch_nt_tail gemm_tn_register_tile gemm_tn_square_panel gemm_nn_register_tile gemm_nn_vector_panel gemm_nn_square_panel gemm_nn_row_panel gemm_nn_short_row_panel gemm_nn_short_row_panel_address gemm_nn_short_row_panel_address_bias gemm_scalar_panel gemm_nn_column_panel gemm_nn_tall_column_panel gemm_nt_register_tile gemm_nt_wide_panel gemm_nt_square_panel gemm_nt_column_panel gemm_nt_split_panel gemm_nt_split_tall gemm_nt_column_merge gemm_nt_compact_panel)
+foreach(module loss_mean stride_pair_image stride_pair_filter stride_pair_tail narrow_image narrow_flat narrow_fused narrow_filter winograd_image winograd_filter_transform winograd_filter_product winograd_filter_fold linear_row_tail linear_prefetch gemm_nt_prefetch linear_vector linear_forward linear_weight point_scalar stride3_rows stride3_small_input group_plane group_filter_strip gemm_patch_tile pool_plane_reduce depthwise_plane layer_rows layer_warp convolution_rgb_seven convolution_stride_forward_panel convolution_stride_forward_panel_k64 convolution_stride_forward_block convolution_stride_forward_packed convolution_stride_forward_rgb convolution_crop_rgb convolution_dx_crop_rgb convolution_dx_stride2_grouped convolution_dx_stride2_tile8 convolution_dx_stride2_shared convolution_dx_stride_ordered_phase convolution_dx_stride_compact_phase convolution_dx_stride_weight_panel convolution_dx_stride_packed_phase convolution_dx_rgb_window convolution_spatial_panel convolution_patch_panel convolution_dw_patch_small convolution_patch_small convolution_bias_rows convolution_dx_stride_rgb convolution_bias_chunk convolution_bias_merge pool_backward_wide pool_max_overlap layout_transpose concat_channels concat_many channel_elementwise softmax_long_row reverse_pool_backward_pair convolution_dw_stride_direct_wide convolution_dw_stride_slim convolution_dw_stride_rgb_panel convolution_dw_stride_packed_merge convolution_dw_row_aligned convolution_dw_stride_channel_vector convolution_dw_stride_vector_partial convolution_dw_stride_tap_merge convolution_dw_stride_transpose_merge gemm_batch_tail gemm_batch_nt_tail gemm_tn_register_tile gemm_tn_square_panel gemm_nn_register_tile gemm_nn_vector_panel gemm_nn_square_panel gemm_nn_row_panel gemm_nn_short_row_panel gemm_nn_short_row_panel_address gemm_nn_short_row_panel_address_bias gemm_scalar_panel gemm_nn_column_panel gemm_nn_tall_column_panel gemm_nt_register_tile gemm_nt_wide_panel gemm_nt_square_panel gemm_nt_column_panel gemm_nt_split_panel gemm_nt_split_tall gemm_nt_column_merge gemm_nt_compact_panel)
     set(merge_input "")
     if(module STREQUAL "narrow_flat" OR module STREQUAL "narrow_fused")
         set(merge_input src/ops/narrow_fused.glsl)
@@ -407,6 +603,11 @@ vkdnn_shader("${CONVOLUTION_FIRST_FWD_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_first_fwd.comp" -o "${CONVOLUTION_FIRST_FWD_SPV}"
     DEPENDS src/ops/convolution_first_fwd.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${CONVOLUTION_FIRST_FWD_SPV}")
+set(CONVOLUTION_STRIDE2_WINOGRAD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/convolution_stride2_winograd_spv.inc")
+vkdnn_shader("${CONVOLUTION_STRIDE2_WINOGRAD_SPV}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_stride2_winograd.comp" -o "${CONVOLUTION_STRIDE2_WINOGRAD_SPV}"
+    DEPENDS src/ops/convolution_stride2_winograd.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${CONVOLUTION_STRIDE2_WINOGRAD_SPV}")
 vkdnn_shader("${CONVOLUTION_DW_SHUFFLE_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convolution_dw_shuffle.comp" -o "${CONVOLUTION_DW_SHUFFLE_SPV}"
     DEPENDS src/ops/convolution_dw_shuffle.comp VERBATIM)

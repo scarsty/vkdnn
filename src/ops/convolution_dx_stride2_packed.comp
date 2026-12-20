@@ -1,0 +1,80 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Filters { float weights[]; };
+layout(binding = 1, std430) readonly buffer Gradients { float dy[]; };
+layout(binding = 2, std430) writeonly buffer Projection { vec4 products[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, grad, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, pitch, kind, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, filterOffset;
+} p;
+
+// Use the same specialization layout as the patch-panel overlap sum.
+layout(constant_id = 1) const uint channels = 1u;
+layout(constant_id = 2) const uint depth = 1u;
+layout(constant_id = 5) const uint outWidth = 1u;
+layout(constant_id = 6) const uint outHeight = 1u;
+layout(constant_id = 9) const uint pitch = 1u;
+layout(constant_id = 10) const uint batch = 1u;
+
+shared vec4 gradients[16][16];
+shared vec4 filters[16][16];
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint k = lane / 16u, x = lane % 16u;
+    uint col = gl_WorkGroupID.y * 16u, row = gl_WorkGroupID.x * 16u;
+    uint area = outHeight * outWidth;
+    uint pos = 4u * (row + x);
+    uint tap = 4u * (col + x);
+    uint width = channels * 9u;
+
+    // The four spatial samples may straddle two images. Map each one
+    // separately before advancing through the output channels.
+    uint index[4];
+    [[unroll]] for (uint t = 0; t < 4; ++t)
+    {
+        uint idx = min(pos + t, batch * area - 1u);
+        index[t] = p.bOffset + (idx / area) * area * depth + idx % area;
+    }
+    precise vec4 acc[8];
+    [[unroll]] for (uint i = 0; i < 8; ++i) acc[i] = vec4(0);
+    for (uint base = 0; base < depth; base += 16u)
+    {
+        // The overlap sum ignores excess rows and columns. Only the tail
+        // of the reduction dimension needs explicit zeros.
+        [[unroll]] for (uint q = 0; q < 2; ++q)
+        {
+            uint z = k + 8u * q, oc = min(base + z, depth - 1u);
+            vec4 v, u;
+            [[unroll]] for (uint t = 0; t < 4; ++t)
+            {
+                v[t] = dy[VKDNN_INDEX(index[t] + oc * area)];
+                u[t] = weights[VKDNN_INDEX(p.aOffset + oc * width + min(tap + t, width - 1u))];
+            }
+            gradients[z][x] = base + z < depth ? v : vec4(0);
+            filters[z][x] = base + z < depth ? u : vec4(0);
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 16; ++i)
+        {
+            vec4 av = gradients[i][x], lo = filters[i][2u * k], hi = filters[i][2u * k + 1u];
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                acc[j] = fma(av, vec4(lo[j]), acc[j]);
+                acc[j + 4u] = fma(av, vec4(hi[j]), acc[j + 4u]);
+            }
+        }
+        barrier();
+    }
+    uint stride = pitch / 4u;
+    uint start = (col * 4u + k * 8u) * stride + row + x;
+    [[unroll]] for (uint j = 0; j < 8; ++j) products[VKDNN_INDEX(start + j * stride)] = acc[j];
+}

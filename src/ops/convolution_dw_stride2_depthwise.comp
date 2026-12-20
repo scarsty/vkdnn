@@ -1,0 +1,59 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// One independent workgroup per channel and filter tap. Distribute the
+// flattened dY plane across lanes, reusing the NHW mapping across batches.
+shared float partial[256];
+
+void main()
+{
+    uint id = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint c = id / 9u, tap = id % 9u;
+    uint area = p.oh * p.ow;
+    uint plane = p.h * p.w;
+    precise float sum = 0.0;
+    for (uint pos = lane; pos < area; pos += 256u)
+    {
+        uint iy = (pos / p.ow) * 2u + tap / 3u - 1u;
+        uint ix = (pos % p.ow) * 2u + tap % 3u - 1u;
+        if (iy >= p.h || ix >= p.w) continue;
+        uint a = p.aOffset + c * plane + iy * p.w + ix;
+        uint b = p.bOffset + c * area + pos;
+        for (uint n = 0; n < p.n; ++n)
+        {
+            sum = fma(x[VKDNN_INDEX(a)], gradient[VKDNN_INDEX(b)], sum);
+            a += p.c * plane;
+            b += p.c * area;
+        }
+    }
+    partial[lane] = sum;
+    barrier();
+    for (uint span = 128u; span != 0; span >>= 1u)
+    {
+        if (lane < span) partial[lane] += partial[lane + span];
+        barrier();
+    }
+    if (lane == 0)
+    {
+        uint dst = p.cOffset + id;
+        precise float value = p.alpha * partial[0];
+        if (p.beta != 0.0) value += p.beta * y[VKDNN_INDEX(dst)];
+        y[VKDNN_INDEX(dst)] = value;
+    }
+}

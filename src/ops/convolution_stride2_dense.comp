@@ -1,0 +1,152 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#ifdef VKDNN_SHORT_PANEL
+layout(local_size_x = 64) in;
+const uint panel = 32u;
+#else
+layout(local_size_x = 128) in;
+const uint panel = 64u;
+#endif
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+} p;
+
+// Padding must never multiply non-finite filter taps.
+float exactField(uint n, uint oc, uint oy, uint ox)
+{
+    precise float sum = 0.0;
+    for (uint ic = 0; ic < p.c; ++ic)
+    {
+        for (uint tap = 0; tap < 9; ++tap)
+        {
+            uint iy = oy * 2u + tap / 3u - 1u;
+            uint ix = ox * 2u + tap % 3u - 1u;
+            if (iy >= p.h || ix >= p.width) continue;
+            uint src = p.aOffset + ((n * p.c + ic) * p.h + iy) * p.width + ix;
+            uint wt = p.bOffset + (oc * p.c + ic) * 9u + tap;
+            sum = fma(x[VKDNN_INDEX(src)], w[VKDNN_INDEX(wt)], sum);
+        }
+    }
+    return sum;
+}
+
+// One workgroup shares nine input and weight planes. Each lane accumulates
+// four spatial positions by four or eight output channels over the full reduction.
+shared vec4 image[18][panel / 4u];
+shared vec4 weight[18][16];
+
+void writeRow(uint n, uint oc, uint start, vec4 lo)
+{
+    if (oc >= p.k) return;
+    uint area = p.oh * p.ow;
+    for (uint j = 0; j < 4; ++j)
+    {
+        uint i = start + j;
+        if (i >= area) continue;
+        uint dst = p.cOffset + (n * p.k + oc) * area + i;
+        precise float sum = lo[j];
+        if (isnan(sum) || isinf(sum)) sum = exactField(n, oc, i / p.ow, i % p.ow);
+        precise float result = p.alpha * sum;
+        if (p.beta != 0.0) result += p.beta * y[VKDNN_INDEX(dst)];
+        y[VKDNN_INDEX(dst)] = result;
+    }
+}
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint area = p.oh * p.ow;
+    uint blocks = (area + panel - 1u) / panel;
+    uint n = gl_WorkGroupID.x / blocks;
+    uint first = gl_WorkGroupID.x % blocks * panel;
+    uint k0 = gl_WorkGroupID.y * panel;
+    uint slot = lane % panel, part = lane / panel;
+    uint pos = first + slot;
+    uint iy = pos / p.ow * 2u - 1u, ix = pos % p.ow * 2u - 1u;
+    uint src = p.aOffset + (n * p.c + part) * p.h * p.width + iy * p.width + ix;
+    // Clamp speculative loads to a real filter. Excess output lanes never
+    // store, and the missing input of an odd pair is masked to zero.
+    // writeRow recomputes non-finite sums using only valid taps.
+    uint wt = p.bOffset + (min(k0 + slot, p.k - 1u) * p.c + min(part, p.c - 1u)) * 9u;
+    uint last = wt + (p.c - 1u - min(part, p.c - 1u)) * 9u;
+    uint u = lane % (panel / 4u), v = lane / (panel / 4u);
+    precise vec4 lo0 = vec4(0);
+    precise vec4 lo1 = vec4(0);
+    precise vec4 lo2 = vec4(0);
+    precise vec4 lo3 = vec4(0);
+#ifndef VKDNN_SHORT_PANEL
+    precise vec4 lo4 = vec4(0);
+    precise vec4 lo5 = vec4(0);
+    precise vec4 lo6 = vec4(0);
+    precise vec4 lo7 = vec4(0);
+#endif
+    // Stage the next pair in registers while consuming the current LDS tile.
+    float data[9], coeff[9];
+    [[unroll]] for (uint j = 0; j < 9; ++j)
+    {
+        bool valid = part < p.c && iy + j/3u < p.h && ix + j%3u < p.width;
+        uint at = valid ? src + j/3u*p.width + j%3u : p.aOffset;
+        uint bt = wt + j;
+        data[j] = mix(0.0, x[VKDNN_INDEX(at)], valid);
+        coeff[j] = w[VKDNN_INDEX(bt)];
+    }
+    for (uint c = 0; c < p.c; c += 2u)
+    {
+        [[unroll]] for (uint j = 0; j < 9; ++j)
+        {
+            image[part * 9u + j][slot / 4u][slot % 4u] = data[j];
+            weight[part * 9u + j][slot / 4u][slot % 4u] = coeff[j];
+        }
+        barrier();
+        src += 2u * p.h * p.width;
+        wt = min(last, wt + 18u);
+        [[unroll]] for (uint j = 0; j < 9; ++j)
+        {
+            bool valid = c + 2u + part < p.c && iy + j/3u < p.h && ix + j%3u < p.width;
+            uint at = valid ? src + j/3u*p.width + j%3u : p.aOffset;
+            uint bt = wt + j;
+            data[j] = mix(0.0, x[VKDNN_INDEX(at)], valid);
+            coeff[j] = w[VKDNN_INDEX(bt)];
+        }
+        [[unroll]] for (uint j = 0; j < 18; ++j)
+        {
+            vec4 av = image[j][u];
+            vec4 lo = weight[j][v];
+#ifndef VKDNN_SHORT_PANEL
+            vec4 hi = weight[j][v+8u];
+#endif
+            lo0 = fma(av, lo.xxxx, lo0);
+            lo1 = fma(av, lo.yyyy, lo1);
+            lo2 = fma(av, lo.zzzz, lo2);
+            lo3 = fma(av, lo.wwww, lo3);
+#ifndef VKDNN_SHORT_PANEL
+            lo4 = fma(av, hi.xxxx, lo4);
+            lo5 = fma(av, hi.yyyy, lo5);
+            lo6 = fma(av, hi.zzzz, lo6);
+            lo7 = fma(av, hi.wwww, lo7);
+#endif
+        }
+        barrier();
+    }
+    u *= 4u;
+    v *= 4u;
+    writeRow(n, k0 + v + 0u, first + u, lo0);
+    writeRow(n, k0 + v + 1u, first + u, lo1);
+    writeRow(n, k0 + v + 2u, first + u, lo2);
+    writeRow(n, k0 + v + 3u, first + u, lo3);
+#ifndef VKDNN_SHORT_PANEL
+    writeRow(n, k0 + v + 32u, first + u, lo4);
+    writeRow(n, k0 + v + 33u, first + u, lo5);
+    writeRow(n, k0 + v + 34u, first + u, lo6);
+    writeRow(n, k0 + v + 35u, first + u, lo7);
+#endif
+}

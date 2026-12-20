@@ -10,10 +10,9 @@
 - 底层只用 Vulkan 实现，不添加 CUDA/cuBLAS/cuDNN 运行依赖；不宣称 ABI 兼容，不虚构 Vulkan 无法提供的 CUDA 能力。必要偏离应明确说明并测试。
 - ncnn 仅作算法和 Vulkan 实践参考，自行实现本工程 shader 与调度；不得直接编译 ncnn 源码或引入其内部类型/宏依赖。已有 third_party/ncnn 是参考快照，不是已实现算子，不能把下载源码当作完成功能。
 - API 变更同步更新实现、调用方、测试及文档；保留 C ABI，验证动态库导出。
-- 修改 C/C++ 或 CUDA 代码后，使用 `C:\project\_clang-format` 格式化本次修改文件，并通过 `--dry-run --Werror`；保留编码和 BOM，禁止嵌套三元表达式。
-- 自有 `.comp` shader 也必须使用上述规则按 C++ 模式 clang-format（标准输入配合 `--assume-filename=shader.cpp`），同模式严格校验，并重新编译及测试；不批量改动第三方参考快照。
-- GLSL 必须单独覆盖 `RemoveSemicolon: false`，避免 C++ 格式化删除 buffer block 的必要分号；具体继承命令见 DEVELOPMENT.md。
+- 遵守 [DEVELOPMENT.md](DEVELOPMENT.md) 中的实际研发工作流、厂商选型隔离、编码格式、shader、错误处理和 GPU 验证规范；AMD 研发必须先确认 21236、21384、21841 的 3×3 stride=2 数值正确性，不能只写计划。
 - GPU 相关改动需运行实际测试，资源/同步改动应启用 Vulkan validation layers；设备不可用时报告跳过，不能冒充通过。
+- 卷积性能测试必须使用单个常驻进程按批次执行多个形状；严禁为每个形状单独启动进程。
 - 优化按 [正式接入和达标分开验收](DEVELOPMENT.md#正式接入和达标分开验收)：对最新正式 Vulkan 的同场提速明显超过波动、正确性与回归通过，就接入，不等待追平 CUDA。CUDA 对标门槛只决定是否记作达标。
 - 算子文件、构建模块和宿主符号按算法或数据流命名，不用输入张量尺寸命名。不得新增固定输入形状白名单、写死的张量地址步幅或网格；迁移旧实现按 DEVELOPMENT.md 的清理清单逐项验收，不能以改名、默认回退或放宽校验代替泛化。
 

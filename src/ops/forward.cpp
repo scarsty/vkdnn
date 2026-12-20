@@ -11,6 +11,7 @@
 struct vkdnnDnnContext
 {
     int device = 0;
+    uint32_t vendorId = 0;
     bool fastFind = false;
     bool forwardTuning = true;
     vkdnnStream_t stream = nullptr;
@@ -489,15 +490,18 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
                 destination, size_t(parameters.count) * sizeof(float), parameters, nullptr, 0, &timings, operation == 0 && requested == 1);
             if (status != VKDNN_STATUS_SUCCESS) { return status; }
             if (timings.empty()) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            // On AMD, the stride-two 3x3 forward panel can win a timing race
-            // while using a layout that is not valid for rectangular output
-            // planes. The precomputed implicit-GEMM route is the known-correct
-            // fallback for this family. Keep it first for the public Find API
-            // until the competing route has an explicit shape proof.
-            if (operation == 0 && parameters.kh == 3 && parameters.kw == 3
+            // AMD's stride-two 3x3 panel is correct for the tested dense
+            // channel range when both channel tiles are at least 16. Keep
+            // the precomputed route for smaller tiles because the panel has
+            // a known tail error there.
+            if (handle->vendorId == 0x1002 && operation == 0 && parameters.kh == 3 && parameters.kw == 3
                 && parameters.sh == 2 && parameters.sw == 2)
             {
-                auto safe = std::find_if(timings.begin(), timings.end(), [](const auto& item) { return item.first == 23; });
+                const uint32_t preferred = parameters.k >= 16 ? 15 : 23;
+                auto safe = std::find_if(timings.begin(), timings.end(), [preferred](const auto& item)
+                    {
+                        return item.first == preferred;
+                    });
                 if (safe != timings.end()) { std::rotate(timings.begin(), safe, safe + 1); }
             }
             int count = 0;
@@ -638,6 +642,8 @@ vkdnnStatus_t vkdnnCreate(vkdnnHandle_t* h)
             if (s == VKDNN_STATUS_SUCCESS)
             {
                 (*h)->device = device;
+                vkdnnDeviceProp properties{};
+                if (vkGetDeviceProperties(&properties, device) == vkdnnSuccess) { (*h)->vendorId = properties.vendorId; }
                 auto inherited = currentExecutionStream();
                 if (inherited && validateStreamForDevice(inherited, device) == vkdnnSuccess)
                 {

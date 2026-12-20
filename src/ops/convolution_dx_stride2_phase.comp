@@ -1,0 +1,247 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#ifdef VKDNN_DX_WIDE
+#ifdef VKDNN_DX_LONG
+layout(local_size_x = 64) in;
+const uint panel = 16u;
+const uint depth = 2u;
+const uint spatial = 4u;
+#else
+layout(local_size_x = 128) in;
+const uint panel = 32u;
+const uint depth = 4u;
+const uint spatial = 4u;
+#endif
+#else
+layout(local_size_x = 128) in;
+const uint panel = 16u;
+const uint depth = 8u;
+const uint spatial = 1u;
+#endif
+#ifdef VKDNN_DX_LONG
+const uint span = 32u;
+#else
+const uint span = panel;
+#endif
+const uint channels = panel * span / (gl_WorkGroupSize.x * spatial);
+const uint columns = span / spatial;
+layout(set = 0, binding = 0, std430) readonly buffer Weight { float weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+} p;
+
+// Each lane produces multiple channel quads. Adjacent dX parities use
+// 1, 2, 2 and 4 taps from the same four dY values.
+shared vec4 gradients[depth][span];
+#ifdef VKDNN_DX_WIDE
+shared vec4 central[depth][panel];
+shared vec4 edge[depth][panel];
+shared float corner[depth][panel];
+#else
+shared float taps[depth][9][panel];
+#endif
+
+// A missing neighbour must not multiply a non-finite weight by zero.
+float edgeGradient(uint n, uint group, uint ci, uint iy, uint ix)
+{
+    uint kg = p.k / p.groups;
+    precise float sum = 0.0;
+    for (uint k = 0; k < kg; ++k)
+    {
+        uint oc = group * kg + k;
+        for (uint r = 0; r <= iy % 2u; ++r)
+        {
+            for (uint j = 0; j <= ix % 2u; ++j)
+            {
+                uint y = iy / 2u + r, x = ix / 2u + j;
+                if (y >= p.oh || x >= p.ow) continue;
+                uint tap = (1u + iy % 2u - 2u * r) * 3u + 1u + ix % 2u - 2u * j;
+                uint src = p.bOffset + ((n * p.k + oc) * p.oh + y) * p.ow + x;
+                uint wt = p.aOffset + (oc * p.fc + ci) * 9u + tap;
+                sum = fma(dy[VKDNN_INDEX(src)], weights[VKDNN_INDEX(wt)], sum);
+            }
+        }
+    }
+    return sum;
+}
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint col = lane % span, row = lane / span;
+    uint blocks = (p.oh * p.ow + span - 1u) / span;
+    uint n = gl_WorkGroupID.x / blocks;
+    uint pos = gl_WorkGroupID.x % blocks * span + col;
+    uint ox = pos % p.ow, oy = pos / p.ow;
+    uint panels = (p.fc + panel - 1u) / panel;
+    uint group = gl_WorkGroupID.y / panels;
+    uint first = gl_WorkGroupID.y % panels * panel;
+    uint kg = p.k / p.groups;
+    precise vec4 acc[channels * spatial];
+    for (uint q = 0; q < channels * spatial; ++q) acc[q] = vec4(0);
+#ifdef VKDNN_DX_WIDE
+    uint oc = group * kg + row;
+    vec4 v;
+    uint addr0 = p.bOffset + (n * p.k + oc) * p.oh * p.ow + pos;
+    [[unroll]] for (uint z = 0; z < 4; ++z)
+    {
+        bool ok = row < kg && oy + z/2u < p.oh && ox + z%2u < p.ow;
+        uint at = ok ? addr0 + z/2u*p.ow + z%2u : p.bOffset;
+        v[z] = mix(0.0, dy[VKDNN_INDEX(at)], ok);
+    }
+
+    // On long grids two sets of 16 lanes load taps 0..3 and 4..8 for each input channel.
+    uint wa = p.aOffset + (oc * p.fc + first + col % panel) * 9u + (col / panel)*4u;
+    float f[9];
+    bool valid = row < kg && first + col % panel < p.fc;
+    [[unroll]] for (uint t = 0; t < (span > panel ? 5 : 9); ++t)
+    {
+        uint addr = valid ? wa+t : p.aOffset;
+        f[t] = mix(0.0, weights[VKDNN_INDEX(addr)], valid);
+    }
+    for (uint base = 0; base < kg; base += depth)
+    {
+        gradients[row][col] = v;
+
+#ifdef VKDNN_DX_LONG
+        if (col < panel)
+            central[row][col] = vec4(f[0], f[1], f[2], f[3]);
+        else
+        {
+            edge[row][col-panel] = vec4(f[0], f[1], f[2], f[3]);
+            corner[row][col-panel] = f[4];
+        }
+#else
+        central[row][col] = vec4(f[4], f[5], f[7], f[8]);
+        edge[row][col] = vec4(f[3], f[6], f[1], f[2]);
+        corner[row][col] = f[0];
+#endif
+        barrier();
+        oc = group * kg + base + depth + row;
+
+        addr0 = p.bOffset + (n * p.k + oc) * p.oh * p.ow + pos;
+        [[unroll]] for (uint z = 0; z < 4; ++z)
+        {
+            bool ok = base + depth + row < kg && oy + z/2u < p.oh && ox + z%2u < p.ow;
+            uint at = ok ? addr0 + z/2u*p.ow + z%2u : p.bOffset;
+            v[z] = mix(0.0, dy[VKDNN_INDEX(at)], ok);
+        }
+
+        wa = p.aOffset + (oc * p.fc + first + col % panel) * 9u + (col / panel)*4u;
+
+        valid = base + depth + row < kg && first + col % panel < p.fc;
+        [[unroll]] for (uint t = 0; t < (span > panel ? 5 : 9); ++t)
+        {
+            uint addr = valid ? wa+t : p.aOffset;
+            f[t] = mix(0.0, weights[VKDNN_INDEX(addr)], valid);
+        }
+        [[unroll]] for (uint j = 0; j < depth; ++j)
+        {
+            [[unroll]] for (uint q = 0; q < channels; ++q)
+            {
+                uint c = lane / columns + (panel / channels)*q;
+#ifdef VKDNN_DX_LONG
+                vec4 l = central[j][c], h = edge[j][c];
+                vec4 a = vec4(h.xyw, corner[j][c]), b = vec4(l.w, h.z, l.yz);
+                float d = l.x;
+#else
+                vec4 a = central[j][c], b = edge[j][c];
+                float d = corner[j][c];
+#endif
+                [[unroll]] for (uint r = 0; r < spatial; ++r)
+                {
+                    vec4 g = gradients[j][lane % columns + columns*r];
+                    acc[q*spatial+r] = fma(g.xxxx, a, acc[q*spatial+r]);
+                    acc[q*spatial+r].yw = fma(g.yy, b.xy, acc[q*spatial+r].yw);
+                    acc[q*spatial+r].zw = fma(g.zz, b.zw, acc[q*spatial+r].zw);
+                    acc[q*spatial+r].w = fma(g.w, d, acc[q*spatial+r].w);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint r = 0; r < spatial; ++r)
+    {
+        uint outPos = gl_WorkGroupID.x % blocks * span + lane % columns + columns*r;
+        ox = outPos % p.ow;
+        oy = outPos / p.ow;
+        [[unroll]] for (uint q = 0; q < channels; ++q)
+        {
+            uint ci = first + lane / columns + (panel / channels)*q;
+            if (ci >= p.fc) continue;
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+#else
+    for (uint base = 0; base < kg; base += depth)
+    {
+        uint oc = group * kg + base + row;
+        vec4 v = vec4(0);
+        if (base + row < kg && oy < p.oh)
+        {
+            uint addr = p.bOffset + (n * p.k + oc) * p.oh * p.ow + pos;
+            v.x = dy[VKDNN_INDEX(addr)];
+            if (ox + 1u < p.ow) v.y = dy[VKDNN_INDEX(addr+1u)];
+            if (oy + 1u < p.oh)
+            {
+                v.z = dy[VKDNN_INDEX(addr+p.ow)];
+                if (ox + 1u < p.ow) v.w = dy[VKDNN_INDEX(addr+p.ow+1u)];
+            }
+        }
+        gradients[row][col] = v;
+        uint wa = p.aOffset + (oc * p.fc + first + col % panel) * 9u + (col / panel)*4u;
+        for (uint t = 0; t < (span > panel ? 5 : 9); ++t)
+        {
+            float wt = 0.0;
+            if (base + row < kg && first + col < p.fc) wt = weights[VKDNN_INDEX(wa+t)];
+            taps[row][t][col] = wt;
+        }
+        barrier();
+        for (uint j = 0; j < depth; ++j)
+        {
+            for (uint q = 0; q < channels; ++q)
+            {
+                uint c = lane / 16u + (panel / channels)*q;
+                for (uint r = 0; r < spatial; ++r)
+                {
+                    vec4 g = gradients[j][lane % 16u + 16u*r];
+                    acc[q*spatial+r] = fma(g.xxxx, vec4(taps[j][4][c], taps[j][5][c], taps[j][7][c], taps[j][8][c]), acc[q*spatial+r]);
+                    acc[q*spatial+r].yw = fma(g.yy, vec2(taps[j][3][c], taps[j][6][c]), acc[q*spatial+r].yw);
+                    acc[q*spatial+r].zw = fma(g.zz, vec2(taps[j][1][c], taps[j][2][c]), acc[q*spatial+r].zw);
+                    acc[q*spatial+r].w = fma(g.w, taps[j][0][c], acc[q*spatial+r].w);
+                }
+            }
+        }
+        barrier();
+    }
+    for (uint r = 0; r < spatial; ++r)
+    {
+        uint outPos = gl_WorkGroupID.x % blocks * span + lane % 16u + 16u*r;
+        ox = outPos % p.ow;
+        oy = outPos / p.ow;
+        for (uint q = 0; q < channels; ++q)
+        {
+            uint ci = first + lane / 16u + (panel / channels)*q;
+            if (ci >= p.fc) continue;
+            for (uint j = 0; j < 4; ++j)
+#endif
+            {
+                uint ix = ox*2u + j%2u, iy = oy*2u + j/2u;
+                if (ix >= p.width || iy >= p.h) continue;
+                uint dst = p.cOffset + ((n*p.c + group*p.fc + ci)*p.h + iy)*p.width + ix;
+                precise float sum = acc[q*spatial+r][j];
+                if (isnan(sum) && (iy + 1u == p.h || ix + 1u == p.width))
+                    sum = edgeGradient(n, group, ci, iy, ix);
+                precise float result = p.alpha * sum;
+                if (p.beta != 0.0) result += p.beta * dx[VKDNN_INDEX(dst)];
+                dx[VKDNN_INDEX(dst)] = result;
+            }
+        }
+    }
+}

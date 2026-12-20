@@ -81,10 +81,13 @@ void main()
         const uint dst = p.cOffset + (batch * p.k + firstK + threadK + j * 8) * area;
         [[unroll]] for (uint i = 0; i < 4; ++i)
         {
-            const uint address = dst + positions[i];
-            precise float result = p.alpha * accum[j][i];
-            if (p.beta != 0.0) { result += p.beta * y[VKDNN_INDEX(address)]; }
-            y[VKDNN_INDEX(address)] = result;
+            if (positionValid[i] && firstK + threadK + j * 8 < p.k)
+            {
+                const uint address = dst + positions[i];
+                precise float result = p.alpha * accum[j][i];
+                if (p.beta != 0.0) { result += p.beta * y[VKDNN_INDEX(address)]; }
+                y[VKDNN_INDEX(address)] = result;
+            }
         }
     }
 }

@@ -191,7 +191,10 @@ struct ConvolutionRoutes
         }
         // A partially occupied second tile can reuse the forward sampler.
         if ((p.fc >= 32 || compactGroupInput()) && groupInputPanel()) { return false; }
-        return p.op == 1 && p.fc <= 64 && filters < 64 && (unitStride() || (p.fc <= 16 && filters <= 16));
+        const bool amdWidePartial = vendor == DeviceVendor::Amd && p.op == 1 && p.sh == 2 && p.sw == 2
+            && p.fc > 64 && p.fc <= 80 && filters <= 16;
+        return p.op == 1 && (p.fc <= 64 || amdWidePartial) && filters < 64
+            && (unitStride() || amdWidePartial || (p.fc <= 16 && filters <= 16));
     }
     // A narrow image wastes lanes in the 16-wide halo tile. Flatten the
     // spatial positions instead when each group has a small output panel.

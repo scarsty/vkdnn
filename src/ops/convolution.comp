@@ -1372,8 +1372,8 @@ void convolutionTail()
                     uint weightBase = p.bOffset + (outputChannel * p.fc + channel) * 9;
                     for (uint tap = 0; tap < 9; ++tap)
                     {
-                        int inputRow = int(outputRow + tap / 3) - int(p.ph);
-                        int inputColumn = int(outputColumn + tap % 3) - int(p.pw);
+                        int inputRow = int(outputRow * p.sh + tap / 3) - int(p.ph);
+                        int inputColumn = int(outputColumn * p.sw + tap % 3) - int(p.pw);
                         if (inputRow < 0 || inputColumn < 0 || inputRow >= int(p.h) || inputColumn >= int(p.w)) { continue; }
                         float inputValue = x[VKDNN_INDEX(inputBase + uint(inputRow) * p.w + uint(inputColumn))];
                         sums.x += product(inputValue, w[VKDNN_INDEX(weightBase + tap)]);

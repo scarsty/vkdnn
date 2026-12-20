@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+shared float tileWeights[2][9];
+layout(push_constant) uniform Params { uint count,c,h,w,k,fc,kh,kw,oh,ow,ph,pw,sh,sw,dh,dw,groups,mode,aOffset,bOffset,cOffset; float alpha,beta; uint op,n,nan; float gamma,delta; } p;
+void main(){
+ uint positions=p.oh*p.ow,tiles=(positions+63)/64,tile=gl_WorkGroupID.x%tiles,batch=gl_WorkGroupID.x/tiles,pos=tile*64+gl_LocalInvocationID.x%64,channel=gl_WorkGroupID.y*2+gl_LocalInvocationID.x/64;
+ if(batch>=p.n)return; bool validPos=pos<positions,validChannel=channel<p.k; uint ox=pos%p.ow,oy=pos/p.ow; precise float sum=0;
+ for(uint c=0;c<p.c;++c){if(gl_LocalInvocationID.x<18){uint wc=gl_LocalInvocationID.x/9,wt=gl_LocalInvocationID.x%9;if(gl_WorkGroupID.y*2+wc<p.k)tileWeights[wc][wt]=w[VKDNN_INDEX(p.bOffset+((gl_WorkGroupID.y*2+wc)*p.c+c)*9+wt)];}barrier();if(validPos&&validChannel)for(uint r=0;r<3;++r){uint iy=oy*2+r;if(iy<p.ph||iy-p.ph>=p.h)continue;iy-=p.ph;for(uint q=0;q<3;++q){uint ix=ox*2+q;if(ix<p.pw||ix-p.pw>=p.w)continue;ix-=p.pw;uint xa=p.aOffset+((batch*p.c+c)*p.h+iy)*p.w+ix;sum=fma(x[VKDNN_INDEX(xa)],tileWeights[gl_LocalInvocationID.x/64][r*3+q],sum);}}barrier();}
+ if(validPos&&validChannel){uint ya=p.cOffset+((batch*p.k+channel)*p.oh+oy)*p.ow+ox;precise float result=p.alpha*sum;if(p.beta!=0)result+=p.beta*y[VKDNN_INDEX(ya)];y[VKDNN_INDEX(ya)]=result;}
+}
+

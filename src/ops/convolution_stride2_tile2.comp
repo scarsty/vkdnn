@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Input { float x[]; };
+layout(set=0,binding=1,std430) readonly buffer Weight { float w[]; };
+layout(set=0,binding=2,std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params { uint count,c,h,w,k,fc,kh,kw,oh,ow,ph,pw,sh,sw,dh,dw,groups,mode,aOffset,bOffset,cOffset; float alpha,beta; uint op,n,nan; float gamma,delta; } p;
+shared float sx[5][5];
+shared float sw[2][9];
+void main(){
+ uint tx=gl_WorkGroupID.x%((p.ow+1)/2),ty=gl_WorkGroupID.x/((p.ow+1)/2),batch=gl_WorkGroupID.y/((p.k+1)/2),pair=gl_WorkGroupID.y%((p.k+1)/2),li=gl_LocalInvocationID.x;
+ uint laneOut=li; uint oc=pair*2+laneOut/4,dy=laneOut%4/2,dx=laneOut%2; bool validOut=laneOut<8&&oc<p.k&&(ty*2+dy)<p.oh&&(tx*2+dx)<p.ow&&batch<p.n;
+ precise float acc=0;
+ for(uint ic=0;ic<p.c;++ic){
+  for(uint z=li;z<25;z+=64){uint sy=z/5,sxv=z%5;int iy=int(ty*4+sy)-int(p.ph);int ix=int(tx*4+sxv)-int(p.pw);float v=0;if(iy>=0&&ix>=0&&iy<int(p.h)&&ix<int(p.w)){uint a=p.aOffset+((batch*p.c+ic)*p.h+uint(iy))*p.w+uint(ix);v=x[VKDNN_INDEX(a)];}sx[sy][sxv]=v;}
+  for(uint z=li;z<18;z+=64){uint qo=z/9,t=z%9;float v=0;if(pair*2+qo<p.k){uint a=p.bOffset+((pair*2+qo)*p.c+ic)*9+t;v=w[VKDNN_INDEX(a)];}sw[qo][t]=v;}
+  barrier();
+  if(validOut){for(uint r=0;r<3;++r)for(uint q=0;q<3;++q)acc=fma(sx[dy*2+r][dx*2+q],sw[oc%2][r*3+q],acc);}
+  barrier();
+ }
+ if(validOut){uint oy=ty*2+dy,ox=tx*2+dx;uint dst=p.cOffset+((batch*p.k+oc)*p.oh+oy)*p.ow+ox;float v=p.alpha*acc;if(p.beta!=0)v+=p.beta*y[VKDNN_INDEX(dst)];y[VKDNN_INDEX(dst)]=v;}
+}

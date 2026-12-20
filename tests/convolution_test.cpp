@@ -130,6 +130,23 @@ int main()
         void* result = destination(out.size());
         OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, result));
         compare(result, out);
+        // With an odd channel count the last real weight can also be prefetched
+        // for a masked lane. The left tap must not contaminate the padded pixel.
+        if (groups == 1 && c >= 32 && c % 2 && k >= 40 && r == 3 && s == 3 && stride == 2 && strideW == 2
+            && padH == 1 && padW == 1 && dilation == 1 && dilationW == 1 && oh * ow >= 256 && ow > 1)
+        {
+            const size_t tap = (c - 1) * 9 + 3;
+            const float invalid = NAN;
+            auto* dst = static_cast<float*>(weights) + tap;
+            RT(vkMemcpy(dst, &invalid, sizeof(float), vkdnnMemcpyHostToDevice));
+            result = destination(out.size());
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, result));
+            float pair[2];
+            RT(vkMemcpy(pair, result, sizeof(pair), vkdnnMemcpyDeviceToHost));
+            REQUIRE(pair[0] == alpha * out[0] + beta * 2 && std::isnan(pair[1]));
+            RT(vkFree(result));
+            RT(vkMemcpy(dst, filter.data() + tap, sizeof(float), vkdnnMemcpyHostToDevice));
+        }
         if (c <= 3 && groups == 1 && r == 5 && s == 5 && stride == 2 && strideW == 2 && padH == 2 && padW == 2 && dilation == 1 && dilationW == 1 && h % 16 == 0 && w % 32 == 0)
         {
             size_t bytes = 1;
@@ -297,6 +314,27 @@ int main()
     checkTiles(102, 64, 46, 45, 3, 3, 1, 1, 1, 2);
     checkTiles(64, 102, 46, 45, 3, 3, 1, 1, 1, 2);
     // Rectangular input gradients: narrow plane, split reduction and four phases.
+    // Partial per-group channel panels and mixed odd/even edge quads.
+    checkTiles(86, 24, 17, 20, 3, 3, 2, 1, 1, 2);
+    checkTiles(33, 15, 22, 19, 3, 3, 2, 1, 1, 3);
+    checkTiles(69, 131, 13, 14, 3, 3, 2, 1, 1);
+    checkTiles(7, 7, 35, 36, 3, 3, 2, 1, 1, 7);
+    // Dense panels with partial spatial, input and output channel tiles.
+    // AMD dX projection: a vector spans two images, plus channel tails.
+    checkTiles(45, 101, 65, 67, 3, 3, 2, 1, 1);
+    checkTiles(73, 117, 64, 66, 3, 3, 2, 1, 1);
+    // Clipped dX merge on just one axis, including an image boundary inside a tile.
+    checkTiles(33, 97, 63, 66, 3, 3, 2, 1, 1);
+    checkTiles(35, 99, 64, 65, 3, 3, 2, 1, 1, 1, 1, 0, 0, 0.f);
+    checkTiles(133, 67, 35, 37, 3, 3, 2, 1, 1);
+    checkTiles(99, 59, 33, 32, 3, 3, 2, 1, 1);
+    checkTiles(97, 51, 63, 65, 3, 3, 2, 1, 1);
+    checkTiles(131, 43, 31, 35, 3, 3, 2, 1, 1);
+    checkTiles(73, 97, 34, 33, 3, 3, 2, 1, 1);
+    // AMD stride-two focus geometries 21236, 21384 and 21841.
+    checkTiles(29, 46, 49, 49, 3, 3, 2, 1, 1);
+    checkTiles(52, 71, 46, 46, 3, 3, 2, 1, 1);
+    checkTiles(22, 6, 34, 34, 3, 3, 2, 1, 1);
     checkTiles(3, 39, 27, 35, 3, 5, 2, 1, 2, 1, 1, 1);
     checkTiles(35, 41, 25, 28, 5, 3, 2, 2, 1, 1, 1, 1);
     checkTiles(27, 37, 47, 45, 3, 5, 2, 1, 2);
@@ -878,6 +916,39 @@ int main()
         RT(vkFree(y));
         RT(vkFree(f));
         RT(vkFree(x));
+    }
+    // A NaN at the upper-left tap reaches only odd coordinates with a
+    // valid lower-right gradient. The other group's partial panel is finite.
+    {
+        constexpr int c = 18, k = 2, h = 4, w = 6;
+        OK(vkdnnSetTensor4dDescriptor(xd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, c, h, w));
+        OK(vkdnnSetTensor4dDescriptor(yd, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, k, h / 2, w / 2));
+        OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c / 2, 3, 3));
+        OK(vkdnnSetConvolution2dDescriptor(cd, 1, 1, 2, 2, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+        OK(vkdnnSetConvolutionGroupCount(cd, 2));
+        std::vector<float> weights(k * (c / 2) * 9, 1), gradient(k * h * w / 4, 1), result(c * h * w, 2);
+        weights[0] = NAN;
+        void *filter, *dy, *dx;
+        RT(vkMalloc(&filter, weights.size() * sizeof(float)));
+        RT(vkMalloc(&dy, gradient.size() * sizeof(float)));
+        RT(vkMalloc(&dx, result.size() * sizeof(float)));
+        RT(vkMemcpy(filter, weights.data(), weights.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(dy, gradient.data(), gradient.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(dx, result.data(), result.size() * sizeof(float), vkdnnMemcpyHostToDevice));
+        const float one = 1;
+        OK(vkdnnConvolutionBackwardData(handle, &one, fd, filter, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &one, xd, dx));
+        RT(vkMemcpy(result.data(), dx, result.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < c * h * w; ++i)
+        {
+            const int y = i / w % h, x = i % w;
+            const bool below = y % 2 && y + 1 < h, right = x % 2 && x + 1 < w;
+            const bool bad = i < h * w && below && right;
+            REQUIRE(bad ? std::isnan(result[i]) : result[i] == 2 + (1 + below) * (1 + right));
+        }
+        RT(vkFree(filter));
+        RT(vkFree(dy));
+        RT(vkFree(dx));
+        OK(vkdnnSetConvolutionGroupCount(cd, 1));
     }
     // N,C,H,W,K,KH,KW,PH,PW,SH,SW,DH,DW,G (includes a depthwise multiplier).
     const int cases[][14] = {

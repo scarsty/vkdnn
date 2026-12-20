@@ -3,7 +3,9 @@
 #include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint mode = 1;
+layout(constant_id = 0) const uint variant = 1;
+// Variant 30 shares the stride-two merge layout and its specialization constants.
+const uint mode = variant == 30 ? 18 : variant;
 const uint side = (mode == 8 || mode == 9) ? 3u : 5u;
 const uint radius = side / 2;
 layout(binding = 0, std430) readonly buffer First { float a[]; };
@@ -242,7 +244,10 @@ void main()
         {
             uint base = feature * 9 * stride + token;
             sums = vec4(a[VKDNN_INDEX(base + 4 * stride)], a[VKDNN_INDEX(base + 5 * stride)], a[VKDNN_INDEX(base + 7 * stride)], a[VKDNN_INDEX(base + 8 * stride)]);
-            bool right = col / 2 + 1 < outputWidthValue(), below = row / 2 + 1 < outputHeightValue();
+            // On an odd axis the boundary cell's second pixel is discarded.
+            // Speculative neighbour reads stay inside the nine tap planes.
+            bool right = (variant == 30 && widthValue() % 2u == 1u) || col / 2 + 1 < outputWidthValue();
+            bool below = (variant == 30 && heightValue() % 2u == 1u) || row / 2 + 1 < outputHeightValue();
             if (right)
             {
                 sums.y += a[VKDNN_INDEX(base + 3 * stride + 1)];
@@ -403,7 +408,7 @@ void main()
         [[unroll]] for (uint tap = 0; tap < side; ++tap)
         {
             float val = 0;
-            if (token < tokens && yy < heightValue() && xx + tap - radius < widthValue())
+            if (feature < channelsValue() * side && token < tokens && yy < heightValue() && xx + tap - radius < widthValue())
             {
                 val = a[VKDNN_INDEX(base + tap - radius)];
             }

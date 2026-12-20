@@ -1,0 +1,68 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+shared float weights[8][32][9];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint area = p.oh * p.ow;
+    uint tile = gl_WorkGroupID.x;
+    uint batch = tile / ((area + 63) / 64);
+    uint pos = tile % ((area + 63) / 64) * 64 + lane;
+    uint kBlock = gl_WorkGroupID.y * 16;
+    uint outK = min(p.k, 8u);
+    for (uint z = lane; z < 8u * 32u * 9u; z += 64u)
+    {
+        uint t = z % 9u;
+        uint ic = z / 9u % 32u;
+        uint q = z / (9u * 32u);
+        uint oc = kBlock + q;
+        weights[q][ic][t] = (oc < p.k && ic < p.c) ? w[VKDNN_INDEX(p.bOffset + (oc * p.c + ic) * 9u + t)] : 0.0;
+    }
+    barrier();
+    if (batch >= p.n || pos >= area) { return; }
+    uint oy = pos / p.ow;
+    uint ox = pos % p.ow;
+    uint iy0 = oy * 2u;
+    uint ix0 = ox * 2u;
+    precise float acc[8];
+    for (uint q = 0; q < 8u; ++q) { acc[q] = 0.0; }
+    for (uint ic = 0; ic < p.c; ++ic)
+    {
+        for (uint t = 0; t < 9u; ++t)
+        {
+            uint fy = t / 3u;
+            uint fx = t % 3u;
+            int iy = int(iy0 + fy) - int(p.ph);
+            int ix = int(ix0 + fx) - int(p.pw);
+            float v = 0.0;
+            if (iy >= 0 && ix >= 0 && iy < int(p.h) && ix < int(p.width))
+            {
+                uint src = p.aOffset + ((batch * p.c + ic) * p.h + uint(iy)) * p.width + uint(ix);
+                v = x[VKDNN_INDEX(src)];
+            }
+            for (uint q = 0; q < 8u; ++q) { acc[q] = fma(v, weights[q][ic][t], acc[q]); }
+        }
+    }
+    for (uint q = 0; q < 8u; ++q)
+    {
+        uint oc = kBlock + q;
+        if (oc >= p.k) { continue; }
+        uint dst = p.cOffset + ((batch * p.k + oc) * p.oh + oy) * p.ow + ox;
+        float result = p.alpha * acc[q];
+        if (p.beta != 0.0) { result += p.beta * y[VKDNN_INDEX(dst)]; }
+        y[VKDNN_INDEX(dst)] = result;
+    }
+}
