@@ -1176,6 +1176,7 @@ struct vkdnnContext
     std::atomic<uintptr_t> denseInputHint{ 0 };
     bool batchTrainPlaneSupported = false;
     bool softmaxSubgroupSupported = false;
+    bool arithmeticSubgroupSupported = false;
     bool pointDwSubgroupSupported = false;
     bool wideIndexingSupported = false;
     bool gemmInputAddresses = false;
@@ -2285,7 +2286,8 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         {
             return status;
         }
-        return dispatchBuffers(context, io, 4, code, &stage, sizeof(stage), 1, 1, 4);
+        const uint32_t finish = p.op == 28 && context->properties.vendorID == 0x1002 ? 5 : 4;
+        return dispatchBuffers(context, io, 4, code, &stage, sizeof(stage), 1, 1, finish);
     }
     if (p.op == 25 && p.w >= 32 && p.w <= 512)
     {
@@ -2364,6 +2366,18 @@ vkdnnError_t vkdnn::layerRows(ContextHandle context, vkdnnMemory_t* buffers, con
 #include "layer_rows_index64_spv.inc"
         ;
     static constexpr vkdnn::ShaderBinary code[] = { code32, code64 };
+    if (!p.backward && p.stats && p.width >= 384 && p.width <= 2048 && context->properties.vendorID == 0x1002
+        && context->arithmeticSubgroupSupported && limits.maxComputeSharedMemorySize >= 256 * sizeof(float))
+    {
+        static constexpr uint32_t compact32[] =
+#include "layer_subgroup_spv.inc"
+            ;
+        static constexpr uint32_t compact64[] =
+#include "layer_subgroup_index64_spv.inc"
+            ;
+        static constexpr vkdnn::ShaderBinary compact[] = { compact32, compact64 };
+        return dispatchBuffers(context, buffers, 7, compact, &p, sizeof(p), groups, 1, p.width <= 1024 ? 8 : 16);
+    }
     // Keep one row per subgroup only for tensors with at least 32 MiB per full output.
     // Wider strips amortize shuffles while preserving the original summation order.
     if (!p.backward && !p.stats && context->batchTrainPlaneSupported && context->firstDwShuffleSupported && (p.width == 768 || p.width == 1536) && uint64_t(p.rows) * p.width >= 8388608 && context->properties.vendorID == 0x10de)
@@ -7843,6 +7857,29 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
         auto status = shortLinearGrid(context, io, p, false);
         if (status != vkdnnErrorNotSupported) { return status; }
     }
+    // Large TN grids amortize the panel loads. Use a narrower tile for odd multiples of 64 rows.
+    const bool squareTn = params.m % 128 == 0;
+    const uint32_t tileRows = squareTn ? 128 : 64;
+    if (properties.vendorID == 0x1002 && context->preserveFloat32 && params.batches <= 1 && params.transa == 1 && !params.transb && params.alpha == 1 && params.beta == 0
+        && params.lda == params.k && params.ldb == params.k && params.ldc == params.m && params.m % 64 == 0 && params.k % 16 == 0
+        && params.m >= tileRows * 3 && params.k >= 128 && params.n >= 768 && ((params.aOffset | params.bOffset | params.cOffset | params.n) & 3u) == 0
+        && limits.maxComputeSharedMemorySize >= (squareTn ? 32768u : 12288u) && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
+        && params.m / tileRows <= limits.maxComputeWorkGroupCount[0] && (params.n + 127) / 128 <= limits.maxComputeWorkGroupCount[1])
+    {
+        vkdnnMemory_t io[] = { a, b, c };
+        if (squareTn)
+        {
+            return dispatchBuffers(context, io, 3, gemmTnSquarePanelSpirv, &params, sizeof(params), params.m / 128, (params.n + 127) / 128, params.n % 128 ? 2 : 1);
+        }
+        static constexpr uint32_t tn32[] =
+#include "gemm_tn_stripe_spv.inc"
+            ;
+        static constexpr uint32_t tn64[] =
+#include "gemm_tn_stripe_index64_spv.inc"
+            ;
+        static constexpr vkdnn::ShaderBinary stripe[] = { tn32, tn64 };
+        return dispatchBuffers(context, io, 3, stripe, &params, sizeof(params), params.m / 64, (params.n + 127) / 128);
+    }
     // A partial final column tile is inexpensive once enough TN panels are available.
     if (properties.vendorID == 0x10de && params.batches <= 1 && params.transa == 1 && !params.transb && params.alpha == 1 && params.beta == 0 && params.lda == params.k && params.ldb == params.k && params.ldc == params.m && params.m >= 384 && ((params.m <= 4096 && params.n >= 1024) || (params.n >= 112 && params.n <= 128 && params.m >= 8192 && params.m <= 20480)) && params.n <= 1048576 && params.m % 128 == 0 && params.k % 16 == 0 && params.k >= 128 && params.k <= 4096 && ((params.aOffset | params.bOffset | params.cOffset | params.n) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128 && context->preserveFloat32)
     {
@@ -7933,6 +7970,11 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
     if (params.batches <= 1 && params.transa == 0 && params.transb == 1 && params.alpha == 1 && params.beta == 0 && params.lda == params.m && params.ldb == params.n && params.ldc == params.m && params.m >= 512 && params.n >= 512 && (params.k >= 17 || (properties.vendorID == 0x10de && params.k >= 9)) && params.k <= 128 && ((params.aOffset | params.bOffset | params.cOffset | params.m | params.n) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128 && context->preserveFloat32 && (params.m - 1) / 64 < limits.maxComputeWorkGroupCount[0] && (params.n - 1) / 64 < limits.maxComputeWorkGroupCount[1])
     {
         vkdnnMemory_t io[] = { a, b, c };
+        if (properties.vendorID == 0x1002 && params.m % 128 == 0 && params.n % 128 == 0 && params.k % 16 == 0 && uint64_t(params.m) * params.n >= 4194304
+            && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256)
+        {
+            return dispatchBuffers(context, io, 3, gemmNtSquarePanelSpirv, &params, sizeof(params), params.m / 128, params.n / 128, 1);
+        }
         // For complete depth slabs and column tiles, only the row tail needs masking.
         const bool fullColumns = properties.vendorID == 0x10de && params.n % 64 == 0 && params.k % 32 == 0 && uint64_t(params.m) * params.n <= 2097152;
         uint32_t variant = 6;
@@ -7956,7 +7998,24 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
         const uint32_t panels = elements / (128 * 128);
         const bool twoWaves = properties.vendorID == 0x10de && alignedPanel && panels >= 30 && panels <= 112 && params.k >= 4096 && params.k <= 8192 && params.k % 32 == 0;
         const bool splitWave = twoWaves || (alignedPanel && properties.vendorID == 0x10de && panels >= 16 && panels <= 85 && ((params.k >= 2048 && params.k <= 8192 && params.k % 64 == 0) || (elements >= 1048576 && params.k > 512 && params.k < 2048 && params.k % 16 == 0)));
-        if (singlePanel && !splitWave)
+        // Dense NT grids can cover the device without a split when each tile has 64 columns.
+        const bool amdPanels = properties.vendorID == 0x1002 && alignedPanel && params.k % 8 == 0;
+        if (amdPanels && panels >= 128 && params.k >= 1024 && params.k <= 16384
+            && params.m / 128 <= limits.maxComputeWorkGroupCount[0] && params.n / 64 <= limits.maxComputeWorkGroupCount[1])
+        {
+            static constexpr uint32_t nt32[] =
+#include "gemm_nt_row_panel_spv.inc"
+                ;
+            static constexpr uint32_t nt64[] =
+#include "gemm_nt_row_panel_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary rowPanel[] = { nt32, nt64 };
+            vkdnnMemory_t io[] = { a, b, c };
+            return dispatchBuffers(context, io, 3, rowPanel, &params, sizeof(params), params.m / 128, params.n / 64);
+        }
+        // Four partials amortize the merge on medium grids with longer reductions.
+        const bool amdSplit = amdPanels && panels >= 64 && panels < 128 && params.k >= 2048 && params.k <= 8192;
+        if (singlePanel && !splitWave && !amdSplit)
         {
             vkdnnMemory_t io[] = { a, b, c };
             // A compact panel increases parallelism below 128 full workgroups.
@@ -7993,7 +8052,7 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
         const bool narrow = elements < 16384 && params.k >= 8192 && params.m % 32 == 0;
         if (narrow) { parts = 64; }
         if (elements >= 131072 && params.k < 2048 && elements <= 196608) { parts = 8; }
-        if (params.k % 32 == 0 && params.k >= 4096)
+        if (!amdSplit && params.k % 32 == 0 && params.k >= 4096)
         {
             uint32_t slabs = params.k / 32;
             for (uint32_t n = parts; n >= parts / 2; --n)
@@ -8045,7 +8104,7 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
                 uint32_t mode = (g.n % 64 == 0 && g.k % 32 == 0 && g.k * parts == params.k) ? 8 : 12;
                 if (narrow) { mode = 13; }
                 // Full 128x128 panels can prefetch the next slab without changing the reduction boundaries.
-                const bool usePanel = splitWave || (((alignedPanel && params.k > 8192) || tailMPanel) && elements >= 24 * 128 * 128);
+                const bool usePanel = amdSplit || splitWave || (((alignedPanel && params.k > 8192) || tailMPanel) && elements >= 24 * 128 * 128);
                 const bool shortSlab = properties.vendorID == 0x10de && usePanel && params.k >= 4096 && params.k <= 16384 && panelGrid * parts >= 240 && panelGrid * parts <= 340;
                 const uint32_t panelMode = 128 | 256 | (fold ? 1024u : 0u) | (shortSlab ? 512u : 0u) | (tailMPanel ? 2048u : 0u);
                 vkdnnError_t status;
@@ -8578,8 +8637,31 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
             static constexpr ShaderBinary panel[] = { panel32, panel64 };
             return dispatchBuffers(context, buffers, 3, panel, &params, sizeof(params), params.m / 32, params.n / 32 * params.batches, params.transa + 2 * params.transb);
         }
+        // NN attention panels use 40 columns when they waste less work than 32-column tiles.
+        if (properties.vendorID == 0x1002 && context->preserveFloat32 && !params.transa && !params.transb && params.alpha == 1 && params.beta == 0
+            && params.m >= 64 && params.m <= 512 && params.n >= 128 && params.n <= 512 && params.k >= 32 && params.k <= 512
+            && cap.maxComputeSharedMemorySize >= 8192 && cap.maxComputeWorkGroupInvocations >= 64 && cap.maxComputeWorkGroupSize[0] >= 64
+            && (params.n + 39) / 40 * 40 < (params.n + 31) / 32 * 32 && uint64_t((params.n + 39) / 40) * params.batches <= cap.maxComputeWorkGroupCount[1])
+        {
+            static constexpr uint32_t nn32[] =
+#include "gemm_batch_strip_spv.inc"
+                ;
+            static constexpr uint32_t nn64[] =
+#include "gemm_batch_strip_index64_spv.inc"
+                ;
+            static constexpr ShaderBinary strip[] = { nn32, nn64 };
+            const bool aligned = ((params.aOffset | params.cOffset | params.strideA | params.strideC | params.lda | params.ldc) & 3u) == 0 && params.m % 64 == 0;
+            const bool wide = aligned && params.m <= 128 && params.k >= 128;
+            const bool square = params.m >= 128 && params.k <= 64 && params.k % 8 == 0 && (params.m + 39) / 40 * 40 < (params.m + 31) / 32 * 32;
+            const uint32_t rows = wide ? 64 : 40;
+            const uint32_t gx = (params.m + rows - 1) / rows;
+            if ((wide || square) && gx <= cap.maxComputeWorkGroupCount[0])
+            {
+                return dispatchBuffers(context, buffers, 3, strip, &params, sizeof(params), gx, (params.n + 39) / 40 * params.batches, wide ? 1 : 2);
+            }
+        }
         // Minimize padding on unaligned attention products with short head dimensions.
-        if (properties.vendorID == 0x10de && context->preserveFloat32 && params.alpha != 0 && params.beta == 0 && params.m >= 64 && params.n >= 64 && params.m <= 4096 && params.n <= 4096 && params.k >= 16 && cap.maxComputeSharedMemorySize >= 6720 && cap.maxComputeWorkGroupInvocations >= 64 && cap.maxComputeWorkGroupSize[0] >= 64)
+        if ((properties.vendorID == 0x10de || (properties.vendorID == 0x1002 && params.transa == 1)) && context->preserveFloat32 && params.alpha != 0 && params.beta == 0 && params.m >= 64 && params.n >= 64 && params.m <= 4096 && params.n <= 4096 && params.k >= 16 && cap.maxComputeSharedMemorySize >= 6720 && cap.maxComputeWorkGroupInvocations >= 64 && cap.maxComputeWorkGroupSize[0] >= 64)
         {
             uint32_t mode = 0, gx = 0, gy = 0;
             const bool alignedA = ((params.lda | params.strideA | params.aOffset) & 3u) == 0;
@@ -9514,10 +9596,11 @@ vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
             && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
             && (subgroup.supportedOperations & softmaxOps) == softmaxOps
             && limits.maxComputeWorkGroupInvocations >= workgroupSize && limits.maxComputeWorkGroupSize[0] >= workgroupSize;
-        constexpr VkSubgroupFeatureFlags pointDwFeatures = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-        context->pointDwSubgroupSupported = context->preserveFloat32 && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
-            && (subgroup.supportedOperations & pointDwFeatures) == pointDwFeatures && subgroup.subgroupSize == 32
+        constexpr VkSubgroupFeatureFlags arithmeticFeatures = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        context->arithmeticSubgroupSupported = context->preserveFloat32 && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
+            && (subgroup.supportedOperations & arithmeticFeatures) == arithmeticFeatures
             && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
+        context->pointDwSubgroupSupported = context->arithmeticSubgroupSupported && subgroup.subgroupSize == 32;
         uint32_t count = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(context->physical, &count, nullptr);
         std::vector<VkQueueFamilyProperties> queues(count);
@@ -9721,6 +9804,7 @@ vkdnnError_t vkdnn::createStreamContext(ContextHandle primary, ContextHandle* ou
         child->biasChunkSupported = primary->biasChunkSupported;
         child->batchTrainPlaneSupported = primary->batchTrainPlaneSupported;
         child->softmaxSubgroupSupported = primary->softmaxSubgroupSupported;
+        child->arithmeticSubgroupSupported = primary->arithmeticSubgroupSupported;
         child->pointDwSubgroupSupported = primary->pointDwSubgroupSupported;
         child->wideIndexingSupported = primary->wideIndexingSupported;
         child->gemmInputAddresses = primary->gemmInputAddresses;

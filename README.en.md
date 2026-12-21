@@ -25,14 +25,29 @@ RTX 5090 and RX 7900 XTX were tested with strict FP32 comparisons. The NVIDIA re
 | Reduction operations | 2 | 2 | 100% | 2 (100%) |
 | Non-convolution total | 404 | 343 | 85.0% | 250 (61.9%) |
 
-The 12,000 convolution directions are a separate convolution benchmark and are not added to the operator overview below.
+RTX 5090 still trails the reference on large-channel 3×3 stride-2 forward convolutions, some 1×1 input gradients, large NT matrix products, full-output LayerNorm and some AddMM weight gradients. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
 
-| RX 7900 XTX operator group | Planned | Complete | Passed | Pass rate | Faster than reference |
-|---|---:|---:|---:|---:|---:|
-| Convolution (batch 1 after tuning, all three rounds) | 100 | 100 | 98 | 98.0% | 93 (93.0%) |
-| Non-convolution | 6 | 6 | 5 | 83.3% | 4 (66.7%) |
+| RX 7900 XTX operator group | Cases | Passed | Pass rate | Faster than reference |
+|---|---:|---:|---:|---:|
+| Convolution (batch 1) | 100 | 85 | 85.0% | 74 (74.0%) |
+| Convolution (batch 2) | 100 | 83 | 83.0% | 75 (75.0%) |
+| Convolution (batch 3) | 100 | 87 | 87.0% | 77 (77.0%) |
+| Convolution sample total | 300 | 255 | 85.0% | 226 (75.3%) |
+| Matrix operations | 296 | 232 | 78.4% | 192 (64.9%) |
+| Normalization | 66 | 51 | 77.3% | 47 (71.2%) |
+| Activation | 6 | 3 | 50.0% | 2 (33.3%) |
+| Pooling | 2 | 2 | 100% | 2 (100%) |
+| Tensor concatenation | 26 | 26 | 100% | 26 (100%) |
+| Tensor transforms | 4 | 4 | 100% | 4 (100%) |
+| Elementwise operations | 2 | 2 | 100% | 2 (100%) |
+| Reduction operations | 2 | 2 | 100% | 2 (100%) |
+| Non-convolution total | 404 | 322 | 79.7% | 277 (68.6%) |
 
-Known clearly slow cases include large-channel 3x3 stride-2 forward convolutions, some 1x1 input-gradient cases, and large strict-FP32 NT GEMM cases. Full-output LayerNorm and some AddMM weight-gradient cases still have measurable gaps. See the [convolution report](docs/CONVOLUTION.md), [non-convolution report](docs/NOT_CONVOLUTION.md), and [development standards](DEVELOPMENT.md) for details. See the [AMD coverage audit, kernel comparison and results](docs/AMD.md).
+On the RX 7900 XTX, 196/230 (85.2%) of the 3×3 cases passed, compared with 59/70 (84.3%) for other filters. The main gap was in stride-1 input gradients (44/62). At stride 2, 67/71 passed. Forward cases 20270, 21238 and 21560 and input gradient 21187 exceeded the limit in all three rounds. All eight BatchNorm cases missed the target. Some AddMM gradients, batched matrix products and the Softmax input gradient also remain slow.
+
+[All three batches](docs/AMD.md#combined300) were retested together on one build. The 300 tasks cover 282 shape IDs. The original 12,000 tasks include 73.8% 3×3 filters and no 5×5 filters. The convolution rows count only cases that passed or beat MIOpen in all three rounds.
+
+The AMD non-convolution results cover one round. LayerNorm saves the mean and inverse standard deviation with StatsEx. The NVIDIA test also outputs the full normalized tensor. See the [AMD measurements](docs/AMD.md#other).
 
 ## Development Roadmap
 

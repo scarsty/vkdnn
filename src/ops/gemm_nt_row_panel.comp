@@ -1,0 +1,63 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+// Alternate shared panels so each barrier also protects the preceding reads.
+shared vec4 rows[16][32];
+shared vec4 cols[16][16];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint m = gl_WorkGroupID.x * 32, n = gl_WorkGroupID.y * 16;
+    uint r = lane % 16, s = lane / 16;
+    uint lda = p.lda / 4, ldb = p.ldb / 4;
+    uint ia = p.aOffset / 4 + m + lane % 32 + (lane / 32) * lda;
+    uint ib = p.bOffset / 4 + n + lane % 16 + (lane / 16) * ldb;
+    precise vec4 lo[8], hi[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j) { lo[j] = hi[j] = vec4(0); }
+    vec4 left = a[VKDNN_INDEX(ia)], right = a[VKDNN_INDEX(ia + 4 * lda)], bottom = b[VKDNN_INDEX(ib)];
+    for (uint base = 0; base < p.k; base += 8)
+    {
+        uint ping = base % 16;
+        rows[ping + lane / 32][lane % 32] = left;
+        rows[ping + lane / 32 + 4][lane % 32] = right;
+        cols[ping + lane / 16][lane % 16] = bottom;
+        uint next = base + 8 < p.k ? base + 8 : 0;
+        left = a[VKDNN_INDEX(ia + next * lda)];
+        right = a[VKDNN_INDEX(ia + (next + 4) * lda)];
+        bottom = b[VKDNN_INDEX(ib + next * ldb)];
+        barrier();
+        [[unroll]] for (uint i = 0; i < 8; ++i)
+        {
+            vec4 x = rows[ping + i][r], y = rows[ping + i][r + 16];
+            [[unroll]] for (uint j = 0; j < 2; ++j)
+            {
+                vec4 z = cols[ping + i][s + j * 8];
+                [[unroll]] for (uint h = 0; h < 4; ++h)
+                {
+                    lo[4 * j + h] = fma(x, vec4(z[h]), lo[4 * j + h]);
+                    hi[4 * j + h] = fma(y, vec4(z[h]), hi[4 * j + h]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        uint col = (n + s) * 4 + j % 4 + (j / 4) * 32;
+        uint idx = p.cOffset / 4 + col * (p.ldc / 4) + m + r;
+        c[VKDNN_INDEX(idx)] = lo[j];
+        c[VKDNN_INDEX(idx + 16)] = hi[j];
+    }
+}

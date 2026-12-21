@@ -1,0 +1,128 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint mode = 1;
+layout(binding = 0) readonly buffer A { float a[]; };
+layout(binding = 0) readonly buffer AV { vec4 av[]; };
+layout(binding = 1) readonly buffer B { float b[]; };
+layout(binding = 2) writeonly buffer C { float c[]; };
+layout(binding = 2) writeonly buffer CV { vec4 cv[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+shared vec4 x[8][16];
+shared float y[8][41];
+shared float smallRows[8][41];
+// Eight lanes cover each axis. The scalar tile masks both output edges.
+void squareTile()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n + 39) / 40, batch = gl_WorkGroupID.y / tiles;
+    uint row = gl_WorkGroupID.x * 40, col = (gl_WorkGroupID.y % tiles) * 40;
+    uint ia = p.aOffset + batch * p.strideA + row, ib = p.bOffset + batch * p.strideB, ic = p.cOffset + batch * p.strideC + row;
+    uint r = lane % 8, s = lane / 8;
+    float acc[25];
+    [[unroll]] for (uint j = 0; j < 25; ++j) { acc[j] = 0; }
+    for (uint base = 0; base < p.k; base += 8)
+    {
+        [[unroll]] for (uint j = 0; j < 5; ++j)
+        {
+            uint k = lane / 8, z = lane % 8 + j * 8;
+            smallRows[k][z] = row + z < p.m ? a[VKDNN_INDEX(ia + (base + k) * p.lda + z)] : 0;
+        }
+        [[unroll]] for (uint j = 0; j < 5; ++j)
+        {
+            uint k = lane % 8, z = lane / 8 + j * 8;
+            y[k][z] = col + z < p.n ? b[VKDNN_INDEX(ib + (col + z) * p.ldb + base + k)] : 0;
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 8; ++k)
+        {
+            [[unroll]] for (uint j = 0; j < 5; ++j)
+            {
+                [[unroll]] for (uint t = 0; t < 5; ++t)
+                {
+                    acc[5 * j + t] = fma(smallRows[k][r + t * 8], y[k][s + j * 8], acc[5 * j + t]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 5; ++j)
+    {
+        uint z = col + s + j * 8;
+        if (z >= p.n)
+        {
+            continue;
+        }
+        [[unroll]] for (uint t = 0; t < 5; ++t)
+        {
+            if (row + r + t * 8 < p.m)
+            {
+                c[VKDNN_INDEX(ic + z * p.ldc + r + t * 8)] = acc[5 * j + t];
+            }
+        }
+    }
+}
+// For complete rows, each lane writes two aligned vectors per column.
+void wideTile()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n + 39) / 40, batch = gl_WorkGroupID.y / tiles;
+    uint row = gl_WorkGroupID.x * 64, col = (gl_WorkGroupID.y % tiles) * 40;
+    uint ia = p.aOffset + batch * p.strideA + row, ib = p.bOffset + batch * p.strideB, ic = p.cOffset + batch * p.strideC + row;
+    uint r = (lane % 8) * 4, s = lane / 8;
+    vec4 lo[5], hi[5];
+    [[unroll]] for (uint j = 0; j < 5; ++j) { lo[j] = hi[j] = vec4(0); }
+    for (uint base = 0; base < p.k; base += 8)
+    {
+        [[unroll]] for (uint j = 0; j < 2; ++j)
+        {
+            uint k = lane / 16 + j * 4;
+            x[k][lane % 16] = base + k < p.k ? av[VKDNN_INDEX((ia + (base + k) * p.lda) / 4 + lane % 16)] : vec4(0);
+        }
+        [[unroll]] for (uint j = 0; j < 5; ++j)
+        {
+            uint k = lane % 8, z = lane / 8 + j * 8;
+            y[k][z] = col + z < p.n && base + k < p.k ? b[VKDNN_INDEX(ib + (col + z) * p.ldb + base + k)] : 0;
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 8; ++k)
+        {
+            vec4 u = x[k][lane % 8], v = x[k][lane % 8 + 8];
+            [[unroll]] for (uint j = 0; j < 5; ++j)
+            {
+                vec4 w = vec4(y[k][s + 8 * j]);
+                lo[j] = fma(u, w, lo[j]);
+                hi[j] = fma(v, w, hi[j]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 5; ++j)
+    {
+        uint z = col + s + j * 8;
+        if (z >= p.n)
+        {
+            continue;
+        }
+        uint idx = ic + z * p.ldc + r;
+        cv[VKDNN_INDEX(idx / 4)] = lo[j];
+        cv[VKDNN_INDEX(idx / 4 + 8)] = hi[j];
+    }
+}
+void main()
+{
+    if (mode == 1) { wideTile(); }
+    else
+    {
+        squareTile();
+    }
+}

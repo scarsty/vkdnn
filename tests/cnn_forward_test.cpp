@@ -611,6 +611,46 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
             REQUIRE(vkdnnLayerNormBackwardStatsEx(handle, rows, width, x, s, db + width - 1, g, dx, ds, db) == VKDNN_STATUS_BAD_PARAM);
             RT(vkFree(raw));
         }
+        // Nonuniform rows expose intermittent errors between subgroups that constant inputs hide.
+        constexpr int rows = 25216, width = 768, size = rows * width;
+        RT(vkMalloc(&raw, (2 * size + 2 * width + 2 * rows) * sizeof(float)));
+        x = static_cast<float*>(raw);
+        y = x + size;
+        s = y + size;
+        b = s + width;
+        z = b + width;
+        std::vector<float> expected(size), stats(2 * rows);
+        unsigned seed = 17;
+        for (auto& value : expected)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            value = (int(seed >> 24) - 128) / 64.f;
+        }
+        put(x, expected);
+        put(s, std::vector<float>(width, 1));
+        put(b, std::vector<float>(width, 0));
+        for (int row = 0; row < rows; ++row)
+        {
+            float* values = expected.data() + row * width;
+            double sum = 0, squares = 0;
+            for (int i = 0; i < width; ++i)
+            {
+                sum += values[i];
+                squares += double(values[i]) * values[i];
+            }
+            double mean = sum / width;
+            double inverse = 1 / std::sqrt(squares / width - mean * mean + 1e-5f);
+            stats[row] = float(inverse);
+            stats[row + rows] = float(mean);
+            for (int i = 0; i < width; ++i) { values[i] = float((values[i] - mean) * inverse); }
+        }
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            OK(vkdnnLayerNormForwardStatsEx(handle, rows, width, x, s, b, 1e-5f, y, z));
+            check(z, stats);
+            check(y, expected);
+        }
+        RT(vkFree(raw));
     }
     {
         void* raw = nullptr;

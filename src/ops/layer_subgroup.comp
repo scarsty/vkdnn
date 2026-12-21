@@ -1,0 +1,71 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint elements = 8;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 2, std430) writeonly buffer Output { float y[]; };
+layout(binding = 4, std430) writeonly buffer Stats { float stats[]; };
+layout(binding = 6, std430) readonly buffer Bias { float bias[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, width, backward, off[7];
+    float eps;
+    uint compact;
+}
+p;
+
+// Keep the two sets of partial sums disjoint until every subgroup has consumed them.
+shared float sums[128];
+shared float squares[128];
+void main()
+{
+    uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
+    uint base = row * p.width;
+    float values[elements];
+    float localSum = 0;
+    [[unroll]] for (uint i = 0; i < elements; ++i)
+    {
+        uint col = lane + i * 128;
+        values[i] = col < p.width ? x[VKDNN_INDEX(p.off[0] + base + col)] : 0;
+        localSum += values[i];
+    }
+    float part = subgroupAdd(localSum);
+    if (subgroupElect()) { sums[gl_SubgroupID] = part; }
+    barrier();
+    precise float total = 0;
+    for (uint j = 0; j < gl_NumSubgroups; ++j) { total += sums[j]; }
+    precise float estimate = total / float(p.width);
+    float mean = estimate + fma(-estimate, float(p.width), total) / float(p.width);
+    float localSquare = 0;
+    [[unroll]] for (uint i = 0; i < elements; ++i)
+    {
+        values[i] = lane + i * 128 < p.width ? values[i] - mean : 0;
+        localSquare += values[i] * values[i];
+    }
+    part = subgroupAdd(localSquare);
+    if (subgroupElect()) { squares[gl_SubgroupID] = part; }
+    barrier();
+    precise float variance = 0;
+    for (uint j = 0; j < gl_NumSubgroups; ++j) { variance += squares[j]; }
+    float inv = inversesqrt(variance / float(p.width) + p.eps);
+    if (lane == 0)
+    {
+        stats[VKDNN_INDEX(p.off[4] + row)] = inv;
+        stats[VKDNN_INDEX(p.off[4] + p.rows + row)] = mean;
+    }
+    [[unroll]] for (uint i = 0; i < elements; ++i)
+    {
+        uint col = lane + i * 128;
+        if (col < p.width)
+        {
+            float norm = values[i] * inv;
+            y[VKDNN_INDEX(p.off[2] + base + col)] = norm * scale[VKDNN_INDEX(p.off[1] + col)] + bias[VKDNN_INDEX(p.off[6] + col)];
+        }
+    }
+}

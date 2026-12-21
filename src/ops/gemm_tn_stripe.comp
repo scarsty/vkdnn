@@ -1,0 +1,69 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+// Transpose both contiguous reduction vectors into a shared panel.
+shared vec4 aPanel[16][16];
+shared vec4 bPanel[16][32];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint row = gl_WorkGroupID.x * 64, col = gl_WorkGroupID.y * 128;
+    uint u = lane % 8, v = lane / 8;
+    vec4 lo[8], hi[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j) { lo[j] = hi[j] = vec4(0); }
+    for (uint base = 0; base < p.k; base += 16)
+    {
+        uint q = lane / 4, r = lane % 4;
+        uint ar = (q % 16) * 4;
+        if (lane < 64)
+        {
+            uint at = p.aOffset / 4 + (row + ar) * (p.lda / 4) + base / 4 + r;
+            vec4 va[4];
+            [[unroll]] for (uint j = 0; j < 4; ++j) { va[j] = a[VKDNN_INDEX(at + j * (p.lda / 4))]; }
+            [[unroll]] for (uint j = 0; j < 4; ++j) { aPanel[r * 4 + j][q] = vec4(va[0][j], va[1][j], va[2][j], va[3][j]); }
+        }
+        uint bc = col + q * 4;
+        uint bt = p.bOffset / 4 + (bc < p.n ? bc : 0) * (p.ldb / 4) + base / 4 + r;
+        vec4 vb[4];
+        [[unroll]] for (uint j = 0; j < 4; ++j) { vb[j] = b[VKDNN_INDEX(bt + j * (p.ldb / 4))]; }
+        [[unroll]] for (uint j = 0; j < 4; ++j) { bPanel[r * 4 + j][q] = vec4(vb[0][j], vb[1][j], vb[2][j], vb[3][j]); }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 16; ++i)
+        {
+            vec4 aa = aPanel[i][u], ab = aPanel[i][u + 8];
+            [[unroll]] for (uint j = 0; j < 2; ++j)
+            {
+                vec4 bb = bPanel[i][v + 16 * j];
+                [[unroll]] for (uint k = 0; k < 4; ++k)
+                {
+                    lo[j * 4 + k] = fma(aa, vec4(bb[k]), lo[j * 4 + k]);
+                    hi[j * 4 + k] = fma(ab, vec4(bb[k]), hi[j * 4 + k]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        uint outCol = col + v * 4 + j % 4 + (j / 4) * 64;
+        if (outCol < p.n)
+        {
+            uint addr = p.cOffset / 4 + outCol * (p.ldc / 4) + row / 4 + u;
+            c[VKDNN_INDEX(addr)] = lo[j];
+            c[VKDNN_INDEX(addr + 8)] = hi[j];
+        }
+    }
+}

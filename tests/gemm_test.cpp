@@ -709,6 +709,18 @@ int main()
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 512, 129, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 128, 0.75f, -0.f, true);
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 160, -0.75f, -0.5f, true);
+    // Dense NT with a short K, four partials, and an odd number of eight-deep slabs.
+    panelEdges<2048, 2048, 112, true>(handle);
+    panelEdges<1536, 768, 3152, true>(handle);
+    panelEdges<2048, 1024, 1032, true>(handle);
+    // Dense TN panels, including a final quartet and a scalar tail fallback.
+    for (int rows : { 192, 384 })
+    {
+        for (int cols : { 768, 772, 773 })
+        {
+            numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, rows, cols, 192, 1.f, 0.f, true, true);
+        }
+    }
     // Complete TN panels with alternating K buffers and padded leading dimensions.
     for (float beta : { -0.0f, 0.25f }) { numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 2048, 2048, 512, -0.75f, beta, true); }
     panelEdges<104, 151, 52267>(handle);
@@ -904,6 +916,11 @@ int main()
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 157, 163, 4, false, false, 64);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 157, 64, 4, false, true, 163);
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 143, 64, 3, false, false, 155);
+    // Forty-column attention tiles with row, column and reduction tails and a misaligned fallback.
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 56, 199, 3, false, true, 194);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 197, 64, 3, false, false, 199);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 197, 64, 3, false, true, 199);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 48, 198, 3, true, false, 199);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 151, 64, 3, false, false, 187);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 39, 43, 5, false, false, 51);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 49, 51, 4, false, false, 32);

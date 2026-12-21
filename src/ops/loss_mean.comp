@@ -42,7 +42,7 @@ void main()
 {
     uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
     vec2 sum = vec2(0);
-    if (mode == 4)
+    if (mode == 4 || mode == 5)
     {
         for (uint i = lane; i < p.interleaved; i += 128)
         {
@@ -53,7 +53,13 @@ void main()
         {
             if (p.op == 28)
             {
-                y[VKDNN_INDEX(p.off[2])] = sum.x / p.count;
+                // Correct reciprocal rounding on AMD and preserve nonfinite loss values.
+                precise float mean = sum.x / p.count;
+                if (mode == 5 && !isinf(mean))
+                {
+                    mean += fma(-mean, float(p.count), sum.x) / float(p.count);
+                }
+                y[VKDNN_INDEX(p.off[2])] = mean;
             }
             else
             {
