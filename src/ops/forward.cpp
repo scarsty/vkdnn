@@ -1680,7 +1680,9 @@ static vkdnnStatus_t reversePool(vkdnnHandle_t handle, vkdnnTensorView low, vkdn
             p.pw = pw;
             p.alpha = a;
             p.beta = b;
-            return mapStatus(runtimeCompute(handle->device, backward ? high.gradient : low.data, a != 0 ? size_t(backward ? h : l) * 4 : 0, backward ? low.gradient : high.data, size_t(p.count) * 4, p));
+            const size_t xElems = backward ? h : l;
+            const size_t xBytes = a != 0 ? xElems * 4 : 0;
+            return mapStatus(runtimeCompute(handle->device, backward ? high.gradient : low.data, xBytes, backward ? low.gradient : high.data, size_t(p.count) * 4, p));
         });
 }
 vkdnnStatus_t vkdnnReversePoolingForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, int kh, int kw, int sh, int sw, int ph, int pw, float a, float b) { return reversePool(h, x, y, kh, kw, sh, sw, ph, pw, a, b, false); }

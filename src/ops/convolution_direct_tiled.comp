@@ -286,7 +286,7 @@ void main()
         }
         return;
     }
-    if (PH == 2 && OP == 0)
+    if ((PH == 2 || PH == 0) && OP == 0)
     {
         group += gl_WorkGroupID.y * gl_NumWorkGroups.x;
         uint cols = (OW + 31) / 32, rows = (OH + 1) / 2, channels = (K + 15) / 16;
@@ -300,7 +300,7 @@ void main()
         {
             for (uint i = lane; i < 216; i += 64)
             {
-                uint ix = ox + i % 36 - 2, iy = oy + i / 36 - 2;
+                uint ix = ox + i % 36 - PH, iy = oy + i / 36 - PH;
                 inputTile[i] = 0;
                 if (ix < W && iy < H) { inputTile[i] = x[VKDNN_INDEX(p.aOffset + ((batch * C + ic) * H + iy) * W + ix)]; }
             }
@@ -312,7 +312,7 @@ void main()
             barrier();
             [[unroll]] for (uint t = 0; t < 25; ++t)
             {
-                if (row + t / 5 - 2 >= H || col + t % 5 - 2 >= W) { continue; }
+                if (row + t / 5 - PH >= H || col + t % 5 - PH >= W) { continue; }
                 float a = inputTile[(lane / 32 + t / 5) * 36 + lane % 32 + t % 5];
                 [[unroll]] for (uint j = 0; j < 16; ++j) { sums[j] += a * weights[t * 16 + j]; }
             }

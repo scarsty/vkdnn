@@ -125,7 +125,12 @@ VKDNN_API vkdnnError_t vkStreamDestroy(vkdnnStream_t stream);
 VKDNN_API vkdnnError_t vkStreamSynchronize(vkdnnStream_t stream);
 VKDNN_API vkdnnError_t vkStreamQuery(vkdnnStream_t stream);
 VKDNN_API vkdnnError_t vkSetCurrentStream(vkdnnStream_t stream);
-/* Same alignment/range restrictions as Memcpy2D. Only the NULL default stream
+/* NULL selects the current stream. Aligned uploads stage the host data before
+ * returning and may queue the device copy. Synchronize the producer stream
+ * before using the destination on another stream. Downloads, host copies and
+ * unaligned uploads complete before return. */
+VKDNN_API vkdnnError_t vkMemcpyAsync(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind, vkdnnStream_t stream);
+/* Same alignment/range restrictions as Memcpy2D. An explicit stream or NULL (current stream)
  * is supported. Ordered with compute; free/reset/synchronous copies wait for it.
  * In synchronous execution mode the call completes before returning. */
 VKDNN_API vkdnnError_t vkMemcpy2DAsync(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, vkdnnStream_t stream);

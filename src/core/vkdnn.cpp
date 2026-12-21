@@ -1234,6 +1234,7 @@ struct vkdnnContext
     bool windowActive = false;
     bool windowStarted = false;
     vkdnnMemory staging;
+    bool stagingBusy = false;
     vkdnnMemory reduction;
     vkdnnMemory_t biasPartial = nullptr;
     vkdnnMemory_t convolutionPartial = nullptr;
@@ -4371,7 +4372,7 @@ static bool supportsWinogradTransform(ContextHandle context, vkdnnMemory_t x, vk
         && p.dh == 1 && p.dw == 1 && p.ph == 1 && p.pw == 1 && std::min(p.oh, p.ow) == 3 && std::max(p.oh, p.ow) >= 96;
     return p.mode == 1 && (grouped || (p.groups == 1 && p.fc == p.c)) && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
         && p.dh >= 1 && p.dw >= 1 && p.dh <= 16 && p.dw <= 16 && p.ph <= p.dh && p.pw <= p.dw
-        && p.c <= 2048 && p.k <= 2048 && p.n <= 64 && p.h <= 2048 && p.w <= 2048 && p.oh <= 2048 && p.ow <= 2048 && (strip || thinTransform || (p.oh >= 16 && p.ow >= 16) || (p.op == 1 && p.dh == 1 && p.dw == 1 && p.oh >= 3 && p.ow >= 3 && p.oh * p.ow >= 96))
+        && p.c <= 2048 && p.k <= 2048 && p.n <= (p.op == 0 ? 256u : 64u) && p.h <= 2048 && p.w <= 2048 && p.oh <= 2048 && p.ow <= 2048 && (strip || thinTransform || (p.oh >= 16 && p.ow >= 16) || (p.op == 1 && p.dh == 1 && p.dw == 1 && p.oh >= 3 && p.ow >= 3 && p.oh * p.ow >= 96))
         && context->preserveFloat32 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128
         && x->size <= limits.maxStorageBufferRange && w->size <= limits.maxStorageBufferRange && y->size <= limits.maxStorageBufferRange;
 }
@@ -4534,16 +4535,18 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
     // and needs only the transformed filters in scratch. Keep the existing
     // NVIDIA eligibility independent from the AMD stride-one geometry.
     const bool nvidiaGrouped = grouped && t.c <= 128 && t.k <= 128 && context->properties.vendorID == 0x10de;
+    const bool nvidiaValid = !grouped && params.op == 0 && context->properties.vendorID == 0x10de
+        && t.dh == 1 && t.dw == 1 && t.ph == 0 && t.pw == 0 && t.c <= 128 && t.k <= 128 && t.oh >= 32 && t.ow >= 32;
     const bool amdFused = context->properties.vendorID == 0x1002 && t.dh == 1 && t.dw == 1
         && t.ph == 1 && t.pw == 1 && t.h == t.oh && t.w == t.ow && t.c <= 256 && t.k <= 256;
-    if ((nvidiaGrouped || amdFused) && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256)
+    if ((nvidiaGrouped || nvidiaValid || amdFused) && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256)
     {
         // Four extra output channels can eliminate an entire pass over the input tiles.
         const bool extended = amdFused && params.op == 1 && t.h * t.w >= 2048 && t.k <= 5 * 36 && (t.k + 35) / 36 < (t.k + 31) / 32;
         const uint32_t panel = extended ? 36 : 32;
         const uint32_t blocks = (t.k + panel - 1) / panel;
         uint64_t count = uint64_t(groups) * blocks * ((t.c + 7) / 8) * 8 * panel;
-        uint64_t tiles = (uint64_t((t.w + 1) / 2) * ((t.h + 1) / 2) + 31) / 32;
+        uint64_t tiles = (uint64_t((t.ow + 1) / 2) * ((t.oh + 1) / 2) + 31) / 32;
         if (count * 64 <= limits.maxStorageBufferRange && (count + 255) / 256 <= limits.maxComputeWorkGroupCount[0] && tiles <= limits.maxComputeWorkGroupCount[0] && uint64_t(blocks) * params.n * groups <= limits.maxComputeWorkGroupCount[1])
         {
             if (query)
@@ -4581,8 +4584,9 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
 #include "narrow_extended_index64_spv.inc"
                 ;
             static constexpr vkdnn::ShaderBinary wider[] = { extended32, extended64 };
-            const auto* shader = extended ? wider : streamFilter ? streamed :
-                                                                   fused;
+            const vkdnn::ShaderBinary* shader = fused;
+            if (extended) { shader = wider; }
+            else if (streamFilter) { shader = streamed; }
             auto status = dispatchBuffers(context, io, 4, shader, &t, sizeof(t), uint32_t((count + 255) / 256), 1, 5);
             if (status != vkdnnSuccess)
             {
@@ -4601,7 +4605,7 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
     const uint32_t n = (t.k + 63) / 64 * 64, k = (t.c + 31) / 32 * 32;
     const uint64_t size = (uint64_t(m) * k + uint64_t(n) * k + uint64_t(m) * n) * 36 * 4 * groups;
     const uint64_t grid = uint64_t(limits.maxComputeWorkGroupCount[0]) * limits.maxComputeWorkGroupCount[1];
-    if (size > limits.maxStorageBufferRange || m / 64 > limits.maxComputeWorkGroupCount[0] || n / 64 * 36 * groups > limits.maxComputeWorkGroupCount[1] || std::max({ uint64_t(m) * k, uint64_t(n) * k, uint64_t(m) * n }) * groups / 64 > grid)
+    if (size > limits.maxStorageBufferRange || (uint64_t(m) + n) * k * 36 * groups > UINT32_MAX || m / 64 > limits.maxComputeWorkGroupCount[0] || n / 64 * 36 * groups > limits.maxComputeWorkGroupCount[1] || std::max({ uint64_t(m) * k, uint64_t(n) * k, uint64_t(m) * n }) * groups / 64 > grid)
     {
         return vkdnnErrorNotSupported;
     }
@@ -5036,17 +5040,20 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             const uint32_t inputRoom = UINT32_MAX - (dx ? params.bOffset : params.aOffset);
             const uint32_t weightRoom = UINT32_MAX - (dx ? params.aOffset : params.bOffset);
             const bool fitsInput = dx ? area <= inputRoom / params.k / params.n : uint64_t(params.h) * params.w <= inputRoom / params.c / params.n;
+            uint32_t requiredShared = 6400u;
+            if (longDx) { requiredShared = 2176u; }
+            else if (dx) { requiredShared = 52u * lanes; }
             if (blocks && blocks <= limits.maxComputeWorkGroupCount[0] / params.n && gy <= limits.maxComputeWorkGroupCount[1]
-                && limits.maxComputeSharedMemorySize >= (longDx ? 2176u : dx ? 52u * lanes :
-                                                                               6400u)
+                && limits.maxComputeSharedMemorySize >= requiredShared
                 && lanes <= limits.maxComputeWorkGroupInvocations && lanes <= limits.maxComputeWorkGroupSize[0]
                 && fitsInput && params.k <= weightRoom / params.fc / 9 && params.count <= UINT32_MAX - params.cOffset
                 && x->size <= limits.maxStorageBufferRange && w->size <= limits.maxStorageBufferRange && y->size <= limits.maxStorageBufferRange)
             {
                 vkdnnMemory_t io[] = { x, w, y };
                 const auto gx = uint32_t(blocks * params.n);
-                const auto& dxShader = longDx ? convolutionDxStride2PhaseLongSpirv : wideDx ? convolutionDxStride2PhaseWideSpirv :
-                                                                                              convolutionDxStride2PhaseSpirv;
+                const vkdnn::ShaderBinary* dxShader = convolutionDxStride2PhaseSpirv;
+                if (longDx) { dxShader = convolutionDxStride2PhaseLongSpirv; }
+                else if (wideDx) { dxShader = convolutionDxStride2PhaseWideSpirv; }
                 const auto status = dx ? dispatchBuffers(context, io, 3, dxShader, &params, sizeof(params), gx, uint32_t(gy)) : dispatchBuffers(context, io, 3, convolutionStride2WinogradSpirv, &params, sizeof(params), gx, uint32_t(gy));
 #if defined(VKDNN_WINDOW_TIMING) && defined(_WIN32)
                 if (status == vkdnnSuccess && !dx && forcePhaseForward) { ++phaseDispatches; }
@@ -6048,7 +6055,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             if (implementation == 1) { return dispatchBuffers(context, buffers, 3, convolutionDirectTiledSpirv, &params, sizeof(params), uint32_t(std::min<uint64_t>(groups, limit)), uint32_t(rows), uint32_t(splitChannels)); }
         }
     }
-    if (params.op == 0 && params.nan <= 1 && params.kh == 5 && params.kw == 5 && params.ph == 2 && params.pw == 2 && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.groups == 1 && params.mode == 1 && params.alpha != 0)
+    if (params.op == 0 && params.nan <= 1 && params.kh == 5 && params.kw == 5 && ((params.ph == 2 && params.pw == 2) || (params.ph == 0 && params.pw == 0)) && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.groups == 1 && params.mode == 1 && params.alpha != 0)
     {
         uint64_t tiles = uint64_t(params.n) * ((params.k + 15) / 16) * ((params.ow + 31) / 32) * ((params.oh + 1) / 2);
         uint32_t limit = context->properties.limits.maxComputeWorkGroupCount[0];
@@ -8667,7 +8674,8 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
         // A tall panel reuses B across both halves of a dense row tile.
         // Three 48- or 56-column tiles avoid a nearly empty third 64-column tile.
         const bool narrowColumns = vectorA && params.n > 128 && params.n <= 168;
-        const uint32_t tileColumns = narrowColumns ? (params.n <= 144 ? 48 : 56) : 64;
+        uint32_t tileColumns = 64;
+        if (narrowColumns) { tileColumns = params.n <= 144 ? 48 : 56; }
         // With a single column tile, amortize twice as many merge inputs over a longer K.
         const bool singleColumnTile = !params.transa && params.n > 48 && params.n <= 64;
         const bool tall = panel && params.m > 96 && params.m <= 128 && (singleColumnTile || (params.n > 96 && params.n <= 128) || narrowColumns)
@@ -9622,6 +9630,7 @@ vkdnnError_t copyBufferRegions(ContextHandle handle, VkBuffer dst, VkBuffer src,
     result = vkWaitForFences(handle->device, 1, &fence, VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS)
     {
+        handle->stagingBusy = false;
         for (auto& submission : handle->submissions)
         {
             if (submission && submission->pending)
@@ -9646,7 +9655,7 @@ vkdnnError_t copyBuffer(ContextHandle handle, VkBuffer dst, VkDeviceSize dstOffs
 }
 
 vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
-    void* host, size_t bytes, bool upload)
+    void* host, size_t bytes, bool upload, bool asynchronous = false)
 {
     if (!bytes) { return vkdnnSuccess; }
 #ifdef VKDNN_TRANSFER_TRACE
@@ -9660,6 +9669,11 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
     vkdnnError_t status = vkdnnSuccess;
     if (staging.size < end - start)
     {
+        if (handle->stagingBusy)
+        {
+            status = synchronizeContext(handle);
+            if (status != vkdnnSuccess) { return status; }
+        }
         releaseBuffer(handle, staging);
         status = allocateBuffer(handle, end - start, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, staging, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         if (status != vkdnnSuccess) { return status; }
@@ -9668,6 +9682,11 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
     if (needReadback)
     {
         status = copyBuffer(handle, staging.buffer, 0, memory->buffer, start, end - start);
+        if (status != vkdnnSuccess) { return status; }
+    }
+    else if (handle->stagingBusy)
+    {
+        status = synchronizeContext(handle);
         if (status != vkdnnSuccess) { return status; }
     }
 #ifdef VKDNN_TRANSFER_TRACE
@@ -9723,7 +9742,19 @@ vkdnnError_t transfer(ContextHandle handle, vkdnnMemory_t memory, size_t offset,
 #ifdef VKDNN_TRANSFER_TRACE
     auto staged = Clock::now();
 #endif
-    if (upload) { status = copyBuffer(handle, memory->buffer, start, staging.buffer, 0, end - start); }
+    if (upload)
+    {
+        if (asynchronous && !needReadback && handle->asynchronous && !handle->tuning)
+        {
+            VkBufferCopy region{ 0, start, end - start };
+            status = copyBufferRegions(handle, memory->buffer, staging.buffer, 1, &region, true);
+            if (status == vkdnnSuccess && handle->queuedSubmissionCount > 0) { handle->stagingBusy = true; }
+        }
+        else
+        {
+            status = copyBuffer(handle, memory->buffer, start, staging.buffer, 0, end - start);
+        }
+    }
 #ifdef VKDNN_TRANSFER_TRACE
     auto finished = Clock::now();
     auto us = [](auto duration)
@@ -10406,6 +10437,7 @@ vkdnnError_t vkdnn::synchronizeContext(ContextHandle handle)
     }
     if (result == VK_SUCCESS)
     {
+        handle->stagingBusy = false;
         for (auto& submission : handle->submissions)
         {
             if (submission && submission->pending)
@@ -10552,10 +10584,10 @@ vkdnnError_t vkdnn::freeMemory(ContextHandle handle, vkdnnMemory_t memory)
     return vkdnnSuccess;
 }
 
-vkdnnError_t vkdnn::copyHtoD(ContextHandle handle, vkdnnMemory_t dst, size_t offset, const void* src, size_t bytes)
+vkdnnError_t vkdnn::copyHtoD(ContextHandle handle, vkdnnMemory_t dst, size_t offset, const void* src, size_t bytes, bool asynchronous)
 {
     if (!src || !validRange(handle, dst, offset, bytes)) { return vkdnnErrorInvalidValue; }
-    return transfer(handle, dst, offset, const_cast<void*>(src), bytes, true);
+    return transfer(handle, dst, offset, const_cast<void*>(src), bytes, true, asynchronous);
 }
 
 vkdnnError_t vkdnn::copyDtoH(ContextHandle handle, void* dst, vkdnnMemory_t src, size_t offset, size_t bytes)

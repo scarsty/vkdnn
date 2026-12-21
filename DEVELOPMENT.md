@@ -65,6 +65,7 @@
 
 - `vkdnnConvertDataEx` 接收同一当前设备的连续 FP32、FP16 或 BF16 区间，长度单位为元素；三种类型可互转。缩窄按 CUDA 的最近偶数舍入，不采用 CCCC 主机 BF16 构造器的截断；FP32→FP16 以 `__float2half_rn` 为参考，原 `cuda_convert` 表没有这一项。16 位目标以两个半字为一组处理，保留未覆盖的半字，既不需要 `storageBuffer16BitAccess`，也不使用主机中转；异型区间不能共享同一 32 位字。FP64、FP8、FP4 与跨设备异型转换不支持。
 - `vkMemcpy` 同设备一维 D2D 使用 `vkCmdCopyBuffer`，支持任意字节偏移与长度，拒绝重叠。主机传输和 memset 仍用 staging；二维复制的对齐与同步约定不变。
+- `vkMemcpy` 的主机上传在返回前完成。`vkMemcpyAsync` 可显式指定流，传入 NULL 使用当前流。四字节对齐的上传先将数据复制到流私有的暂存区，返回后可立即复用主机源内存。跨流读取前应同步生产者流。暂存区复用、扩容和非对齐写入可能等待设备。下载和主机间复制在返回前完成。
 - `vkdnnCrossEntropyForwardEx` 直接接收概率而非 logits，覆盖 CUDA `cross_entropy` 和 `cross_entropy2` 的逐元素 FP32 公式，按原 CUDA 运算顺序应用偏置与缩放，不裁剪、不掩蔽、不归约。支持与任一输入完全同址，拒绝部分重叠。设备需提供 FP32 NaN/Inf/符号零保留；FP32 次正规数的通用算术仍由设备浮点能力决定。此接口不参与 CCCC 同名图训练操作。
 - CCCC `repeat` 复用一维 D2D，不处理按半字节打包的 FP4；`scaleCol` 和 `sumAbsCol` 复用现有 FP32 `vkblasSscal` 和 `vkblasSasum`。`vkdnn.matrix_data_loss` 覆盖奇数偏移与尾数、边界转换、D2D 列周期、BLAS 列偏移和逐元素损失，同步与异步两种执行模式均纳入检查。
 
@@ -701,7 +702,7 @@ Debug/Release GEMM原4e-5判据、window validation及显式layer通过，新增
 
 ### 默认队列二维复制（2026-12-01）
 
-`vkMemcpy2D` 保持同步；`vkMemcpy2DAsync` 参考本机CUDA 13.2签名，仅支持NULL默认stream、同设备D2D、四字节对齐且不重叠的范围。复用计算队列顺序与执行模式，free/reset/同步复制仍为完成边界；不支持的stream返回NotSupported。框架可使用异步入口避免每次拼接都排空队列，不得把同步API静默改成异步。Debug/Release GEMM和window_validation、实际框架validation已验证，详细证据在主工程 `experiments\hxgd-fc-copy-2a0062babace461e8fe1d1d7f76ecb44\report.md`。
+`vkMemcpy2D` 保持同步；`vkMemcpy2DAsync` 参考本机CUDA 13.2签名，支持显式流或 NULL（当前流），限同设备 D2D、四字节对齐且不重叠的范围。无效流返回 vkdnnErrorInvalidValue。框架可使用异步入口避免每次拼接都排空队列，不得把同步API静默改成异步。Debug/Release GEMM和window_validation、实际框架validation已验证，详细证据在主工程 `experiments\hxgd-fc-copy-2a0062babace461e8fe1d1d7f76ecb44\report.md`。
 
 - 优先做最小、完整的变更；公开 API 调整应同步更新实现、全部直接调用方、测试及文档。
 - 使用现有 CMake 构建与测试，验证 C 头文件调用、动态库导出和真实 GPU 行为；无可用设备时明确标记 GPU 测试跳过。

@@ -10,22 +10,30 @@ The core compute functionality for common FP32 inference and training workloads 
 
 The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
 
-RTX 5090 and RX 7900 XTX were tested with strict FP32 comparisons. The NVIDIA reference libraries are CUDA Runtime/cuBLAS 13.4.0 and cuDNN 9.20. The AMD reference libraries are ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0. A case passes when its numerical result meets the established tolerance and its time ratio is at most 1.10. The AMD convolution table covers 1,000 shapes, each tested for forward, input gradient and weight gradient. Each case must pass all three rounds with zero error.
+Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS 13.4.0, cuDNN 9.20 and PyTorch 2.12.0+cu132. AMD references were ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0.
+
+Both GPUs were tested on the same [1,000 convolution shapes](tests/conv1000.csv) in all three directions. The RTX 5090 ran both β=0 (overwrite) and β=1 (accumulate) for every shape, totaling 6,000 cases. The RX 7900 XTX ran all three directions with β=0 only, totaling 3,000 cases. MIOpen 3.6.1 supports only β=0 for 2D convolution.
+
+Each case must pass numerical checks and take at most 1.10× the reference time in all three rounds. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
 
 | RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference |
 |---|---:|---:|---:|---:|
-| Convolution | 12,000 | 11,762 | 98.0% | 11,478 (95.7%) |
-| Matrix operations | 296 | 254 | 85.8% | 175 (59.1%) |
-| Normalization | 66 | 48 | 72.7% | 39 (59.1%) |
-| Activation | 6 | 6 | 100% | 4 (66.7%) |
-| Pooling | 2 | 2 | 100% | 2 (100%) |
-| Tensor concatenation | 26 | 26 | 100% | 23 (88.5%) |
-| Tensor transforms | 4 | 4 | 100% | 4 (100%) |
-| Elementwise operations | 2 | 1 | 50.0% | 1 (50.0%) |
-| Reduction operations | 2 | 2 | 100% | 2 (100%) |
-| Non-convolution total | 404 | 343 | 85.0% | 250 (61.9%) |
+| Convolution forward | 2000 | 890 | 44.5% | 834 (41.7%) |
+| Convolution input gradient (dX) | 2000 | 790 | 39.5% | 725 (36.2%) |
+| Convolution weight gradient (dW) | 2000 | 910 | 45.5% | 863 (43.1%) |
+| Convolution total (shape × direction × β) | 6000 | 2590 | 43.2% | 2422 (40.4%) |
+| Shapes passing all six combinations | 1000 | 298 | 29.8% | 260 (26.0%) |
+| Matrix operations | 296 | 243 | 82.1% | 172 (58.1%) |
+| Normalization | 66 | 63 | 95.5% | 61 (92.4%) |
+| Activation | 566 | 496 | 87.6% | 488 (86.2%) |
+| Pooling | 102 | 94 | 92.2% | 93 (91.2%) |
+| Tensor concatenation | 26 | 25 | 96.2% | 23 (88.5%) |
+| Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) |
+| Elementwise operations | 42 | 41 | 97.6% | 40 (95.2%) |
+| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) |
+| Non-convolution total | 1184 | 1048 | 88.5% | 963 (81.3%) |
 
-RTX 5090 still trails the reference on large-channel 3×3 stride-2 forward convolutions, some 1×1 input gradients, large NT matrix products, full-output LayerNorm and some AddMM weight gradients. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
+On the RTX 5090, input gradients account for the largest convolution slowdown, particularly for large or rectangular kernels. Matrix operations and Softmax account for most non-convolution misses. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
 
 | RX 7900 XTX operator group | Cases | Passed | Pass rate | Faster than reference |
 |---|---:|---:|---:|---:|

@@ -1041,7 +1041,7 @@ vkdnnError_t vkFree(void* devPtr)
         });
 }
 
-vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind)
+static vkdnnError_t copy1D(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind, bool asynchronous, vkdnnStream_t stream)
 {
     VKDNN_PROFILE_SCOPE("api.memcpy." + std::to_string(kind));
     if (kind < vkdnnMemcpyHostToHost || kind > vkdnnMemcpyDefault) { return vkdnnErrorInvalidMemcpyDirection; }
@@ -1056,6 +1056,7 @@ vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpy
         {
             auto destination = locate(state, dst);
             auto source = locate(state, src);
+            if (stream && !state.streams.count(stream)) { return vkdnnErrorInvalidValue; }
             bool dstDevice = destination.allocation != nullptr;
             bool srcDevice = source.allocation != nullptr;
             if ((dstDevice && !fits(destination, count)) || (srcDevice && !fits(source, count)))
@@ -1094,16 +1095,34 @@ vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpy
                 srcMem = source.allocation->memory;
                 srcOff = source.offset;
             }
-            exec = resolveStream(state, owner->device, owner->context);
+            if (stream)
+            {
+                if (stream->device != owner->device) { return vkdnnErrorInvalidValue; }
+                exec = { stream->context, &stream->mutex };
+            }
+            else
+            {
+                exec = resolveStream(state, owner->device, owner->context);
+            }
             return vkdnnSuccess;
         },
         [&](ContextHandle ctx)
         {
-            if (inferred == vkdnnMemcpyHostToDevice) { return copyHtoD(ctx, dstMem, dstOff, src, count); }
+            if (inferred == vkdnnMemcpyHostToDevice) { return copyHtoD(ctx, dstMem, dstOff, src, count, asynchronous); }
             if (inferred == vkdnnMemcpyDeviceToHost) { return copyDtoH(ctx, dst, srcMem, srcOff, count); }
             return copyDtoD(ctx, dstMem, dstOff, srcMem, srcOff, count);
         });
     return h2hDone ? vkdnnSuccess : status;
+}
+
+vkdnnError_t vkMemcpy(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind)
+{
+    return copy1D(dst, src, count, kind, false, nullptr);
+}
+
+vkdnnError_t vkMemcpyAsync(void* dst, const void* src, size_t count, enum vkdnnMemcpyKind kind, vkdnnStream_t stream)
+{
+    return copy1D(dst, src, count, kind, true, stream);
 }
 
 static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spitch, size_t width, size_t height, enum vkdnnMemcpyKind kind, bool asynchronous, vkdnnStream_t explicitStream = nullptr)

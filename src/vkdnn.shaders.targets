@@ -26,7 +26,7 @@
     <VkDnnShader Include="gemm_split_tall_tail" Source="ops\gemm_split_tall.comp" Flags="-O -DVECTOR_A -DCOLUMNS=56" />
     <VkDnnShader Include="gemm_split_small;gemm_split_rect" />
     <VkDnnShader Include="group_filter_strip;layer_warp;gemm_patch_tile;pool_plane_reduce" Preserve="true" />
-    <VkDnnShader Include="narrow_flat;narrow_fused" Preserve="true" ExtraInputs="ops\narrow_fused.glsl" />
+    <VkDnnShader Include="narrow_flat;narrow_fused;narrow_stream_filter;narrow_extended" Preserve="true" ExtraInputs="ops\narrow_fused.glsl" />
     <VkDnnShader Include="activation_extended_forward;activation_extended_backward" Flags="-O" />
     <VkDnnShader Include="activation_extended_backward_pair" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR" />
     <VkDnnShader Include="activation_extended_backward_wide" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR -DACTIVATION_BACKWARD_WIDE" />
@@ -109,6 +109,16 @@
     <VkDnnShader Include="cross_entropy_binary_aligned" Source="ops\cross_entropy.comp" Preserve="true" Flags="-CrossEntropyAligned -CrossEntropyBinary" />
     <VkDnnShader Include="roi_align" Flags="-O" />
     <VkDnnShader Include="roi_align_backward_atomic" Source="ops\roi_align.comp" Flags="-O -DROI_ALIGN_NATIVE_BACKWARD" />
+    <VkDnnShader Include="convolution_stride2_fwd_proto;convolution_stride2_dense;convolution_stride2_winograd;convolution_dx_stride2_packed;convolution_dx_stride2_phase;convolution_dw_stride2_depthwise" Flags="-O" />
+    <VkDnnShader Include="convolution_stride2_dense_short" Source="ops\convolution_stride2_dense.comp" Flags="-O -DVKDNN_SHORT_PANEL=1" />
+    <VkDnnShader Include="convolution_stride2_dense_packed" Source="ops\convolution_stride2_dense.comp" Flags="-O -DVKDNN_SHORT_PANEL=1 -DVKDNN_PACK_FILTER=1" />
+    <VkDnnShader Include="convolution_dx_stride2_phase_wide" Source="ops\convolution_dx_stride2_phase.comp" Flags="-O -DVKDNN_DX_WIDE=1" />
+    <VkDnnShader Include="convolution_dx_stride2_phase_long" Source="ops\convolution_dx_stride2_phase.comp" Flags="-O -DVKDNN_DX_WIDE=1 -DVKDNN_DX_LONG=1" />
+    <VkDnnShader Include="winograd_filter_transform_f23" Source="ops\winograd_filter_transform.comp" Flags="-O -DVKDNN_FILTER_F23=1" />
+    <VkDnnShader Include="winograd_filter_product_f23" Source="ops\winograd_filter_product.comp" Flags="-O -DVKDNN_FILTER_F23=1" />
+    <VkDnnShader Include="winograd_filter_fold_f23" Source="ops\winograd_filter_fold.comp" Flags="-O -DVKDNN_FILTER_F23=1" />
+    <VkDnnShader Include="convolution_dx_stride2_grouped;gemm_batch_strip;gemm_nt_row_panel;gemm_tn_stripe;layer_subgroup;point_plane_vector;vertical_patch" Preserve="true" />
+    <VkDnnShader Include="activation_sine_step;activation_unary_vector;batch_channel_strips;bias_column_reduce;convolution_dx_patch_fold;convolution_dx_phase_strip;gemm_nt_shallow_panel;layer_gradient_strip;layout_matrix_tile;pool_gradient_tile;pool_window;softmax_strips" Preserve="true" />
     <VkDnnShader Update="gemm_nn_short_row_panel;gemm_nn_short_row_panel_address;gemm_nn_short_row_panel_address_bias" ExtraInputs="ops\gemm_nn_short_row_panel.glsl" />
     <VkDnnShader Update="gemm_nt_split_panel;gemm_nt_split_tall" ExtraInputs="ops\gemm_nt_split.glsl" />
     <VkDnnShader Update="convolution_dw_stride_packed_merge;convolution_dw_stride_tap_merge" ExtraInputs="ops\convolution_dw_merge.glsl" />

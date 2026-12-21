@@ -21,7 +21,7 @@ vkdnnError_t windowEnd(ContextHandle, double*);
 #endif
 vkdnnError_t allocateMemory(ContextHandle, vkdnnMemory_t*, size_t);
 vkdnnError_t freeMemory(ContextHandle, vkdnnMemory_t);
-vkdnnError_t copyHtoD(ContextHandle, vkdnnMemory_t, size_t, const void*, size_t);
+vkdnnError_t copyHtoD(ContextHandle, vkdnnMemory_t, size_t, const void*, size_t, bool);
 vkdnnError_t copyDtoH(ContextHandle, void*, vkdnnMemory_t, size_t, size_t);
 vkdnnError_t copyDtoD(ContextHandle, vkdnnMemory_t, size_t, vkdnnMemory_t, size_t, size_t);
 vkdnnError_t copyDtoD2D(ContextHandle, vkdnnMemory_t, size_t, size_t, vkdnnMemory_t, size_t, size_t, size_t, size_t);

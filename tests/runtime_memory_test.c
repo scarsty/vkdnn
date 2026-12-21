@@ -89,6 +89,32 @@ int main(void)
     OK(vkMemcpy2D(NULL, 0, NULL, 0, 0, 7, vkdnnMemcpyDeviceToDevice));
     OK(vkMemcpy(output, b, sizeof(output), vkdnnMemcpyDeviceToHost));
     CHECK(memcmp(output, expected, sizeof(output)) == 0);
+    // Queue compute first so the upload can append to a live command buffer.
+    vkdnnStream_t reader = NULL;
+    OK(vkStreamCreate(&reader));
+    OK(vkMemcpy2DAsync(b, 32, a, 32, 32, 32, vkdnnMemcpyDeviceToDevice, NULL));
+    memset(expected, 0x5c, 1024);
+    OK(vkMemcpy(b, expected, 1024, vkdnnMemcpyHostToDevice));
+    OK(vkSetCurrentStream(reader));
+    OK(vkMemcpy(output, b, 16, vkdnnMemcpyDeviceToHost));
+    CHECK(memcmp(output, expected, 16) == 0);
+    OK(vkSetCurrentStream(NULL));
+
+    // Source storage may be reused immediately. Force staging growth and
+    // reuse, then verify that a partial write preserves adjacent bytes.
+    OK(vkMemcpy2DAsync(b, 32, a, 32, 32, 32, vkdnnMemcpyDeviceToDevice, reader));
+    memcpy(expected, input, 1024);
+    OK(vkMemcpyAsync(a, input, 64, vkdnnMemcpyDefault, reader));
+    memset(input, 0, 64);
+    OK(vkMemcpyAsync(a + 64, input + 64, 960, vkdnnMemcpyHostToDevice, reader));
+    OK(vkMemcpyAsync(a + 29, input, 9, vkdnnMemcpyHostToDevice, reader));
+    memset(expected + 29, 0, 9);
+    OK(vkStreamSynchronize(reader));
+    OK(vkMemcpy(output, a, 1024, vkdnnMemcpyDeviceToHost));
+    CHECK(memcmp(output, expected, 1024) == 0);
+    INVALID(vkMemcpyAsync(a, input, 4, vkdnnMemcpyHostToDevice, (vkdnnStream_t)(uintptr_t)1));
+    INVALID(vkMemcpyAsync(a + 1028, input, 4, vkdnnMemcpyHostToDevice, reader));
+    OK(vkStreamDestroy(reader));
     if (count > 1)
     {
         void* other = NULL;

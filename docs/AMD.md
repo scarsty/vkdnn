@@ -7,7 +7,7 @@
 
 ### 2026-12-21 完整三轮结果
 
-[原始形状清单](../tests/conv1000.csv)含 1000 个互不重复的形状。[生成程序](../tests/conv1000.py)将每个形状分别展开为前向、输入梯度和权重梯度，保留同一 ID、几何、α、β 和种子。README 使用本次三方向结果。此前每形状仅测一个方向的历史数据单独保留。
+[原始形状清单](../tests/conv1000.csv)含 1000 个互不重复的形状。本次每个形状都测前向、输入梯度和权重梯度，三个方向均使用 α=1、β=0。README 使用本次三方向结果。
 
 RX 7900 XTX，Release，严格 FP32，MIOpen 3.6.1。单个常驻进程 PID 49524 从 21:49:20 运行至 22:55:26，用时约 66 分 06 秒。三轮依次采用正序、倒序和固定种子乱序。3000 个组合各出现三次，9000 次测量均有结果。每个方向要求每轮两次数值检查均为零误差、参照无错误、耗时比均 ≤1.10。三轮均快于对照要求每轮比值 <1。整形状达标要求三个方向全部满足相应条件。
 
@@ -26,14 +26,7 @@ RX 7900 XTX，Release，严格 FP32，MIOpen 3.6.1。单个常驻进程 PID 4952
 
 #### β 与参照口径
 
-每个形状沿用一个 β，两个取值各覆盖 500 个不同形状。以下按原始结果分组，两组的形状不同，无法由两组差值推断同一形状的累加开销。
-
-| β | 前向达标 | dX 达标 | dW 达标 | 组合达标 | 组合更快 | 三方向均达标 |
-|---|---:|---:|---:|---:|---:|---:|
-| 0 | 251/500 | 228/500 | 342/500 | 821/1500 | 789/1500 | 165/500 |
-| 1 | 264/500 | 244/500 | 330/500 | 838/1500 | 799/1500 | 184/500 |
-
-本机 MIOpen 的 `src/ocl/convolutionocl.cpp` 中，三个方向都调用 `ValidateAlphaBeta`，二维卷积只接受 α=1、β=0。[对照程序](../tests/amd_conv_compare.cpp)在 β=1 时对 MIOpen 的卷积结果用同流 `miopenOpTensor(Add)` 加回原输出，卷积与加法一并计时。vkdnn 直接使用 β=1。本次未增加配对的另一组 β。
+按 AMD 测试端的更正，本次 3000 项均使用 β=0（覆盖输出）。原始清单中的 β 列仅表示预设值。MIOpen 3.6.1 的二维卷积只接受 α=1、β=0。[对照程序](../tests/amd_conv_compare.cpp)另有同流加法路径可模拟累加，本表不包含该路径的性能数据。复测时应将展开清单的 β 统一设为 0，并核对运行日志中的任务参数。
 
 #### 复现与记录
 
@@ -41,7 +34,10 @@ RX 7900 XTX，Release，严格 FP32，MIOpen 3.6.1。单个常驻进程 PID 4952
 
 ```powershell
 python -B tests/conv1000.py build/conv1000-all
-python -B tests/amd_conv_compare.py --csv build/conv1000-all/conv1000x3.csv --rounds 3 --protocol abba --output build/conv1000-all/results
+$rows = Import-Csv build/conv1000-all/conv1000x3.csv
+foreach ($row in $rows) { $row.beta = 0 }
+$rows | Export-Csv build/conv1000-all/beta0.csv -NoTypeInformation -Encoding ascii
+python -B tests/amd_conv_compare.py --csv build/conv1000-all/beta0.csv --rounds 3 --protocol abba --output build/conv1000-all/results
 ```
 
 输入清单 SHA-256 前缀为 `1657150b`，vkdnn.dll 为 `324fcc52`，比较程序为 `df816352`。完整记录在 `C:/project/experiments/other1184-20261221/tune/rows/lnattack/dx/fold/rect/full1000/run`，包括输入、调度、运行清单、原始日志、逐轮和汇总 CSV。逐任务墙钟合计 3948.40 秒，其中 Vulkan 选核 228.84 秒、MIOpen 选核 677.23 秒、预热 24.42 秒、计时窗口 2713.17 秒。
@@ -58,7 +54,7 @@ python -B tests/amd_conv_compare.py --csv build/conv1000-all/conv1000x3.csv --ro
 | 输入高宽 | 方形 500 项，横向和纵向各 250 项 |
 | 批量 N | 1、2、4 分别为 200、100、100 项，8、16 分别为 120、80 项，32、64、128 分别为 200、150、50 项 |
 | 卷积类型 | 普通 550 项，单或三输入通道首层 80 项，分组 150 项，逐通道 140 项，空洞 80 项 |
-| 方向和累加 | 前向 334 项，dX、dW 各 333 项，α=1，β=0 和 β=1 各 500 项 |
+| 原始清单预设 | 前向 334 项，dX、dW 各 333 项，β=0 和 β=1 各 500 项。上表实测覆盖全部三个方向，统一使用 β=0 |
 
 5×5 步幅 1、2 各 65 项。每批的常见 3×3 和 5×5 在两种步幅下均覆盖小 N、大 N 以及方向和 β 的六种组合。每批另有 20 项随机规格。生成时限制输入、权重和输出总量、展开矩阵大小和运算量，因此大 N 更常搭配较小的特征图。配额用于覆盖不同路径，不能解读为模型使用频率。
 

@@ -78,7 +78,7 @@ int main()
         if (vkMemcpy(source, host, sizeof(host), vkdnnMemcpyHostToDevice) || vkMemset(target, 0, sizeof(host))) { return 14; }
         if (vkMemcpy2DAsync(target, 32, source, 32, 36, 50, vkdnnMemcpyDeviceToDevice, nullptr) != vkdnnErrorInvalidValue) { return 15; }
         if (vkMemcpy2DAsync(source + 1, 32, source, 32, 8, 49, vkdnnMemcpyDeviceToDevice, nullptr) != vkdnnErrorInvalidValue) { return 16; }
-        if (vkMemcpy2DAsync(target, 32, source, 32, 8, 50, vkdnnMemcpyDeviceToDevice, reinterpret_cast<vkdnnStream_t>(1)) != vkdnnErrorNotSupported) { return 17; }
+        if (vkMemcpy2DAsync(target, 32, source, 32, 8, 50, vkdnnMemcpyDeviceToDevice, reinterpret_cast<vkdnnStream_t>(1)) != vkdnnErrorInvalidValue) { return 17; }
         for (int i = 0; i < 65; ++i)
         {
             if (vkMemcpy2DAsync(target, 32, source, 32, 8, 50, vkdnnMemcpyDeviceToDevice, nullptr)

@@ -29,7 +29,7 @@ float directValue(uint b, uint outCh, uint row, uint column)
     {
         [[dont_unroll]] for (uint tap = 0; tap < 9; tap++)
         {
-            uint yy = row + (tap / 3 - 1) * p.dh, xx = column + (tap % 3 - 1) * p.dw;
+            uint yy = row + tap / 3 * p.dh - p.ph, xx = column + tap % 3 * p.dw - p.pw;
             if (yy < p.h && xx < p.w)
             {
                 uint at = p.nan == 19 ? (ic * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + ic) * 9 + tap;
@@ -151,8 +151,8 @@ void main()
     // Each group of 16 lanes multiplies one transform component.
     if (path == 6)
     {
-        dx = tile % ((p.w + 1) / 2) * 2;
-        dy = tile / ((p.w + 1) / 2) * 2;
+        dx = tile % ((p.ow + 1) / 2) * 2;
+        dy = tile / ((p.ow + 1) / 2) * 2;
     }
     uint part = l / 16, r = l % 4, col = l / 4 % 4;
     if (slim)
@@ -182,11 +182,11 @@ void main()
         mat4 tmp;
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
-            uint row = dy + (j - 1) * stepY;
+            uint row = dy + j * stepY - p.ph;
             vec4 v = vec4(0);
             [[unroll]] for (uint i = 0; i < 4; i++)
             {
-                uint xx = dx + (i - 1) * stepX;
+                uint xx = dx + i * stepX - p.pw;
                 uint safe = ((b * p.c + min(ic, p.c - 1)) * p.h + min(row, p.h - 1)) * p.w + min(xx, p.w - 1);
                 float sampleVal = src[VKDNN_INDEX(p.aOffset + safe)];
                 v[i] = ic < p.c && row < p.h && xx < p.w ? sampleVal : 0;
@@ -370,8 +370,8 @@ void main()
                 vec2 z = H(a[j]);
                 [[unroll]] for (uint i = 0; i < 2; i++)
                 {
-                    uint addr = p.cOffset + ((b * p.k + outCh) * p.h + dy + j * stepY) * p.w + dx + i * stepX;
-                    if (outCh < p.k && ((!slim && path != 6) || (dx + i * stepX < p.w && dy + j * stepY < p.h)))
+                    uint addr = p.cOffset + ((b * p.k + outCh) * p.oh + dy + j * stepY) * p.ow + dx + i * stepX;
+                    if (outCh < p.k && ((!slim && path != 6) || (dx + i * stepX < p.ow && dy + j * stepY < p.oh)))
                     {
                         if (path == 8)
                         {
