@@ -240,6 +240,24 @@ int main()
     checkTiles(73, 101, 24, 32, 3, 3, 1, 1, 1);
     checkTiles(98, 102, 24, 32, 3, 3, 1, 1, 1, 2);
     checkTiles(24, 40, 16, 32, 3, 3, 1, 1, 1);
+    // Dense stride-two patch folds: aligned GEMM, channel tails, clipped
+    // borders, direct projection with a short final K block and RGB input.
+    checkTiles(64, 64, 11, 15, 5, 5, 2, 0, 0);
+    checkTiles(64, 64, 11, 13, 3, 3, 2, 0, 0, 1, 1, 0, 0, 0.f);
+    checkTiles(17, 35, 23, 25, 5, 5, 2, 2, 2);
+    // Rectangular folds shift the lattice independently on odd-padded axes.
+    checkTiles(14, 37, 25, 26, 1, 3, 2, 0, 1);
+    checkTiles(8, 16, 16, 18, 7, 3, 2, 3, 1);
+    checkTiles(19, 35, 23, 24, 4, 5, 2, 1, 2);
+    checkTiles(8, 16, 13, 14, 2, 3, 2, 0, 0);
+    checkTiles(32, 68, 27, 25, 3, 3, 2, 0, 0);
+    checkTiles(3, 43, 21, 29, 5, 5, 2, 2, 2);
+    checkTiles(15, 40, 19, 23, 5, 5, 2, 1, 1);
+    checkTiles(67, 73, 11, 15, 5, 5, 2, 0, 0);
+    checkTiles(96, 80, 12, 9, 5, 5, 2, 2, 2, 1, 1, 0, 0, 0.f);
+    checkTiles(64, 80, 12, 16, 3, 3, 2, 0, 0);
+    checkTiles(24, 34, 15, 19, 5, 5, 2, 2, 2, 2);
+    checkTiles(15, 24, 11, 17, 3, 3, 2, 0, 0, 3);
     checkTiles(3, 19, 32, 64, 5, 5, 2, 2, 2, 1, 1, 0, 0, 0.f);
     OK(vkdnnSetConvolutionForwardTuning(handle, 1));
     checkTiles(1, 67, 1, 809, 1, 10, 1, 0, 0, 1, 1, 5);

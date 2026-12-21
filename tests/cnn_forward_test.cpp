@@ -128,6 +128,31 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         RT(vkFree(raw));
     }
 
+    // Both rotations fold to a matrix transpose. Check partial tiles,
+    // disjoint unaligned views and the inverse against the original data.
+    {
+        constexpr int rows = 77 * 53, cols = 67, count = rows * cols;
+        int shape[] = { 77, 53, cols }, rotated[] = { cols, 77, 53 };
+        int axes[] = { 2, 0, 1 }, inverse[] = { 1, 2, 0 };
+        std::vector<float> input(count), expected(count), actual(count);
+        for (int i = 0; i < count; ++i)
+        {
+            input[i] = float(i);
+            expected[i % cols * rows + i / cols] = input[i];
+        }
+        void* raw = nullptr;
+        RT(vkMalloc(&raw, (2 * count + 1) * sizeof(float)));
+        auto x = static_cast<float*>(raw) + 1, y = x + count;
+        RT(vkMemcpy(x, input.data(), count * sizeof(float), vkdnnMemcpyHostToDevice));
+        OK(vkdnnPermuteNdEx(handle, 3, shape, axes, x, y, 0));
+        RT(vkMemcpy(actual.data(), y, count * sizeof(float), vkdnnMemcpyDeviceToHost));
+        compare(actual, expected);
+        OK(vkdnnPermuteNdEx(handle, 3, rotated, inverse, y, x, 0));
+        RT(vkMemcpy(actual.data(), x, count * sizeof(float), vkdnnMemcpyDeviceToHost));
+        compare(actual, input);
+        RT(vkFree(raw));
+    }
+
     // Paired channels and partial row blocks with unaligned views.
     for (int width : { 33, 49, 63, 169 })
     {
@@ -609,6 +634,34 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
             check(db, std::vector<float>(width, rows));
             REQUIRE(vkdnnLayerNormForwardStatsEx(handle, rows, width, x, s, b, 0.25f, y, y) == VKDNN_STATUS_NOT_SUPPORTED);
             REQUIRE(vkdnnLayerNormBackwardStatsEx(handle, rows, width, x, s, db + width - 1, g, dx, ds, db) == VKDNN_STATUS_BAD_PARAM);
+            RT(vkFree(raw));
+        }
+        // Both full and partial waves, odd row counts and a non-vector-aligned offset.
+        for (int columns : { 352, 736, 1504 })
+        {
+            constexpr int count = 1031;
+            const int cells = count * columns;
+            RT(vkMalloc(&raw, (1 + 3 * cells + 3 * columns + 2 * count) * sizeof(float)));
+            x = static_cast<float*>(raw) + 1;
+            g = x + cells;
+            dx = g + cells;
+            s = dx + cells;
+            ds = s + columns;
+            db = ds + columns;
+            z = db + columns;
+            std::vector<float> values(cells), saved(2 * count, 0);
+            std::fill_n(saved.begin(), count, 1.f);
+            for (int i = 0; i < cells; ++i) { values[i] = (i % 2) ? 1.f : -1.f; }
+            put(x, values);
+            put(g, values);
+            put(s, std::vector<float>(columns, 1));
+            put(z, saved);
+            OK(vkdnnLayerNormBackwardStatsEx(handle, count, columns, x, s, z, g, dx, ds, db));
+            check(dx, std::vector<float>(cells, 0));
+            check(ds, std::vector<float>(columns, count));
+            for (int i = 0; i < columns; ++i) { values[i] *= count; }
+            values.resize(columns);
+            check(db, values);
             RT(vkFree(raw));
         }
         // Nonuniform rows expose intermittent errors between subgroups that constant inputs hide.
@@ -1105,14 +1158,16 @@ static void parallelForward(vkdnnHandle_t handle)
     vkdnnActivationDescriptor_t activation = nullptr;
     OK(vkdnnCreateTensorDescriptor(&t));
     OK(vkdnnCreateActivationDescriptor(&activation));
-    for (int scenario = 0; scenario < 15; ++scenario)
+    for (int scenario = 0; scenario < 17; ++scenario)
     {
         // Exercise the long-row limits, a non-vector tail and both fallbacks.
-        constexpr int widths[] = { 8191, 8192, 13001, 20480, 20481, 31, 47, 129, 255, 257 };
+        constexpr int widths[] = { 8191, 8192, 13001, 20480, 20481, 31, 47, 129, 255, 257, 49, 64 };
         int mode = scenario < 5 ? scenario : 0;
         int n = scenario >= 10 ? 517 : 2, c = scenario < 5 ? 4099 : widths[scenario - 5], h = 1, w = 1;
+        if (c == 49) { n = 65537; }
         if (mode == 1)
         {
+            n = 9;
             c = 131;
             h = 3;
             w = 23;

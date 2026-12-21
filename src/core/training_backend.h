@@ -320,6 +320,18 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, &p, sizeof(p), x, y);
         }
     }
+    if (context->properties.vendorID == 0x1002 && context->arithmeticSubgroupSupported && (p.op == BatchTrain || (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0)) && p.activation == 0 && p.alpha == 1 && p.beta == 0 && p.spatial >= 128 && p.spatial <= 1024 && p.inner >= 1024 && p.inner <= 16384 && ((p.spatial | p.offset[0] | p.offset[1] | (p.op == BatchBackward ? p.offset[2] : 0u)) & 3u) == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupSize[0] >= 512 && limits.maxComputeWorkGroupInvocations >= 512 && limits.maxComputeSharedMemorySize >= 4104)
+    {
+        static constexpr uint32_t strips32[] =
+#include "batch_channel_strips_spv.inc"
+            ;
+        static constexpr uint32_t strips64[] =
+#include "batch_channel_strips_index64_spv.inc"
+            ;
+        static constexpr vkdnn::ShaderBinary strips[] = { strips32, strips64 };
+        const uint32_t config = p.spatial / 4 | (((p.inner + 2047) / 2048) << 16) | (p.op == BatchBackward ? 1u << 20 : 0u);
+        return dispatchBuffers(context, memory, 8, strips, &p, sizeof(p), p.channels, 1, config);
+    }
     // A complete power-of-two batch can use a fixed register array without per-sample guards.
     if ((p.op == BatchTrain || (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0 && p.inner / p.spatial <= 64)) && p.activation == 0 && p.spatial >= 32 && p.spatial <= 128 && p.alpha == 1 && p.beta == 0
         && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)

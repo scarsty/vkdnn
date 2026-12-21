@@ -10,7 +10,7 @@ The core compute functionality for common FP32 inference and training workloads 
 
 The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
 
-RTX 5090 and RX 7900 XTX were tested with strict FP32 comparisons. The NVIDIA reference libraries are CUDA Runtime/cuBLAS 13.4.0 and cuDNN 9.20. The AMD reference libraries are ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0. A case passes when its numerical result meets the established tolerance and its time ratio is at most 1.10. AMD convolution tasks are sampled from the original 12,000 tasks and must pass all three rounds with zero error. For β=1 the MIOpen time includes a separate addition on the same stream. Reference timings varied between runs. The tuned sample does not estimate full-suite performance.
+RTX 5090 and RX 7900 XTX were tested with strict FP32 comparisons. The NVIDIA reference libraries are CUDA Runtime/cuBLAS 13.4.0 and cuDNN 9.20. The AMD reference libraries are ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0. A case passes when its numerical result meets the established tolerance and its time ratio is at most 1.10. The AMD convolution table covers 1,000 shapes, each tested for forward, input gradient and weight gradient. Each case must pass all three rounds with zero error.
 
 | RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference |
 |---|---:|---:|---:|---:|
@@ -29,25 +29,22 @@ RTX 5090 still trails the reference on large-channel 3×3 stride-2 forward convo
 
 | RX 7900 XTX operator group | Cases | Passed | Pass rate | Faster than reference |
 |---|---:|---:|---:|---:|
-| Convolution (batch 1) | 100 | 85 | 85.0% | 74 (74.0%) |
-| Convolution (batch 2) | 100 | 83 | 83.0% | 75 (75.0%) |
-| Convolution (batch 3) | 100 | 87 | 87.0% | 77 (77.0%) |
-| Convolution sample total | 300 | 255 | 85.0% | 226 (75.3%) |
-| Matrix operations | 296 | 232 | 78.4% | 192 (64.9%) |
-| Normalization | 66 | 51 | 77.3% | 47 (71.2%) |
-| Activation | 6 | 3 | 50.0% | 2 (33.3%) |
-| Pooling | 2 | 2 | 100% | 2 (100%) |
-| Tensor concatenation | 26 | 26 | 100% | 26 (100%) |
-| Tensor transforms | 4 | 4 | 100% | 4 (100%) |
-| Elementwise operations | 2 | 2 | 100% | 2 (100%) |
-| Reduction operations | 2 | 2 | 100% | 2 (100%) |
-| Non-convolution total | 404 | 322 | 79.7% | 277 (68.6%) |
+| Convolution forward | 1000 | 515 | 51.5% | 489 (48.9%) |
+| Convolution input gradient (dX) | 1000 | 472 | 47.2% | 441 (44.1%) |
+| Convolution weight gradient (dW) | 1000 | 672 | 67.2% | 658 (65.8%) |
+| Convolution total (shape × direction) | 3000 | 1659 | 55.3% | 1588 (52.9%) |
+| Shapes passing all three directions | 1000 | 349 | 34.9% | 323 (32.3%) |
+| Matrix operations | 296 | 260 | 87.8% | 215 (72.6%) |
+| Normalization | 66 | 66 | 100.0% | 66 (100.0%) |
+| Activation | 566 | 558 | 98.6% | 538 (95.1%) |
+| Pooling | 102 | 102 | 100.0% | 101 (99.0%) |
+| Tensor concatenation | 26 | 26 | 100.0% | 26 (100.0%) |
+| Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) |
+| Elementwise operations | 42 | 39 | 92.9% | 38 (90.5%) |
+| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) |
+| Non-convolution total | 1184 | 1137 | 96.0% | 1070 (90.4%) |
 
-On the RX 7900 XTX, 196/230 (85.2%) of the 3×3 cases passed, compared with 59/70 (84.3%) for other filters. The main gap was in stride-1 input gradients (44/62). At stride 2, 67/71 passed. Forward cases 20270, 21238 and 21560 and input gradient 21187 exceeded the limit in all three rounds. All eight BatchNorm cases missed the target. Some AddMM gradients, batched matrix products and the Softmax input gradient also remain slow.
-
-[All three batches](docs/AMD.md#combined300) were retested together on one build. The 300 tasks cover 282 shape IDs. The original 12,000 tasks include 73.8% 3×3 filters and no 5×5 filters. The convolution rows count only cases that passed or beat MIOpen in all three rounds.
-
-The AMD non-convolution results cover one round. LayerNorm saves the mean and inverse standard deviation with StatsEx. The NVIDIA test also outputs the full normalized tensor. See the [AMD measurements](docs/AMD.md#other).
+On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Other slow cases include some matrix products, AddMM gradients, and a few activation and elementwise operations. See the [AMD performance report](docs/AMD.md).
 
 ## Development Roadmap
 

@@ -1,0 +1,147 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+// Bits 0..5 select the channel tile. Bit 6 marks transposed weights, bit 7 a
+// compact spatial panel. Register-only groups encode depth, channels, side and padding from bit 8.
+layout(constant_id = 0) const uint mode = 32;
+const uint channels = (mode & 63) == 4 ? 8 : (mode & 63);
+const uint slots = (mode & 128) != 0 ? 8 : 16;
+const uint panel = 8;
+const uint lanes = slots == 8 ? 16 : 8;
+layout(binding = 0) readonly buffer Filter { float weights[]; };
+layout(binding = 1) readonly buffer Gradient { float dy[]; };
+layout(binding = 2) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+shared float filterTile[panel][channels];
+shared vec4 dyTile[panel][slots];
+
+void main()
+{
+    // Flatten across images to fill tiles even for small input planes.
+    uint halfH = (p.h + 1) / 2, halfW = (p.w + 1) / 2;
+    uint tile = gl_WorkGroupID.y / 4, phase = gl_WorkGroupID.y % 4;
+    // One thread accumulates four channels at the same site without shared memory.
+    if ((mode & 63) == 4)
+    {
+        const uint depth = (mode >> 8) & 63, fc = (mode >> 14) & 31;
+        const uint side = (mode >> 19) & 7, pad = mode >> 22;
+        uint blocks = (fc + 3) / 4, group = tile / blocks, c0 = tile % blocks * 4;
+        uint pos = gl_WorkGroupID.x * 128 + gl_LocalInvocationIndex;
+        uint n = pos / (halfH * halfW), iy = pos / halfW % halfH * 2 + phase / 2, ix = pos % halfW * 2 + phase % 2;
+        if (n >= p.n || iy >= p.h || ix >= p.w) { return; }
+        precise vec4 sum = vec4(0);
+        for (uint r = (phase / 2 + pad) % 2; r < side; r += 2)
+        {
+            uint oy = (iy + pad - r) / 2;
+            if (oy >= p.oh) { continue; }
+            for (uint s = (phase % 2 + pad) % 2; s < side; s += 2)
+            {
+                uint ox = (ix + pad - s) / 2;
+                if (ox >= p.ow) { continue; }
+                uint inputIndex = p.bOffset + ((n * p.k + group * depth) * p.oh + oy) * p.ow + ox;
+                uint offset = p.aOffset + (group * depth * fc + c0) * side * side + r * side + s;
+                [[unroll]] for (uint k = 0; k < depth; ++k)
+                {
+                    float d = dy[VKDNN_INDEX(inputIndex + k * p.oh * p.ow)];
+                    [[unroll]] for (uint j = 0; j < 4; ++j)
+                    {
+                        sum[j] += weights[VKDNN_INDEX(offset + (k * fc + j) * side * side)] * d;
+                    }
+                }
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            if (c0 + j >= fc) { continue; }
+            uint dst = p.cOffset + ((n * p.c + group * fc + c0 + j) * p.h + iy) * p.w + ix;
+            precise float value = p.alpha * sum[j];
+            if (p.beta != 0) { value += p.beta * dx[VKDNN_INDEX(dst)]; }
+            dx[VKDNN_INDEX(dst)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+        }
+        return;
+    }
+    uint blocks = (p.fc + channels - 1) / channels;
+    uint group = tile / blocks, baseC = tile % blocks * channels;
+    uint lane = gl_LocalInvocationIndex, slot = lane % slots, localC = lane / slots % lanes;
+    uvec4 pos = gl_WorkGroupID.x * slots * 4 + slot * 4 + uvec4(0, 1, 2, 3);
+    uvec4 row = pos / halfW % halfH, col = pos % halfW, batch = pos / (halfH * halfW);
+    uvec4 iy = row * 2 + phase / 2, ix = col * 2 + phase % 2;
+    uint depth = p.k / p.groups, area = p.oh * p.ow;
+    precise vec4 sums[channels / lanes];
+    [[unroll]] for (uint a = 0; a < channels / lanes; ++a) { sums[a] = vec4(0); }
+    for (uint r = (p.ph + phase / 2) % 2; r < p.kh; r += 2)
+    {
+        for (uint s = (p.pw + phase % 2) % 2; s < p.kw; s += 2)
+        {
+            // Negative displacements wrap to an out-of-range unsigned coordinate.
+            uvec4 oy = (iy + p.ph - r) / 2, ox = (ix + p.pw - s) / 2;
+            bvec4 valid;
+            [[unroll]] for (uint i = 0; i < 4; ++i) { valid[i] = batch[i] < p.n && oy[i] < p.oh && ox[i] < p.ow; }
+            uvec4 src = mix(uvec4(p.bOffset), p.bOffset + (batch * p.k + group * depth) * area + oy * p.ow + ox, valid);
+            precise vec4 acc[channels / lanes];
+            [[unroll]] for (uint a = 0; a < channels / lanes; ++a) { acc[a] = sums[a]; }
+            for (uint start = 0; start < depth; start += panel)
+            {
+                [[unroll]] for (uint j = lane; j < panel * channels; j += 128)
+                {
+                    uint k = start + j / channels, c = baseC + j % channels;
+                    float val = 0;
+                    if (k < depth && c < p.fc)
+                    {
+                        uint tap = ((group * depth + k) * p.fc + c) * p.kh * p.kw + r * p.kw + s;
+                        uint addr = p.aOffset + tap;
+                        if ((mode & 64) != 0) { addr = ((r * p.kw + s) * p.k + group * depth + k) * p.fc + c; }
+                        val = weights[VKDNN_INDEX(addr)];
+                    }
+                    filterTile[j / channels][j % channels] = val;
+                }
+                [[unroll]] for (uint j = lane / slots; j < panel; j += 128 / slots)
+                {
+                    vec4 v = vec4(0);
+                    if (start + j < depth)
+                    {
+                        uvec4 addr = src + (start + j) * area;
+                        v = vec4(dy[VKDNN_INDEX(addr.x)], dy[VKDNN_INDEX(addr.y)], dy[VKDNN_INDEX(addr.z)], dy[VKDNN_INDEX(addr.w)]);
+                    }
+                    dyTile[j][slot] = v;
+                }
+                barrier();
+                [[unroll]] for (uint j = 0; j < panel; ++j)
+                {
+                    vec4 grad = dyTile[j][slot];
+                    [[unroll]] for (uint a = 0; a < channels / lanes; ++a)
+                    {
+                        acc[a] += filterTile[j][localC + a * lanes] * grad;
+                    }
+                }
+                barrier();
+            }
+            // Mask the whole tap after reduction so invalid NaN products never contribute.
+            [[unroll]] for (uint a = 0; a < channels / lanes; ++a) { sums[a] = mix(sums[a], acc[a], valid); }
+        }
+    }
+    [[unroll]] for (uint a = 0; a < channels / lanes; ++a)
+    {
+        uint c = baseC + localC + a * lanes;
+        if (c >= p.fc) { continue; }
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            if (batch[i] >= p.n || iy[i] >= p.h || ix[i] >= p.w) { continue; }
+            uint dst = p.cOffset + ((batch[i] * p.c + group * p.fc + c) * p.h + iy[i]) * p.w + ix[i];
+            precise float outValue = p.alpha * sums[a][i];
+            if (p.beta != 0) { outValue += p.beta * dx[VKDNN_INDEX(dst)]; }
+            dx[VKDNN_INDEX(dst)] = isnan(outValue) ? uintBitsToFloat(0x7fc00000u) : outValue;
+        }
+    }
+}

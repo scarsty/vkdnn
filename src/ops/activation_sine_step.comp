@@ -1,0 +1,52 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, a, b;
+    float alpha, beta;
+}
+p;
+
+void main()
+{
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationIndex;
+    if (i >= p.count) { return; }
+    precise float angle = 201.06192982974676 * x[VKDNN_INDEX(p.a + i)];
+    float wave;
+    // Reduce the rounded FP32 angle before the native sine. For this range
+    // q * (201/64) is exact, preserving small residuals near multiples of pi.
+    if (abs(angle) < 32768.0)
+    {
+        float q = roundEven(angle * 0.3183098861837907);
+        precise float t = angle - q * 3.140625;
+        precise float r = fma(-q, 0.00096765358979323846, t);
+        // Recover the bits lost when subtracting q*pi. A one-ulp sine
+        // error can change a half-step rounding decision by a full bin.
+        precise float residual = fma(-q, 0.00096765358979323846, t - r) - q * 5.12656584e-12;
+        precise float z = r * r;
+        precise float poly = -1.0 / 1307674368000.0;
+        poly = fma(poly, z, 1.0 / 6227020800.0);
+        poly = fma(poly, z, -1.0 / 39916800.0);
+        poly = fma(poly, z, 1.0 / 362880.0);
+        poly = fma(poly, z, -1.0 / 5040.0);
+        poly = fma(poly, z, 1.0 / 120.0);
+        poly = fma(poly, z, -1.0 / 6.0);
+        precise float correction = fma(r * z, poly, residual * (1.0 - 0.5 * z));
+        wave = r + correction;
+        if ((int(q) & 1) != 0) { wave = -wave; }
+    }
+    else
+    {
+        wave = sin(angle);
+    }
+    float scaled = abs(wave) * 256;
+    float units = floor(scaled) + float(fract(scaled) >= 0.5);
+    precise float result = p.alpha * uintBitsToFloat(floatBitsToUint(units / 256) | (floatBitsToUint(wave) & 0x80000000u));
+    if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(p.b + i)]; }
+    if (isnan(result) || isnan(angle) || isinf(angle)) { result = uintBitsToFloat(0x7fc00000u); }
+    y[VKDNN_INDEX(p.b + i)] = result;
+}

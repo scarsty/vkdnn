@@ -13,9 +13,11 @@ layout(push_constant) uniform Params
     uint ph, pw, sh, sw, dh, dw, pitch, kind, aOffset, bOffset, cOffset;
     float alpha, beta;
     uint op, n, filterOffset;
-} p;
+}
+p;
 
 // Use the same specialization layout as the patch-panel overlap sum.
+layout(constant_id = 0) const uint taps = 9u;
 layout(constant_id = 1) const uint channels = 1u;
 layout(constant_id = 2) const uint depth = 1u;
 layout(constant_id = 5) const uint outWidth = 1u;
@@ -34,7 +36,7 @@ void main()
     uint area = outHeight * outWidth;
     uint pos = 4u * (row + x);
     uint tap = 4u * (col + x);
-    uint width = channels * 9u;
+    uint width = channels * taps;
 
     // The four spatial samples may straddle two images. Map each one
     // separately before advancing through the output channels.
@@ -45,12 +47,19 @@ void main()
         index[t] = p.bOffset + (idx / area) * area * depth + idx % area;
     }
     precise vec4 acc[8];
-    [[unroll]] for (uint i = 0; i < 8; ++i) acc[i] = vec4(0);
-    for (uint base = 0; base < depth; base += 16u)
+    [[unroll]] for (uint i = 0; i < 8; ++i)
     {
+        acc[i] = vec4(0);
+    }
+    const uint step = taps == 25u && depth < 64u ? 8u : 16u;
+    for (uint base = 0; base < depth; base += step)
+    {
+        // Eight-row blocks alternate between halves of shared memory. The
+        // next load barrier also retires readers before a half is reused.
+        uint bank = step == 8u ? (base & 8u) : 0u;
         // The overlap sum ignores excess rows and columns. Only the tail
         // of the reduction dimension needs explicit zeros.
-        [[unroll]] for (uint q = 0; q < 2; ++q)
+        [[unroll]] for (uint q = 0; q < step / 8u; ++q)
         {
             uint z = k + 8u * q, oc = min(base + z, depth - 1u);
             vec4 v, u;
@@ -59,22 +68,25 @@ void main()
                 v[t] = dy[VKDNN_INDEX(index[t] + oc * area)];
                 u[t] = weights[VKDNN_INDEX(p.aOffset + oc * width + min(tap + t, width - 1u))];
             }
-            gradients[z][x] = base + z < depth ? v : vec4(0);
-            filters[z][x] = base + z < depth ? u : vec4(0);
+            gradients[bank + z][x] = base + z < depth ? v : vec4(0);
+            filters[bank + z][x] = base + z < depth ? u : vec4(0);
         }
         barrier();
-        [[unroll]] for (uint i = 0; i < 16; ++i)
+        [[unroll]] for (uint i = 0; i < step; ++i)
         {
-            vec4 av = gradients[i][x], lo = filters[i][2u * k], hi = filters[i][2u * k + 1u];
+            vec4 av = gradients[bank + i][x], lo = filters[bank + i][2u * k], hi = filters[bank + i][2u * k + 1u];
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 acc[j] = fma(av, vec4(lo[j]), acc[j]);
                 acc[j + 4u] = fma(av, vec4(hi[j]), acc[j + 4u]);
             }
         }
-        barrier();
+        if (step != 8u) { barrier(); }
     }
     uint stride = pitch / 4u;
     uint start = (col * 4u + k * 8u) * stride + row + x;
-    [[unroll]] for (uint j = 0; j < 8; ++j) products[VKDNN_INDEX(start + j * stride)] = acc[j];
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        products[VKDNN_INDEX(start + j * stride)] = acc[j];
+    }
 }

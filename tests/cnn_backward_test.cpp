@@ -2317,6 +2317,8 @@ int main(int argc, char** argv)
             OK(backward(&alpha, nullptr, nullptr, nullptr, dx.p));
             check(dx.get(), gx, 0, 0);
             alpha = 1;
+            OK(backward(&alpha, bx.p, bdy.p, by.p, dx.p));
+            check(dx.get(), gx, alpha, beta);
             REQUIRE(backward(&alpha, bx.p, bdy.p, nullptr, dx.p) == VKDNN_STATUS_BAD_PARAM);
             REQUIRE(backward(&alpha, static_cast<char*>(bx.p) + 4, bdy.p, by.p, dx.p) == VKDNN_STATUS_BAD_PARAM);
             REQUIRE(backward(&alpha, bx.p, static_cast<char*>(bdy.p) + 1, by.p, dx.p) == VKDNN_STATUS_BAD_PARAM);
@@ -2379,7 +2381,7 @@ int main(int argc, char** argv)
     }
     // Cover single and paired stride tiles, asymmetric overlap, gaps and padded edges.
     for (const auto& window : std::vector<std::array<int, 7>>{
-             { 38, 51, 1, 3, 3, 5, 1 }, { 38, 51, 5, 5, 7, 7, 1 }, { 38, 51, 12, 12, 14, 14, 1 }, { 38, 51, 13, 13, 15, 15, 1 },
+             { 31, 35, 2, 2, 3, 5, 1 }, { 19, 37, 2, 1, 2, 3, 1 }, { 38, 51, 1, 3, 3, 5, 1 }, { 38, 51, 5, 5, 7, 7, 1 }, { 38, 51, 12, 12, 14, 14, 1 }, { 38, 51, 13, 13, 15, 15, 1 },
              { 38, 51, 15, 15, 17, 17, 1 }, { 38, 51, 16, 16, 18, 18, 1 }, { 713, 741, 12, 13, 14, 15, 1 },
              { 761, 753, 16, 15, 14, 17, 1 }, { 761, 753, 15, 16, 17, 14, 1 }, { 761, 753, 16, 16, 14, 14, 1 }, { 14, 14, 2, 2, 2, 2, 0 }, { 13, 13, 2, 2, 3, 3, 0 }, { 16, 16, 2, 2, 3, 3, 0 }, { 32, 35, 2, 2, 3, 3, 0 }, { 35, 34, 2, 2, 3, 3, 0 }, { 6, 80, 3, 2, 3, 2, 0 }, { 16, 28, 8, 2, 8, 2, 0 } })
     {

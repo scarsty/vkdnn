@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) writeonly buffer Output { float y[]; };
+layout(push_constant) uniform Params { uint h, w, oh, ow, ph, pw, a, b; }
+p;
+layout(constant_id = 0) const uint geometry = 0x03311;
+const uint sh = geometry & 15, sw = (geometry >> 4) & 15;
+const uint kh = (geometry >> 8) & 15, kw = (geometry >> 12) & 15;
+const uint mode = geometry >> 16;
+
+void main()
+{
+    uint pixel = gl_GlobalInvocationID.x, plane = gl_WorkGroupID.y;
+    if (pixel >= p.oh * p.ow) { return; }
+    uint top = pixel / p.ow * sh - p.ph, left = pixel % p.ow * sw - p.pw;
+    float empty = mode == 0 ? uintBitsToFloat(0xff800000u) : 0;
+    precise float value = empty;
+    uint valid = 0;
+    [[unroll]] for (uint j = 0; j < kh; ++j)
+    {
+        [[unroll]] for (uint i = 0; i < kw; ++i)
+        {
+            uint r = top + j, c = left + i;
+            if (r < p.h && c < p.w)
+            {
+                ++valid;
+                float v = x[VKDNN_INDEX(p.a + (plane * p.h + r) * p.w + c)];
+                if ((floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u) { v = empty; }
+                value = mode == 0 ? max(value, v) : value + v;
+            }
+        }
+    }
+    if (mode == 1) { value /= float(kh * kw); }
+    if (mode == 2) { value /= float(valid); }
+    y[VKDNN_INDEX(p.b + plane * p.oh * p.ow + pixel)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+}

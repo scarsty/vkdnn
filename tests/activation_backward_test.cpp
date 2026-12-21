@@ -95,6 +95,58 @@ static void testExtendedActivations(vkdnnHandle_t handle)
     OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 7, 1, 1, 37));
     OK(vkdnnCreateActivationDescriptor(&descriptor));
     const float alpha = -1.25f, beta = 0.5f, overwrite = 0;
+    // Check both signs at quantization boundaries. First round the angle
+    // and the sine to FP32, then round half steps away from zero.
+    vkdnnDeviceProp prop{};
+    RT(vkGetDeviceProperties(&prop, 0));
+    if (prop.vendorId == 0x1002)
+    {
+        OK(vkdnnSetActivationDescriptor(descriptor, VKDNN_ACTIVATION_SIN_STEP, VKDNN_NOT_PROPAGATE_NAN, 0));
+        for (int i = 0; i < elements; ++i)
+        {
+            source[i] = (float(i - elements / 2) + 0.5f) / 32.f + 0.0032958984375f;
+        }
+        source[0] = 0.7689208984375f;
+        source[1] = -source[0];
+        RT(vkMemcpy(data[0], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+        const float one = 1;
+        OK(vkdnnActivationForward(handle, descriptor, &one, tensor, data[0], &overwrite, tensor, data[1]));
+        RT(vkMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < elements; ++i)
+        {
+            float angle = 201.06192982974676f * source[i];
+            float wave = float(std::sin(double(angle)));
+            REQUIRE(actual[i] == std::round(wave * 256) / 256);
+        }
+    }
+    // Aligned writes with a partial final workgroup.
+    const Example vectorCases[] = {
+        { VKDNN_ACTIVATION_LEAKY_RELU, 0.125, -2, -0.25f, 0 },
+        { VKDNN_ACTIVATION_SELU, 0, -1e-5f, seluScale * seluAlpha * std::expm1(-1e-5f), 0 },
+        { VKDNN_ACTIVATION_SIN, 0, -0.25f, std::sin(-0.25f), 0 },
+        { VKDNN_ACTIVATION_COS, 0, INFINITY, NAN, 0 },
+        { VKDNN_ACTIVATION_SIN_PLUS, 0, 1, 0.5f + 0.5f * std::sin(1.f), 0 },
+        { VKDNN_ACTIVATION_ZIGZAG, 0, -1, -1, 0 },
+        { VKDNN_ACTIVATION_ABS, 0, -2, 2, 0 },
+        { VKDNN_ACTIVATION_SOFTPLUS, 0, -INFINITY, 0, 0 },
+        { VKDNN_ACTIVATION_SOFTPLUS, 0, 0, std::log(2.f), 0 }
+    };
+    OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 1, 252));
+    for (const auto& example : vectorCases)
+    {
+        const float one = 1;
+        OK(vkdnnSetActivationDescriptor(descriptor, example.mode, VKDNN_NOT_PROPAGATE_NAN, example.coef));
+        std::fill(source.begin(), source.end(), example.x);
+        source[1] = NAN;
+        source[252] = 123;
+        RT(vkMemcpy(data[0], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(data[1], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+        OK(vkdnnActivationForward(handle, descriptor, &one, tensor, data[0], &overwrite, tensor, data[1]));
+        RT(vkMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+        for (int i = 0; i < 252; ++i) { compare(actual[i], i == 1 ? NAN : example.y); }
+        REQUIRE(actual[252] == 123);
+    }
+    OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 7, 1, 1, 37));
     for (const auto& example : examples)
     {
         OK(vkdnnSetActivationDescriptor(descriptor, example.mode, VKDNN_NOT_PROPAGATE_NAN, example.coef));

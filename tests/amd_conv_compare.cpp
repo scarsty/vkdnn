@@ -36,8 +36,10 @@ struct Task
     int width, kw, sw, pw, dilation, beta, seed;
 };
 
-bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStream_t stream)
+bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStream_t stream, bool abba, void*& workspace, size_t& capacity)
 {
+    using Clock = std::chrono::steady_clock;
+    const auto taskStart = Clock::now();
     const auto& [round, id, N, H, C, K, R, st, pad, g, stage, W, S, sw, pw, dil, accumulate, seed] = task;
     const bool dxStage = stage == "dx", dwStage = stage == "dw";
     const int out = (H + 2 * pad - (R - 1) * dil - 1) / st + 1;
@@ -95,6 +97,7 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
     vkdnnConvolutionBwdDataAlgoPerf_t data{};
     vkdnnConvolutionBwdFilterAlgoPerf_t filter{};
     int vkAlgo;
+    const auto vkStart = Clock::now();
     if (dwStage)
     {
         VK(vkdnnFindConvolutionBackwardFilterAlgorithmEx(vh, xd, b, yd, a, cd, fd, d, 1, &count, &filter, nullptr, 0));
@@ -122,6 +125,7 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
         }
         vkAlgo = int(forward.algo);
     }
+    const auto vkEnd = Clock::now();
     printf("VK_ALGO %d\n", vkAlgo);
     auto vf = [&]
     {
@@ -146,7 +150,16 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
             vf();
         }
         double us = 0;
-        VK(vkDiagnosticWindowEnd(&us));
+        const auto status = vkDiagnosticWindowEnd(&us);
+        if (status == vkdnnErrorUnknown)
+        {
+            // Discard the entire failed timing window. Only allow the existing
+            // bounded timestamp retry after a successful device synchronization.
+            printf("WINDOW_ERROR %d\n", int(status));
+            VK(vkDeviceSynchronize());
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        VK(status);
         return us / double(repeats);
     };
     if (accumulate)
@@ -198,10 +211,21 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
         VK(miopenConvolutionForwardGetWorkSpaceSize(handle, dw, dx, desc, dy, &bytes));
     }
     printf("workspace %zu\n", bytes);
-    if (bytes)
+    if (abba && bytes && bytes <= 512ull * 1024 * 1024)
+    {
+        if (bytes > capacity)
+        {
+            if (workspace) { VK(hipFree(workspace)); }
+            VK(hipMalloc(&workspace, bytes));
+            capacity = bytes;
+        }
+        scratch = workspace;
+    }
+    else if (bytes)
     {
         VK(hipMalloc(&scratch, bytes));
     }
+    const auto miStart = Clock::now();
 
     miopenConvAlgoPerf_t perf[8]{};
     count = 0;
@@ -217,6 +241,7 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
     {
         VK(miopenFindConvolutionForwardAlgorithm(handle, dx, A, dw, B, desc, dy, D, 8, &count, perf, scratch, bytes, false));
     }
+    const auto miEnd = Clock::now();
     if (!count)
     {
         throw std::runtime_error("no MIOpen algorithm");
@@ -315,25 +340,52 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
         }
         throw std::runtime_error("repeated invalid GPU timestamps");
     };
-    auto begin = std::chrono::steady_clock::now();
-    do
+    const auto warmStart = Clock::now();
+    if (abba)
     {
-        vt();
-        at();
-    } while (std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() < 0.6);
-
-    // Fifteen adjacent pairs of each order, balanced within each round.
-    for (int group = 0; group < 15; ++group)
-    {
-        const int first = (round + group + 1) % 2;
-        double values[4];
-        int i = 0;
-        for (int h : { first, 1 - first, 1 - first, first })
-        {
-            values[i++] = validSample(h);
-        }
-        printf("WINDOW %d %.17g %.17g %.17g %.17g\n", first, values[0], values[1], values[2], values[3]);
+        vf();
+        af();
+        VK(vkDeviceSynchronize());
+        VK(hipStreamSynchronize(stream));
     }
+    else
+    {
+        do
+        {
+            validSample(0);
+            validSample(1);
+        } while (std::chrono::duration<double>(Clock::now() - warmStart).count() < 0.6);
+    }
+    const auto timingStart = Clock::now();
+    if (abba)
+    {
+        // As in suite/bench.py, finish all five windows of one leg before switching.
+        double legs[4][5];
+        for (int leg = 0; leg < 4; ++leg)
+        {
+            for (double& sample : legs[leg]) { sample = validSample(leg == 1 || leg == 2); }
+        }
+        for (int i = 0; i < 5; ++i)
+        {
+            printf("ABBA %d %.17g %.17g %.17g %.17g\n", i, legs[0][i], legs[1][i], legs[2][i], legs[3][i]);
+        }
+    }
+    else
+    {
+        // Fifteen adjacent pairs of each order, balanced within each round.
+        for (int group = 0; group < 15; ++group)
+        {
+            const int first = (round + group + 1) % 2;
+            double values[4];
+            int i = 0;
+            for (int h : { first, 1 - first, 1 - first, first })
+            {
+                values[i++] = validSample(h);
+            }
+            printf("WINDOW %d %.17g %.17g %.17g %.17g\n", first, values[0], values[1], values[2], values[3]);
+        }
+    }
+    const auto timingEnd = Clock::now();
     printf("RETRIES %u\n", retries);
     // Window retries can differ between backends. Recheck a single
     // accumulation from identical input rather than a long running sum.
@@ -353,7 +405,7 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
     VK(hipFree(A));
     VK(hipFree(B));
     VK(hipFree(D));
-    if (scratch)
+    if (scratch && scratch != workspace)
     {
         VK(hipFree(scratch));
     }
@@ -369,10 +421,15 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
     VK(vkFree(b));
     VK(vkFree(d));
 
+    auto ms = [](auto span)
+    {
+        return std::chrono::duration<double, std::milli>(span).count();
+    };
+    printf("WALL_MS %.6f %.6f %.6f %.6f %.6f\n", ms(vkEnd - vkStart), ms(miEnd - miStart), ms(timingStart - warmStart), ms(timingEnd - timingStart), ms(Clock::now() - taskStart));
     return before && after;
 }
 }    //namespace
-int main()
+int main(int argc, char** argv)
 try
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -390,7 +447,12 @@ try
     VK(vkSetDevice(0));
     VK(vkSetExecutionMode(vkdnnExecutionAsynchronous));
     vkdnnHandle_t vh{};
+    const bool abba = argc == 2 && std::strcmp(argv[1], "--abba") == 0;
+    if (argc != 1 && !abba) { throw std::runtime_error("expected --abba or no arguments"); }
     VK(vkdnnCreate(&vh));
+    if (abba) { VK(vkdnnSetConvolutionFindFast(vh, 1)); }
+    void* workspace = nullptr;
+    size_t capacity = 0;
     VK(hipSetDevice(0));
     char name[256]{}, luid[8]{}, hipLuid[8]{};
     unsigned mask = 0;
@@ -445,9 +507,10 @@ try
         printf("TASK %zu %d %d %s", i + 1, t.round, t.id, t.stage.c_str());
         if (extended) { printf(" %d %d", t.beta, t.seed); }
         printf("\n");
-        bool ok = measure(t, vh, handle, stream);
+        bool ok = measure(t, vh, handle, stream, abba, workspace, capacity);
         printf("RESULT %zu %d\n", i + 1, int(ok));
     }
+    if (workspace) { VK(hipFree(workspace)); }
     VK(miopenDestroy(handle));
     VK(vkdnnDestroy(vh));
     VK(vkDeviceReset());

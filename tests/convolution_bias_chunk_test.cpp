@@ -163,10 +163,10 @@ void verifyRandom()
             }
         }
     }
-    // Long linear gradients exercise both full tiles and partial row/channel tails.
-    for (int n : { 65536, 65537, 100352, 131075 })
+    // Cover short column reductions with offsets, both row bounds and a channel tail.
+    for (int n : { 16, 31, 64, 79, 127, 128, 129, 65536, 65537, 100352, 131075 })
     {
-        const int c = n % 2 ? 67 : 96;
+        const int c = n < 256 ? (n == 127 ? 1031 : 1040) : (n % 2 ? 67 : 96);
         DNN(vkdnnSetTensor4dDescriptor(dyDesc, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, n, c, 1, 1));
         DNN(vkdnnSetTensor4dDescriptor(dbDesc, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, c, 1, 1));
         std::vector<float> values(size_t(n) * c);

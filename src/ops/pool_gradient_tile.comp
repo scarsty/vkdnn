@@ -1,0 +1,93 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer X { float x[]; };
+layout(binding = 1, std430) readonly buffer D { float dy[]; };
+layout(binding = 2, std430) buffer Y { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint h, w, oh, ow, ph, pw, a, b, c;
+}
+p;
+
+layout(constant_id = 0) const uint geometry = 0x03311;
+const uint sh = geometry & 15, sw = (geometry >> 4) & 15;
+const uint kh = (geometry >> 8) & 15, kw = (geometry >> 12) & 15;
+const uint mode = (geometry >> 16) & 3;
+const bool compact = (geometry & (1u << 18)) != 0;
+const uint side = compact ? 8 : 16;
+const uint lanes = side * side;
+const uint planesPerGroup = 256 / lanes;
+// Each group owns a disjoint square tile of dX. Include all windows
+// intersecting that tile, even when the first pixel lies between strides.
+const uint rows = (side + kh + sh - 2) / sh, cols = (side + kw + sw - 2) / sw;
+shared uint winners[planesPerGroup * rows * cols];
+shared float gradients[planesPerGroup * rows * cols];
+
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+void main()
+{
+    uint lane = gl_LocalInvocationIndex % lanes, part = gl_LocalInvocationIndex / lanes;
+    uint plane = gl_WorkGroupID.y * planesPerGroup + part;
+    uint offset = part * rows * cols;
+    uint tiles = (p.w + side - 1) / side;
+    uint top = gl_WorkGroupID.x / tiles * side, left = gl_WorkGroupID.x % tiles * side;
+    uint firstY = (max(top + p.ph + sh, kh) - kh) / sh;
+    uint firstX = (max(left + p.pw + sw, kw) - kw) / sw;
+    uint base = plane * p.h * p.w;
+    for (uint j = lane; j < rows * cols; j += lanes)
+    {
+        uint oy = firstY + j / cols, ox = firstX + j % cols;
+        float grad = 0;
+        uint winner = 0xffffffffu;
+        if (oy < p.oh && ox < p.ow)
+        {
+            grad = dy[VKDNN_INDEX(p.b + (plane * p.oh + oy) * p.ow + ox)];
+            uint y0 = max(oy * sh, p.ph) - p.ph, x0 = max(ox * sw, p.pw) - p.pw;
+            uint y1 = min(oy * sh + kh - p.ph, p.h), x1 = min(ox * sw + kw - p.pw, p.w);
+            if (mode == 0)
+            {
+                float best = uintBitsToFloat(0xff800000u);
+                for (uint r = y0; r < y1; ++r)
+                {
+                    for (uint c = x0; c < x1; ++c)
+                    {
+                        uint index = base + r * p.w + c;
+                        float v = x[VKDNN_INDEX(p.a + index)];
+                        if (!nanBits(v) && (winner == 0xffffffffu || v > best))
+                        {
+                            winner = index;
+                            best = v;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                uint divisor = mode == 1 ? kh * kw : (y1 - y0) * (x1 - x0);
+                grad /= float(divisor);
+            }
+        }
+        if (mode == 0) { winners[offset + j] = winner; }
+        gradients[offset + j] = grad;
+    }
+    barrier();
+    uint iy = top + lane / side, ix = left + lane % side;
+    if (iy >= p.h || ix >= p.w) { return; }
+    uint index = base + iy * p.w + ix;
+    uint y0 = max(iy + p.ph + sh, kh) - kh;
+    uint x0 = max(ix + p.pw + sw, kw) - kw;
+    float sum = 0;
+    for (uint oy = y0 / sh; oy <= (iy + p.ph) / sh; ++oy)
+    {
+        for (uint ox = x0 / sw; ox <= (ix + p.pw) / sw; ++ox)
+        {
+            uint j = offset + (oy - firstY) * cols + ox - firstX;
+            if (mode != 0 || winners[j] == index) { sum += gradients[j]; }
+        }
+    }
+    if (mode != 0 && nanBits(x[VKDNN_INDEX(p.a + index)])) { sum = 0; }
+    dx[VKDNN_INDEX(p.c + index)] = nanBits(sum) ? uintBitsToFloat(0x7fc00000u) : sum;
+}

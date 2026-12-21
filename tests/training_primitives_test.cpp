@@ -101,7 +101,7 @@ void batch(vkdnnHandle_t handle, vkdnnBatchNormMode_t mode, int n = 3, int c = 4
     int owners = activation ? c * spatial : c, inner = count / owners;
     Descriptor full(n, c, h, w), param;
     DNN(vkdnnDeriveBNTensorDescriptor(param.d, full.d, mode));
-    Device x(count, alignment), y(count, alignment), dy(count), dx(count), scale(owners), bias(owners), runningMean(owners), runningVar(owners), savedMean(owners), savedInv(owners), ds(owners), db(owners);
+    Device x(count, alignment), y(count, alignment), dy(count, alignment), dx(count, alignment), scale(owners), bias(owners), runningMean(owners), runningVar(owners), savedMean(owners), savedInv(owners), ds(owners), db(owners);
     auto hx = signal(count, 17), hy = signal(count, 11), hd = signal(count, 7), hs = signal(owners, 19), hb = signal(owners, 23);
     x.put(hx);
     dy.put(hd);
@@ -236,7 +236,7 @@ void batchNonfinite(vkdnnHandle_t handle, int n = 2, int spatial = 1024, int ali
     constexpr auto mode = VKDNN_BATCHNORM_SPATIAL;
     Descriptor full(n, channels, 1, spatial), param;
     DNN(vkdnnDeriveBNTensorDescriptor(param.d, full.d, mode));
-    Device x(count, alignment), y(count, alignment), dy(count), dx(count), scale(channels), bias(channels), runningMean(channels), runningVar(channels);
+    Device x(count, alignment), y(count, alignment), dy(count, alignment), dx(count, alignment), scale(channels), bias(channels), runningMean(channels), runningVar(channels);
     Device mean(channels), inv(channels), ds(channels), db(channels);
     constexpr float common = 1048576.0f;
     std::vector<float> input(count, 2.0f);
@@ -648,6 +648,10 @@ int main(int argc, char** argv)
     batch(handle, VKDNN_BATCHNORM_PER_ACTIVATION);
     batchNonfinite(handle);
     batchNonfinite(handle, 6, 256, 4);
+    batchNonfinite(handle, 32, 196, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 29, 7, 12, 17, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 15, 5, 28, 28, 4);
+    batch(handle, VKDNN_BATCHNORM_SPATIAL, 29, 7, 12, 17, 1);
     batchInferenceVector(handle, 64);
     batchInferenceVector(handle, 128);
     batchInferenceVector(handle, 256);

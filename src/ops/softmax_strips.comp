@@ -1,0 +1,130 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { float inputValues[]; };
+layout(binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(binding = 2, std430) buffer Output { float outputValues[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, spatial, a, b, c;
+    float alpha, beta;
+}
+p;
+layout(constant_id = 0) const uint config = 64 | (64 << 11);
+const uint width = config & 2047, parts = (config >> 11) & 127;
+const bool logMode = (config & (1 << 18)) != 0;
+const bool forward = (config & (1 << 19)) != 0;
+const uint columns = 64 / parts;
+const uint strips = (width + parts - 1) / parts;
+shared float partial[64];
+shared float peaks[64];
+
+float peakAcrossParts(float peak, uint lane, uint col)
+{
+    if (parts == 64)
+    {
+        peak = subgroupMax(peak);
+        if (gl_NumSubgroups > 1)
+        {
+            if (subgroupElect()) { peaks[gl_SubgroupID] = peak; }
+            barrier();
+            for (uint s = 0; s < gl_NumSubgroups; ++s) { peak = max(peak, peaks[s]); }
+        }
+    }
+    else if (parts > 1)
+    {
+        peaks[lane] = peak;
+        barrier();
+        for (uint s = 0; s < parts; ++s) { peak = max(peak, peaks[col + s * columns]); }
+    }
+    return peak;
+}
+
+void main()
+{
+    uint block = gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y;
+    uint lane = gl_LocalInvocationIndex, col = lane % columns, part = lane / columns;
+    uint row = block * columns + col;
+    uint base = row / p.spatial * p.spatial * width + row % p.spatial;
+
+    // Move adjacent NCHW pixels together and keep both operands in registers.
+    float prob[strips], grad[strips];
+    float sum = 0, peak = uintBitsToFloat(0xff800000u);
+    for (uint j = 0; j < strips; ++j)
+    {
+        uint channel = part + j * parts;
+        if (row < p.rows && channel < width)
+        {
+            uint index = base + channel * p.spatial;
+            prob[j] = inputValues[VKDNN_INDEX(p.a + index)];
+            if (forward)
+            {
+                // Any NaN, positive infinity, or a row of negative infinities
+                // invalidates the complete normalization group.
+                float v = prob[j];
+                if ((floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u) { v = uintBitsToFloat(0x7f800000u); }
+                peak = max(peak, v);
+            }
+            else
+            {
+                grad[j] = dy[VKDNN_INDEX(p.b + index)];
+                sum += logMode ? grad[j] : prob[j] * grad[j];
+            }
+        }
+    }
+    if (forward)
+    {
+        peak = peakAcrossParts(peak, lane, col);
+        for (uint j = 0; j < strips; ++j)
+        {
+            if (row < p.rows && part + j * parts < width)
+            {
+                float t = exp(prob[j] - peak);
+                sum += t;
+                if (!logMode) { prob[j] = t; }
+            }
+        }
+    }
+    if (parts == 64)
+    {
+        sum = subgroupAdd(sum);
+        if (gl_NumSubgroups > 1)
+        {
+            if (subgroupElect()) { partial[gl_SubgroupID] = sum; }
+            barrier();
+            sum = 0;
+            for (uint s = 0; s < gl_NumSubgroups; ++s) { sum += partial[s]; }
+        }
+    }
+    else if (parts > 1)
+    {
+        partial[lane] = sum;
+        barrier();
+        sum = 0;
+        for (uint s = 0; s < parts; ++s) { sum += partial[col + s * columns]; }
+    }
+    if (row >= p.rows) { return; }
+    for (uint j = 0; j < strips; ++j)
+    {
+        uint channel = part + j * parts;
+        if (channel >= width) { break; }
+        uint index = p.c + base + channel * p.spatial;
+        precise float value;
+        if (forward)
+        {
+            value = logMode ? prob[j] - peak - log(sum) : prob[j] / sum;
+            if (isinf(peak)) { value = uintBitsToFloat(0x7fc00000u); }
+        }
+        else
+        {
+            value = prob[j] * (grad[j] - sum);
+            if (logMode) { value = grad[j] - exp(prob[j]) * sum; }
+        }
+        value *= p.alpha;
+        if (p.beta != 0) { value += p.beta * outputValues[VKDNN_INDEX(index)]; }
+        outputValues[VKDNN_INDEX(index)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
+    }
+}

@@ -1,0 +1,152 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 512) in;
+layout(constant_id = 0) const uint config = 65568;
+const uint width = config & 65535;
+const uint strips = (config >> 16) & 15;
+const bool backward = (config & (1 << 20)) != 0;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) buffer Second { vec4 y[]; };
+layout(binding = 2, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 2, std430) writeonly buffer Gradient { vec4 dx[]; };
+layout(binding = 3, std430) readonly buffer Affine { float affine[]; };
+layout(binding = 4, std430) buffer MeanOrScaleGrad { float first[]; };
+layout(binding = 5, std430) buffer VarianceOrBiasGrad { float second[]; };
+layout(binding = 6, std430) buffer Mean { float mean[]; };
+layout(binding = 7, std430) buffer Inverse { float inverseStd[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+shared vec2 partial[512];
+shared vec2 total;
+vec2 reducePair(vec2 pair)
+{
+    pair = subgroupAdd(pair);
+    if (subgroupElect()) { partial[gl_SubgroupID] = pair; }
+    barrier();
+    if (gl_SubgroupID == 0)
+    {
+        vec2 sum = vec2(0);
+        for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) { sum += partial[i]; }
+        sum = subgroupAdd(sum);
+        if (subgroupElect()) { total = sum; }
+    }
+    barrier();
+    return total;
+}
+
+float sum4(vec4 v) { return (v.x + v.y) + (v.z + v.w); }
+void main()
+{
+    uint c = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
+    uint size = p.inner / 4;
+    float center = 0, inv = 0;
+    if (backward)
+    {
+        center = mean[VKDNN_INDEX(p.offset[6] + c)];
+        inv = inverseStd[VKDNN_INDEX(p.offset[7] + c)];
+    }
+    vec4 values[strips], grads[strips];
+    uint addr[strips];
+    vec4 a = vec4(0), b = vec4(0);
+    for (uint j = 0; j < strips; ++j)
+    {
+        uint pos = lane + 512 * j;
+        if (pos < size)
+        {
+            addr[j] = (pos / width * p.channels + c) * width + pos % width;
+            vec4 v = x[VKDNN_INDEX(p.offset[0] / 4 + addr[j])];
+            if (backward)
+            {
+                values[j] = v - center;
+                grads[j] = y[VKDNN_INDEX(p.offset[1] / 4 + addr[j])];
+                a += grads[j] * values[j];
+                b += grads[j];
+            }
+            else
+            {
+                values[j] = v;
+                a += v;
+            }
+        }
+    }
+    vec2 sums = reducePair(vec2(sum4(a), sum4(b)));
+    uint m = p.offset[4] + c, v = p.offset[5] + c;
+    if (backward)
+    {
+        sums.x *= inv;
+        if (lane == 0)
+        {
+            first[VKDNN_INDEX(m)] = sums.x;
+            second[VKDNN_INDEX(v)] = sums.y;
+        }
+        float count = float(p.inner);
+        float gain = affine[VKDNN_INDEX(p.offset[3] + c)] * inv;
+        for (uint j = 0; j < strips; ++j)
+        {
+            if (lane + 512 * j < size)
+            {
+                dx[VKDNN_INDEX(p.offset[2] / 4 + addr[j])] = gain * ((grads[j] * count - sums.y - values[j] * inv * sums.x) / count);
+            }
+        }
+        return;
+    }
+
+    center = sums.x / float(p.inner);
+    a = vec4(0);
+    // Center before squaring to retain variance when the DC component is large.
+    for (uint j = 0; j < strips; ++j)
+    {
+        if (lane + 512 * j < size)
+        {
+            values[j] -= center;
+            a += values[j];
+            b += values[j] * values[j];
+        }
+    }
+    barrier();
+    // Recover rounding lost when the channel has a large common offset.
+    vec2 moments = reducePair(vec2(sum4(b), sum4(a)));
+    float corrected = center + moments.y / float(p.inner);
+    float shift = corrected - center;
+    center = corrected;
+    float squares = moments.x - shift * (2.0 * moments.y - shift * float(p.inner));
+    inv = inversesqrt(squares / float(p.inner) + p.epsilon);
+    if (lane == 0)
+    {
+        if ((p.flags & 1) != 0 && p.factor != 0)
+        {
+            float variance = squares / float(p.inner - 1);
+            if (p.factor == 1)
+            {
+                first[VKDNN_INDEX(m)] = center;
+                second[VKDNN_INDEX(v)] = variance;
+            }
+            else
+            {
+                first[VKDNN_INDEX(m)] = first[VKDNN_INDEX(m)] * (1 - p.factor) + center * p.factor;
+                second[VKDNN_INDEX(v)] = second[VKDNN_INDEX(v)] * (1 - p.factor) + variance * p.factor;
+            }
+        }
+        if ((p.flags & 2) != 0)
+        {
+            mean[VKDNN_INDEX(p.offset[6] + c)] = center;
+            inverseStd[VKDNN_INDEX(p.offset[7] + c)] = inv;
+        }
+    }
+    float gain = scale[VKDNN_INDEX(p.offset[2] + c)];
+    float bias = affine[VKDNN_INDEX(p.offset[3] + c)];
+    for (uint j = 0; j < strips; ++j)
+    {
+        if (lane + 512 * j < size) { y[VKDNN_INDEX(p.offset[1] / 4 + addr[j])] = (values[j] - shift) * inv * gain + bias; }
+    }
+}

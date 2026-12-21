@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+
+// Packed NT product with complete tiles, alpha one and beta zero.
+layout(constant_id = 0) const uint overwrite = 1;
+layout(constant_id = 1) const uint depth = 16;
+layout(constant_id = 2) const uint lda = 64;
+layout(constant_id = 3) const uint ldb = 64;
+layout(constant_id = 4) const uint ldc = 64;
+shared vec4 tileA[16][16];
+shared vec4 tileB[16][16];
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex, row = lane % 16, group = lane / 16;
+    uint aRow = gl_WorkGroupID.x * 16 + row;
+    uint bRow = gl_WorkGroupID.y * 16 + row;
+    precise vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0); }
+    for (uint base = 0; base < depth; base += 16)
+    {
+        [[unroll]] for (uint j = 0; j < 2; ++j)
+        {
+            uint k = group + 8 * j;
+            tileA[k][row] = a[VKDNN_INDEX(p.aOffset / 4 + aRow + (base + k) * (lda / 4))];
+            tileB[k][row] = b[VKDNN_INDEX(p.bOffset / 4 + bRow + (base + k) * (ldb / 4))];
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 16; ++k)
+        {
+            vec4 av = tileA[k][row], lo = tileB[k][group * 2], hi = tileB[k][group * 2 + 1];
+            [[unroll]] for (uint i = 0; i < 4; ++i)
+            {
+                sums[i] = fma(av, vec4(lo[i]), sums[i]);
+                sums[i + 4] = fma(av, vec4(hi[i]), sums[i + 4]);
+            }
+        }
+        if (base + 16 < depth) { barrier(); }
+    }
+    uint start = p.cOffset / 4 + aRow + (gl_WorkGroupID.y * 64 + group * 8) * (ldc / 4);
+    [[unroll]] for (uint i = 0; i < 8; ++i) { c[VKDNN_INDEX(start + i * (ldc / 4))] = sums[i]; }
+}

@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) writeonly buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, cols, src, dst;
+}
+p;
+shared float partial[16][16];
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint row = lane / 16, col = gl_WorkGroupID.x * 16 + lane % 16;
+    vec4 a = vec4(0), b = vec4(0);
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        uint i = row + j * 16;
+        if (i < p.rows) { a[j] = x[VKDNN_INDEX(p.src + i * p.cols + col)]; }
+        if (i + 64 < p.rows) { b[j] = x[VKDNN_INDEX(p.src + (i + 64) * p.cols + col)]; }
+    }
+    vec4 total = a + b;
+    partial[row][lane % 16] = (total.x + total.y) + (total.z + total.w);
+    barrier();
+    if (row == 0)
+    {
+        vec4 sum = vec4(0);
+        [[unroll]] for (uint i = 0; i < 16; i += 4)
+        {
+            sum += vec4(partial[i][lane], partial[i + 1][lane], partial[i + 2][lane], partial[i + 3][lane]);
+        }
+        y[VKDNN_INDEX(p.dst + col)] = (sum.x + sum.y) + (sum.z + sum.w);
+    }
+}

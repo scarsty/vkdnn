@@ -711,7 +711,20 @@ int main()
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 2048, 160, -0.75f, -0.5f, true);
     // Dense NT with a short K, four partials, and an odd number of eight-deep slabs.
     panelEdges<2048, 2048, 112, true>(handle);
+    // Coalesced stores with a short reduction, including a half column panel.
+    panelEdges<2048, 2048, 48, true>(handle);
+    panelEdges<2048, 2176, 80, true>(handle);
+    panelEdges<1152, 832, 64, true>(handle);
+    panelEdges<1024, 704, 128, true>(handle);
     panelEdges<1536, 768, 3152, true>(handle);
+    // Split NT panels at the small and large grid boundaries, including uneven slabs.
+    panelEdges<512, 1024, 1040, true>(handle);
+    panelEdges<768, 1024, 2048, true>(handle);
+    panelEdges<2304, 768, 3152, true>(handle);
+    panelEdges<2048, 1024, 3152, true>(handle);
+    panelEdges<3072, 768, 1568, true>(handle);
+    panelEdges<2304, 768, 12608, true>(handle);
+    panelEdges<1024, 768, 1032, true>(handle);
     panelEdges<2048, 1024, 1032, true>(handle);
     // Dense TN panels, including a final quartet and a scalar tail fallback.
     for (int rows : { 192, 384 })
@@ -741,6 +754,8 @@ int main()
     panelEdges<3840, 4096, 4096, false, true>(handle);
     // Scalar views with misaligned bases, odd strides and an odd number of K8 slabs.
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 1024, 1024, 264, -0.75f, 0.25f);
+    for (int width : { 640, 644 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 744, width, 128, 1.f, 0.f, true, true); }
+    for (int depth : { 32, 64, 65, 96 }) { numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 768, 704, depth, 1.f, 0.f, true, true); }
     numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 1024, 1024, 264, 1.f, 0.f);
     // Packed NT with a partial column panel and nonzero offsets, inside and beyond the long-K range.
     // Cover both split schedules and the unsplit paths outside the long-K range.
@@ -755,6 +770,8 @@ int main()
     panelEdges<640, 1280, 9421, true>(handle);
     // Check split TN with two and four partitions and a partial last panel.
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 384, 2100, 1024, 1.f, 0.f, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 512, 1652, 1088, 1.f, 0.f, true, true);
+    numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 640, 2176, 1024, 1.f, 0.f, true, true);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 768, 2052, 1088, 1.f, 0.f, true, true);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 8320, 116, 1024, 1.f, 0.f, true, true);
     numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 768, 7300, 1024, 1.f, 0.f, true, true);

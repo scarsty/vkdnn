@@ -1,0 +1,93 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint span = 3;
+layout(binding = 0, std430) readonly buffer X { float x[]; };
+layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
+layout(binding = 2, std430) writeonly buffer Y { float y[]; };
+layout(binding = 3, std430) writeonly buffer Aux { float aux[]; };
+layout(binding = 4, std430) buffer Inv { float iv[]; };
+layout(binding = 5, std430) readonly buffer Dy { float dy[]; };
+layout(binding = 6, std430) buffer Bias { float bias[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, width, backward, off[7];
+    float eps;
+    uint stripRows;
+}
+p;
+
+// Store four neighboring columns per strip for contiguous merge reads.
+shared vec2 partial[128];
+void main()
+{
+    uint lane = gl_SubgroupInvocationID;
+    uint rows = p.stripRows;
+    uint parts = (p.rows + rows - 1) / rows;
+    if (p.backward == 3)
+    {
+        uint tid = gl_LocalInvocationIndex;
+        uint col = gl_WorkGroupID.x * 4 + tid % 4;
+        vec2 sum = vec2(0);
+        for (uint i = tid / 4; i < parts; i += 32)
+        {
+            uint pos = 2 * ((col / 4 * parts + i) * 4 + col % 4);
+            sum += vec2(x[VKDNN_INDEX(pos)], x[VKDNN_INDEX(pos + 1)]);
+        }
+        partial[tid] = sum;
+        barrier();
+        if (tid < 4)
+        {
+            vec2 total = partial[tid];
+            [[unroll]] for (uint i = 1; i < 32; ++i) { total += partial[tid + 4 * i]; }
+            aux[VKDNN_INDEX(p.off[3] + col)] = total.x;
+            bias[VKDNN_INDEX(p.off[6] + col)] = total.y;
+        }
+        return;
+    }
+    uint part = gl_WorkGroupID.x * 2 + gl_SubgroupID;
+    if (part >= parts) { return; }
+    vec2 grad[span];
+    [[unroll]] for (uint j = 0; j < span; ++j) { grad[j] = vec2(0); }
+    for (uint r = part * rows; r < min(p.rows, part * rows + rows); ++r)
+    {
+        float inv = iv[VKDNN_INDEX(p.off[4] + r)], mean = iv[VKDNN_INDEX(p.off[4] + p.rows + r)];
+        vec2 sum = vec2(0);
+        precise float norm[span], v[span];
+        [[unroll]] for (uint j = 0; j < span; ++j)
+        {
+            uint col = lane + 64 * j, index = r * p.width + col;
+            if (col >= p.width)
+            {
+                norm[j] = 0;
+                v[j] = 0;
+                continue;
+            }
+            float g = dy[VKDNN_INDEX(p.off[5] + index)];
+            norm[j] = (x[VKDNN_INDEX(p.off[0] + index)] - mean) * inv;
+            v[j] = g * scale[VKDNN_INDEX(p.off[1] + col)];
+            grad[j] += vec2(g * norm[j], g);
+            sum += vec2(v[j], v[j] * norm[j]);
+        }
+        sum = subgroupAdd(sum) / float(p.width);
+        [[unroll]] for (uint j = 0; j < span; ++j)
+        {
+            uint index = r * p.width + lane + 64 * j;
+            if (lane + 64 * j < p.width)
+            {
+                y[VKDNN_INDEX(p.off[2] + index)] = inv * ((v[j] - sum.x) - norm[j] * sum.y);
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < span; ++j)
+    {
+        if (lane + 64 * j >= p.width) { continue; }
+        uint pos = 2 * (((lane / 4 + 16 * j) * parts + part) * 4 + lane % 4);
+        aux[VKDNN_INDEX(pos)] = grad[j].x;
+        aux[VKDNN_INDEX(pos + 1)] = grad[j].y;
+    }
+}

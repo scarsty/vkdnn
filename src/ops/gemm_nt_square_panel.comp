@@ -14,7 +14,9 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
+// 0 accumulates, 1 overwrites, 2 and 3 write even and uneven K slices.
+// Mode 4 overwrites with sixteen adjacent lanes storing a contiguous strip.
+layout(constant_id = 0) const uint writeMode = 0;
 shared vec4 tileA[16][32];
 shared vec4 tileB[16][32];
 
@@ -27,8 +29,28 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     uint rowGroup = gl_WorkGroupID.x * 32;
     uint colGroup = gl_WorkGroupID.y * 128;
+    uint split = 0;
+    uint depth = specK, firstK = 0;
+    if (writeMode == 2 || writeMode == 3)
+    {
+        split = colGroup / p.n;
+        colGroup %= p.n;
+        firstK = split * specK;
+        if (writeMode == 3)
+        {
+            // Distribute complete 16-element slabs. Only the first slices get an extra slab.
+            uint extra = (p.strideA - specK * p.strideB) / 16;
+            firstK += min(split, extra) * 16;
+            if (split < extra) { depth += 16; }
+        }
+    }
     // Four lanes share the same two groups of columns across both halves of the row panel.
     uint rowLane = lane % 4 + lane / 64 * 4, colLane = lane / 4 % 16;
+    if (writeMode == 4)
+    {
+        rowLane = lane % 16;
+        colLane = lane / 16;
+    }
     uint lda = specLda / 4, ldb = specLdb / 4, ldc = specLdc / 4;
     precise vec4 sums[8], upper[8];
     [[unroll]] for (uint i = 0; i < 8; ++i)
@@ -40,8 +62,10 @@ void main()
     uint q = lane % 32, loadK = lane / 32;
     uint aStart = p.aOffset / 4 + rowGroup + q + loadK * lda;
     uint bStart = p.bOffset / 4 + colGroup / 4 + q + loadK * ldb;
+    aStart += firstK * lda;
+    bStart += firstK * ldb;
     vec4 nextA = a[VKDNN_INDEX(aStart)], nextB = b[VKDNN_INDEX(bStart)];
-    for (uint start = 0; start < specK; start += 16)
+    for (uint start = 0; start < depth; start += 16)
     {
         [[unroll]] for (uint u = 0; u < 2; u++)
         {
@@ -50,7 +74,7 @@ void main()
             tileB[ping + loadK][q] = nextB;
             uint nextK = start + ping + 8;
             // Wrap the unused final prefetch to a valid panel.
-            if (nextK >= specK)
+            if (nextK >= depth)
             {
                 nextK = 0;
             }
@@ -84,15 +108,15 @@ void main()
         }
     }
 
-    uint cStart = p.cOffset / 4 + rowGroup + rowLane + (colGroup + 4 * colLane) * ldc;
+    uint cStart = p.cOffset / 4 + split * p.n * ldc + rowGroup + rowLane + (colGroup + 4 * colLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
         uint index = cStart + (i % 4 + i / 4 * 64) * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        if (writeMode == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
         c[VKDNN_INDEX(index)] = value;
         precise vec4 top = p.alpha * upper[i];
-        if (betaZero == 0) { top += p.beta * c[VKDNN_INDEX(index + 16)]; }
+        if (writeMode == 0) { top += p.beta * c[VKDNN_INDEX(index + 16)]; }
         c[VKDNN_INDEX(index + 16)] = top;
     }
 }
