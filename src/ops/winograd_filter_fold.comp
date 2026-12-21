@@ -31,6 +31,19 @@ uint inputOffset(uint tap, uint position)
     return uint(row) * p.w + uint(column);
 }
 
+#ifdef VKDNN_FILTER_F23
+const uint axis = 4;
+const float scale = 1.0;
+void foldAxis(float x[4], out float z[3])
+{
+    float even = (x[1] + x[2]) * 0.5;
+    z[0] = x[0] + even;
+    z[1] = (x[1] - x[2]) * 0.5;
+    z[2] = x[3] + even;
+}
+#else
+const uint axis = 6;
+const float scale = 9.0;
 // Use 3G on each axis to keep the coefficients exactly representable.
 // Apply the combined divisor after both axes, before alpha and beta.
 void foldAxis(float x[6], out float z[3])
@@ -39,6 +52,9 @@ void foldAxis(float x[6], out float z[3])
     z[1] = (x[2] - x[1]) * 0.5 + (x[3] - x[4]) * 0.25;
     z[2] = 3 * x[5] + ((x[3] + x[4]) - (x[1] + x[2])) * 0.5;
 }
+
+#endif
+const uint components = axis * axis;
 
 // Merge corresponding components before the inverse transform. Each lane owns all nine taps.
 void main()
@@ -52,48 +68,48 @@ void main()
     uint pair = linear;
     // fc is the partial buffer offset in floats. Apply G transpose on both axes.
     uint base = p.fc + pair;
-    float comp[36], err[36], tmp[18], sums[9];
+    float comp[components], err[components], tmp[3 * axis], sums[9];
     bool exceptional = false;
-    [[unroll]] for (uint j = 0; j < 36; j++)
+    [[unroll]] for (uint j = 0; j < components; j++)
     {
         comp[j] = 0;
         err[j] = 0;
     }
     for (uint part = 0; part < p.groups; part++)
     {
-        [[unroll]] for (uint j = 0; j < 36; j++)
+        [[unroll]] for (uint j = 0; j < components; j++)
         {
-            float val = uintBitsToFloat(lookupData[VKDNN_INDEX(base + (part * 36 + j) * count)]) - err[j];
+            float val = uintBitsToFloat(lookupData[VKDNN_INDEX(base + (part * components + j) * count)]) - err[j];
             float next = comp[j] + val;
             err[j] = (next - comp[j]) - val;
             comp[j] = next;
         }
     }
-    [[unroll]] for (uint j = 0; j < 6; j++)
+    [[unroll]] for (uint j = 0; j < axis; j++)
     {
-        float x[6], z[3];
-        [[unroll]] for (uint i = 0; i < 6; i++)
+        float x[axis], z[3];
+        [[unroll]] for (uint i = 0; i < axis; i++)
         {
-            x[i] = comp[i * 6 + j];
+            x[i] = comp[i * axis + j];
             exceptional = exceptional || isnan(x[i]) || isinf(x[i]);
         }
         foldAxis(x, z);
         for (uint i = 0; i < 3; i++)
         {
-            tmp[i * 6 + j] = z[i];
+            tmp[i * axis + j] = z[i];
         }
     }
     for (uint j = 0; j < 3; j++)
     {
-        float x[6], z[3];
-        [[unroll]] for (uint i = 0; i < 6; i++)
+        float x[axis], z[3];
+        [[unroll]] for (uint i = 0; i < axis; i++)
         {
-            x[i] = tmp[j * 6 + i];
+            x[i] = tmp[j * axis + i];
         }
         foldAxis(x, z);
         for (uint i = 0; i < 3; i++)
         {
-            sums[3 * j + i] = z[i] / 9.0;
+            sums[3 * j + i] = z[i] / scale;
         }
     }
     for (uint tap = 0; tap < 9; tap++)

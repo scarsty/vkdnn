@@ -12,8 +12,12 @@ layout(push_constant) uniform Params
 }
 p;
 
-// Each half holds 16 transform components for eight channels and 32 tiles or filters.
+// A panel holds 16 transform components for eight channels and 32 tiles or filters.
+#ifdef VKDNN_STREAM_FILTER
+shared float buf[4096];
+#else
 shared float buf[8192];
+#endif
 vec4 F(vec4 v) { return vec4(v.x - v.z, v.y + v.z, v.z - v.y, v.y - v.w); }
 vec4 G(vec3 v) { return vec4(v.x, (v.x + v.y + v.z) * .5, (v.x - v.y + v.z) * .5, v.z); }
 vec2 H(vec4 v) { return vec2(v.x + v.y + v.z, v.y - v.z - v.w); }
@@ -38,7 +42,11 @@ float directValue(uint b, uint outCh, uint row, uint column)
 // Paths 5/6 fold groups into the batch. Path 8 emits channel slices, merged by path 7.
 // Paths 1/2 use 32 filters per workgroup. Paths 3/4 use 16 and flatten the tile grid.
 const bool slim = SLIM_TILE;
+#ifdef VKDNN_EXTENDED_FILTER
+const uint width = 36;
+#else
 const uint width = slim ? 16 : 32;
+#endif
 
 layout(binding = 3) buffer Parts { float partial[]; };
 void main()
@@ -100,7 +108,26 @@ void main()
         mat4x3 u = transpose(tmp);
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
+#ifdef VKDNN_STREAM_FILTER
+            // Place eight adjacent filters in two vectors per component.
+            // Each half-wave reads the same component for four tile rows.
+            vec4 column = G(u[j]);
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint at = ((group * blocks + outCh / width) * 16 + j * 4 + i) * stride + inputCh;
+#ifdef VKDNN_EXTENDED_FILTER
+                // Keep the first 32 weights aligned and store one extra vector per component after them.
+                uint offset = outCh % width;
+                uint tail = p.groups * blocks * 16 * stride * 32;
+                uint dstIndex = offset < 32 ? at * 32 + offset : tail + at * 4 + offset - 32;
+                partial[VKDNN_INDEX(dstIndex)] = column[i];
+#else
+                partial[VKDNN_INDEX(at * 32 + outCh % 32)] = column[i];
+#endif
+            }
+#else
             weight[VKDNN_INDEX(((group * stride + inputCh) * blocks + outCh / width) * (4 * width) + j * width + outCh % width)] = G(u[j]);
+#endif
         }
         return;
     }
@@ -138,7 +165,12 @@ void main()
         r = l % 8;
         col = l / 8 % 2;
     }
+#ifdef VKDNN_EXTENDED_FILTER
+    vec4 acc[9][2];
+    acc[8][0] = acc[8][1] = vec4(0);
+#else
     vec4 acc[8][2];
+#endif
     [[unroll]] for (uint j = 0; j < 8; j++)
     {
         acc[j][0] = vec4(0);
@@ -174,12 +206,16 @@ void main()
             }
             else
             {
+#ifndef VKDNN_STREAM_FILTER
                 vec4 fil = weight[VKDNN_INDEX(((ic + (path == 6 ? b % p.groups * ((p.c + 7) / 8) * 8 : 0)) * blocks + oc) * 128 + j * 32 + s)];
+#endif
                 [[unroll]] for (uint i = 0; i < 4; i++)
                 {
                     // Swap banks between adjacent components to separate the two halves of a wave.
                     buf[(j * 4 + i) * 256 + (l ^ ((j * 4 + i) % 2 * 4))] = val[i];
+#ifndef VKDNN_STREAM_FILTER
                     buf[4096 + (j * 4 + i) * 256 + (l ^ ((j * 4 + i) % 2 * 4))] = fil[i];
+#endif
                 }
             }
         }
@@ -216,17 +252,39 @@ void main()
         {
             uint swiz = (part & 1u) * 4u;
             uint aBase = part * 256u + r * 8u;
+#ifdef VKDNN_STREAM_FILTER
+            // Limit the number of live coefficients and skip unused half panels.
+            [[dont_unroll]] for (uint chunk = 0; chunk < min(8u, p.c - base); chunk += 4)
+            [[unroll]] for (uint t = 0; t < 4; t++)
+            {
+                uint k = chunk + t;
+#else
             uint bBase = 4096u + part * 256u + col * 8u;
             [[unroll]] for (uint k = 0; k < 8; k++)
             {
+#endif
                 uint a0 = aBase + k * 32u + swiz;
                 uint a1 = aBase + k * 32u + (4u - swiz);
                 vec4 av0 = vec4(buf[a0], buf[a0 + 1u], buf[a0 + 2u], buf[a0 + 3u]);
                 vec4 av1 = vec4(buf[a1], buf[a1 + 1u], buf[a1 + 2u], buf[a1 + 3u]);
+#ifdef VKDNN_STREAM_FILTER
+                uint stride = ((p.c + 7) / 8) * 8;
+                uint at = (((b % p.groups * blocks + oc) * 16 + part) * stride + base + k) * 8 + col * 2;
+                vec4 bv0 = weight[VKDNN_INDEX(at)];
+                vec4 bv1 = weight[VKDNN_INDEX(at + 1)];
+#ifdef VKDNN_EXTENDED_FILTER
+                // Each column of lanes takes one more coefficient from the ninth vector.
+                uint tail = p.groups * blocks * 16 * stride * 8;
+                float extra = weight[VKDNN_INDEX(tail + at / 8)][col];
+                acc[8][0] = fma(av0, vec4(extra), acc[8][0]);
+                acc[8][1] = fma(av1, vec4(extra), acc[8][1]);
+#endif
+#else
                 uint b0 = bBase + k * 32u + swiz;
                 uint b1 = bBase + k * 32u + (4u - swiz);
                 vec4 bv0 = vec4(buf[b0], buf[b0 + 1u], buf[b0 + 2u], buf[b0 + 3u]);
                 vec4 bv1 = vec4(buf[b1], buf[b1 + 1u], buf[b1 + 2u], buf[b1 + 3u]);
+#endif
                 acc[0][0] = fma(av0, vec4(bv0.x), acc[0][0]);
                 acc[0][1] = fma(av1, vec4(bv0.x), acc[0][1]);
                 acc[1][0] = fma(av0, vec4(bv0.y), acc[1][0]);
@@ -247,7 +305,18 @@ void main()
         }
         barrier();
     }
-    [[unroll]] for (uint pass = 0; pass < 2; pass++)
+    // Exchange eight output channels at a time when only the image panel
+    // uses shared memory. The original two-panel layout exchanges sixteen.
+#ifdef VKDNN_STREAM_FILTER
+    const uint perLane = 2;
+#else
+    const uint perLane = 4;
+#endif
+#ifdef VKDNN_EXTENDED_FILTER
+    [[unroll]] for (uint pass = 0; pass < 5; pass++)
+#else
+    [[unroll]] for (uint pass = 0; pass < 8 / perLane; pass++)
+#endif
     {
         if (slim && pass == 1)
         {
@@ -265,24 +334,34 @@ void main()
         }
         else
         {
-            [[unroll]] for (uint j = 0; j < 4; j++)
+            [[unroll]] for (uint j = 0; j < perLane; j++)
             {
+#ifdef VKDNN_EXTENDED_FILTER
+                if (pass == 4 && j != 0) { continue; }
+#endif
                 [[unroll]] for (uint i = 0; i < 8; i++)
                 {
-                    buf[(part * 16 + col * 4 + j) * 32 + ((r * 8 + i) ^ (col + 4 * (part % 2)))] = acc[pass * 4 + j][i / 4][i % 4];
+                    buf[(part * (4 * perLane) + col * perLane + j) * 32 + ((r * 8 + i) ^ (col + 4 * (part % 2)))] = acc[pass * perLane + j][i / 4][i % 4];
                 }
             }
         }
         barrier();
-        [[unroll]] for (uint q = 0; q < 2; q++)
+        [[unroll]] for (uint q = 0; q < perLane / 2; q++)
         {
             uint ch = l / 32 + 8 * q;
-            uint outCh = slim ? oc * 16 + ch : oc * 32 + ch / 4 * 8 + pass * 4 + ch % 4;
+            uint outCh = slim ? oc * 16 + ch : oc * width + ch / perLane * 8 + pass * perLane + ch % perLane;
+#ifdef VKDNN_EXTENDED_FILTER
+            if (pass == 4)
+            {
+                if ((ch & 1) != 0) { continue; }
+                outCh = oc * width + 32 + ch / 2;
+            }
+#endif
             mat4x2 v;
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
                 vec4 z;
-                [[unroll]] for (uint i = 0; i < 4; i++) { z[i] = slim ? buf[((j * 4 + i) * 16 + ch) * 32 + (s ^ ((ch % 2 + i % 2 * 2) * 8))] : buf[((j * 4 + i) * 16 + ch) * 32 + (s ^ (ch / 4 + 4 * (i % 2)))]; }
+                [[unroll]] for (uint i = 0; i < 4; i++) { z[i] = slim ? buf[((j * 4 + i) * 16 + ch) * 32 + (s ^ ((ch % 2 + i % 2 * 2) * 8))] : buf[((j * 4 + i) * (4 * perLane) + ch) * 32 + (s ^ (ch / perLane + 4 * (i % 2)))]; }
                 v[j] = H(z);
             }
             mat2x4 a = transpose(v);

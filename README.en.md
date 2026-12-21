@@ -10,7 +10,7 @@ The core compute functionality for common FP32 inference and training workloads 
 
 The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
 
-RTX 5090 and RX 7900 XTX were tested with strict FP32 comparisons. The NVIDIA reference libraries are CUDA Runtime/cuBLAS 13.4.0 and cuDNN 9.20. The AMD reference libraries are ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0. A case passes when its numerical result meets the established tolerance and its time ratio is at most 1.10. AMD uses an independent 6,000-case convolution set plus 6 non-convolution checks.
+RTX 5090 and RX 7900 XTX were tested with strict FP32 comparisons. The NVIDIA reference libraries are CUDA Runtime/cuBLAS 13.4.0 and cuDNN 9.20. The AMD reference libraries are ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0. A case passes when its numerical result meets the established tolerance and its time ratio is at most 1.10. AMD convolution tasks are sampled from the original 12,000 tasks and must pass all three rounds with zero error. For β=1 the MIOpen time includes a separate addition on the same stream. Reference timings varied between runs. The tuned sample does not estimate full-suite performance.
 
 | RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference |
 |---|---:|---:|---:|---:|
@@ -29,10 +29,10 @@ The 12,000 convolution directions are a separate convolution benchmark and are n
 
 | RX 7900 XTX operator group | Planned | Complete | Passed | Pass rate | Faster than reference |
 |---|---:|---:|---:|---:|---:|
-| Convolution | 6,000 | 5,982 | 3,154 | 52.7% | 2,919 (48.8%) |
+| Convolution (batch 1 after tuning, all three rounds) | 100 | 100 | 98 | 98.0% | 93 (93.0%) |
 | Non-convolution | 6 | 6 | 5 | 83.3% | 4 (66.7%) |
 
-Known clearly slow cases include large-channel 3x3 stride-2 forward convolutions, some 1x1 input-gradient cases, and large strict-FP32 NT GEMM cases. Full-output LayerNorm and some AddMM weight-gradient cases still have measurable gaps. See the [convolution report](docs/CONVOLUTION.md), [non-convolution report](docs/NOT_CONVOLUTION.md), and [development standards](DEVELOPMENT.md) for details. The AMD 6000-case summary is in the [AMD report](docs/AMD-6000-REPORT.md), with the supplemental AMD non-convolution measurements in the [AMD non-convolution report](docs/AMD-NONCONVOLUTION-REPORT.md).
+Known clearly slow cases include large-channel 3x3 stride-2 forward convolutions, some 1x1 input-gradient cases, and large strict-FP32 NT GEMM cases. Full-output LayerNorm and some AddMM weight-gradient cases still have measurable gaps. See the [convolution report](docs/CONVOLUTION.md), [non-convolution report](docs/NOT_CONVOLUTION.md), and [development standards](DEVELOPMENT.md) for details. See the [AMD coverage audit, kernel comparison and results](docs/AMD.md).
 
 ## Development Roadmap
 

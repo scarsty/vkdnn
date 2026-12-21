@@ -10,7 +10,7 @@ vkdnn 是基于 Vulkan 的深度学习计算库，为推理和训练框架提供
 
 另提供连续 FP32 训练辅助算子：阈值符号、加常数、逐元素除法、逐元素最大值及反向、zero-limit、L1 与 KL 的 log-variance 梯度、AdaDelta、RMSProp，以及使用调用方提供噪声的重参数化前后向。接口的阈值、梯度累加和别名规则见 `vkdnn.h`；这些算子没有独立的性能验收数据。
 
-RTX 5090 和 RX 7900 XTX 均使用严格 FP32 对照测试。NVIDIA 对照库为 CUDA Runtime/cuBLAS 13.4.0 和 cuDNN 9.20，AMD 对照库为 ROCm 10.1、MIOpen 3.6.1 和 rocBLAS 5.7.0。数值满足原始容差且耗时比不超过 1.10 计为达标。以下是当前正式清单的汇总，AMD 使用独立的卷积 6,000 项清单，另有 6 项非卷积对照。
+RTX 5090 和 RX 7900 XTX 均使用严格 FP32 对照测试。NVIDIA 对照库为 CUDA Runtime/cuBLAS 13.4.0 和 cuDNN 9.20，AMD 对照库为 ROCm 10.1、MIOpen 3.6.1 和 rocBLAS 5.7.0。数值满足原始容差且耗时比不超过 1.10 计为达标。AMD 卷积从原始 12000 项中抽样，要求三轮均零误差且达标。β=1 时 MIOpen 计入额外的同流加法。参照耗时跨批波动明显，调优样本成绩不能外推至全量。
 
 | RTX 5090 算子 | 测试项数 | 达标项数 | 达标率 | 快于对照 |
 |---|---:|---:|---:|---:|
@@ -29,10 +29,10 @@ RTX 5090 和 RX 7900 XTX 均使用严格 FP32 对照测试。NVIDIA 对照库为
 
 | RX 7900 XTX 算子 | 计划 | 完成 | 达标 | 达标率 | 快于参照库 |
 |---|---:|---:|---:|---:|---:|
-| 卷积 | 6000 | 5982 | 3154 | 52.7% | 2919（48.8%） |
+| 卷积（第 1 批调优后，三轮交集） | 100 | 100 | 98 | 98.0% | 93（93.0%） |
 | 非卷积 | 6 | 6 | 5 | 83.3% | 4（66.7%） |
 
-当前已确认的明显慢项包括大通道的 3×3 stride=2 前向、部分 1×1 输入梯度，以及严格 FP32 GEMM 的大型 NT 规格。完整输出 LayerNorm 和部分 AddMM 权重梯度仍有慢项。详细数据见[卷积报告](docs/CONVOLUTION.md)、[非卷积报告](docs/NOT_CONVOLUTION.md)和[开发标准](DEVELOPMENT.md)。 AMD 6000 项汇总见 [AMD 报告](docs/AMD-6000-REPORT.md)，AMD 非卷积补测见 [AMD 非卷积报告](docs/AMD-NONCONVOLUTION-REPORT.md)。
+当前已确认的明显慢项包括大通道的 3×3 stride=2 前向、部分 1×1 输入梯度，以及严格 FP32 GEMM 的大型 NT 规格。完整输出 LayerNorm 和部分 AddMM 权重梯度仍有慢项。详细数据见[卷积报告](docs/CONVOLUTION.md)、[非卷积报告](docs/NOT_CONVOLUTION.md)和[开发标准](DEVELOPMENT.md)。详见 [AMD 清单核对、核心差异与实测](docs/AMD.md)。
 
 ## 开发路线
 

@@ -18,7 +18,8 @@ layout(push_constant) uniform Params
     float alpha, beta;
     uint op, n, nan;
     float gamma, delta;
-} p;
+}
+p;
 
 // Padding must never multiply non-finite filter taps.
 float exactField(uint n, uint oc, uint oy, uint ox)
@@ -30,7 +31,10 @@ float exactField(uint n, uint oc, uint oy, uint ox)
         {
             uint iy = oy * 2u + tap / 3u - 1u;
             uint ix = ox * 2u + tap % 3u - 1u;
-            if (iy >= p.h || ix >= p.width) continue;
+            if (iy >= p.h || ix >= p.width)
+            {
+                continue;
+            }
             uint src = p.aOffset + ((n * p.c + ic) * p.h + iy) * p.width + ix;
             uint wt = p.bOffset + (oc * p.c + ic) * 9u + tap;
             sum = fma(x[VKDNN_INDEX(src)], w[VKDNN_INDEX(wt)], sum);
@@ -42,27 +46,70 @@ float exactField(uint n, uint oc, uint oy, uint ox)
 // One workgroup shares nine input and weight planes. Each lane accumulates
 // four spatial positions by four or eight output channels over the full reduction.
 shared vec4 image[18][panel / 4u];
+#ifndef VKDNN_PACK_FILTER
 shared vec4 weight[18][16];
+#endif
 
 void writeRow(uint n, uint oc, uint start, vec4 lo)
 {
-    if (oc >= p.k) return;
+    if (oc >= p.k)
+    {
+        return;
+    }
     uint area = p.oh * p.ow;
     for (uint j = 0; j < 4; ++j)
     {
         uint i = start + j;
-        if (i >= area) continue;
+        if (i >= area)
+        {
+            continue;
+        }
         uint dst = p.cOffset + (n * p.k + oc) * area + i;
         precise float sum = lo[j];
-        if (isnan(sum) || isinf(sum)) sum = exactField(n, oc, i / p.ow, i % p.ow);
+        if (isnan(sum) || isinf(sum))
+        {
+            sum = exactField(n, oc, i / p.ow, i % p.ow);
+        }
         precise float result = p.alpha * sum;
-        if (p.beta != 0.0) result += p.beta * y[VKDNN_INDEX(dst)];
+        if (p.beta != 0.0)
+        {
+            result += p.beta * y[VKDNN_INDEX(dst)];
+        }
         y[VKDNN_INDEX(dst)] = result;
     }
 }
 
+// Pack one output-channel quartet per vector. The final, unpaired
+// input channel is padded so the reduction can read both halves safely.
+#ifdef VKDNN_PACK_FILTER
+layout(binding = 3, std430) buffer Coefficients { vec4 packedData[]; };
+layout(constant_id = 0) const uint stage = 0;
+#endif
 void main()
 {
+#ifdef VKDNN_PACK_FILTER
+    if (stage == 1)
+    {
+        uint group = gl_WorkGroupID.y;
+        uint row = gl_WorkGroupID.x * 8 + gl_LocalInvocationID.x / 8;
+        uint ch = gl_LocalInvocationID.x % 8;
+        if (row >= ((p.c + 1) / 2) * 18)
+        {
+            return;
+        }
+        vec4 values = vec4(0);
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint oc = group * 32 + ch * 4 + j;
+            if (row < p.c * 9 && oc < p.k)
+            {
+                values[j] = w[VKDNN_INDEX(p.bOffset + oc * p.c * 9 + row)];
+            }
+        }
+        packedData[VKDNN_INDEX((group * ((p.c + 1) / 2) * 18 + row) * 8 + ch)] = values;
+        return;
+    }
+#endif
     uint lane = gl_LocalInvocationID.x;
     uint area = p.oh * p.ow;
     uint blocks = (area + panel - 1u) / panel;
@@ -73,11 +120,13 @@ void main()
     uint pos = first + slot;
     uint iy = pos / p.ow * 2u - 1u, ix = pos % p.ow * 2u - 1u;
     uint src = p.aOffset + (n * p.c + part) * p.h * p.width + iy * p.width + ix;
+#ifndef VKDNN_PACK_FILTER
     // Clamp speculative loads to a real filter. Excess output lanes never
     // store, and the missing input of an odd pair is masked to zero.
     // writeRow recomputes non-finite sums using only valid taps.
     uint wt = p.bOffset + (min(k0 + slot, p.k - 1u) * p.c + min(part, p.c - 1u)) * 9u;
     uint last = wt + (p.c - 1u - min(part, p.c - 1u)) * 9u;
+#endif
     uint u = lane % (panel / 4u), v = lane / (panel / 4u);
     precise vec4 lo0 = vec4(0);
     precise vec4 lo1 = vec4(0);
@@ -90,39 +139,58 @@ void main()
     precise vec4 lo7 = vec4(0);
 #endif
     // Stage the next pair in registers while consuming the current LDS tile.
-    float data[9], coeff[9];
+    float data[9];
+#ifndef VKDNN_PACK_FILTER
+    float coeff[9];
+#endif
     [[unroll]] for (uint j = 0; j < 9; ++j)
     {
-        bool valid = part < p.c && iy + j/3u < p.h && ix + j%3u < p.width;
-        uint at = valid ? src + j/3u*p.width + j%3u : p.aOffset;
+        bool valid = part < p.c && iy + j / 3u < p.h && ix + j % 3u < p.width;
+        uint at = valid ? src + j / 3u * p.width + j % 3u : p.aOffset;
+#ifndef VKDNN_PACK_FILTER
         uint bt = wt + j;
+#endif
         data[j] = mix(0.0, x[VKDNN_INDEX(at)], valid);
+#ifndef VKDNN_PACK_FILTER
         coeff[j] = w[VKDNN_INDEX(bt)];
+#endif
     }
     for (uint c = 0; c < p.c; c += 2u)
     {
         [[unroll]] for (uint j = 0; j < 9; ++j)
         {
             image[part * 9u + j][slot / 4u][slot % 4u] = data[j];
+#ifndef VKDNN_PACK_FILTER
             weight[part * 9u + j][slot / 4u][slot % 4u] = coeff[j];
+#endif
         }
         barrier();
         src += 2u * p.h * p.width;
+#ifndef VKDNN_PACK_FILTER
         wt = min(last, wt + 18u);
+#endif
         [[unroll]] for (uint j = 0; j < 9; ++j)
         {
-            bool valid = c + 2u + part < p.c && iy + j/3u < p.h && ix + j%3u < p.width;
-            uint at = valid ? src + j/3u*p.width + j%3u : p.aOffset;
+            bool valid = c + 2u + part < p.c && iy + j / 3u < p.h && ix + j % 3u < p.width;
+            uint at = valid ? src + j / 3u * p.width + j % 3u : p.aOffset;
+#ifndef VKDNN_PACK_FILTER
             uint bt = wt + j;
+#endif
             data[j] = mix(0.0, x[VKDNN_INDEX(at)], valid);
+#ifndef VKDNN_PACK_FILTER
             coeff[j] = w[VKDNN_INDEX(bt)];
+#endif
         }
         [[unroll]] for (uint j = 0; j < 18; ++j)
         {
             vec4 av = image[j][u];
+#ifdef VKDNN_PACK_FILTER
+            vec4 lo = packedData[VKDNN_INDEX(((gl_WorkGroupID.y * ((p.c + 1) / 2) + c / 2) * 18 + j) * 8 + v)];
+#else
             vec4 lo = weight[j][v];
+#endif
 #ifndef VKDNN_SHORT_PANEL
-            vec4 hi = weight[j][v+8u];
+            vec4 hi = weight[j][v + 8u];
 #endif
             lo0 = fma(av, lo.xxxx, lo0);
             lo1 = fma(av, lo.yyyy, lo1);

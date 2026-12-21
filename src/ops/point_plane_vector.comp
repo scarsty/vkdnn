@@ -1,0 +1,85 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
+layout(binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(binding = 2, std430) buffer Output { vec4 y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// A workgroup computes 64 output channels by 128 pixels, reducing eight channels at a time.
+// Each channel plane is vector aligned. The scalar filter rows may have tails.
+shared vec4 image[8][32];
+shared float filterTile[8][68];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint blocks = (p.k + 63) / 64, batch = gl_WorkGroupID.y / blocks;
+    uint first = gl_WorkGroupID.y % blocks * 64;
+    uint u = lane % 16, v = lane / 16, size = p.h * p.width / 4;
+    uint pos = gl_WorkGroupID.x * 32 + u;
+    vec4 acc[8], tail[8];
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        acc[j] = vec4(0);
+        tail[j] = vec4(0);
+    }
+    for (uint base = 0; base < p.c; base += 8)
+    {
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            uint ch = base + lane / 32 + i * 4;
+            uint slot = lane % 32;
+            uint pixel = gl_WorkGroupID.x * 32 + slot;
+            bool valid = ch < p.c && pixel < size;
+            uint addr = (batch * p.c + ch) * size + pixel;
+            vec4 val = x[VKDNN_INDEX(p.aOffset / 4 + (valid ? addr : 0))];
+            image[ch - base][slot] = valid ? val : vec4(0);
+        }
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint oc = first + lane / 8 + j * 16;
+            uint ch = base + lane % 8;
+            bool valid = oc < p.k && ch < p.c;
+            float val = w[VKDNN_INDEX(p.bOffset + (valid ? oc * p.c + ch : 0))];
+            filterTile[lane % 8][lane / 8 + j * 16] = valid ? val : 0;
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            vec4 a = image[i][u];
+            [[unroll]] for (uint j = 0; j < 8; j++)
+            {
+                vec4 f = vec4(filterTile[i][v + j * 8]);
+                acc[j] = fma(a, f, acc[j]);
+                tail[j] = fma(image[i][u + 16], f, tail[j]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        uint oc = first + v + j * 8;
+        [[unroll]] for (uint i = 0; i < 2; ++i)
+        {
+            if (oc < p.k && pos + i * 16 < size)
+            {
+                uint addr = p.cOffset / 4 + (batch * p.k + oc) * size + pos + i * 16;
+                precise vec4 val = p.alpha * (i == 0 ? acc[j] : tail[j]);
+                if (p.beta != 0)
+                {
+                    val += p.beta * y[VKDNN_INDEX(addr)];
+                }
+                y[VKDNN_INDEX(addr)] = val;
+            }
+        }
+    }
+}

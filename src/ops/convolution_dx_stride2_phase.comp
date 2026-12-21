@@ -104,7 +104,7 @@ void main()
     bool valid = row < kg && first + col % panel < p.fc;
     [[unroll]] for (uint t = 0; t < (span > panel ? 5 : 9); ++t)
     {
-        uint addr = valid ? wa+t : p.aOffset;
+        uint addr = (valid ? wa : p.aOffset) + t;
         f[t] = mix(0.0, weights[VKDNN_INDEX(addr)], valid);
     }
     for (uint base = 0; base < kg; base += depth)
@@ -125,9 +125,7 @@ void main()
         corner[row][col] = f[0];
 #endif
         barrier();
-        oc = group * kg + base + depth + row;
-
-        addr0 = p.bOffset + (n * p.k + oc) * p.oh * p.ow + pos;
+        addr0 += depth * p.oh * p.ow;
         [[unroll]] for (uint z = 0; z < 4; ++z)
         {
             bool ok = base + depth + row < kg && oy + z/2u < p.oh && ox + z%2u < p.ow;
@@ -135,12 +133,12 @@ void main()
             v[z] = mix(0.0, dy[VKDNN_INDEX(at)], ok);
         }
 
-        wa = p.aOffset + (oc * p.fc + first + col % panel) * 9u + (col / panel)*4u;
+        wa += depth * p.fc * 9u;
 
         valid = base + depth + row < kg && first + col % panel < p.fc;
         [[unroll]] for (uint t = 0; t < (span > panel ? 5 : 9); ++t)
         {
-            uint addr = valid ? wa+t : p.aOffset;
+            uint addr = (valid ? wa : p.aOffset) + t;
             f[t] = mix(0.0, weights[VKDNN_INDEX(addr)], valid);
         }
         [[unroll]] for (uint j = 0; j < depth; ++j)

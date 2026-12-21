@@ -26,6 +26,12 @@ const uint passes = variant & 255u, height = (variant >> 8) & 255u, width = (var
 const bool complete = (variant >> 24) != 0;
 const uint span = height == 64 && width == 64 ? 8 : 4;
 
+#ifdef VKDNN_FILTER_F23
+const uint components = 16;
+#else
+const uint components = 36;
+#endif
+
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
@@ -34,10 +40,10 @@ void main()
     // mode carries the group count, groups carries the reduction partitions.
     uint inputs = p.c / p.mode, outputs = p.k / p.mode;
     uint rows = (inputs + height - 1) / height, cols = (outputs + width - 1) / width;
-    uint block = groupIndex / 36;
+    uint block = groupIndex / components;
     uint sliceIndex = block / (rows * cols), part = sliceIndex / p.mode, group = sliceIndex % p.mode;
     if (part >= p.groups) { return; }
-    uint comp = groupIndex % 36, ic = block % rows * height, oc = block / rows % cols * width;
+    uint comp = groupIndex % components, ic = block % rows * height, oc = block / rows % cols * width;
     // Each lane owns four input channels. Surplus lanes in a compact tile still participate in barriers.
     uint u = lane % vectors, v = lane / vectors;
     vec4 total[span], err[span];
@@ -48,17 +54,26 @@ void main()
     }
     [[dont_unroll]] for (uint pass = 0; pass < passes; ++pass)
     {
-        uint base = ((part * passes + pass) * 36 + comp) * 8;
+        uint base = ((part * passes + pass) * components + comp) * 8;
         uint kPart = lane % 8, ch = lane / 8;
         uint ia = base * p.c + (group * inputs + ic) * 8 + ch * 32 + kPart;
-        uint ib = p.groups * passes * 288 * p.c + base * p.k + (group * outputs + oc) * 8 + ch * 32 + kPart;
+        uint ib = p.groups * passes * (components * 8) * p.c + base * p.k + (group * outputs + oc) * 8 + ch * 32 + kPart;
         if (ch < max(height, width) / 4)
         {
             vec4 ax[4], bx[4];
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
+#ifdef VKDNN_FILTER_F23
+                bool validA = ic + ch * 4 + j < inputs;
+                bool validB = oc + ch * 4 + j < outputs;
+                vec4 a = lookupData[VKDNN_INDEX(validA ? ia + j * 8 : 0)];
+                vec4 b = lookupData[VKDNN_INDEX(validB ? ib + j * 8 : 0)];
+                ax[j] = validA ? a : vec4(0);
+                bx[j] = validB ? b : vec4(0);
+#else
                 ax[j] = complete || ic + ch * 4 + j < inputs ? lookupData[VKDNN_INDEX(ia + j * 8)] : vec4(0);
                 bx[j] = complete || oc + ch * 4 + j < outputs ? lookupData[VKDNN_INDEX(ib + j * 8)] : vec4(0);
+#endif
             }
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
@@ -76,21 +91,33 @@ void main()
             {
                 sum[j] = vec4(0);
             }
+#ifdef VKDNN_FILTER_F23
+            // Keep each compensated sum in order, with four positions live at a time.
+            [[dont_unroll]] for (uint inner = 0; inner < 32; inner += 4)
+            {
+                [[unroll]] for (uint offset = 0; offset < 4; ++offset)
+                {
+                    uint j = inner + offset;
+#else
             [[unroll]] for (uint j = 0; j < 32; ++j)
             {
-                uint at = (first + j) * 16;
-                vec4 a = aTile[at + (u ^ ((first + j) / 4))], b = bTile[at + ((v % (width / 4)) ^ ((first + j) / 4))];
-                vec4 c = vec4(0);
-                if (span == 8) { c = bTile[at + ((v + 8) ^ ((first + j) / 4))]; }
-                [[unroll]] for (uint t = 0; t < 4; ++t)
-                {
-                    sum[t] = fma(a, vec4(b[t]), sum[t]);
-                    if (span == 8)
+#endif
+                    uint at = (first + j) * 16;
+                    vec4 a = aTile[at + (u ^ ((first + j) / 4))], b = bTile[at + ((v % (width / 4)) ^ ((first + j) / 4))];
+                    vec4 c = vec4(0);
+                    if (span == 8) { c = bTile[at + ((v + 8) ^ ((first + j) / 4))]; }
+                    [[unroll]] for (uint t = 0; t < 4; ++t)
                     {
-                        sum[4 + t] = fma(a, vec4(c[t]), sum[4 + t]);
+                        sum[t] = fma(a, vec4(b[t]), sum[t]);
+                        if (span == 8)
+                        {
+                            sum[4 + t] = fma(a, vec4(c[t]), sum[4 + t]);
+                        }
                     }
                 }
+#ifdef VKDNN_FILTER_F23
             }
+#endif
             [[unroll]] for (uint j = 0; j < span; ++j)
             {
                 vec4 val = sum[j] - err[j], next = total[j] + val;
@@ -103,7 +130,7 @@ void main()
     [[unroll]] for (uint j = 0; j < span; ++j)
     {
         uint channel = oc + v * 4 + (j / 4) * 32 + j % 4;
-        uint addr = p.cOffset + (((part * 36 + comp) * p.k + group * outputs + channel) * inputs + ic + u * 4);
+        uint addr = p.cOffset + (((part * components + comp) * p.k + group * outputs + channel) * inputs + ic + u * 4);
         if (complete || (v < width / 4 && channel < outputs))
         {
             [[unroll]] for (uint z = 0; z < 4; z++)

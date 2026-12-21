@@ -18,6 +18,65 @@ layout(push_constant) uniform Params
     float gamma, delta;
 }
 p;
+#ifdef VKDNN_FILTER_F23
+// Transform a 4x4 input patch and the corresponding 2x2 output gradient.
+// Keep the same 32-tile interleaving as the larger transform.
+vec4 transformAxis(vec4 x, bool inputSide)
+{
+    if (inputSide) { return vec4(x.x - x.z, x.y + x.z, x.z - x.y, x.y - x.w); }
+    return vec4(x.x, x.x + x.y, x.x - x.y, -x.y);
+}
+void main()
+{
+    uint index = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
+    if (index >= p.fc * (p.c + p.k)) { return; }
+    bool inputSide = index < p.fc * p.c;
+    uint local = inputSide ? index : index - p.fc * p.c;
+    uint channels = inputSide ? p.c : p.k;
+    uint stride = channels * 32;
+    uint channel = local / 32 % channels;
+    uint sampleIndex = local / stride * 32 + local % 32;
+    uint tw = (p.ow + 1) / 2, tiles = tw * ((p.oh + 1) / 2);
+    uint batch = sampleIndex / tiles, tile = sampleIndex % tiles;
+    uint row = tile / tw * 2, col = tile % tw * 2;
+    uint addr = (inputSide ? 0 : 16 * p.fc * p.c) + local / stride * 16 * stride + local % stride;
+    mat4 temp;
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        vec4 x = vec4(0);
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            uint y = row + j, z = col + i;
+            if (inputSide)
+            {
+                y -= p.ph;
+                z -= p.pw;
+                bool valid = batch < p.n && y < p.h && z < p.w;
+                uint at = ((batch * channels + channel) * p.h + y) * p.w + z;
+                float value = inputData[VKDNN_INDEX(p.aOffset + (valid ? at : 0))];
+                x[i] = valid ? value : 0;
+            }
+            else if (i < 2 && j < 2)
+            {
+                bool valid = batch < p.n && y < p.oh && z < p.ow;
+                uint at = ((batch * channels + channel) * p.oh + y) * p.ow + z;
+                float value = gradientData[VKDNN_INDEX(p.bOffset + (valid ? at : 0))];
+                x[i] = valid ? value : 0;
+            }
+        }
+        temp[j] = transformAxis(x, inputSide);
+    }
+    temp = transpose(temp);
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        vec4 z = transformAxis(temp[j], inputSide);
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            outputData[VKDNN_INDEX(addr + (4 * i + j) * stride)] = floatBitsToUint(z[i]);
+        }
+    }
+}
+#else
 // F(4,3) stores a row of 32 consecutive tiles for each channel and component.
 // fc is the padded tile count. Zero-fill the last block before reduction.
 uint extent(uint n, uint d) { return n / (4 * d) * d + min(n % (4 * d), d); }
@@ -123,3 +182,5 @@ void main()
     }
     return;
 }
+
+#endif

@@ -1,0 +1,7 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+#define VKDNN_STREAM_FILTER
+#define SLIM_TILE false
+#include "narrow_fused.glsl"

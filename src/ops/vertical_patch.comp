@@ -1,0 +1,76 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { float x[]; };
+layout(binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, width, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// A vertical tap shifts a contiguous span by whole rows, even across row boundaries.
+shared float image[8][64];
+shared float filterTile[8][32];
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint blocks = (p.k + 31) / 32, batch = gl_WorkGroupID.y / blocks;
+    uint first = gl_WorkGroupID.y % blocks * 32;
+    uint area = p.h * p.width, start = gl_WorkGroupID.x * 64;
+    uint x0 = lane % 16, y0 = lane / 16;
+    uint depth = p.c * 7;
+    vec4 acc[4];
+    [[unroll]] for (uint j = 0; j < 4; ++j) { acc[j] = vec4(0); }
+    for (uint base = 0; base < depth; base += 8)
+    {
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            uint row = lane / 64 + j * 2, feature = base + row;
+            uint pixel = start + lane % 64 + (feature % 7) * p.width - p.ph * p.width;
+            bool valid = pixel < area && feature < depth;
+            uint addr = (batch * p.c + feature / 7) * area + pixel;
+            float a = x[VKDNN_INDEX(p.aOffset + (valid ? addr : 0))];
+            image[row][lane % 64] = valid ? a : 0;
+        }
+        [[unroll]] for (uint j = 0; j < 2; ++j)
+        {
+            uint col = lane / 8 + j * 16, feature = base + lane % 8;
+            bool valid = first + col < p.k && feature < depth;
+            uint addr = (first + col) * depth + feature;
+            float b = w[VKDNN_INDEX(p.bOffset + (valid ? addr : 0))];
+            filterTile[lane % 8][col] = valid ? b : 0;
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 8; ++i)
+        {
+            vec4 a = vec4(image[i][x0], image[i][x0 + 16], image[i][x0 + 32], image[i][x0 + 48]);
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                acc[j] = fma(a, vec4(filterTile[i][y0 + j * 8]), acc[j]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        uint oc = first + y0 + j * 8;
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            uint pixel = start + x0 + i * 16;
+            if (oc < p.k && pixel < area)
+            {
+                uint addr = p.cOffset + (batch * p.k + oc) * area + pixel;
+                precise float val = p.alpha * acc[j][i];
+                if (p.beta != 0) { val += p.beta * y[VKDNN_INDEX(addr)]; }
+                y[VKDNN_INDEX(addr)] = val;
+            }
+        }
+    }
+}

@@ -130,6 +130,20 @@ int main()
         void* result = destination(out.size());
         OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, result));
         compare(result, out);
+        if (prop.vendorId == 0x1002 && groups == 1 && c >= 64 && k >= 64 && (c % 4 || k % 4)
+            && r == 1 && s == 1 && stride == 1 && strideW == 1 && padH == 0 && padW == 0)
+        {
+            result = destination(out.size());
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, result));
+            compare(result, out);
+        }
+        if (prop.vendorId == 0x1002 && groups == 1 && c >= 16 && k % 32 && r == 3 && s == 3
+            && stride == 2 && strideW == 2 && padH == 1 && padW == 1 && dilation == 1 && dilationW == 1)
+        {
+            result = destination(out.size());
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &beta, yd, result));
+            compare(result, out);
+        }
         // With an odd channel count the last real weight can also be prefetched
         // for a masked lane. The left tap must not contaminate the padded pixel.
         if (groups == 1 && c >= 32 && c % 2 && k >= 40 && r == 3 && s == 3 && stride == 2 && strideW == 2
@@ -172,6 +186,14 @@ int main()
         result = destination(dx.size());
         OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights, yd, dy, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, result));
         compare(result, dx);
+        if (prop.vendorId == 0x1002 && groups == 1 && c >= 96 && k >= 64 && r == 3 && s == 3
+            && std::min(h, w) == 3 && std::max(h, w) >= 96 && stride == 1 && strideW == 1
+            && dilation == 1 && dilationW == 1 && padH == 1 && padW == 1)
+        {
+            result = destination(out.size());
+            OK(vkdnnConvolutionForward(handle, &alpha, xd, x, fd, weights, cd, VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED, nullptr, 0, &beta, yd, result));
+            compare(result, out, true);
+        }
         // Check group-local weights, nonzero beta and both channel tails.
         if ((groups > 1 || (c >= 32 && k >= 32 && h % 8 == 0 && w % 16 == 0)) && groups <= 16 && width >= 16 && k / groups >= 16 && r == 3 && s == 3 && stride == 1 && strideW == 1 && dilation == 1 && dilationW == 1 && padH == 1 && padW == 1 && h >= 16 && w >= 16)
         {
@@ -211,6 +233,12 @@ int main()
     // Complete spatial tiles with partial input and output channel tiles.
     REQUIRE(vkdnnSetConvolutionForwardTuning(handle, 2) == VKDNN_STATUS_BAD_PARAM);
     OK(vkdnnSetConvolutionForwardTuning(handle, 0));
+    // Channel tails with complete vectors, partial tiles and a scalar fallback.
+    checkTiles(73, 91, 19, 24, 1, 1, 1, 0, 0);
+    checkTiles(149, 105, 18, 22, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0.f);
+    checkTiles(73, 91, 19, 23, 1, 1, 1, 0, 0);
+    checkTiles(73, 101, 24, 32, 3, 3, 1, 1, 1);
+    checkTiles(98, 102, 24, 32, 3, 3, 1, 1, 1, 2);
     checkTiles(24, 40, 16, 32, 3, 3, 1, 1, 1);
     checkTiles(3, 19, 32, 64, 5, 5, 2, 2, 2, 1, 1, 0, 0, 0.f);
     OK(vkdnnSetConvolutionForwardTuning(handle, 1));
@@ -229,6 +257,10 @@ int main()
     // Asymmetric strides, dilated borders and tails in the reduction and output.
     checkTiles(23, 59, 16, 19, 3, 5, 1, 1, 2, 1, 1, 2);
     checkTiles(37, 41, 19, 23, 5, 3, 2, 2, 1, 1, 1, 1);
+    // Vertical filtering across row boundaries and partial reduction/output tiles.
+    checkTiles(21, 73, 43, 39, 7, 1, 1, 3, 0);
+    checkTiles(16, 48, 32, 36, 7, 1, 1, 3, 0, 1, 1, 0, 0, 0.f);
+    checkTiles(33, 51, 17, 29, 7, 1, 1, 3, 0);
     checkTiles(11, 13, 11, 15, 1, 7, 1, 0, 3);
     // Odd spatial tails in the flat transform and incomplete group tiles.
     checkTiles(7, 73, 25, 33, 3, 3, 1, 1, 1);
@@ -238,6 +270,12 @@ int main()
     checkTiles(29, 71, 3, 57, 3, 3, 1, 1, 1);
     checkTiles(64, 256, 9, 17, 1, 1, 1, 0, 0);
     checkTiles(81, 73, 83, 79, 1, 1, 2, 0, 0, 1, 1, 2, 1, 0.f);
+    // Extended Winograd input gradients exercise the extra channels and multiple groups.
+    checkTiles(33, 65, 32, 64, 3, 3, 1, 1, 1);
+    checkTiles(70, 68, 43, 49, 3, 3, 1, 1, 1, 2, 1, 0, 0, 0.f);
+    checkTiles(71, 65, 45, 47, 3, 3, 1, 1, 1);
+    checkTiles(96, 71, 3, 127, 3, 3, 1, 1, 1);
+    checkTiles(99, 81, 129, 3, 3, 3, 1, 1, 1);
     checkTiles(35, 137, 3, 53, 3, 3, 1, 1, 1);
     checkTiles(111, 105, 17, 21, 3, 3, 1, 1, 1, 3);
     checkTiles(38, 46, 23, 37, 3, 3, 1, 1, 1, 2);
@@ -319,6 +357,12 @@ int main()
     checkTiles(33, 15, 22, 19, 3, 3, 2, 1, 1, 3);
     checkTiles(69, 131, 13, 14, 3, 3, 2, 1, 1);
     checkTiles(7, 7, 35, 36, 3, 3, 2, 1, 1, 7);
+    // Packed stride-two filters with a half input pair and a partial output vector.
+    checkTiles(97, 129, 49, 131, 3, 3, 2, 1, 1);
+    checkTiles(129, 67, 33, 37, 3, 3, 2, 1, 1);
+    // An aligned rectangular product and a partial output tile in grouped dW.
+    checkTiles(128, 64, 32, 64, 3, 3, 1, 1, 1, 2);
+    checkTiles(128, 70, 32, 64, 3, 3, 1, 1, 1, 2, 1, 0, 0, 0.f);
     // Dense panels with partial spatial, input and output channel tiles.
     // AMD dX projection: a vector spans two images, plus channel tails.
     checkTiles(45, 101, 65, 67, 3, 3, 2, 1, 1);
@@ -331,6 +375,31 @@ int main()
     checkTiles(97, 51, 63, 65, 3, 3, 2, 1, 1);
     checkTiles(131, 43, 31, 35, 3, 3, 2, 1, 1);
     checkTiles(73, 97, 34, 33, 3, 3, 2, 1, 1);
+    // A single partial output panel, a full panel plus a tail, and a
+    // narrow reduction with more than one full output panel.
+    checkTiles(65, 31, 16, 16, 3, 3, 2, 1, 1);
+    checkTiles(129, 35, 16, 18, 3, 3, 2, 1, 1);
+    checkTiles(19, 127, 32, 34, 3, 3, 2, 1, 1);
+    // Medium grids on either side of the split-tap dX threshold.
+    // Exercise a partial final channel panel and mixed spatial parity.
+    checkTiles(97, 35, 31, 62, 3, 3, 2, 1, 1);
+    checkTiles(97, 35, 31, 64, 3, 3, 2, 1, 1);
+    checkTiles(103, 61, 47, 49, 3, 3, 2, 1, 1, 1, 1, 0, 0, 0.f);
+    // Rectangular odd tails for the fused image and filter transforms,
+    // and a grouped stride-two input with a partial channel panel.
+    checkTiles(35, 67, 19, 23, 3, 3, 1, 1, 1);
+    // Streamed dX filters with both half-panel and full-panel tails,
+    // plus the neighboring narrow-output case with staged filters.
+    checkTiles(82, 138, 25, 31, 3, 3, 1, 1, 1, 2);
+    checkTiles(126, 72, 32, 49, 3, 3, 1, 1, 1, 2, 1, 0, 0, 0.f);
+    checkTiles(40, 65, 31, 27, 3, 3, 1, 1, 1);
+    checkTiles(66, 70, 47, 49, 3, 3, 1, 1, 1, 2);
+    checkTiles(166, 74, 31, 45, 3, 3, 2, 1, 1, 2);
+    // One, two or three channels in the last tile of each group.
+    checkTiles(85, 51, 23, 23, 3, 3, 2, 1, 1, 17);
+    checkTiles(102, 85, 24, 24, 3, 3, 2, 1, 1, 17);
+    checkTiles(119, 85, 25, 25, 3, 3, 2, 1, 1, 17);
+    checkTiles(160, 192, 26, 26, 3, 3, 2, 1, 1, 32, 1, 0, 0, 0.f);
     // AMD stride-two focus geometries 21236, 21384 and 21841.
     checkTiles(29, 46, 49, 49, 3, 3, 2, 1, 1);
     checkTiles(52, 71, 46, 46, 3, 3, 2, 1, 1);

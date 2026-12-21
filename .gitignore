@@ -5,3 +5,4 @@
 /.vs/
 *.vcxproj.user
 third_party
+/tests/__pycache__/
