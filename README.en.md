@@ -12,7 +12,7 @@ The library also provides flat FP32 training helpers for thresholded sign, scala
 
 Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS 13.4.0, cuDNN 9.20 and PyTorch 2.12.0+cu132. AMD references were ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0.
 
-Both GPUs were tested on the same [1,000 convolution shapes](tests/conv1000.csv) in all three directions. The RTX 5090 ran both β=0 (overwrite) and β=1 (accumulate) for every shape, totaling 6,000 cases. The RX 7900 XTX ran all three directions with β=0 only, totaling 3,000 cases. MIOpen 3.6.1 supports only β=0 for 2D convolution.
+Both GPUs used the convolution shape list in [conv1000.csv](tests/conv1000.csv) across all three directions. The RTX 5090 ran both β=0 (overwrite) and β=1 (accumulate) for every shape, totaling 6,000 cases. For the RX 7900 XTX table, all 1,000 shapes with β=0 in all three directions are counted, totaling 3,000 cases. The AMD run used only β=0 because MIOpen 3.6.1 supports only β=0 for 2D convolution.
 
 Each case must pass numerical checks and take at most 1.10× the reference time in all three rounds. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
 
@@ -33,26 +33,28 @@ Each case must pass numerical checks and take at most 1.10× the reference time 
 | Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.85× |
 | Non-convolution total | 1184 | 1158 | 97.8% | 1057 (89.3%) | 1.22× |
 
-The worst time ratio is the largest per-case median in each row. Each case uses three ratios, one per round, calculated as VKDNN time divided by the reference time in that round. The pass and faster counts still require all three rounds to meet their respective criteria.
+For the RTX 5090, the worst time ratio is the largest per-case median in each row. Each case uses three ratios, one per round, calculated as VKDNN time divided by the reference time in that round. The pass and faster counts still require all three rounds to meet their respective criteria.
 
 The RTX 5090 convolution table uses the latest three measurements for each case. Forward and weight-gradient convolutions account for most remaining misses. Matrix operations account for most non-convolution misses. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
 
-| RX 7900 XTX operator group | Cases | Passed | Pass rate | Faster than reference |
-|---|---:|---:|---:|---:|
-| Convolution forward | 1000 | 515 | 51.5% | 489 (48.9%) |
-| Convolution input gradient (dX) | 1000 | 472 | 47.2% | 441 (44.1%) |
-| Convolution weight gradient (dW) | 1000 | 672 | 67.2% | 658 (65.8%) |
-| Convolution total (shape × direction) | 3000 | 1659 | 55.3% | 1588 (52.9%) |
-| Shapes passing all three directions | 1000 | 349 | 34.9% | 323 (32.3%) |
-| Matrix operations | 296 | 260 | 87.8% | 215 (72.6%) |
-| Normalization | 66 | 66 | 100.0% | 66 (100.0%) |
-| Activation | 566 | 558 | 98.6% | 538 (95.1%) |
-| Pooling | 102 | 102 | 100.0% | 101 (99.0%) |
-| Tensor concatenation | 26 | 26 | 100.0% | 26 (100.0%) |
-| Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) |
-| Elementwise operations | 42 | 39 | 92.9% | 38 (90.5%) |
-| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) |
-| Non-convolution total | 1184 | 1137 | 96.0% | 1070 (90.4%) |
+| RX 7900 XTX operator group | Cases | Passed | Pass rate | Faster than reference | Worst time ratio |
+|---|---:|---:|---:|---:|---:|
+| Convolution forward (β=0) | 1000 | 472 | 47.2% | 445 (44.5%) | 41.81× |
+| Convolution input gradient (dX, β=0) | 1000 | 428 | 42.8% | 392 (39.2%) | 177.52× |
+| Convolution weight gradient (dW, β=0) | 1000 | 663 | 66.3% | 641 (64.1%) | 75.24× |
+| Convolution total (β=0, shape × direction) | 3000 | 1563 | 52.1% | 1478 (49.3%) | 177.52× |
+| Shapes passing all three β=0 directions | 1000 | 299 | 29.9% | 267 (26.7%) | 177.52× |
+| Matrix operations | 296 | 260 | 87.8% | 215 (72.6%) | 1.47× |
+| Normalization | 66 | 66 | 100.0% | 66 (100.0%) | 0.98× |
+| Activation | 566 | 558 | 98.6% | 538 (95.1%) | 2.74× |
+| Pooling | 102 | 102 | 100.0% | 101 (99.0%) | 1.01× |
+| Tensor concatenation | 26 | 26 | 100.0% | 26 (100.0%) | 0.86× |
+| Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) | 0.90× |
+| Elementwise operations | 42 | 39 | 92.9% | 38 (90.5%) | 2.53× |
+| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.94× |
+| Non-convolution total | 1184 | 1137 | 96.0% | 1070 (90.4%) | 2.74× |
+
+AMD convolution uses a fixed minimum valid MIOpen time per case, retaining existing historical baselines. The worst ratio is the largest of the three-round peak times divided by their respective baselines across valid cases. Other AMD rows use the maximum ratio from the latest complete run for each group.
 
 On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Other slow cases include some matrix products, AddMM gradients, and a few activation and elementwise operations. See the [AMD performance report](docs/AMD.md).
 
