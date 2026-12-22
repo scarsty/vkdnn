@@ -75,29 +75,33 @@ void main()
         }
         return;
     }
-    // A 64 by 40 panel. Mode 7 exchanges operands and restores the original output order.
+    // Modes 8 and 9 halve the 64-row panel. The exchanged layouts restore
+    // output order when storing each 40-column strip.
     if (mode >= 5)
     {
-        uint cols = mode == 7 ? p.m : p.n;
-        uint left = mode == 7 ? p.ldb : p.lda, right = mode == 7 ? p.lda : p.ldb;
-        uint tiles = (cols + 39) / 40, image = gl_WorkGroupID.y / tiles, row = gl_WorkGroupID.x * 16, col = (gl_WorkGroupID.y % tiles) * 40;
-        uint start = ((mode == 7 ? p.bOffset + image * p.strideB : p.aOffset + image * p.strideA)) / 4 + row;
-        uint rhs = mode == 7 ? p.aOffset + image * p.strideA : p.bOffset + image * p.strideB;
-        vec4 sums[10];
-        [[unroll]] for (uint j = 0; j < 10; j++)
+        const bool swapInputs = mode == 7 || mode == 9;
+        const uint vectors = mode >= 8 ? 8 : 16;
+        const uint outputs = mode >= 8 ? 5 : 10;
+        uint cols = swapInputs ? p.m : p.n;
+        uint left = swapInputs ? p.ldb : p.lda, right = swapInputs ? p.lda : p.ldb;
+        uint tiles = (cols + 39) / 40, image = gl_WorkGroupID.y / tiles, row = gl_WorkGroupID.x * vectors, col = (gl_WorkGroupID.y % tiles) * 40;
+        uint start = ((swapInputs ? p.bOffset + image * p.strideB : p.aOffset + image * p.strideA)) / 4 + row;
+        uint rhs = swapInputs ? p.aOffset + image * p.strideA : p.bOffset + image * p.strideB;
+        vec4 sums[outputs];
+        [[unroll]] for (uint j = 0; j < outputs; j++)
         {
             sums[j] = vec4(0);
         }
         for (uint base = 0; base < p.k; base += depth)
         {
-            [[unroll]] for (uint j = 0; j < depth / 4; j++)
+            [[unroll]] for (uint j = 0; j < depth * vectors / 64; j++)
             {
-                uint k = lane / 16 + j * 4;
-                wide[k][lane % 16] = base + k < p.k ? b[VKDNN_INDEX(start + (base + k) * (left / 4) + lane % 16)] : vec4(0);
+                uint k = lane / vectors + j * (64 / vectors);
+                wide[k][lane % vectors] = base + k < p.k ? b[VKDNN_INDEX(start + (base + k) * (left / 4) + lane % vectors)] : vec4(0);
             }
             [[unroll]] for (uint j = 0; j < depth * 5 / 8; j++)
             {
-                uint k = lane % 16, offset = lane / 16 + j * 4;
+                uint k = lane % vectors, offset = lane / vectors + j * (64 / vectors);
                 if (mode >= 6)
                 {
                     if (j < 4)
@@ -117,30 +121,30 @@ void main()
             barrier();
             [[unroll]] for (uint k = 0; k < depth; k++)
             {
-                vec4 v = wide[k][lane % 16];
-                [[unroll]] for (uint j = 0; j < 10; j++)
+                vec4 v = wide[k][lane % vectors];
+                [[unroll]] for (uint j = 0; j < outputs; j++)
                 {
-                    sums[j] = fma(v, vec4(narrow[k][lane / 16 + j * 4]), sums[j]);
+                    sums[j] = fma(v, vec4(narrow[k][lane / vectors + j * (64 / vectors)]), sums[j]);
                 }
             }
             barrier();
         }
-        [[unroll]] for (uint j = 0; j < 10; j++)
+        [[unroll]] for (uint j = 0; j < outputs; j++)
         {
-            uint dest = col + lane / 16 + j * 4;
-            if (mode == 7)
+            uint dest = col + lane / vectors + j * (64 / vectors);
+            if (swapInputs)
             {
                 if (dest < cols)
                 {
                     [[unroll]] for (uint i = 0; i < 4; i++)
                     {
-                        c[VKDNN_INDEX(p.cOffset + image * p.strideC + dest + ((row + lane % 16) * 4 + i) * p.ldc)] = p.alpha * sums[j][i];
+                        c[VKDNN_INDEX(p.cOffset + image * p.strideC + dest + ((row + lane % vectors) * 4 + i) * p.ldc)] = p.alpha * sums[j][i];
                     }
                 }
             }
             else if (dest < p.n)
             {
-                cv[VKDNN_INDEX((p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % 16)] = p.alpha * sums[j];
+                cv[VKDNN_INDEX((p.cOffset + image * p.strideC + dest * p.ldc) / 4 + row + lane % vectors)] = p.alpha * sums[j];
             }
         }
         return;

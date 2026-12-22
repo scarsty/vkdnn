@@ -27,19 +27,21 @@ layout(constant_id = 3) const uint fixed_ldb = 1;
 uint ldbValue() { return (betaZero == 1 || betaZero == 10) ? fixed_ldb : p.ldb; }
 layout(constant_id = 4) const uint fixed_ldc = 1;
 uint ldcValue() { return (betaZero == 1 || betaZero == 10) ? fixed_ldc : p.ldc; }
-shared vec4 tileA[32][16];
-shared vec4 tileB[32][16];
+shared vec4 tileA[32][betaZero == 14 ? 8 : 16];
+shared vec4 tileB[32][betaZero == 14 ? 24 : 16];
 
 void main()
 {
-    // Small weight gradients use 32 by 64 tiles. The original depth is in strideA.
-    if (betaZero == 13)
+    // Small weight gradients use 32-row tiles with 64 or 96 columns. strideA holds the full depth.
+    if (betaZero == 13 || betaZero == 14)
     {
+        const uint cols = betaZero == 14 ? 24 : 16;
+        const uint outputs = betaZero == 14 ? 6 : 4;
         uint lane = gl_LocalInvocationIndex;
-        uint tiles = (p.n + 63) / 64, part = gl_WorkGroupID.y / tiles;
-        uint col = gl_WorkGroupID.y % tiles * 16, row = gl_WorkGroupID.x * 8;
-        precise vec4 acc[4];
-        for (uint i = 0; i < 4; ++i) { acc[i] = vec4(0); }
+        uint tiles = (p.n + cols * 4 - 1) / (cols * 4), part = gl_WorkGroupID.y / tiles;
+        uint col = gl_WorkGroupID.y % tiles * cols, row = gl_WorkGroupID.x * 8;
+        precise vec4 acc[outputs];
+        for (uint i = 0; i < outputs; ++i) { acc[i] = vec4(0); }
         for (uint base = 0; base < p.k; base += 32)
         {
             for (uint j = 0; j < 2; ++j)
@@ -47,23 +49,28 @@ void main()
                 uint k = base + lane / 8 + j * 16, z = part * p.k + k;
                 tileA[k - base][lane % 8] = k < p.k && z < p.strideA ? a[VKDNN_INDEX(p.aOffset / 4 + z * (p.m / 4) + row + lane % 8)] : vec4(0);
             }
-            for (uint j = 0; j < 4; ++j)
+            for (uint j = 0; j < outputs; ++j)
             {
-                uint k = base + lane / 16 + j * 8, z = part * p.k + k;
-                tileB[k - base][lane % 16] = k < p.k && z < p.strideA && col + lane % 16 < p.n / 4 ? b[VKDNN_INDEX(p.bOffset / 4 + z * (p.n / 4) + col + lane % 16)] : vec4(0);
+                uint id = lane + j * 128;
+                uint k = base + id / cols, z = part * p.k + k;
+                tileB[k - base][id % cols] = k < p.k && z < p.strideA && col + id % cols < p.n / 4 ? b[VKDNN_INDEX(p.bOffset / 4 + z * (p.n / 4) + col + id % cols)] : vec4(0);
             }
             barrier();
             [[unroll]] for (uint k = 0; k < 32; ++k)
             {
-                vec4 av = tileA[k][lane % 8], bv = tileB[k][lane / 8];
-                [[unroll]] for (uint i = 0; i < 4; ++i) { acc[i] = fma(av, vec4(bv[i]), acc[i]); }
+                vec4 av = tileA[k][lane % 8];
+                [[unroll]] for (uint i = 0; i < outputs; ++i)
+                {
+                    uint column = lane / 8 * outputs + i;
+                    acc[i] = fma(av, vec4(tileB[k][column / 4][column % 4]), acc[i]);
+                }
             }
             barrier();
         }
-        if (col + lane / 8 < p.n / 4)
+        if (betaZero == 14 || col + lane / 8 < p.n / 4)
         {
-            uint start = (part * p.n + 4 * (col + lane / 8)) * (p.m / 4) + row + lane % 8;
-            for (uint i = 0; i < 4; ++i) { c[VKDNN_INDEX(start + i * (p.m / 4))] = acc[i]; }
+            uint start = (part * p.n + 4 * col + outputs * (lane / 8)) * (p.m / 4) + row + lane % 8;
+            for (uint i = 0; i < outputs; ++i) { c[VKDNN_INDEX(start + i * (p.m / 4))] = acc[i]; }
         }
         return;
     }

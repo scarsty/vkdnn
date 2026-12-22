@@ -1,0 +1,91 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
+// Prefetch 16 reduction values and add the bias before storing the output.
+shared vec4 A[32][64];
+shared vec2 B[32][64];
+void main()
+{
+    uint l = gl_LocalInvocationIndex, x = gl_WorkGroupID.x * 64, y = gl_WorkGroupID.y * 32;
+    // Move the last tile inside the input. Only store its non-overlapping rows.
+    uint first = y * 4;
+    y = min(y, (p.k - 128) / 4);
+    uint r = l % 8 + l / 64 * 8, col = l / 8 % 8;
+    uint q = l % 4, u = l / 4;
+    uint lda = p.w / 4, ldb = p.c / 4;
+    uint a0 = p.aOffset / 4 + x + l % 64;
+    uint b0 = p.bOffset / 4 + (y * 4 + u * 2) * ldb + q;
+    uint depth = p.c;
+    precise vec4 sums[32];
+    [[unroll]] for (uint j = 0; j < 32; j++)
+    {
+        sums[j] = vec4(0);
+    }
+    vec4 aa[4], bb[2];
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        aa[i] = a[VKDNN_INDEX(a0 + (l / 64 + 4 * i) * lda)];
+    }
+    [[unroll]] for (uint i = 0; i < 2; i++)
+    {
+        bb[i] = b[VKDNN_INDEX(b0 + i * ldb)];
+    }
+    for (uint k = 0; k < depth; k += 16)
+    {
+        uint h = k % 32;
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            A[h + l / 64 + 4 * i][l % 64] = aa[i];
+            B[h + 4 * q + i][l / 4] = vec2(bb[0][i], bb[1][i]);
+        }
+        uint next = k + 16 < depth ? k + 16 : 0;
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            aa[i] = a[VKDNN_INDEX(a0 + (next + l / 64 + 4 * i) * lda)];
+        }
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            bb[i] = b[VKDNN_INDEX(b0 + next / 4 + i * ldb)];
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 16; i++)
+        {
+            vec4 lo = A[h + i][r], hi = A[h + i][r + 32];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                uint bi = 2 * (col + 8 * j);
+                vec4 w = vec4(B[h + i][bi], B[h + i][bi + 1]);
+                [[unroll]] for (uint t = 0; t < 4; t++)
+                {
+                    sums[j * 4 + t] = fma(lo, vec4(w[t]), sums[j * 4 + t]);
+                    sums[16 + j * 4 + t] = fma(hi, vec4(w[t]), sums[16 + j * 4 + t]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 16; i++)
+    {
+        uint cc = 4 * (y + col) + i % 4 + i / 4 * 32;
+        uint dst = p.cOffset / 4 + x + r + cc * lda;
+        if (cc >= first)
+        {
+            c[VKDNN_INDEX(dst)] = sums[i] + bias[VKDNN_INDEX(p.fc / 4 + x + r)];
+            c[VKDNN_INDEX(dst + 32)] = sums[i + 16] + bias[VKDNN_INDEX(p.fc / 4 + x + r + 32)];
+        }
+    }
+}

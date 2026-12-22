@@ -123,7 +123,7 @@ void main()
         }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        if (betaZero == 0 || (betaZero == 4 && p.beta != 0)) { value += p.beta * c[VKDNN_INDEX(index)]; }
         c[VKDNN_INDEX(index)] = value;
     }
 }

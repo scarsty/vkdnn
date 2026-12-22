@@ -288,6 +288,52 @@ void checkPointBatch(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTens
     REQUIRE(vkdnnGetConvolutionForwardWorkspaceSize(handle, xd, fd, cd, yd, fwd, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
     REQUIRE(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, dwAlgo, &workspace) == VKDNN_STATUS_NOT_SUPPORTED);
 }
+template <int channels, int outputs, int width, vkdnnConvolutionBwdFilterAlgo_t algo = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH>
+void checkGroupedPointFilter(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int groups = 3, n = 8, h = 13, area = h * width, c = channels * groups, k = outputs * groups;
+    set(xd, n, c, h, width);
+    set(yd, n, k, h, width);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, channels, 1, 1));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    OK(vkdnnSetConvolutionGroupCount(cd, groups));
+    size_t bytes = 1;
+    auto status = vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd, algo, &bytes);
+    if (status != VKDNN_STATUS_NOT_SUPPORTED)
+    {
+        OK(status);
+        REQUIRE(bytes == 0);
+        Buffer x(n * c * area, 1), dy(n * k * area, 3), dw(channels * k, 5);
+        std::vector<float> input(x.size), grad(dy.size);
+        for (int i = 0; i < x.size; ++i) { input[i] = float(i % 17 - 8) / 16; }
+        for (int i = 0; i < dy.size; ++i) { grad[i] = float(i % 13 - 6) / 16; }
+        x.put(input);
+        dy.put(grad);
+        std::vector<double> ref(dw.size);
+        for (int oc = 0; oc < k; ++oc)
+        {
+            for (int ic = 0; ic < channels; ++ic)
+            {
+                const int channel = oc / outputs * channels + ic;
+                for (int b = 0; b < n; ++b)
+                {
+                    for (int j = 0; j < area; ++j)
+                    {
+                        ref[oc * channels + ic] += input[(b * c + channel) * area + j] * grad[(b * k + oc) * area + j];
+                    }
+                }
+            }
+        }
+        constexpr float alpha = 1.25f;
+        for (float beta : { 0.f, 0.5f })
+        {
+            dw.put(std::vector<float>(dw.size, beta == 0 ? NAN : 2.f));
+            OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, algo, nullptr, 0, &beta, fd, dw.p));
+            check(dw.get(), ref, alpha, beta);
+        }
+    }
+    OK(vkdnnSetConvolutionGroupCount(cd, 1));
+}
 int registerTileTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr auto algo = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
@@ -519,6 +565,54 @@ void checkAlignedRgbFilter(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkd
         }
     }
 }
+template <int kh, int kw, int sw, int groups = 1, int dilation = 1>
+void checkValidRectGradient(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    constexpr int n = 17, c = 19 * groups, k = 35 * groups, h = 18, w = 21;
+    constexpr int lastY = (kh - 1) * dilation, lastX = (kw - 1) * dilation;
+    constexpr int oh = (h - lastY - 1) / 2 + 1, ow = (w - lastX - 1) / sw + 1;
+    set(xd, n, c, h, w);
+    set(yd, n, k, oh, ow);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, c / groups, kh, kw));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 0, 0, 2, sw, dilation, dilation, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    OK(vkdnnSetConvolutionGroupCount(cd, groups));
+    Buffer weights(k * (c / groups) * kh * kw, 3), dy(n * k * oh * ow, 5), dx(n * c * h * w, 7);
+    std::vector<float> filter(weights.size, 0.f), grad(dy.size);
+    std::vector<double> ref(dx.size);
+    // A single last tap leaves unsampled stride phases and trailing input rows at zero.
+    filter.back() = 1.f;
+    for (int b = 0; b < n; ++b)
+    {
+        for (int y = 0; y < oh; ++y)
+        {
+            for (int x = 0; x < ow; ++x)
+            {
+                float value = float((b + y + x) % 11 + 1);
+                grad[((b * k + k - 1) * oh + y) * ow + x] = value;
+                ref[((b * c + c - 1) * h + 2 * y + lastY) * w + sw * x + lastX] = value;
+            }
+        }
+    }
+    weights.put(filter);
+    dy.put(grad);
+    constexpr float alpha = 1.25f;
+    for (float beta : { 0.f, -0.5f })
+    {
+        dx.put(std::vector<float>(dx.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionBackwardData(handle, &alpha, fd, weights.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, nullptr, 0, &beta, xd, dx.p));
+        check(dx.get(), ref, alpha, beta);
+    }
+    // The same last tap maps the sampled input sites back to the final output channel.
+    dx.put(std::vector<float>(ref.begin(), ref.end()));
+    const std::vector<double> forward(grad.begin(), grad.end());
+    for (float beta : { 0.f, -0.5f })
+    {
+        dy.put(std::vector<float>(dy.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionForward(handle, &alpha, xd, dx.p, fd, weights.p, cd, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, nullptr, 0, &beta, yd, dy.p));
+        check(dy.get(), forward, alpha, beta);
+    }
+    OK(vkdnnSetConvolutionGroupCount(cd, 1));
+}
 void checkLocalDxWeights(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr int n = 8, h = 8, c = 128, k = 144, area = h * h;
@@ -733,6 +827,46 @@ void checkNarrowTiles(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTen
         }
     }
 }
+void checkBatchFilter(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
+{
+    // Uneven spatial tiles and channel tails on both sides of a group boundary.
+    constexpr int n = 11, groups = 2, inputs = 13, outputs = 19, c = inputs * groups, k = outputs * groups;
+    constexpr int h = 15, w = 11, kh = 3, kw = 2, oh = 7, ow = 9;
+    set(xd, n, c, h, w);
+    set(yd, n, k, oh, ow);
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, inputs, kh, kw));
+    OK(vkdnnSetConvolution2dDescriptor(cd, 1, 0, 2, 1, 2, 2, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
+    OK(vkdnnSetConvolutionGroupCount(cd, groups));
+    Buffer x(n * c * h * w, 1), dy(n * k * oh * ow, 3), dw(k * inputs * kh * kw, 5);
+    std::vector<float> input(x.size), grad(dy.size);
+    for (int i = 0; i < x.size; ++i) { input[i] = float(i % 17 - 8) / 16; }
+    for (int i = 0; i < dy.size; ++i) { grad[i] = float(i % 23 - 11) / 16; }
+    x.put(input);
+    dy.put(grad);
+    std::vector<double> ref(dw.size);
+    for (int t = 0; t < dw.size; ++t)
+    {
+        const int oc = t / (inputs * kh * kw);
+        const int ic = oc / outputs * inputs + t / (kh * kw) % inputs;
+        for (int b = 0; b < n; ++b)
+        {
+            for (int j = 0; j < oh * ow; ++j)
+            {
+                const int row = j / ow * 2 + t / kw % kh * 2 - 1, col = j % ow + t % kw * 2;
+                if (row < 0 || row >= h) { continue; }
+                ref[t] += input[((b * c + ic) * h + row) * w + col] * grad[(b * k + oc) * oh * ow + j];
+            }
+        }
+    }
+    constexpr float alpha = 1.25f;
+    for (float beta : { 0.f, -0.5f })
+    {
+        dw.put(std::vector<float>(dw.size, beta == 0 ? NAN : 2.f));
+        OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, x.p, yd, dy.p, cd, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, nullptr, 0, &beta, fd, dw.p));
+        check(dw.get(), ref, alpha, beta);
+    }
+    OK(vkdnnSetConvolutionGroupCount(cd, 1));
+}
 void checkStridePairs(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     // Ignore invalid taps along the top and left edges for both the image and filter.
@@ -898,13 +1032,23 @@ int main(int argc, char** argv)
     }
     checkPointBatch<33, 35, 64>(handle, xd, yd, fd, cd);
     checkPointBatch<129, 51, 128>(handle, xd, yd, fd, cd);
+    checkGroupedPointFilter<19, 37, 11>(handle, xd, yd, fd, cd);
+    checkGroupedPointFilter<65, 67, 11>(handle, xd, yd, fd, cd);
+    checkGroupedPointFilter<9, 11, 159>(handle, xd, yd, fd, cd);
+    checkGroupedPointFilter<7, 11, 32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP>(handle, xd, yd, fd, cd);
     checkRgbWindow<3>(handle, xd, yd, fd, cd);
     checkRgbWindow<5>(handle, xd, yd, fd, cd);
     checkAlignedRgbFilter(handle, xd, yd, fd, cd);
+    checkValidRectGradient<3, 3, 2, 2>(handle, xd, yd, fd, cd);
+    checkValidRectGradient<5, 3, 1>(handle, xd, yd, fd, cd);
+    checkValidRectGradient<7, 1, 2>(handle, xd, yd, fd, cd);
+    checkValidRectGradient<6, 5, 1, 2>(handle, xd, yd, fd, cd);
+    checkValidRectGradient<5, 5, 2, 3, 2>(handle, xd, yd, fd, cd);
     checkLocalDxWeights(handle, xd, yd, fd, cd);
     checkProductPanels(handle, xd, yd, fd, cd);
     checkResidueTiles(handle, xd, yd, fd, cd);
     checkNarrowTiles(handle, xd, yd, fd, cd);
+    checkBatchFilter(handle, xd, yd, fd, cd);
     checkStridePairs(handle, xd, yd, fd, cd);
     checkWideFilterPanels(handle, xd, yd, fd, cd);
     checkComponentPanels(handle, xd, yd, fd, cd);

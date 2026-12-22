@@ -333,7 +333,8 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH)
     {
         return f->h == 1 && f->w == 1 && p->sh == 1 && p->sw == 1 && p->ph == 0 && p->pw == 0
-            && p->groups == 1 && uint64_t(x->h) * x->w % 32 == 0;
+            && (uint64_t(x->h) * x->w % 32 == 0
+                || (p->groups > 1 && algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH));
     }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING) { return p->groups == 1 && p->mode == VKDNN_CROSS_CORRELATION && p->sh == 1 && p->sw == 1 && p->dh == 1 && p->dw == 1 && f->h <= 5 && f->w <= 5; }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT)

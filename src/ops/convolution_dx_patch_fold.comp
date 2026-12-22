@@ -6,6 +6,8 @@ layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint geometry = 0x303;
 const uint rows = geometry & 255, cols = (geometry >> 8) & 255;
 const uint top = (geometry >> 16) & 1, left = (geometry >> 17) & 1;
+// The original stride-two layout has both unit-stride flags clear.
+const uint sy = 2 - ((geometry >> 18) & 1), sx = 2 - ((geometry >> 19) & 1);
 layout(constant_id = 1) const uint spec_c = 1;
 layout(constant_id = 3) const uint spec_w = 1;
 layout(constant_id = 4) const uint spec_h = 1;
@@ -26,35 +28,64 @@ p;
 
 void main()
 {
-    // A thread owns all four input parities at one position in the half-resolution lattice.
-    uint halfH = (spec_h + top + 1) / 2, halfW = (spec_w + left + 1) / 2;
+    const uint dilation = 1 + (geometry >> 20);
+    if (dilation > 1)
+    {
+        uint site = gl_GlobalInvocationID.x, ch = gl_WorkGroupID.y;
+        uint n = site / (spec_h * spec_w);
+        if (n >= spec_n) { return; }
+        uint y = site / spec_w % spec_h + p.ph, x = site % spec_w + p.pw;
+        uint origin = ch * rows * cols * spec_pitch + n * spec_oh * spec_ow;
+        precise float sum = 0;
+        for (uint r = 0; r < rows; ++r)
+        {
+            uint ry = y - r * dilation;
+            if (ry % sy != 0 || ry / sy >= spec_oh) { continue; }
+            for (uint s = 0; s < cols; ++s)
+            {
+                uint rx = x - s * dilation;
+                if (rx % sx == 0 && rx / sx < spec_ow)
+                {
+                    uint addr = origin + (r * cols + s) * spec_pitch + ry / sy * spec_ow + rx / sx;
+                    sum += patches[VKDNN_INDEX(addr)];
+                }
+            }
+        }
+        uint dst = p.cOffset + site + (n * (spec_c - 1) + ch) * spec_h * spec_w;
+        precise float val = p.alpha * sum;
+        if (p.beta != 0) { val += p.beta * dx[VKDNN_INDEX(dst)]; }
+        dx[VKDNN_INDEX(dst)] = isnan(val) ? uintBitsToFloat(0x7fc00000u) : val;
+        return;
+    }
+    // A thread owns one input position per stride phase.
+    uint gridH = (spec_h + top + sy - 1) / sy, gridW = (spec_w + left + sx - 1) / sx;
     uint site = gl_GlobalInvocationID.x, ch = gl_WorkGroupID.y;
-    uint n = site / (halfH * halfW), y = 2 * (site / halfW % halfH) - top, x = 2 * (site % halfW) - left;
+    uint n = site / (gridH * gridW), y = sy * (site / gridW % gridH) - top, x = sx * (site % gridW) - left;
     if (n >= spec_n) { return; }
     precise vec4 sums = vec4(0);
     // Start one element before the image on odd-padded axes. This keeps
-    // each 2x2 tap block on a single dY coordinate. Unsigned border
+    // each stride-sized tap block on a single dY coordinate. Unsigned border
     // coordinates wrap and are discarded by the per-element store guard.
     uint origin = ch * rows * cols * spec_pitch + n * spec_oh * spec_ow;
-    [[unroll]] for (uint r = 0; r < rows; r += 2)
+    [[unroll]] for (uint r = 0; r < rows; r += sy)
     {
-        uint oy = (y + p.ph) / 2 - r / 2;
-        [[unroll]] for (uint s = 0; s < cols; s += 2)
+        uint oy = (y + p.ph) / sy - r / sy;
+        [[unroll]] for (uint s = 0; s < cols; s += sx)
         {
-            uint ox = (x + p.pw) / 2 - s / 2;
+            uint ox = (x + p.pw) / sx - s / sx;
             bool valid = oy < spec_oh && ox < spec_ow;
             uint addr = origin + (r * cols + s) * spec_pitch + (valid ? oy * spec_ow + ox : 0);
             vec4 v = vec4(0);
             v.x = patches[VKDNN_INDEX(addr)];
-            if (s + 1 < cols) { v.y = patches[VKDNN_INDEX(addr + spec_pitch)]; }
-            if (r + 1 < rows) { v.z = patches[VKDNN_INDEX(addr + cols * spec_pitch)]; }
-            if (r + 1 < rows && s + 1 < cols) { v.w = patches[VKDNN_INDEX(addr + (cols + 1) * spec_pitch)]; }
+            if (sx == 2 && s + 1 < cols) { v.y = patches[VKDNN_INDEX(addr + spec_pitch)]; }
+            if (sy == 2 && r + 1 < rows) { v.z = patches[VKDNN_INDEX(addr + cols * spec_pitch)]; }
+            if (sy == 2 && sx == 2 && r + 1 < rows && s + 1 < cols) { v.w = patches[VKDNN_INDEX(addr + (cols + 1) * spec_pitch)]; }
             sums += valid ? v : vec4(0);
         }
     }
     [[unroll]] for (uint i = 0; i < 4; ++i)
     {
-        if (y + i / 2 >= spec_h || x + i % 2 >= spec_w) { continue; }
+        if (i / 2 >= sy || i % 2 >= sx || y + i / 2 >= spec_h || x + i % 2 >= spec_w) { continue; }
         uint dst = p.cOffset + ((n * spec_c + ch) * spec_h + y + i / 2) * spec_w + x + i % 2;
         precise float val = p.alpha * sums[i];
         if (p.beta != 0) { val += p.beta * dx[VKDNN_INDEX(dst)]; }

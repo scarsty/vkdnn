@@ -17,7 +17,9 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint kernel = 5;
+layout(constant_id = 0) const uint variant = 5;
+const uint kernel = variant == 1 ? 3 : variant;
+const uint planes = variant == 1 ? 1 : 3;
 const uint lanes = 16, span = 4;
 shared vec4 partial[128][3];
 void main()
@@ -32,7 +34,7 @@ void main()
     uint pos = tile * (lanes * span) % plane + (lane % lanes) * span;
     uint row = pos / p.w, col = pos % p.w;
     precise vec4 sums[3];
-    [[unroll]] for (uint c = 0; c < 3; c++)
+    [[unroll]] for (uint c = 0; c < planes; c++)
     {
         sums[c] = vec4(0);
     }
@@ -46,7 +48,7 @@ void main()
             {
                 continue;
             }
-            uint a = p.aOffset + k * 3 * kernel * kernel + fy * kernel;
+            uint a = p.aOffset + k * planes * kernel * kernel + fy * kernel;
             // Adjacent outputs reuse overlapping horizontal taps. Invalid taps are masked after multiplication.
             float data[span + kernel - 1];
             [[unroll]] for (uint i = 0; i < span + kernel - 1; i++)
@@ -63,7 +65,7 @@ void main()
                     grad[j] = data[kernel - 1 - fx + j];
                     valid[j] = col + kernel / 2 + j - fx < p.w;
                 }
-                [[unroll]] for (uint c = 0; c < 3; c++)
+                [[unroll]] for (uint c = 0; c < planes; c++)
                 {
                     precise vec4 prod = grad * x[VKDNN_INDEX(a + c * kernel * kernel + fx)];
                     sums[c] = mix(sums[c], sums[c] + prod, valid);
@@ -71,12 +73,12 @@ void main()
             }
         }
     }
-    [[unroll]] for (uint c = 0; c < 3; c++)
+    [[unroll]] for (uint c = 0; c < planes; c++)
     {
         partial[lane][c] = sums[c];
     }
     barrier();
-    if (lane < lanes * 3)
+    if (lane < lanes * planes)
     {
         uint c = lane / lanes;
         precise vec4 sum = vec4(0);
@@ -84,7 +86,7 @@ void main()
         {
             sum += partial[lane % lanes + i * lanes][c];
         }
-        uint dst = p.cOffset + (batch * 3 + c) * plane + pos;
+        uint dst = p.cOffset + (batch * planes + c) * plane + pos;
         [[unroll]] for (uint j = 0; j < span; j++)
         {
             precise float v = p.alpha * sum[j];

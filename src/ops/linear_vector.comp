@@ -15,7 +15,11 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint kind = 1;
+layout(constant_id = 0) const uint variant = 1;
+// Low four bits select the layout. Bit 4 enables compact masked
+// output and the high bits optionally specify the depth per slice.
+const uint kind = variant & 15;
+const uint fixedDepth = variant >> 8;
 layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
 shared vec4 tileA[32][16];
 shared vec4 tileB[32][16];
@@ -35,8 +39,8 @@ void main()
     }
     // Variant 6 keeps the packed split-K layout and masks the last vector tile.
     // Short batches use four output columns per lane instead of eight.
-    const bool compact = kind == 7 || kind == 8;
-    const bool split = kind == 3 || kind == 6 || compact;
+    bool compact = kind == 7 || kind == 8 || (variant & 16) != 0;
+    bool split = kind == 3 || kind == 6 || compact;
     uint partIndex = 0;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 64;
     if (split)
@@ -59,6 +63,7 @@ void main()
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
     uint depth = split ? p.c / p.groups : p.c;
+    if (fixedDepth != 0) { depth = fixedDepth; }
     if (kind == 8)
     {
         depth = ((p.c + 32 * p.groups - 1) / (32 * p.groups)) * 32;

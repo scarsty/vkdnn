@@ -6,8 +6,11 @@
 #extension GL_KHR_shader_subgroup_vote : require
 
 layout(local_size_x = 256) in;
-layout(constant_id = 0) const uint rowSpec = 512;
-const uint width = rowSpec >> 1;
+layout(constant_id = 0) const uint rowSpec = 2048;
+const uint width = rowSpec >> 3;
+const bool paired = (rowSpec & 4) != 0;
+const bool logMode = (rowSpec & 2) != 0;
+const bool wide = width > 256;
 const bool accumulate = (rowSpec & 1) != 0;
 const uint lanes = 32;
 const uint rowsPerGroup = 8;
@@ -115,8 +118,39 @@ void storeStrip(uint base, uint lane, uint strip, vec4 value)
 
 void main()
 {
-    // A full subgroup owns a contiguous row; different subgroups never share values.
+    // Each subgroup owns one row or two adjacent rows with independent reductions.
     uint row = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * rowsPerGroup + gl_SubgroupID;
+#if !defined(SOFTMAX_VECTOR) && !defined(SOFTMAX_BACKWARD)
+    if (paired)
+    {
+        row *= 2;
+        if (row >= p.rows) { return; }
+        uint lane = gl_SubgroupInvocationID;
+        uint a = p.inputOffset + row * width, c = p.outputOffset + row * width;
+        float minusInf = uintBitsToFloat(0xff800000u);
+        float u = inputValues[VKDNN_INDEX(a + lane)], v = loadInputElement(a, lane + lanes, minusInf);
+        // Leave the second row masked when the batch has an odd row count.
+        float x = minusInf, y = minusInf;
+        if (row + 1 < p.rows)
+        {
+            x = inputValues[VKDNN_INDEX(a + width + lane)];
+            y = loadInputElement(a + width, lane + lanes, minusInf);
+        }
+        float m = subgroupMax(max(u, v)), n = subgroupMax(max(x, y));
+        float e = exp(u - m), f = exp(v - m), g = exp(x - n), h = exp(y - n);
+        float r = 1.0 / subgroupAdd(e + f), t = 1.0 / subgroupAdd(g + h);
+        if (subgroupAny(nanBits(u) || nanBits(v)) || isinf(m)) { r = canonicalNan(); }
+        if (subgroupAny(nanBits(x) || nanBits(y)) || isinf(n)) { t = canonicalNan(); }
+        store(c, lane, e * r);
+        store(c, lane + lanes, f * r);
+        if (row + 1 < p.rows)
+        {
+            store(c + width, lane, g * t);
+            store(c + width, lane + lanes, h * t);
+        }
+        return;
+    }
+#endif
     if (row >= p.rows) { return; }
     uint lane = gl_SubgroupInvocationID;
     uint rowBase = row * elements;
@@ -125,21 +159,49 @@ void main()
     uint b = p.gradientOffset + rowBase;
     vec4 y0 = loadInput(a, lane, 0, 0), y1 = loadInput(a, lane, 1, 0);
     vec4 d0 = loadGradient(b, lane, 0), d1 = loadGradient(b, lane, 1);
+    vec4 y2 = vec4(0), d2 = vec4(0);
+    if (wide)
+    {
+        y2 = loadInput(a, lane, 2, 0);
+        d2 = loadGradient(b, lane, 2);
+    }
     float partial = sum4(y0 * d0) + sum4(y1 * d1);
+    if (wide) { partial += sum4(y2 * d2); }
+    if (logMode)
+    {
+        partial = sum4(d0) + sum4(d1);
+        if (wide) { partial += sum4(d2); }
+    }
     float total = subgroupAdd(partial);
     if (subgroupAny(nanBits(partial))) { total = canonicalNan(); }
+    if (logMode)
+    {
+        storeStrip(c, lane, 0, d0 - exp(y0) * total);
+        storeStrip(c, lane, 1, d1 - exp(y1) * total);
+        if (wide) { storeStrip(c, lane, 2, d2 - exp(y2) * total); }
+        return;
+    }
     storeStrip(c, lane, 0, y0 * (d0 - total));
     storeStrip(c, lane, 1, y1 * (d1 - total));
+    if (wide) { storeStrip(c, lane, 2, y2 * (d2 - total)); }
 #else
     float minusInf = uintBitsToFloat(0xff800000u);
 #ifndef SOFTMAX_VECTOR
     if (elements <= 64)
     {
-        float u = inputValues[VKDNN_INDEX(a + lane)], v = loadInputElement(a, lane + lanes, minusInf);
+        float u = loadInputElement(a, lane, minusInf), v = loadInputElement(a, lane + lanes, minusInf);
         float peak = subgroupMax(max(u, v));
         float first = exp(u - peak), second = exp(v - peak);
-        float scale = 1.0 / subgroupAdd(first + second);
-        if (subgroupAny(nanBits(u) || nanBits(v)) || (floatBitsToUint(peak) & 0x7fffffffu) >= 0x7f800000u) { scale = canonicalNan(); }
+        float total = subgroupAdd(first + second);
+        if (subgroupAny(nanBits(u) || nanBits(v)) || (floatBitsToUint(peak) & 0x7fffffffu) >= 0x7f800000u) { total = canonicalNan(); }
+        if (logMode)
+        {
+            float offset = log(total);
+            store(c, lane, (u - peak) - offset);
+            store(c, lane + lanes, (v - peak) - offset);
+            return;
+        }
+        float scale = 1.0 / total;
         store(c, lane, first * scale);
         store(c, lane + lanes, second * scale);
         return;
@@ -151,8 +213,17 @@ void main()
         float w = loadInputElement(a, lane + 2 * lanes, minusInf);
         float peak = subgroupMax(max(max(u, v), w));
         float first = exp(u - peak), second = exp(v - peak), third = exp(w - peak);
-        float scale = 1.0 / subgroupAdd(first + second + third);
-        if (subgroupAny(nanBits(u) || nanBits(v) || nanBits(w)) || (floatBitsToUint(peak) & 0x7fffffffu) >= 0x7f800000u) { scale = canonicalNan(); }
+        float total = subgroupAdd(first + second + third);
+        if (subgroupAny(nanBits(u) || nanBits(v) || nanBits(w)) || (floatBitsToUint(peak) & 0x7fffffffu) >= 0x7f800000u) { total = canonicalNan(); }
+        if (logMode)
+        {
+            float offset = log(total);
+            store(c, lane, (u - peak) - offset);
+            store(c, lane + lanes, (v - peak) - offset);
+            store(c, lane + 2 * lanes, (w - peak) - offset);
+            return;
+        }
+        float scale = 1.0 / total;
         store(c, lane, first * scale);
         store(c, lane + lanes, second * scale);
         store(c, lane + 2 * lanes, third * scale);
@@ -160,17 +231,36 @@ void main()
     }
 #endif
     vec4 x0 = loadInput(a, lane, 0, minusInf), x1 = loadInput(a, lane, 1, minusInf);
-    bool invalid = subgroupAny(nan4(x0) || nan4(x1));
-    float m = subgroupMax(max(max4(x0), max4(x1)));
+    vec4 x2 = vec4(minusInf);
+    if (wide) { x2 = loadInput(a, lane, 2, minusInf); }
+    bool invalid = subgroupAny(nan4(x0) || nan4(x1) || nan4(x2));
+    float m = subgroupMax(max(max(max4(x0), max4(x1)), max4(x2)));
     if (invalid || (floatBitsToUint(m) & 0x7fffffffu) >= 0x7f800000u)
     {
         storeStrip(c, lane, 0, vec4(canonicalNan()));
         storeStrip(c, lane, 1, vec4(canonicalNan()));
+        if (wide) { storeStrip(c, lane, 2, vec4(canonicalNan())); }
         return;
     }
-    vec4 e0 = exp(x0 - m), e1 = exp(x1 - m);
-    float inv = 1.0 / subgroupAdd(sum4(e0) + sum4(e1));
+    vec4 e0 = exp(x0 - m), e1 = exp(x1 - m), e2 = vec4(0);
+    float partial = sum4(e0) + sum4(e1);
+    if (wide)
+    {
+        e2 = exp(x2 - m);
+        partial += sum4(e2);
+    }
+    float total = subgroupAdd(partial);
+    if (logMode)
+    {
+        float scale = log(total);
+        storeStrip(c, lane, 0, (x0 - m) - scale);
+        storeStrip(c, lane, 1, (x1 - m) - scale);
+        if (wide) { storeStrip(c, lane, 2, (x2 - m) - scale); }
+        return;
+    }
+    float inv = 1.0 / total;
     storeStrip(c, lane, 0, e0 * inv);
     storeStrip(c, lane, 1, e1 * inv);
+    if (wide) { storeStrip(c, lane, 2, e2 * inv); }
 #endif
 }

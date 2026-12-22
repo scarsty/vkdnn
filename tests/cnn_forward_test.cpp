@@ -61,7 +61,7 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
     }
 
     // Cover split depth and a long sequence with a partial final column panel.
-    for (int cols : { 96, 132, 160, 256, 320, 512, 576, 384 })
+    for (int cols : { 96, 132, 160, 256, 320, 512, 576, 384, 896, 2048, 2304, 996, 1000, 1004 })
     {
         int rows = cols % 32 == 0 && cols % 64 != 0 ? 8197 : 11;
         int depth = cols == 132 ? 512 : 576;
@@ -82,12 +82,42 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         {
             depth = 1028;
         }
+        // Partial final strip and half-full final tile in a deep projection.
+        if (cols == 896)
+        {
+            rows = 128 * 98 + 64;
+            depth = 2560;
+        }
+        // Long sequence with a half-full final prefetch panel.
+        if (cols == 2048)
+        {
+            rows = 128 * 75 + 64;
+            depth = 512;
+        }
+        // The shifted double-buffer tile overlaps all but four rows of its predecessor.
+        if (cols == 2304)
+        {
+            rows = 128 * 96 + 4;
+            depth = 768;
+        }
+        // Mask the last output tile on both sides of the compact batch cutoff.
+        if (cols == 996 || cols == 1000 || cols == 1004)
+        {
+            rows = 32 + (cols - 1000);
+            depth = 1536;
+        }
         const int inputs = rows * depth, weights = depth * cols, outputs = rows * cols;
         std::vector<float> data(inputs + weights + cols + outputs + 4, -777);
         std::vector<float> expected(outputs);
         for (int i = 0; i < inputs + weights + cols; ++i) { data[i] = float((i * 7) % 13 - 6); }
         for (int i = 0; i < outputs; ++i)
         {
+            // The generated input repeats after thirteen rows.
+            if (i >= 13 * cols)
+            {
+                expected[i] = expected[i - 13 * cols];
+                continue;
+            }
             expected[i] = data[inputs + weights + i % cols];
             for (int j = 0; j < depth; ++j) { expected[i] += data[(i / cols) * depth + j] * data[inputs + j * cols + i % cols]; }
         }
@@ -1158,10 +1188,10 @@ static void parallelForward(vkdnnHandle_t handle)
     vkdnnActivationDescriptor_t activation = nullptr;
     OK(vkdnnCreateTensorDescriptor(&t));
     OK(vkdnnCreateActivationDescriptor(&activation));
-    for (int scenario = 0; scenario < 17; ++scenario)
+    // Include masked lanes, the third strip and the first scalar fallback.
+    constexpr int widths[] = { 8191, 8192, 13001, 20480, 20481, 31, 47, 129, 255, 257, 49, 64, 17, 33, 63, 65, 383, 385 };
+    for (int scenario = 0; scenario < 5 + int(sizeof(widths) / sizeof(widths[0])); ++scenario)
     {
-        // Exercise the long-row limits, a non-vector tail and both fallbacks.
-        constexpr int widths[] = { 8191, 8192, 13001, 20480, 20481, 31, 47, 129, 255, 257, 49, 64 };
         int mode = scenario < 5 ? scenario : 0;
         int n = scenario >= 10 ? 517 : 2, c = scenario < 5 ? 4099 : widths[scenario - 5], h = 1, w = 1;
         if (c == 49) { n = 65537; }
@@ -1198,7 +1228,8 @@ static void parallelForward(vkdnnHandle_t handle)
         auto yp = static_cast<float*>(y) + 1;
         RT(vkMemcpy(xp, input.data(), count * 4, vkdnnMemcpyHostToDevice));
         float alpha = 0.75f, beta = 0.25f;
-        if (scenario >= 3)
+        // Exercise paired rows with an unpaired tail and nonzero accumulation.
+        if (scenario >= 3 && c != 63)
         {
             alpha = 1;
             beta = 0;
@@ -1317,7 +1348,7 @@ static void parallelForward(vkdnnHandle_t handle)
         if (mode == 0)
         {
             // A nonfinite maximum or NaN poisons exactly its reduction group.
-            input[17] = std::numeric_limits<float>::quiet_NaN();
+            input[17 % c] = std::numeric_limits<float>::quiet_NaN();
             for (int row = 1; row < n; ++row) { input[row * c + 65 % c] = std::numeric_limits<float>::infinity(); }
             RT(vkMemcpy(xp, input.data(), count * 4, vkdnnMemcpyHostToDevice));
             OK(vkdnnSoftmaxForward(handle, VKDNN_SOFTMAX_ACCURATE, smode, &alpha, t, xp, &beta, t, yp));

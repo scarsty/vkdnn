@@ -226,6 +226,17 @@ void main()
         panel(block, lane);
         return;
     }
+    if (op == gate && p.width == 4)
+    {
+        uint i = block * 64 + lane;
+        if (i >= p.rows / 4) { return; }
+        vec4 left = AX(8 * i), right = AX(8 * i + 4);
+        vec4 u = vec4(left.xz, right.xz);
+        vec4 v = vec4(left.yw, right.yw);
+        vec4 s = 1.0 / (1.0 + exp(-u));
+        vd[VKDNN_INDEX(p.od / 4 + i)] = u * s * v;
+        return;
+    }
     if (op == gate || op == gateGrad)
     {
         uint i = block * 64 + lane;

@@ -1,0 +1,79 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 2) buffer MatrixC { vec4 c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+
+// TN with complete output tiles. Each half of shared memory holds 16 K values.
+// A single barrier publishes both tiles and retires the previous half.
+shared vec4 A[32][64];
+shared vec2 B[32][64];
+void main()
+{
+    uint l = gl_LocalInvocationIndex, x = gl_WorkGroupID.x * 64, y = (gl_WorkGroupID.y % (p.n / 128)) * 32;
+    uint part = gl_WorkGroupID.y / (p.n / 128);
+    uint start = part * p.k, depth = min(p.k, p.strideA - start);
+    uint r = l % 4 + l / 32 * 4, col = l / 4 % 8;
+
+    // Four lanes transpose a quartet of rows and two columns per lane group.
+    uint q = l % 4, u = l / 4;
+    uint lda = p.lda / 4, ldb = p.ldb / 4;
+    uint a0 = p.aOffset / 4 + (x + u) * 4 * lda + start / 4 + q;
+    uint b0 = p.bOffset / 4 + (y * 4 + l / 4 * 2) * ldb + start / 4 + q;
+    precise vec4 sums[32];
+    [[unroll]] for (uint j = 0; j < 32; j++)
+    {
+        sums[j] = vec4(0);
+    }
+    for (uint k = 0; k < depth; k += 16)
+    {
+        uint h = k % 32;
+        vec4 aa[4], bb[2];
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            aa[i] = a[VKDNN_INDEX(a0 + k / 4 + i * lda)];
+        }
+        [[unroll]] for (uint i = 0; i < 2; i++)
+        {
+            bb[i] = b[VKDNN_INDEX(b0 + k / 4 + i * ldb)];
+        }
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            A[h + 4 * q + i][u ^ (q * 2)] = vec4(aa[0][i], aa[1][i], aa[2][i], aa[3][i]);
+            B[h + 4 * q + i][l / 4] = vec2(bb[0][i], bb[1][i]);
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 16; i++)
+        {
+            uint mask = i / 4 * 2;
+            vec4 lo = A[h + i][r ^ mask], hi = A[h + i][(r + 32) ^ mask];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                uint bi = 2 * (col + 8 * j);
+                vec4 w = vec4(B[h + i][bi], B[h + i][bi + 1]);
+                [[unroll]] for (uint t = 0; t < 4; t++)
+                {
+                    sums[j * 4 + t] = fma(lo, vec4(w[t]), sums[j * 4 + t]);
+                    sums[16 + j * 4 + t] = fma(hi, vec4(w[t]), sums[16 + j * 4 + t]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 16; i++)
+    {
+        uint dst = x + r + (part * p.n + 4 * (y + col) + i % 4 + i / 4 * 32) * (p.m / 4);
+        c[VKDNN_INDEX(dst)] = sums[i];
+        c[VKDNN_INDEX(dst + 32)] = sums[i + 16];
+    }
+}

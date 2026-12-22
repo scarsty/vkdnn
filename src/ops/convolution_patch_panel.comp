@@ -283,7 +283,7 @@ void main()
             if (token < tokens && feature < width)
             {
                 uint area = outputWidthValue() * outputHeightValue(), pos = token % area, tap = feature % (p.kh * p.kw);
-                uint row = pos / outputWidthValue() * 2 + tap / p.kw - p.ph, col = pos % outputWidthValue() * 2 + tap % p.kw - p.pw;
+                uint row = pos / outputWidthValue() * p.sh + tap / p.kw * p.dh - p.ph, col = pos % outputWidthValue() * p.sw + tap % p.kw * p.dw - p.pw;
                 if (row < heightValue() && col < widthValue()) { value = a[VKDNN_INDEX(p.aOffset + ((token / area * channelsValue() + feature / (p.kh * p.kw)) * heightValue() + row) * widthValue() + col)]; }
             }
             yout[VKDNN_INDEX(feature * stride + token)] = value;

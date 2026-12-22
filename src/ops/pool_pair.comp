@@ -16,6 +16,18 @@ void main()
 {
     uint i = gl_GlobalInvocationID.x;
     if (i >= p.pairs) { return; }
+    if ((window & 0x80000000u) != 0)
+    {
+        const uint stride = window & 0x7fffffffu;
+        uint base = i + (i / stride) * stride;
+        vec4 top = x[VKDNN_INDEX(p.a + base)], bottom = x[VKDNN_INDEX(p.a + base + stride)];
+        vec4 neutral = vec4(uintBitsToFloat(0xff800000u));
+        top = mix(top, neutral, isnan(top));
+        bottom = mix(bottom, neutral, isnan(bottom));
+        vec4 columns = max(top, bottom);
+        y[VKDNN_INDEX(p.c + i)] = max(columns.xz, columns.yw);
+        return;
+    }
     // Forward scalar output uses b/back for output width/height and maximum for input height.
     if (window != 0)
     {

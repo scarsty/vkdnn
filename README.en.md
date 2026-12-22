@@ -16,24 +16,26 @@ Both GPUs were tested on the same [1,000 convolution shapes](tests/conv1000.csv)
 
 Each case must pass numerical checks and take at most 1.10× the reference time in all three rounds. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
 
-| RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference |
-|---|---:|---:|---:|---:|
-| Convolution forward | 2000 | 890 | 44.5% | 834 (41.7%) |
-| Convolution input gradient (dX) | 2000 | 790 | 39.5% | 725 (36.2%) |
-| Convolution weight gradient (dW) | 2000 | 910 | 45.5% | 863 (43.1%) |
-| Convolution total (shape × direction × β) | 6000 | 2590 | 43.2% | 2422 (40.4%) |
-| Shapes passing all six combinations | 1000 | 298 | 29.8% | 260 (26.0%) |
-| Matrix operations | 296 | 243 | 82.1% | 172 (58.1%) |
-| Normalization | 66 | 63 | 95.5% | 61 (92.4%) |
-| Activation | 566 | 496 | 87.6% | 488 (86.2%) |
-| Pooling | 102 | 94 | 92.2% | 93 (91.2%) |
-| Tensor concatenation | 26 | 25 | 96.2% | 23 (88.5%) |
-| Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) |
-| Elementwise operations | 42 | 41 | 97.6% | 40 (95.2%) |
-| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) |
-| Non-convolution total | 1184 | 1048 | 88.5% | 963 (81.3%) |
+| RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference | Worst time ratio |
+|---|---:|---:|---:|---:|---:|
+| Convolution forward | 2000 | 1683 | 84.2% | 1570 (78.5%) | 1.75× |
+| Convolution input gradient (dX) | 2000 | 1783 | 89.2% | 1740 (87.0%) | 1.72× |
+| Convolution weight gradient (dW) | 2000 | 1681 | 84.1% | 1552 (77.6%) | 1.78× |
+| Convolution total (shape × direction × β) | 6000 | 5147 | 85.8% | 4862 (81.0%) | 1.78× |
+| Shapes passing all six combinations | 1000 | 671 | 67.1% | 593 (59.3%) | 1.78× |
+| Matrix operations | 296 | 272 | 91.9% | 182 (61.5%) | 1.22× |
+| Normalization | 66 | 66 | 100.0% | 64 (97.0%) | 1.01× |
+| Activation | 566 | 566 | 100.0% | 561 (99.1%) | 1.08× |
+| Pooling | 102 | 102 | 100.0% | 101 (99.0%) | 1.06× |
+| Tensor concatenation | 26 | 25 | 96.2% | 23 (88.5%) | 1.05× |
+| Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) | 0.96× |
+| Elementwise operations | 42 | 41 | 97.6% | 40 (95.2%) | 1.19× |
+| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.85× |
+| Non-convolution total | 1184 | 1158 | 97.8% | 1057 (89.3%) | 1.22× |
 
-On the RTX 5090, input gradients account for the largest convolution slowdown, particularly for large or rectangular kernels. Matrix operations and Softmax account for most non-convolution misses. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
+The worst time ratio is the largest per-case median in each row. Each case uses three ratios, one per round, calculated as VKDNN time divided by the reference time in that round. The pass and faster counts still require all three rounds to meet their respective criteria.
+
+The RTX 5090 convolution table uses the latest three measurements for each case. Forward and weight-gradient convolutions account for most remaining misses. Matrix operations account for most non-convolution misses. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
 
 | RX 7900 XTX operator group | Cases | Passed | Pass rate | Faster than reference |
 |---|---:|---:|---:|---:|

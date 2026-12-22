@@ -146,6 +146,13 @@ static void packedProjection(vkdnnHandle_t h)
     tmp.expect({ 1, 0, 6, 0, 0, 0 });
     dx.expect({ 0, 0, 0 });
     dw.expect({ 1, 0, 0, 0, 12, 0 });
+    // Four interleaved pairs with aligned and unaligned buffer offsets.
+    for (size_t offset : { 4u, 1u })
+    {
+        Buffer pairs({ 1, 2, -1, 3, 2, -4, 0, 5 }, offset), out(Values(4, NAN), offset);
+        REQUIRE(vkdnnSwiGLUForwardEx(h, 4, pairs.data, out.data) == VKDNN_STATUS_SUCCESS);
+        out.expect({ 2 / (1 + std::exp(-1.f)), -3 / (1 + std::exp(1.f)), -8 / (1 + std::exp(-2.f)), 0 });
+    }
     REQUIRE(vkdnnSwiGLUForwardEx(h, 3, saved.data, y.data) == VKDNN_STATUS_SUCCESS);
     REQUIRE(vkdnnSwiGLUBackwardEx(h, 3, saved.data, dy.data, tmp.data) == VKDNN_STATUS_SUCCESS);
     tmp.expect({ 1, 0, 6, 0, 0, 0 });

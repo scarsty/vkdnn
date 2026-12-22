@@ -119,7 +119,13 @@ struct ConvolutionRoutes
     }
     bool generalPatch() const
     {
-        if (!panel() || !workgroup(16896) || p.n > 16 || p.c > 256 || p.k > 256 || !p.c || !p.k || !p.n || !p.groups || !p.sh || !p.sw) { return false; }
+        if (!panel() || !workgroup(16896) || !p.c || !p.k || !p.n || !p.groups || !p.sh || !p.sw) { return false; }
+        // The input-gradient panel reverses taps and padding, including a zero padding origin.
+        const bool rectGradient = vendor == DeviceVendor::Nvidia && p.op == 1 && p.kh != p.kw && p.ph < p.kh && p.pw < p.kw
+            && p.sh <= 2 && p.sw <= 2 && p.dh == 1 && p.dw == 1 && p.kh <= 16 && p.kw <= 16
+            && p.fc >= 4 && p.k / p.groups >= 4 && p.n <= 256 && p.c <= 1024 && p.k <= 1024
+            && uint64_t(p.n) * p.groups * ((p.fc + 63) / 64) <= limits.maxComputeWorkGroupCount[1];
+        if (!rectGradient && (p.n > 16 || p.c > 256 || p.k > 256)) { return false; }
         if (p.sh > 2 || p.sw > 2)
         {
             // Small filters with a short reduction cost less without packing and merging partials.
@@ -128,14 +134,14 @@ struct ConvolutionRoutes
             if (p.op == 1 && (p.groups != 1 || p.sh > 4 || p.sw > 4 || p.sh * p.sw > 4 || p.c < 16 || p.k < 16 || p.kh > 5 || p.kw > 5 || p.nan != 100)) { return false; }
             if (p.h == 1 || p.sh > 16 || p.sw > 16 || p.kh > 16 || p.kw > 16 || p.dh != 1 || p.dw != 1 || p.ph >= p.kh || p.pw >= p.kw || p.groups > 16 || p.fc < 2) { return false; }
         }
-        else
+        else if (!rectGradient)
         {
             if (p.groups != 1 || p.fc != p.c || (p.kh == p.kw && !(p.kh == 3 && (p.dh > 1 || p.dw > 1)))) { return false; }
             if (p.kh > 7 || p.kw > 7 || !(p.kh & 1) || !(p.kw & 1) || p.kh * p.kw > 15 || !p.dh || !p.dw || p.dh > 8 || p.dw > 8 || p.ph != p.kh / 2 * p.dh || p.pw != p.kw / 2 * p.dw) { return false; }
         }
         const auto area = uint64_t(p.oh) * p.ow;
         const auto input = uint64_t(p.h) * p.w;
-        if (area < 4 || area > 16384 || input < 4 || input > 65536)
+        if (rectGradient ? !area || !input || input > 262144 || area > 262144 : area < 4 || area > 16384 || input < 4 || input > 65536)
         {
             return false;
         }

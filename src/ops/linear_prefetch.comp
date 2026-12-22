@@ -20,7 +20,8 @@ layout(constant_id = 0) const uint panel = 128;
 const uint N = panel & 255;
 // Bit 31 disables bias. Bit 30 selects a 96 by 128 panel with bias.
 // Bit 29 passes the depth per partition. Bit 28 shifts the last 128-row panel inside the input.
-const uint channels = (panel & 0x0fffffffu) >> 8;
+// Bit 27 groups sequence tiles in strips of eight.
+const uint channels = (panel & 0x07ffffffu) >> 8;
 // Each lane keeps two or three row vectors in registers. Stage the next
 // reduction slab while the current slab is consumed from shared memory.
 const uint M = (panel & 0x40000000u) != 0 ? 96 : 128, T = 256, K = 32, span = 16;
@@ -35,7 +36,15 @@ void main()
     uint id = gx + gy * gl_NumWorkGroups.x;
     // Traverse along the smaller grid dimension first to keep the smaller matrix
     // resident in L2 and avoid re-streaming the larger matrix across waves.
-    if (((panel & 0x20000000u) == 0 || p.groups <= 2) && gl_NumWorkGroups.y <= gl_NumWorkGroups.x)
+    if ((panel & 0x08000000u) != 0)
+    {
+        uint first = id / (8 * gl_NumWorkGroups.x) * 8;
+        uint height = min(8u, gl_NumWorkGroups.y - first);
+        uint local = id - first * gl_NumWorkGroups.x;
+        gx = local / height;
+        gy = first + local % height;
+    }
+    else if (((panel & 0x20000000u) == 0 || p.groups <= 2) && gl_NumWorkGroups.y <= gl_NumWorkGroups.x)
     {
         gx = id / gl_NumWorkGroups.y;
         gy = id % gl_NumWorkGroups.y;

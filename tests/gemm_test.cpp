@@ -115,7 +115,7 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
 }
 
 // Check the short last panel as well as the short-K fallback. Two outer products give an exact reference.
-template <int m, int n, int k, bool transposeB = false, bool packed = transposeB>
+template <int m, int n, int k, bool transposeB = false, bool packed = transposeB, bool transposeA = false>
 static void panelEdges(vkblasHandle_t handle)
 {
     constexpr int lda = packed ? m : m + 4, ldb = transposeB ? n : (packed ? k : k + 4), ldc = packed ? m : m + 4;
@@ -151,6 +151,16 @@ static void panelEdges(vkblasHandle_t handle)
             }
         }
     }
+    if constexpr (transposeA)
+    {
+        static_assert(packed);
+        for (int row = 0; row < m; ++row)
+        {
+            auto first = a.begin() + 4 + row * k;
+            std::fill_n(first, k, 1.f);
+            *first = float(row + 1);
+        }
+    }
     void *da = nullptr, *db = nullptr, *dc = nullptr;
     RT(vkMalloc(&da, a.size() * sizeof(float)));
     RT(vkMalloc(&db, b.size() * sizeof(float)));
@@ -165,7 +175,7 @@ static void panelEdges(vkblasHandle_t handle)
             for (int j = 0; j < n; ++j) { std::fill_n(c.begin() + 4 + j * ldc, m, std::numeric_limits<float>::quiet_NaN()); }
         }
         RT(vkMemcpy(dc, c.data(), c.size() * sizeof(float), vkdnnMemcpyHostToDevice));
-        OK(vkblasSgemm(handle, VKBLAS_OP_N, transposeB ? VKBLAS_OP_T : VKBLAS_OP_N, m, n, k, &alpha, static_cast<float*>(da) + 4, lda, static_cast<float*>(db) + 4, ldb, &beta, static_cast<float*>(dc) + 4, ldc));
+        OK(vkblasSgemm(handle, transposeA ? VKBLAS_OP_T : VKBLAS_OP_N, transposeB ? VKBLAS_OP_T : VKBLAS_OP_N, m, n, k, &alpha, static_cast<float*>(da) + 4, transposeA ? k : lda, static_cast<float*>(db) + 4, ldb, &beta, static_cast<float*>(dc) + 4, ldc));
         RT(vkMemcpy(c.data(), dc, c.size() * sizeof(float), vkdnnMemcpyDeviceToHost));
         for (int i = 0; i < 4; ++i) { REQUIRE(c[i] == 8.f); }
         for (int j = 0; j < n; ++j)
@@ -724,6 +734,11 @@ int main()
     panelEdges<2048, 1024, 3152, true>(handle);
     panelEdges<3072, 768, 1568, true>(handle);
     panelEdges<2304, 768, 12608, true>(handle);
+    // Verify complete and partial vector slices, including the exchanged layout.
+    panelEdges<128, 96, 32784, true>(handle);
+    panelEdges<96, 384, 32784, true>(handle);
+    panelEdges<192, 512, 33008, true>(handle);
+    panelEdges<512, 1024, 16400, true>(handle);
     panelEdges<1024, 768, 1032, true>(handle);
     panelEdges<2048, 1024, 1032, true>(handle);
     // Dense TN panels, including a final quartet and a scalar tail fallback.
@@ -780,6 +795,13 @@ int main()
     panelEdges<768, 3136, 1536, false, true>(handle);
     panelEdges<2048, 1024, 2048, true>(handle);
     panelEdges<2048, 1024, 4096, true>(handle);
+    // Complete output tiles with uneven final K slices in both orientations.
+    panelEdges<24576, 128, 4096, false, true, true>(handle);
+    panelEdges<1536, 1536, 12416, true>(handle);
+    // Medium-depth NT panels with both direct and exchanged operands.
+    panelEdges<3072, 768, 6304, true>(handle);
+    panelEdges<896, 2560, 6272, true>(handle);
+    panelEdges<1792, 1024, 8192, true>(handle);
     panelEdges<2048, 1024, 4128, true>(handle);
     panelEdges<1024, 2048, 4096, true>(handle);
     // An odd number of row panels must retain the four-way 128-row path.

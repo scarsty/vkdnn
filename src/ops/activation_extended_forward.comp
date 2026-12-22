@@ -71,16 +71,17 @@ void main()
     {
         // Keep independent reads in flight across eight coalesced strips.
         uint stride = gl_NumWorkGroups.x * gl_NumWorkGroups.y * gl_WorkGroupSize.x;
+        const bool fullStrips = (variant & 128u) != 0;
         vec4 inputs[8];
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
             uint idx = i + j * stride;
-            inputs[j] = idx < p.count ? x[VKDNN_INDEX(p.xOffset + idx)] : vec4(0);
+            inputs[j] = fullStrips || idx < p.count ? x[VKDNN_INDEX(p.xOffset + idx)] : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
             uint idx = i + j * stride;
-            if (idx < p.count) { y[VKDNN_INDEX(p.yOffset + idx)] = evaluateVector(inputs[j]); }
+            if (fullStrips || idx < p.count) { y[VKDNN_INDEX(p.yOffset + idx)] = evaluateVector(inputs[j]); }
         }
         return;
     }

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+layout(constant_id = 0) const uint quadrantReduction = 0;
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) buffer Output { float y[]; };
@@ -17,9 +18,25 @@ void main()
     if (i >= p.count) { return; }
     precise float angle = 201.06192982974676 * x[VKDNN_INDEX(p.a + i)];
     float wave;
-    // Reduce the rounded FP32 angle before the native sine. For this range
-    // q * (201/64) is exact, preserving small residuals near multiples of pi.
-    if (abs(angle) < 32768.0)
+    // Bin boundaries are sensitive to one ulp. Reduce the rounded angle
+    // to [-pi/4, pi/4] and evaluate the FP32 sine or cosine for its quadrant.
+    if (quadrantReduction != 0 && abs(angle) < 32768.0)
+    {
+        float q = roundEven(angle * 0.63661977236758134);
+        precise float r = fma(-q, 1.570796251296997, angle);
+        r = fma(-q, 7.549789415861596e-8, r);
+        r = fma(-q, 5.390302953474238e-15, r);
+        precise float z = r * r;
+        precise float sp = fma(-0.00019574658654164523, z, 0.00833270326256752);
+        sp = fma(sp, z, -0.16666662693023682);
+        precise float cp = fma(2.4279579520225525e-05, z, -0.0013887860113754869);
+        cp = fma(cp, z, 0.041666727513074875);
+        cp = fma(cp, z, -0.4999999701976776);
+        wave = fma(sp, z * r, r);
+        if ((int(q) & 1) != 0) { wave = fma(cp, z, 1.0); }
+        if ((int(q) & 2) != 0) { wave = -wave; }
+    }
+    else if (abs(angle) < 32768.0)
     {
         float q = roundEven(angle * 0.3183098861837907);
         precise float t = angle - q * 3.140625;

@@ -58,7 +58,7 @@
 ## 接口、规范与性能基准
 
 - [Khronos Vulkan](https://docs.vulkan.org/spec/latest/index.html) 提供计算、同步、设备限制和扩展的规范依据。
-- [CUDA Runtime](https://docs.nvidia.com/cuda/cuda-runtime-api/)、[cuBLAS](https://docs.nvidia.com/cuda/cublas/) 和 [cuDNN](https://docs.nvidia.com/deeplearning/cudnn/) 用于核对接口与语义。cuBLAS、cuDNN 也用于 NVIDIA 性能对照。
+- [CUDA Runtime](https://docs.nvidia.com/cuda/cuda-runtime-api/)、[cuBLAS](https://docs.nvidia.com/cuda/cublas/) 和 [cuDNN](https://docs.nvidia.com/deeplearning/cudnn/) 用于核对接口与语义。cuBLAS、cuDNN 也用于 NVIDIA 性能对照。通过 cuBLAS 13.4.0 的 SGEMM 输入输出观察长归约的分段边界，用于评估 Vulkan 权重梯度分段与 FP32 舍入误差的关系。使用 [PyTorch Profiler](https://docs.pytorch.org/docs/stable/profiler.html) 记录 cuBLAS 13.4.0 的 SIMT SGEMM 内核名称、网格、线程数与共享内存用量，作为 Vulkan 双缓冲分块和归约段数的参考。
 - [rocBLAS](https://rocm.docs.amd.com/projects/rocBLAS/en/latest/) 和 [MIOpen](https://rocm.docs.amd.com/projects/MIOpen/en/latest/) 用于 AMD 设备的矩阵乘法与神经网络算子对照。
 
 ## 模型与测试形状

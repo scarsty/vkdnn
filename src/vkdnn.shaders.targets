@@ -117,7 +117,7 @@
     <VkDnnShader Include="winograd_filter_transform_f23" Source="ops\winograd_filter_transform.comp" Flags="-O -DVKDNN_FILTER_F23=1" />
     <VkDnnShader Include="winograd_filter_product_f23" Source="ops\winograd_filter_product.comp" Flags="-O -DVKDNN_FILTER_F23=1" />
     <VkDnnShader Include="winograd_filter_fold_f23" Source="ops\winograd_filter_fold.comp" Flags="-O -DVKDNN_FILTER_F23=1" />
-    <VkDnnShader Include="convolution_dx_stride2_grouped;gemm_batch_strip;gemm_nt_row_panel;gemm_tn_stripe;layer_subgroup;point_plane_vector;vertical_patch" Preserve="true" />
+    <VkDnnShader Include="convolution_dx_stride2_grouped;gemm_batch_strip;gemm_nt_row_panel;gemm_tn_stripe;gemm_tn_double_buffer;linear_double_buffer;gemm_nt_double_buffer;layer_subgroup;point_plane_vector;vertical_patch" Preserve="true" />
     <VkDnnShader Include="activation_sine_step;activation_unary_vector;batch_channel_strips;bias_column_reduce;convolution_dx_patch_fold;convolution_dx_phase_strip;gemm_nt_shallow_panel;layer_gradient_strip;layout_matrix_tile;pool_gradient_tile;pool_window;softmax_strips" Preserve="true" />
     <VkDnnShader Update="gemm_nn_short_row_panel;gemm_nn_short_row_panel_address;gemm_nn_short_row_panel_address_bias" ExtraInputs="ops\gemm_nn_short_row_panel.glsl" />
     <VkDnnShader Update="gemm_nt_split_panel;gemm_nt_split_tall" ExtraInputs="ops\gemm_nt_split.glsl" />

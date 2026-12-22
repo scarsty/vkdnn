@@ -39,6 +39,95 @@ void writeFinal(uint group)
     dst[VKDNN_INDEX(p.cOffset + weight)] = value;
 }
 
+layout(constant_id = 0) const uint strip = 0;
+layout(constant_id = 3) const uint iw = 1;
+layout(constant_id = 4) const uint ih = 1;
+layout(constant_id = 5) const uint ow = 1;
+layout(constant_id = 6) const uint oh = 1;
+
+// Each subgroup owns one input channel, up to four outputs and one slice of NHW.
+void filterPatch(uint group)
+{
+    uint kg = p.k / p.groups, tiles = (kg + 3) / 4, pairs = p.c * tiles;
+    uint index = group * 4 + gl_SubgroupID;
+    uint part = index / pairs, pair = index % pairs;
+    if (part >= p.nan) { return; }
+    uint ic = pair / tiles, oc = ic / p.fc * kg + pair % tiles * 4, valid = min(4u, kg - pair % tiles * 4);
+    uint taps = strip > 1 ? strip : 9;
+    uint area = strip > 1 ? oh * ow : p.oh * p.ow, lane = gl_SubgroupInvocationID;
+    vec4 acc[25];
+    [[unroll]] for (uint t = 0; t < taps; ++t) { acc[t] = vec4(0); }
+    for (uint pos = part * 32 + lane; pos < p.n * area; pos += p.nan * 32)
+    {
+        uint n = pos / area, site = pos % area;
+        uint widthOut = strip > 1 ? ow : p.ow;
+        uint row = site / widthOut * p.sh, col = site % widthOut * p.sw;
+        uint addr = p.bOffset + (n * p.k + oc) * area + site;
+        vec4 grad = vec4(0);
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            if (j < valid) { grad[j] = dy[VKDNN_INDEX(addr + j * area)]; }
+        }
+        [[unroll]] for (uint t = 0; t < taps; ++t)
+        {
+            uint r = row + t / 3 - 1, c = col + t % 3 - 1;
+            if (strip >= 16)
+            {
+                uint width = strip == 16 ? 4 : 5;
+                r = row + t / width - p.ph;
+                c = col + t % width - p.pw;
+            }
+            else if (strip > 1)
+            {
+                r = row + (p.kw == 1 ? t : 0) - p.ph;
+                c = col + (p.kh == 1 ? t : 0) - p.pw;
+            }
+            if (r < p.h && c < p.w)
+            {
+                uint at = p.aOffset + ((n * p.c + ic) * p.h + r) * p.w + c;
+                acc[t] = fma(vec4(x[VKDNN_INDEX(at)]), grad, acc[t]);
+            }
+        }
+    }
+    [[unroll]] for (uint t = 0; t < taps; ++t)
+    {
+        vec4 result = subgroupAdd(acc[t]);
+        if (lane == 0)
+        {
+            uint dstAt = part * p.count + (oc * p.fc + ic % p.fc) * taps + t;
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                if (j < valid) { dst[VKDNN_INDEX(dstAt + j * taps * p.fc)] = result[j]; }
+            }
+        }
+    }
+}
+
+// Four adjacent taps share dY and the clipping test for the input row.
+void filterStrip(uint group)
+{
+    uint strips = (p.kw + 3) / 4, rows = p.k * p.fc * p.kh;
+    uint index = group * 4 + gl_SubgroupID;
+    uint part = index / (strips * rows), row = index / strips % rows, col = index % strips * 4;
+    if (part >= p.nan) { return; }
+    uint oc = row / p.kh / p.fc, ic = oc / (p.k / p.groups) * p.fc + row / p.kh % p.fc;
+    uint area = oh * ow, lane = gl_SubgroupInvocationID;
+    vec4 acc = vec4(0);
+    for (uint pos = part * 32 + lane; pos < p.n * area; pos += p.nan * 32)
+    {
+        uint n = pos / area, site = pos % area;
+        uint r = site / ow * p.sh + row % p.kh - p.ph, c = site % ow * p.sw + col - p.pw;
+        if (r >= ih) { continue; }
+        float grad = dy[VKDNN_INDEX(p.bOffset + (n * p.k + oc) * area + site)];
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            if (c + j < iw) { acc[j] = fma(x[VKDNN_INDEX(p.aOffset + ((n * p.c + ic) * ih + r) * iw + c + j)], grad, acc[j]); }
+        }
+    }
+    vec4 result = subgroupAdd(acc);
+    if (lane < 4 && col + lane < p.kw) { dst[VKDNN_INDEX(part * p.count + row * p.kw + col + lane)] = result[lane]; }
+}
+
 void main()
 {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -47,12 +136,25 @@ void main()
         writeFinal(group);
         return;
     }
-    uint inputTiles = (p.c + 7) / 8, outputTiles = (p.k + 7) / 8, tiles = inputTiles * outputTiles;
+    if (strip == 1)
+    {
+        filterStrip(group);
+        return;
+    }
+    if (p.kh == 3 || strip > 1)
+    {
+        filterPatch(group);
+        return;
+    }
+    uint outputs = p.k / p.groups;
+    uint inputTiles = (p.fc + 7) / 8, outputTiles = (outputs + 7) / 8;
+    uint tiles = inputTiles * outputTiles * p.groups;
     uint part = group / tiles, tile = group % tiles;
     if (part >= p.nan) { return; }
     uint ic = (tile % inputTiles) * 8 + (gl_SubgroupID % 2) * 4;
-    uint oc = (tile / inputTiles) * 8 + (gl_SubgroupID / 2) * 4;
-    if (ic >= p.c || oc >= p.k) { return; }
+    uint g = tile / inputTiles / outputTiles;
+    uint oc = (tile / inputTiles % outputTiles) * 8 + (gl_SubgroupID / 2) * 4;
+    if (ic >= p.fc || oc >= outputs) { return; }
     uint lane = gl_SubgroupInvocationID, area = p.oh * p.ow;
     uint begin = part * 256, end = begin + min(256u, p.n * area - begin);
     uint batch = begin / area, pos = begin % area;
@@ -60,18 +162,18 @@ void main()
     for (uint base = begin; base < end; ++batch)
     {
         uint len = min(area - pos, end - base);
-        uint inBase = p.aOffset + (batch * p.c + ic) * area + pos + lane;
-        uint outBase = p.bOffset + (batch * p.k + oc) * area + pos + lane;
+        uint inBase = p.aOffset + (batch * p.c + g * p.fc + ic) * area + pos + lane;
+        uint outBase = p.bOffset + (batch * p.k + g * outputs + oc) * area + pos + lane;
         for (uint offset = 0; offset < len; offset += 32)
         {
             vec4 a = vec4(0.0);
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
-                if (ic + j < p.c) { a[j] = x[VKDNN_INDEX(inBase + j * area + offset)]; }
+                if (ic + j < p.fc) { a[j] = x[VKDNN_INDEX(inBase + j * area + offset)]; }
             }
             [[unroll]] for (uint r = 0; r < 4; ++r)
             {
-                if (oc + r < p.k)
+                if (oc + r < outputs)
                 {
                     float b = dy[VKDNN_INDEX(outBase + r * area + offset)];
                     acc[r] = fma(vec4(b), a, acc[r]);
@@ -84,9 +186,9 @@ void main()
     [[unroll]] for (uint r = 0; r < 4; ++r)
     {
         vec4 reduced = subgroupAdd(acc[r]);
-        if (lane < 4 && ic + lane < p.c && oc + r < p.k)
+        if (lane < 4 && ic + lane < p.fc && oc + r < outputs)
         {
-            dst[VKDNN_INDEX(part * p.count + (oc + r) * p.c + ic + lane)] = reduced[lane];
+            dst[VKDNN_INDEX(part * p.count + (g * outputs + oc + r) * p.fc + ic + lane)] = reduced[lane];
         }
     }
 }

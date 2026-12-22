@@ -17,9 +17,11 @@ layout(push_constant) uniform Params
 p;
 
 // Use the same specialization layout as the patch-panel overlap sum.
-layout(constant_id = 0) const uint taps = 9u;
-layout(constant_id = 1) const uint channels = 1u;
-layout(constant_id = 2) const uint depth = 1u;
+layout(constant_id = 0) const uint geometry = 9u;
+const uint taps = geometry & 32767u, groups = (geometry >> 16) + 1u;
+layout(constant_id = 1) const uint inputCount = 1u;
+layout(constant_id = 2) const uint outputCount = 1u;
+const uint channels = inputCount / groups, depth = outputCount / groups;
 layout(constant_id = 5) const uint outWidth = 1u;
 layout(constant_id = 6) const uint outHeight = 1u;
 layout(constant_id = 9) const uint pitch = 1u;
@@ -32,7 +34,9 @@ void main()
 {
     uint lane = gl_LocalInvocationID.x;
     uint k = lane / 16u, x = lane % 16u;
-    uint col = gl_WorkGroupID.y * 16u, row = gl_WorkGroupID.x * 16u;
+    uint tiles = (channels * taps + 63) / 64;
+    uint group = gl_WorkGroupID.y / tiles;
+    uint col = gl_WorkGroupID.y % tiles * 16u, row = gl_WorkGroupID.x * 16u;
     uint area = outHeight * outWidth;
     uint pos = 4u * (row + x);
     uint tap = 4u * (col + x);
@@ -40,11 +44,47 @@ void main()
 
     // The four spatial samples may straddle two images. Map each one
     // separately before advancing through the output channels.
+    if ((geometry & 32768u) != 0)
+    {
+        uint q = lane / 8, colBlock = gl_WorkGroupID.y * 8;
+        uint site = gl_WorkGroupID.x * 32 + lane % 8 * 4, z = lane % 8;
+        uint address[4];
+        [[unroll]] for (uint t = 0; t < 4; ++t)
+        {
+            uint idx = min(site + t, batch * area - 1);
+            address[t] = p.bOffset + idx / area * depth * area + idx % area;
+        }
+        vec4 sums[2] = vec4[2](vec4(0), vec4(0));
+        for (uint base = 0; base < depth; base += 16)
+        {
+            uint oc = min(base + q, depth - 1);
+            vec4 g, f;
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                g[j] = dy[VKDNN_INDEX(address[j] + oc * area)];
+                f[j] = weights[VKDNN_INDEX(p.aOffset + oc * width + (colBlock + z) * 4 + j)];
+            }
+            gradients[q][z] = base + q < depth ? g : vec4(0);
+            filters[q][z] = base + q < depth ? f : vec4(0);
+            barrier();
+            [[unroll]] for (uint j = 0; j < 16; j++)
+            {
+                vec4 a = gradients[j][z], b = filters[j][q / 2];
+                sums[0] = fma(a, vec4(b[q % 2 * 2]), sums[0]);
+                sums[1] = fma(a, vec4(b[q % 2 * 2 + 1]), sums[1]);
+            }
+            barrier();
+        }
+        uint dest = (colBlock * 4 + q * 2) * (pitch / 4) + site / 4;
+        products[VKDNN_INDEX(dest)] = sums[0];
+        products[VKDNN_INDEX(dest + pitch / 4)] = sums[1];
+        return;
+    }
     uint index[4];
     [[unroll]] for (uint t = 0; t < 4; ++t)
     {
         uint idx = min(pos + t, batch * area - 1u);
-        index[t] = p.bOffset + (idx / area) * area * depth + idx % area;
+        index[t] = p.bOffset + ((idx / area) * outputCount + group * depth) * area + idx % area;
     }
     precise vec4 acc[8];
     [[unroll]] for (uint i = 0; i < 8; ++i)
@@ -66,7 +106,7 @@ void main()
             [[unroll]] for (uint t = 0; t < 4; ++t)
             {
                 v[t] = dy[VKDNN_INDEX(index[t] + oc * area)];
-                u[t] = weights[VKDNN_INDEX(p.aOffset + oc * width + min(tap + t, width - 1u))];
+                u[t] = weights[VKDNN_INDEX(p.aOffset + (group * depth + oc) * width + min(tap + t, width - 1u))];
             }
             gradients[bank + z][x] = base + z < depth ? v : vec4(0);
             filters[bank + z][x] = base + z < depth ? u : vec4(0);
@@ -84,9 +124,10 @@ void main()
         if (step != 8u) { barrier(); }
     }
     uint stride = pitch / 4u;
-    uint start = (col * 4u + k * 8u) * stride + row + x;
+    uint first = col * 4u + k * 8u;
+    uint start = (group * width + first) * stride + row + x;
     [[unroll]] for (uint j = 0; j < 8; ++j)
     {
-        products[VKDNN_INDEX(start + j * stride)] = acc[j];
+        if (groups == 1 || first + j < width) { products[VKDNN_INDEX(start + j * stride)] = acc[j]; }
     }
 }

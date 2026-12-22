@@ -38,13 +38,21 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
 #include "expert_linear_index64_spv.inc"
             ;
         static constexpr ShaderBinary expert[] = { code32, code64 };
+        // Aligned SwiGLU reads four interleaved gate/value pairs per lane.
+        StepParams stage = p;
+        if (p.op == TrainingStep::swiglu && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
+            && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0)
+        {
+            stage.width = 4;
+            groups = (p.rows / 4 + 63) / 64;
+        }
         const auto& limits = context->properties.limits;
         uint32_t gx = std::min(groups, limits.maxComputeWorkGroupCount[0]), gy = (groups - 1) / gx + 1;
         if (gy > limits.maxComputeWorkGroupCount[1])
         {
             return vkdnnErrorNotSupported;
         }
-        return dispatchBuffers(context, buffers, 5, expert, &p, sizeof(p), gx, gy, uint32_t(p.op));
+        return dispatchBuffers(context, buffers, 5, expert, &stage, sizeof(stage), gx, gy, uint32_t(p.op));
     }
     if (p.op >= TrainingStep::streamStats)
     {

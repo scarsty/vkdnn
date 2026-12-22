@@ -9,7 +9,7 @@ layout(binding = 2, std430) buffer Output { float outValue[]; };
 #ifdef POINT_FILTER
 layout(push_constant) uniform Parameters
 {
-    uint area, channels, outputs, batches, parts, srcOffset, weightOffset;
+    uint area, channels, outputs, batches, parts, srcOffset, weightOffset, groups, blockSize;
 }
 p;
 shared float aPanel[32][33];
@@ -19,17 +19,62 @@ void main()
 {
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
     uint lane = gl_LocalInvocationIndex, tile = gl_WorkGroupID.y, part = tile % p.parts;
-    uint ic = gl_WorkGroupID.x * 32, oc = tile / p.parts * 32;
-    uint span = p.batches * p.area / p.parts;
-    vec4 sum = vec4(0);
-    for (uint base = part * span; base < (part + 1) * span; base += 32)
+    uint channels = p.channels / p.groups, outputs = p.outputs / p.groups;
+    // Wide groups reuse each spatial load across four input and four output channels per thread.
+    if (p.blockSize == 64)
     {
-        uint batch = base / p.area, pos = base % p.area;
+        uint count = channels * p.outputs;
+        uint tiles = (outputs + 63) / 64, group = tile / p.parts / tiles;
+        uint ic = gl_WorkGroupID.x * 64, oc = tile / p.parts % tiles * 64;
+        uint chunks = (p.area + 15) / 16;
+        vec4 acc[4];
+        for (uint i = 0; i < 4; ++i) { acc[i] = vec4(0); }
+        for (uint chunk = part; chunk < p.batches * chunks; chunk += p.parts)
+        {
+            uint batch = chunk / chunks, pos = chunk % chunks * 16 + lane % 16;
+            for (uint q = 0; q < 4; ++q)
+            {
+                uint j = lane / 16 + q * 16;
+                uint r = j % 32, col = lane % 16 + j / 32 * 16;
+                aPanel[r][col] = ic + j < channels && pos < p.area ? src[VKDNN_INDEX(p.srcOffset + (batch * p.channels + group * channels + ic + j) * p.area + pos)] : 0;
+                bPanel[r][col] = oc + j < outputs && pos < p.area ? weight[VKDNN_INDEX(p.weightOffset + (batch * p.outputs + group * outputs + oc + j) * p.area + pos)] : 0;
+            }
+            barrier();
+            for (uint s = 0; s < 16; ++s)
+            {
+                vec4 a = vec4(aPanel[x][s], aPanel[x + 16][s], aPanel[x][s + 16], aPanel[x + 16][s + 16]);
+                vec4 b = vec4(bPanel[y][s], bPanel[y + 16][s], bPanel[y][s + 16], bPanel[y + 16][s + 16]);
+                for (uint i = 0; i < 4; ++i) { acc[i] = fma(a, vec4(b[i]), acc[i]); }
+            }
+            barrier();
+        }
+        for (uint i = 0; i < 4; ++i)
+        {
+            for (uint j = 0; j < 4; ++j)
+            {
+                uint ci = ic + x + j * 16, co = oc + y + i * 16;
+                if (ci < channels && co < outputs) { outValue[VKDNN_INDEX(part * count + (group * outputs + co) * channels + ci)] = acc[i][j]; }
+            }
+        }
+        return;
+    }
+    uint tiles = (outputs + 31) / 32, group = tile / p.parts / tiles;
+    uint ic = gl_WorkGroupID.x * 32, oc = tile / p.parts % tiles * 32;
+    uint chunks = (p.area + 31) / 32;
+    vec4 sum = vec4(0);
+    // Assign whole spatial tiles to splits so a tail never reads into the next channel.
+    uint total = p.batches * chunks;
+    uint first = p.groups == 1 ? part * (total / p.parts) : part;
+    uint end = p.groups == 1 ? first + total / p.parts : total;
+    uint step = p.groups == 1 ? 1 : p.parts;
+    for (uint chunk = first; chunk < end; chunk += step)
+    {
+        uint batch = chunk / chunks, pos = chunk % chunks * 32;
         for (uint q = 0; q < 4; ++q)
         {
             uint j = lane / 32 + q * 8, s = lane % 32;
-            aPanel[j][s] = ic + j < p.channels ? src[VKDNN_INDEX(p.srcOffset + (batch * p.channels + ic + j) * p.area + pos + s)] : 0;
-            bPanel[j][s] = oc + j < p.outputs ? weight[VKDNN_INDEX(p.weightOffset + (batch * p.outputs + oc + j) * p.area + pos + s)] : 0;
+            aPanel[j][s] = ic + j < channels && pos + s < p.area ? src[VKDNN_INDEX(p.srcOffset + (batch * p.channels + group * channels + ic + j) * p.area + pos + s)] : 0;
+            bPanel[j][s] = oc + j < outputs && pos + s < p.area ? weight[VKDNN_INDEX(p.weightOffset + (batch * p.outputs + group * outputs + oc + j) * p.area + pos + s)] : 0;
         }
         barrier();
         for (uint s = 0; s < 32; ++s)
@@ -43,7 +88,7 @@ void main()
     for (uint i = 0; i < 4; ++i)
     {
         uint ci = ic + x + (i % 2) * 16, co = oc + y + (i / 2) * 16;
-        if (ci < p.channels && co < p.outputs) { outValue[VKDNN_INDEX((co * p.channels + ci) * p.parts + part)] = sum[i]; }
+        if (ci < channels && co < outputs) { outValue[VKDNN_INDEX(((group * outputs + co) * channels + ci) * p.parts + part)] = sum[i]; }
     }
 }
 #else
