@@ -15,6 +15,12 @@ p;
 
 vec4 evaluate(vec4 v)
 {
+    if (mode == 2)
+    {
+        vec4 e = exp(-2.0 * min(abs(v), vec4(80.0)));
+        vec4 result = sign(v) * (1.0 - e) / (1.0 + e);
+        return mix(result, v, mix(lessThan(abs(v), vec4(0.0001)), bvec4(true), isnan(v)));
+    }
     if (mode == 14) { return abs(v); }
     if (mode == 7) { return mix(v, p.coef * v, lessThan(v, vec4(0))); }
     if (mode == 8)

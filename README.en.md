@@ -46,17 +46,17 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 | Shapes passing all three β=0 directions | 1000 | 299 | 29.9% | 267 (26.7%) | 177.52× |
 | Matrix operations | 296 | 260 | 87.8% | 215 (72.6%) | 1.47× |
 | Normalization | 66 | 66 | 100.0% | 66 (100.0%) | 0.98× |
-| Activation | 566 | 558 | 98.6% | 538 (95.1%) | 2.74× |
+| Activation | 566 | 561 | 99.1% | 547 (96.6%) | 1.12× |
 | Pooling | 102 | 102 | 100.0% | 101 (99.0%) | 1.01× |
 | Tensor concatenation | 26 | 26 | 100.0% | 26 (100.0%) | 0.86× |
 | Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) | 0.90× |
-| Elementwise operations | 42 | 39 | 92.9% | 38 (90.5%) | 2.53× |
+| Elementwise operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.92× |
 | Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.94× |
-| Non-convolution total | 1184 | 1137 | 96.0% | 1070 (90.4%) | 2.74× |
+| Non-convolution total | 1184 | 1143 | 96.5% | 1083 (91.5%) | 1.47× |
 
 AMD convolution uses a fixed minimum valid MIOpen time per case, retaining existing historical baselines. The worst ratio is the largest of the three-round peak times divided by their respective baselines across valid cases. Other AMD rows use the maximum ratio from the latest complete run for each group.
 
-On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Other slow cases include some matrix products, AddMM gradients, and a few activation and elementwise operations. See the [AMD performance report](docs/AMD.md).
+On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Other slow cases include some matrix products, AddMM gradients, and a few activations. See the [AMD performance report](docs/AMD.md).
 
 ## Development Roadmap
 

@@ -227,7 +227,20 @@ NVIDIA 的 suite/bench.py 覆盖 core.measure。conv.py 虽根据耗时设置 co
 ## 非卷积 1,184 项 · 2026-12-21
 
 <a id="unary-vector"></a>
-### 非卷积按行复测
+### 2026-12-22 激活和逐元素复测
+
+在 607e9c0 上，AMD 的短轴加法归约按相邻列分配线程，宽度不超过 4 时保留偶数、奇数分组求和顺序。对齐的 FP32 tanh 前向使用向量计算，sigmoid 和 tanh 反向从保存的前向输出计算导数。NVIDIA 选路保持不变。
+
+| 类别 | 数值通过 | 达标 | 更快 | 最大耗时比 |
+|---|---:|---:|---:|---:|
+| 激活 | 566/566 | 561 | 547 | 1.12× |
+| 逐元素 | 42/42 | 42 | 42 | 0.92× |
+
+各行以单个常驻进程执行，分别为 PID 9588 和 16664。按非卷积原有协议，取每端 10 个窗口的中位数。沿用其余六行历史结果后，合计达标 1143/1184，更快 1083/1184。激活未达标索引为 78、999、1001、1003、1007。此前 ELU 542 的高倍率在改动前已未复现。
+
+同场专项中，广播加法反向 411、479、489 的 Vulkan 耗时分别从 66.68、37.94、38.45 降至 14.25、13.98、14.68 微秒。激活反向和训练步骤测试通过同步验证。原始记录在 `C:/project/experiments/vkdnn-tests/nonconv-607e9c0` 下的 base、new、activation 和 elementwise 目录。
+
+### 2026-12-21 非卷积按行复测
 
 对 `tests/amd_other_compare.cmd` 传入 `--category activation` 等参数，只在一个常驻进程内测该行的全部原始索引，输出在 `build/amd-other/activation`。支持 matrix、normalization、activation、pooling、concat、transform、elementwise、statistics。README 采用各行最近一次完整结果的合计，下面的全表记录作为历史基线。
 

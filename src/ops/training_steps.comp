@@ -662,6 +662,20 @@ void trainingUtility(uint block, uint lane)
 void main()
 {
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
+    if (variant == 256u)
+    {
+        // Adjacent lanes own adjacent columns. Match the 64-lane tree's even/odd sums.
+        uint row = block * 64 + l;
+        if (row >= p.rows) { return; }
+        uint base = row / p.inner * p.width * p.inner + row % p.inner;
+        precise float even = 0.0 + X(base);
+        precise float odd = 0.0;
+        if (p.width >= 2) { odd += X(base + p.inner); }
+        if (p.width >= 3) { even += X(base + 2 * p.inner); }
+        if (p.width >= 4) { odd += X(base + 3 * p.inner); }
+        Y(row) = even + odd;
+        return;
+    }
     if (op >= planCountOp)
     {
 #ifdef SELECT_SUBGROUP

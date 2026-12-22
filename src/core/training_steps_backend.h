@@ -29,6 +29,13 @@ static constexpr uint32_t selection64[] =
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles)
 {
     static constexpr ShaderBinary code[] = { trainingSteps32, trainingSteps64 };
+    if (p.op == TrainingStep::add && p.width <= 4 && p.inner >= 64
+        && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd)
+    {
+        const uint32_t tiles = (p.rows - 1) / 64 + 1;
+        const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, 256u);
+    }
     if (p.op >= TrainingStep::swiglu)
     {
         static constexpr uint32_t code32[] =

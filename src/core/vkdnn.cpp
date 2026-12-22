@@ -2568,6 +2568,17 @@ static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vk
 vkdnnError_t vkdnn::activationBackwardBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y,
     vkdnnMemory_t dy, vkdnnMemory_t dx, const ActivationBackwardParams& params)
 {
+    // Sigmoid and tanh differentiate the saved, unscaled forward output.
+    if ((params.mode == VKDNN_ACTIVATION_SIGMOID || params.mode == VKDNN_ACTIVATION_TANH)
+        && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd
+        && params.alpha == 1 && params.beta == 0
+        && ((params.count | params.yOffset | params.dyOffset | params.dxOffset) & 3u) == 0)
+    {
+        auto saved = params;
+        saved.xOffset = params.yOffset;
+        vkdnnMemory_t buffers[] = { y, dy, dx };
+        return dispatchExtendedActivationBackward(context, buffers, saved);
+    }
     if (useExtendedActivationVectors(params.mode, params.count, params.xOffset | params.dyOffset | params.dxOffset, params.alpha))
     {
         vkdnnMemory_t buffers[] = { x, dy, dx };
@@ -3001,7 +3012,8 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
     vkdnnMemory_t buffers[] = { x, y };
     const auto vendor = deviceVendorFromId(context->properties.vendorID);
     if (params.op == 0 && (vendor == DeviceVendor::Amd || vendor == DeviceVendor::Nvidia) && context->preserveFloat32
-        && ((params.mode >= VKDNN_ACTIVATION_LEAKY_RELU && params.mode <= VKDNN_ACTIVATION_SIN_PLUS)
+        && ((vendor == DeviceVendor::Amd && params.mode == VKDNN_ACTIVATION_TANH)
+            || (params.mode >= VKDNN_ACTIVATION_LEAKY_RELU && params.mode <= VKDNN_ACTIVATION_SIN_PLUS)
             || (params.mode >= VKDNN_ACTIVATION_ZIGZAG && params.mode <= VKDNN_ACTIVATION_SOFTPLUS))
         && params.alpha == 1 && params.beta == 0 && ((params.count | params.xOffset | params.yOffset) & 3u) == 0
         && context->properties.limits.maxComputeWorkGroupSize[0] >= 128 && context->properties.limits.maxComputeWorkGroupInvocations >= 128)
