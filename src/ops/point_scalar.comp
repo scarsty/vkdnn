@@ -309,7 +309,7 @@ void phaseRect()
 // One lane owns a site. dX transposes the group weights and reverses taps.
 void smallGroup()
 {
-    const bool dx = variant == 51, line = variant == 59;
+    const bool dx = variant == 51 || variant == 64, line = variant == 59 || variant == 64;
     const uint kh = line ? (fixedGroupDepth & 15) + 1 : 3;
     const uint kw = line ? ((fixedGroupDepth >> 4) & 15) + 1 : 3;
     const uint sw = line ? fixedGroupDepth >> 16 : fixedStride;
@@ -328,16 +328,25 @@ void smallGroup()
     {
         uint row = pos / width * fixedStride + tap / kw - (line ? p.ph : 1);
         uint col = pos % width * sw + tap % kw - (line ? p.pw : 1);
-        if (row < fixedInputHeight && col < fixedInputWidth)
+        if (variant == 64)
+        {
+            row = pos / width + p.ph - tap / kw;
+            col = pos % width + p.pw - tap % kw;
+            if (row % fixedStride != 0 || col % sw != 0) { continue; }
+            row /= fixedStride;
+            col /= sw;
+        }
+        if (row < (dx ? fixedOutputHeight : fixedInputHeight) && col < (dx ? fixedOutputWidth : fixedInputWidth))
         {
             [[unroll]] for (uint i = 0; i < depth; ++i)
             {
                 uint at = ((ng * depth + i) * fixedInputHeight + row) * fixedInputWidth + col;
+                if (dx) { at = ((ng * depth + i) * fixedOutputHeight + row) * fixedOutputWidth + col; }
                 float value = dx ? w[VKDNN_INDEX(p.bOffset + at)] : x[VKDNN_INDEX(p.aOffset + at)];
                 [[unroll]] for (uint o = 0; o < outputs; ++o)
                 {
                     uint f = (group * filters + (dx ? i : o)) * fc + (dx ? o : i);
-                    uint wi = f * kh * kw + (dx ? 8 - tap : tap);
+                    uint wi = f * kh * kw + (dx && !line ? 8 - tap : tap);
                     float weight = dx ? x[VKDNN_INDEX(p.aOffset + wi)] : w[VKDNN_INDEX(p.bOffset + wi)];
                     sums[o] = fma(value, weight, sums[o]);
                 }
@@ -415,7 +424,7 @@ void spatialStrip()
 // A 64-site tile shares up to 64 filters, loading 16 reduction terms per step.
 uint tileWeight(uint k, uint z, uint depth, uint taps)
 {
-    if (variant == 56) { return (z / taps * fixedFilters + k) * taps + taps - 1 - z % taps; }
+    if (variant == 56 || variant == 72) { return (z / taps * fixedFilters + k) * taps + taps - 1 - z % taps; }
     return k * depth + z;
 }
 
@@ -423,32 +432,35 @@ void filterTile()
 {
     const uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1;
     const uint depth = fixedChannels * kh * kw, area = fixedOutputHeight * fixedOutputWidth;
-    const uint perLane = (fixedFilters + 7) / 8;
-    uint n = gl_WorkGroupID.y;
+    const uint blocks = fixedFilters > 64 ? (fixedFilters + 31) / 32 : 1;
+    const uint perLane = blocks > 1 ? 4 : (fixedFilters + 7) / 8;
+    uint first = (gl_WorkGroupID.y % blocks) * 32;
+    const uint parts = variant >= 68 ? fixedGroupCount : 1;
+    uint n = gl_WorkGroupID.y / blocks / parts, part = gl_WorkGroupID.y % parts;
     uint lane = gl_LocalInvocationIndex, pos = gl_WorkGroupID.x * 64;
     vec4 sums[8];
     [[unroll]] for (uint j = 0; j < perLane; j++) { sums[j] = vec4(0); }
-    for (uint base = 0; base < depth; base += 32)
+    for (uint base = part * 32; base < depth; base += parts * 32)
     {
         [[unroll]] for (uint block = 0; block < 32; block += 16)
         {
-            uint z = base + block + lane / 8;
+            uint z = base + block + lane % 16;
             vec4 weights = vec4(0);
             [[unroll]] for (uint l = 0; l < 4; l++)
             {
-                uint k = lane % 8 + 8 * l;
+                uint k = first + lane / 16 + 8 * l;
                 if (k < fixedFilters && z < depth) { weights[l] = w[VKDNN_INDEX(p.bOffset + tileWeight(k, z, depth, kh * kw))]; }
             }
-            bb[block + lane / 8][lane % 8] = weights;
+            bb[block + lane % 16][lane / 16] = weights;
             if (perLane > 4)
             {
                 vec4 upper = vec4(0);
                 [[unroll]] for (uint l = 0; l < 4; l++)
                 {
-                    uint k = 32 + lane % 8 + 8 * l;
+                    uint k = 32 + lane / 16 + 8 * l;
                     if (k < fixedFilters && z < depth) { upper[l] = w[VKDNN_INDEX(p.bOffset + tileWeight(k, z, depth, kh * kw))]; }
                 }
-                bb[block + lane / 8][lane % 8 + 8] = upper;
+                bb[block + lane % 16][lane / 16 + 8] = upper;
             }
             [[unroll]] for (uint m = 0; m < 2; m++)
             {
@@ -457,12 +469,21 @@ void filterTile()
                 [[unroll]] for (uint l = 0; l < 4; l++)
                 {
                     uint site = pos + lane % 16 + l * 16;
-                    site = min(site, area - 1);
-                    uint row = site / fixedOutputWidth, col = site % fixedOutputWidth;
-                    const uint pitch = fixedOutputWidth + kw - 1;
-                    const uint height = fixedOutputHeight + kh - 1;
-                    uint at = ((n * fixedChannels + d / (kh * kw)) * height + row) * pitch + col + tap / kw * pitch + tap % kw;
-                    if (depth % 32 == 0 || d < depth) { v[l] = x[VKDNN_INDEX(at)]; }
+                    uint image = n;
+                    if (variant == 69)
+                    {
+                        image = min(site / area, fixedBatchCount - 1);
+                        site %= area;
+                    }
+                    else
+                    {
+                        site = min(site, area - 1);
+                    }
+                    uint row = site / fixedOutputWidth * fixedStride, col = site % fixedOutputWidth * (fixedGroupDepth >> 16);
+                    const uint pitch = (fixedOutputWidth - 1) * (fixedGroupDepth >> 16) + (kw - 1) * ((fixedGroupDepth >> 12) & 15) + 1;
+                    const uint height = (fixedOutputHeight - 1) * fixedStride + (kh - 1) * ((fixedGroupDepth >> 8) & 15) + 1;
+                    uint at = ((image * fixedChannels + d / (kh * kw)) * height + row) * pitch + col + (tap / kw * pitch + tap % kw) * ((fixedGroupDepth >> 8) & 15);
+                    if (depth % 32 == 0 || d < depth) { v[l] = x[VKDNN_INDEX(p.aOffset + at)]; }
                 }
                 aa[block + lane / 16 + 8 * m][lane % 16] = v;
             }
@@ -481,13 +502,24 @@ void filterTile()
     }
     [[unroll]] for (uint j = 0; j < perLane; j++)
     {
-        uint k = lane / 16 + 8 * j;
+        uint k = first + lane / 16 + 8 * j;
         [[unroll]] for (uint l = 0; l < 4; l++)
         {
             uint site = pos + lane % 16 + l * 16;
-            if (k < fixedFilters && site < area)
+            uint image = n;
+            if (variant == 69)
             {
-                uint at = p.cOffset + (n * fixedFilters + k) * area + site;
+                image = site / area;
+                site %= area;
+            }
+            if (k < fixedFilters && site < area && image < fixedBatchCount)
+            {
+                uint at = p.cOffset + (image * fixedFilters + k) * area + site;
+                if (variant >= 68)
+                {
+                    y[VKDNN_INDEX(at + part * p.count)] = sums[j][l];
+                    continue;
+                }
                 float value = p.alpha * sums[j][l];
                 if (p.beta != 0) { value += p.beta * y[VKDNN_INDEX(at)]; }
                 y[VKDNN_INDEX(at)] = value;
@@ -500,7 +532,7 @@ void filterTile()
 void padPlane()
 {
     const uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1;
-    const uint pitch = fixedOutputWidth + kw - 1, height = fixedOutputHeight + kh - 1;
+    const uint pitch = (fixedOutputWidth - 1) * (fixedGroupDepth >> 16) + (kw - 1) * ((fixedGroupDepth >> 12) & 15) + 1, height = (fixedOutputHeight - 1) * fixedStride + (kh - 1) * ((fixedGroupDepth >> 8) & 15) + 1;
     uint at = gl_GlobalInvocationID.x, plane = gl_WorkGroupID.y;
     if (at >= pitch * height) { return; }
     uint r = at / pitch - p.ph, c = at % pitch - p.pw;
@@ -584,6 +616,12 @@ void depthwisePatch()
     const uint width = dx ? fixedInputWidth : fixedOutputWidth;
     const uint area = width * (dx ? fixedInputHeight : fixedOutputHeight);
     uint site = gl_GlobalInvocationID.x, plane = gl_WorkGroupID.y;
+    if (variant == 67)
+    {
+        plane = plane * 4 + site / 32;
+        site %= 32;
+        if (plane >= fixedChannels * fixedBatchCount) { return; }
+    }
     const uint stride = (fixedOutputWidth - 1) * sw + kw;
     if (variant == 63)
     {
@@ -602,13 +640,13 @@ void depthwisePatch()
         uint row = dx ? r + p.ph - i : r * fixedStride + i - p.ph;
         if (dx && row % fixedStride != 0) { continue; }
         if (dx) { row /= fixedStride; }
-        if (variant < 62 && row >= (dx ? fixedOutputHeight : fixedInputHeight)) { continue; }
+        if ((variant < 62 || variant == 67) && row >= (dx ? fixedOutputHeight : fixedInputHeight)) { continue; }
         [[unroll]] for (uint j = 0; j < kw; ++j)
         {
             uint col = dx ? c + p.pw - j : c * sw + j - p.pw;
             if (dx && col % sw != 0) { continue; }
             if (dx) { col /= sw; }
-            if (variant < 62 && col >= (dx ? fixedOutputWidth : fixedInputWidth)) { continue; }
+            if ((variant < 62 || variant == 67) && col >= (dx ? fixedOutputWidth : fixedInputWidth)) { continue; }
             uint tap = (plane % fixedChannels * kh + i) * kw + j;
             uint at = (plane * fixedInputHeight + row) * fixedInputWidth + col;
             if (dx) { at = (plane * fixedOutputHeight + row) * fixedOutputWidth + col; }
@@ -628,9 +666,144 @@ void depthwisePatch()
     y[VKDNN_INDEX(dest)] = value;
 }
 
+// Adjacent patch rows share the same output gradient across the reduction.
+void narrowFilterGradient()
+{
+    const uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1, sw = fixedGroupDepth >> 16, dil = (fixedGroupDepth >> 8) & 15;
+    const uint depth = fixedChannels * kh * kw, area = fixedOutputHeight * fixedOutputWidth, cols = (fixedFilters + 7) / 8;
+    uint l = gl_LocalInvocationIndex, first = gl_WorkGroupID.x * 64, part = gl_WorkGroupID.y;
+    vec4 sum[6];
+    [[unroll]] for (uint j = 0; j < cols; j++) { sum[j] = vec4(0); }
+    uint bank = 0;
+    for (uint base = part * 16; base < area * fixedBatchCount; base += p.mode * 16)
+    {
+        uint token = base + l % 16, n = token / area, site = token % area;
+        uint y0 = site / fixedOutputWidth * fixedStride - p.ph, x0 = site % fixedOutputWidth * sw - p.pw;
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            uint f = first + l / 16 + j * 8, t = f % (kh * kw), r = y0 + t / kw * dil, c = x0 + t % kw * dil;
+            float a = 0;
+            if (n < fixedBatchCount && f < depth && (variant == 71 || (r < fixedInputHeight && c < fixedInputWidth))) { a = x[VKDNN_INDEX(p.aOffset + ((n * fixedChannels + f / (kh * kw)) * fixedInputHeight + r) * fixedInputWidth + c)]; }
+            aa[bank + l % 16][l / 16 + (j / 4) * 8][j % 4] = a;
+        }
+        vec4 grad = vec4(0);
+        vec4 more = vec4(0);
+        [[unroll]] for (uint j = 0; j < cols; j++)
+        {
+            uint k = l / 16 + j * 8;
+            if (n < fixedBatchCount && k < fixedFilters)
+            {
+                float v = w[VKDNN_INDEX(p.bOffset + (n * fixedFilters + k) * area + site)];
+                if (j < 4) { grad[j] = v; }
+                else
+                {
+                    more[j - 4] = v;
+                }
+            }
+        }
+        bb[bank + l % 16][l / 16] = grad;
+        if (cols > 4) { bb[bank + l % 16][8 + l / 16] = more; }
+        barrier();
+        [[unroll]] for (uint t = 0; t < 16; t++)
+        {
+            vec4 a = aa[bank + t][l % 16], b = bb[bank + t][l / 16];
+            [[unroll]] for (uint j = 0; j < cols; j++)
+            {
+                if (j < 4) { sum[j] = fma(a, vec4(b[j]), sum[j]); }
+                else
+                {
+                    sum[j] = fma(a, vec4(bb[bank + t][8 + l / 16][j - 4]), sum[j]);
+                }
+            }
+        }
+        bank ^= 16;
+    }
+    [[unroll]] for (uint j = 0; j < cols; j++)
+    {
+        uint k = l / 16 + j * 8;
+        [[unroll]] for (uint q = 0; q < 4; q++)
+        {
+            uint f = first + l % 16 + q * 8 + (l % 16 / 8) * 24;
+            if (k < fixedFilters && f < depth) { y[VKDNN_INDEX(p.fc + (part * fixedFilters + k) * depth + f)] = sum[j][q]; }
+        }
+    }
+}
+void compactPatchForward()
+{
+    const uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1, sw = fixedGroupDepth >> 16;
+    const uint area = fixedOutputHeight * fixedOutputWidth, depth = fixedChannels / fixedGroupCount, outputs = fixedFilters / fixedGroupCount;
+    uint site = gl_GlobalInvocationID.x, ng = gl_WorkGroupID.y, group = ng % fixedGroupCount;
+    if (site >= area) { return; }
+    uint row = site / fixedOutputWidth * fixedStride - p.ph, col = site % fixedOutputWidth * sw - p.pw;
+    float sums[8];
+    [[unroll]] for (uint k = 0; k < outputs; k++) { sums[k] = 0; }
+    [[unroll]] for (uint c = 0; c < depth; c++)
+    {
+        [[unroll]] for (uint i = 0; i < kh; i++)
+        {
+            [[unroll]] for (uint j = 0; j < kw; j++)
+            {
+                uint addr = ((ng * depth + c) * fixedInputHeight + min(row + i * ((fixedGroupDepth >> 8) & 15), fixedInputHeight - 1)) * fixedInputWidth + min(col + j * ((fixedGroupDepth >> 12) & 15), fixedInputWidth - 1);
+                float a = x[VKDNN_INDEX(p.aOffset + addr)];
+                bool ok = row + i * ((fixedGroupDepth >> 8) & 15) < fixedInputHeight && col + j * ((fixedGroupDepth >> 12) & 15) < fixedInputWidth;
+                [[unroll]] for (uint k = 0; k < outputs; k++)
+                {
+                    uint index = (((group * outputs + k) * depth + c) * kh + i) * kw + j;
+                    float v = fma(a, w[VKDNN_INDEX(p.bOffset + index)], sums[k]);
+                    sums[k] = ok ? v : sums[k];
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint k = 0; k < outputs; k++)
+    {
+        uint at = p.cOffset + (ng * outputs + k) * area + site;
+        float v = p.alpha * sums[k];
+        if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(at)]; }
+        y[VKDNN_INDEX(at)] = v;
+    }
+}
+void pointGradientStrip()
+{
+    const uint area = fixedInputWidth * fixedInputHeight;
+    uint site = gl_GlobalInvocationID.x, channel = gl_WorkGroupID.y * 8, n = channel / fixedChannels;
+    if (site >= area) { return; }
+    float acc[8];
+    [[unroll]] for (uint j = 0; j < 8; j++) { acc[j] = 0; }
+    [[unroll]] for (uint k = 0; k < fixedFilters; k++)
+    {
+        float g = w[VKDNN_INDEX(p.bOffset + (n * fixedFilters + k) * area + site)];
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            acc[j] = fma(g, x[VKDNN_INDEX(p.aOffset + k * fixedChannels + channel % fixedChannels + j)], acc[j]);
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        uint dest = p.cOffset + (channel + j) * area + site;
+        float v = p.alpha * acc[j];
+        if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dest)]; }
+        y[VKDNN_INDEX(dest)] = v;
+    }
+}
 void main()
 {
-    if (variant == 60 || variant == 61 || variant == 62 || variant == 63)
+    if (variant == 70)
+    {
+        pointGradientStrip();
+        return;
+    }
+    if (variant == 66)
+    {
+        compactPatchForward();
+        return;
+    }
+    if (variant == 65 || variant == 71)
+    {
+        narrowFilterGradient();
+        return;
+    }
+    if (variant == 60 || variant == 61 || variant == 62 || variant == 63 || variant == 67)
     {
         depthwisePatch();
         return;
@@ -650,7 +823,7 @@ void main()
         padPlane();
         return;
     }
-    if (variant == 54 || variant == 56)
+    if (variant == 54 || variant == 56 || variant == 68 || variant == 69 || variant == 72)
     {
         filterTile();
         return;
@@ -661,7 +834,7 @@ void main()
         return;
     }
 
-    if (variant == 50 || variant == 51 || variant == 59)
+    if (variant == 50 || variant == 51 || variant == 59 || variant == 64)
     {
         smallGroup();
         return;

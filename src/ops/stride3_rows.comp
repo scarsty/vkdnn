@@ -144,11 +144,12 @@ void main()
         return;
     }
     uint top = block / tiles * 4, n = group / ((p.k + 63) / 64), first = group % ((p.k + 63) / 64) * 64;
-    uint k = lane / 16 * 8;
+    const uint cols = mode == 5 ? 4 : 8;
+    uint k = lane / 16 * cols;
     vec4 old[8];
-    if (mode == 4 && first + k < p.k)
+    if ((mode == 4 || (mode == 5 && p.beta != 0)) && first + k < p.k)
     {
-        [[unroll]] for (uint i = 0; i < 8; i++)
+        [[unroll]] for (uint i = 0; i < cols; i++)
         {
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
@@ -160,7 +161,7 @@ void main()
         }
     }
     vec4 sums[8];
-    [[unroll]] for (uint i = 0; i < 8; i++)
+    [[unroll]] for (uint i = 0; i < cols; i++)
     {
         sums[i] = vec4(0);
     }
@@ -171,7 +172,7 @@ void main()
             uint xx = left * 2 + i % 33 - 1, yy = top * 2 + i % 297 / 33 - 1, ch = base + i / 297;
             samples[i] = xx < p.w && yy < p.h && ch < p.c ? x[VKDNN_INDEX(p.aOffset + ((n * p.c + ch) * p.h + yy) * p.w + xx)] : 0;
         }
-        for (uint i = lane; i < 2304; i += 128)
+        for (uint i = lane; i < cols * 288; i += 128)
         {
             uint oc = first + i / 36, ch = base + i % 36 / 9;
             values[i / 36][i % 36] = oc < p.k && ch < p.c ? w[VKDNN_INDEX(p.bOffset + (oc * p.c + ch) * 9 + i % 9)] : 0;
@@ -181,7 +182,7 @@ void main()
         {
             uint idx = i / 9 * 297 + i % 9 / 3 * 33 + lane % 16 * 2 + i % 3;
             vec4 val = vec4(samples[idx], samples[idx + 66], samples[idx + 132], samples[idx + 198]);
-            [[unroll]] for (uint j = 0; j < 8; j++)
+            [[unroll]] for (uint j = 0; j < cols; j++)
             {
                 sums[j] = fma(val, vec4(values[k + j][i]), sums[j]);
             }
@@ -192,14 +193,14 @@ void main()
     {
         return;
     }
-    [[unroll]] for (uint i = 0; i < 8; i++)
+    [[unroll]] for (uint i = 0; i < cols; i++)
     {
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
             if (top + j < p.oh)
             {
                 precise float v = p.alpha * sums[i][j];
-                if (mode == 4)
+                if ((mode == 4 || (mode == 5 && p.beta != 0)))
                 {
                     v += p.beta * old[i][j];
                 }

@@ -18,7 +18,7 @@ p;
 
 // Use the same specialization layout as the patch-panel overlap sum.
 layout(constant_id = 0) const uint geometry = 9u;
-const uint taps = geometry & 32767u, groups = (geometry >> 16) + 1u;
+const uint taps = geometry & 16383u, groups = (geometry >> 16) + 1u;
 layout(constant_id = 1) const uint inputCount = 1u;
 layout(constant_id = 2) const uint outputCount = 1u;
 const uint channels = inputCount / groups, depth = outputCount / groups;
@@ -27,15 +27,16 @@ layout(constant_id = 6) const uint outHeight = 1u;
 layout(constant_id = 9) const uint pitch = 1u;
 layout(constant_id = 10) const uint batch = 1u;
 
-shared vec4 gradients[16][16];
-shared vec4 filters[16][16];
+shared vec4 gradients[(geometry & 16384u) != 0 ? 32 : 16][16];
+shared vec4 filters[(geometry & 16384u) != 0 ? 32 : 16][16];
 
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
     uint k = lane / 16u, x = lane % 16u;
     uint tiles = (channels * taps + 63) / 64;
-    uint group = gl_WorkGroupID.y / tiles;
+    // Half-column tiles double the dispatch height but still process one group.
+    uint group = groups == 1 ? 0 : gl_WorkGroupID.y / tiles;
     uint col = gl_WorkGroupID.y % tiles * 16u, row = gl_WorkGroupID.x * 16u;
     uint area = outHeight * outWidth;
     uint pos = 4u * (row + x);
@@ -85,6 +86,42 @@ void main()
     {
         uint idx = min(pos + t, batch * area - 1u);
         index[t] = p.bOffset + ((idx / area) * outputCount + group * depth) * area + idx % area;
+    }
+    if ((geometry & 16384u) != 0)
+    {
+        uint q = lane / 8, z = lane % 8, first = gl_WorkGroupID.y * 32;
+        vec4 sums[4];
+        [[unroll]] for (uint t = 0; t < 4; t++) { sums[t] = vec4(0); }
+        for (uint base = 0; base < depth; base += 16)
+        {
+            uint bank = base & 16;
+            vec4 f;
+            [[unroll]] for (uint t = 0; t < 4; t++)
+            {
+                f[t] = weights[VKDNN_INDEX(p.aOffset + (base + q) * width + first + 4 * z + t)];
+            }
+            filters[q + bank][z] = f;
+            [[unroll]] for (uint g = 0; g < 16; g += 8)
+            {
+                vec4 v;
+                [[unroll]] for (uint t = 0; t < 4; t++)
+                {
+                    v[t] = dy[VKDNN_INDEX(index[t] + (base + g + k) * area)];
+                }
+                gradients[bank + g + k][x] = v;
+            }
+            barrier();
+            [[unroll]] for (uint j = 0; j < 16; j++)
+            {
+                vec4 a = gradients[bank + j][x], b = filters[bank + j][k];
+                [[unroll]] for (uint t = 0; t < 4; t++) { sums[t] = fma(a, vec4(b[t]), sums[t]); }
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            products[VKDNN_INDEX((first + 4 * k + j) * (pitch / 4) + row + x)] = sums[j];
+        }
+        return;
     }
     precise vec4 acc[8];
     [[unroll]] for (uint i = 0; i < 8; ++i)

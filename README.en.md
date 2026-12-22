@@ -18,11 +18,11 @@ Each case must pass numerical checks and take at most 1.10× the reference time 
 
 | RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference | Worst time ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward | 2000 | 1683 | 84.2% | 1570 (78.5%) | 1.75× |
-| Convolution input gradient (dX) | 2000 | 1783 | 89.2% | 1740 (87.0%) | 1.72× |
-| Convolution weight gradient (dW) | 2000 | 1681 | 84.1% | 1552 (77.6%) | 1.78× |
-| Convolution total (shape × direction × β) | 6000 | 5147 | 85.8% | 4862 (81.0%) | 1.78× |
-| Shapes passing all six combinations | 1000 | 671 | 67.1% | 593 (59.3%) | 1.78× |
+| Convolution forward | 2000 | 1879 | 94.0% | 1765 (88.3%) | 1.397× |
+| Convolution input gradient (dX) | 2000 | 1941 | 97.1% | 1907 (95.4%) | 1.369× |
+| Convolution weight gradient (dW) | 2000 | 1778 | 88.9% | 1638 (81.9%) | 1.391× |
+| Convolution total (shape × direction × β) | 6000 | 5598 | 93.3% | 5310 (88.5%) | 1.397× |
+| Shapes passing all six combinations | 1000 | 808 | 80.8% | 712 (71.2%) | 1.397× |
 | Matrix operations | 296 | 272 | 91.9% | 182 (61.5%) | 1.22× |
 | Normalization | 66 | 66 | 100.0% | 64 (97.0%) | 1.01× |
 | Activation | 566 | 566 | 100.0% | 561 (99.1%) | 1.08× |

@@ -54,6 +54,41 @@ layout(binding = 2) buffer OutVec { vec4 vecOut[]; };
 layout(binding = 2) writeonly buffer OutPair { vec2 pairs[]; };
 void main()
 {
+    if (variant == 32)
+    {
+        uint lane = gl_LocalInvocationIndex, base = gl_WorkGroupID.x * 16, offset = gl_WorkGroupID.y * 16;
+        uint feature = base + lane % 16, tap = feature % (p.kh * p.kw), channel = feature / (p.kh * p.kw);
+        [[unroll]] for (uint j = 0; j < 16; j += 4)
+        {
+            uint token = offset + lane / 16 + j;
+            uint col = token % fixed_outputWidth * p.sw + tap % p.kw * p.dw - p.pw;
+            uint row = token / fixed_outputWidth % fixed_outputHeight * p.sh + tap / p.kw * p.dh - p.ph;
+            uint image = token / (fixed_outputHeight * fixed_outputWidth);
+            float v = 0;
+            if (image < fixed_batchSize && row < fixed_height && col < fixed_width)
+            {
+                v = a[VKDNN_INDEX(p.aOffset + ((image * fixed_channels + channel) * fixed_height + row) * fixed_width + col)];
+            }
+            tile[lane / 16 + j][lane % 16] = v;
+        }
+        barrier();
+        vec4 values;
+        [[unroll]] for (uint j = 0; j < 4; j++) { values[j] = tile[lane % 4 * 4 + j][lane / 4]; }
+        vecOut[VKDNN_INDEX((base + lane / 4) * (fixed_pitch / 4) + offset / 4 + lane % 4)] = values;
+        return;
+    }
+    if (variant == 31)
+    {
+        uint feature = gl_GlobalInvocationID.x, token = gl_WorkGroupID.y * 4;
+        uint tap = feature % (p.kh * p.kw), channel = feature / (p.kh * p.kw);
+        uint col = token % fixed_outputWidth, row = token / fixed_outputWidth % fixed_outputHeight;
+        uint image = token / (fixed_outputHeight * fixed_outputWidth);
+        uint start = p.aOffset + ((image * fixed_channels + channel) * fixed_height + row * p.sh + tap / p.kw) * fixed_width + col * p.sw + tap % p.kw;
+        vec4 values;
+        [[unroll]] for (uint t = 0; t < 4; t++) { values[t] = a[VKDNN_INDEX(start + t * p.sw)]; }
+        vecOut[VKDNN_INDEX(feature * (fixed_pitch / 4) + token / 4)] = values;
+        return;
+    }
     // For grouped dX the matrix offset and pitch fields still hold fc and groups.
     if (mode == 29)
     {
