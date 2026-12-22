@@ -5048,23 +5048,32 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     const ConvolutionRoutes routes{ params, context->properties.limits, context->preserveFloat32, deviceVendorFromId(context->properties.vendorID) };
     // Reuse each gradient across a small patch or a strip of larger filters.
     const uint64_t reductionSites = uint64_t(params.n) * params.oh * params.ow;
-    if (routes.vendor == DeviceVendor::Nvidia && routes.panel() && params.op == 2 && routes.workgroup(16896) && params.groups == 1 && params.k >= 7 && params.k <= 48 && (params.kh * params.kw != 9 || params.dh > 1) && ((params.kh == 1 && params.kw >= 5 && params.dh == 1 && params.k > 32) || (params.k <= 16 && (params.kh > 1 || params.dh > 1)) || (params.k <= 24 && ((params.kh >= 5 && params.kw >= 5) || (params.fc <= 8 && params.kh > 1) || (params.kh == params.kw && !params.ph && !params.pw && params.dh == 1))) || (params.kh >= 9 && params.kw >= 9 && params.sh == 2 && params.fc >= 32 && params.k <= 32) || (params.dh > 1 && params.fc <= 16 && params.kh == 1 && params.k <= 32)) && params.c && params.kh <= 11 && params.kw <= 11 && params.sh <= 2 && params.sw <= 2 && params.dw == params.dh && params.dh <= 4 && params.n && params.h && params.w && params.oh && params.ow && reductionSites >= 2048 && params.count >= 512 && params.count <= 524288 && params.kh * params.kw >= 4
+    // Keep the 64-feature tile busy across images. A second output block
+    // pays off primarily for short reductions or compact input patches.
+    const bool shortPlane = uint64_t(params.oh) * params.ow <= 144 && params.fc <= 56 && params.k <= 96;
+    const bool compactFilter = params.fc <= 16 && params.k >= 128 && reductionSites <= 8192;
+    const bool panelGradient = params.k >= 25 && params.k <= 256 && params.fc >= 3 && params.kh * params.kw >= 12 && reductionSites >= 1024 && (params.k <= 32 || reductionSites <= 1536 || shortPlane || compactFilter);
+    const bool narrowGradient = reductionSites >= 2048 && params.count <= 524288 && params.k >= 7 && params.k <= 48 && (params.kh * params.kw != 9 || params.dh > 1) && ((params.kh == 1 && params.kw >= 5 && params.dh == 1 && params.k > 32) || (params.k <= 16 && (params.kh > 1 || params.dh > 1)) || (params.k <= 24 && ((params.kh >= 5 && params.kw >= 5) || (params.fc <= 8 && params.kh > 1) || (params.kh == params.kw && !params.ph && !params.pw && params.dh == 1))) || (params.kh >= 9 && params.kw >= 9 && params.sh == 2 && params.fc >= 32 && params.k <= 32) || (params.dh > 1 && params.fc <= 16 && params.kh == 1 && params.k <= 32));
+    if (routes.vendor == DeviceVendor::Nvidia && routes.panel() && params.op == 2 && routes.workgroup(16896) && params.groups == 1 && (panelGradient || narrowGradient) && params.c && params.kh <= 11 && params.kw <= 11 && params.sh <= 2 && params.sw <= 2 && params.dw == params.dh && params.dh <= 4 && params.n && params.h && params.w && params.oh && params.ow && params.count >= 512 && params.count <= 1048576 && params.kh * params.kw >= 4
         && uint64_t(params.n) * params.c * params.h <= (UINT32_MAX - params.aOffset) / params.w && reductionSites <= (UINT32_MAX - params.bOffset) / params.k && params.count <= UINT32_MAX - params.cOffset)
     {
-        uint32_t tiles = (params.c * params.kh * params.kw + 63) / 64;
-        uint32_t parts = std::min({ params.kh == 1 ? 1024u : 256u, (2048u + tiles - 1) / tiles, uint32_t((reductionSites + 127) / 128) });
-        const bool prepad = ((params.kh * params.kw >= 64 && params.c >= 16) || (params.kh != params.kw && params.c >= 64) || (params.c <= 4 && params.kh <= 5 && params.kw <= 5)) && params.kh >= 5 && params.kw >= 5 && (params.ph || params.pw) && params.oh <= 1024 && params.ow <= 1024 && uint64_t(params.n) * params.c <= routes.limits.maxComputeWorkGroupCount[1];
+        const uint32_t blocks = panelGradient ? (params.k + 31) / 32 : 1;
+        const uint32_t tiles = (params.c * params.kh * params.kw + 63) / 64;
+        uint32_t parts = std::min({ params.kh == 1 ? 1024u : 256u, (2048u + tiles * blocks - 1) / (tiles * blocks), uint32_t((reductionSites + 127) / 128) });
+        const bool prepad = !panelGradient && (((params.kh * params.kw >= 64 && params.c >= 16) || (params.kh != params.kw && params.c >= 64) || (params.c <= 4 && params.kh <= 5 && params.kw <= 5)) && params.kh >= 5 && params.kw >= 5 && (params.ph || params.pw) && params.oh <= 1024 && params.ow <= 1024 && uint64_t(params.n) * params.c <= routes.limits.maxComputeWorkGroupCount[1]);
         const uint32_t height = (params.oh - 1) * params.sh + (params.kh - 1) * params.dh + 1;
         const uint32_t width = (params.ow - 1) * params.sw + (params.kw - 1) * params.dw + 1;
         const uint64_t extra = prepad ? uint64_t(height) * width * params.n * params.c : 0;
         uint64_t bytes = (uint64_t(parts) * params.count + extra) * sizeof(float);
-        if ((!prepad || (height * width + 127) / 128 <= routes.limits.maxComputeWorkGroupCount[0]) && tiles <= routes.limits.maxComputeWorkGroupCount[0] && parts <= routes.limits.maxComputeWorkGroupCount[1] && bytes <= std::min<uint64_t>(routes.limits.maxStorageBufferRange, 128ull << 20) && (params.count + 63) / 64 <= routes.limits.maxComputeWorkGroupCount[0])
+        if ((!prepad || (height * width + 127) / 128 <= routes.limits.maxComputeWorkGroupCount[0]) && tiles <= routes.limits.maxComputeWorkGroupCount[0] && parts * blocks <= routes.limits.maxComputeWorkGroupCount[1] && bytes <= std::min<uint64_t>(routes.limits.maxStorageBufferRange, 128ull << 20) && (params.count + 63) / 64 <= routes.limits.maxComputeWorkGroupCount[0])
         {
             if (auto err = reservePartial(context, bytes, PartialPolicy::AllowEmpty); err != vkdnnSuccess) { return err; }
             if (auto scratch = context->convolutionPartial; scratch && scratch->size >= bytes)
             {
                 auto stage = params;
                 stage.mode = parts;
+                // This dense kernel uses the group specialization for output-channel blocks.
+                stage.groups = blocks;
                 stage.fc = 0;
                 vkdnnMemory_t partial[] = { x, w, scratch }, merge[] = { scratch, scratch, y };
                 if (prepad)
@@ -5079,17 +5088,18 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
                     stage.pw = 0;
                     stage.fc = uint32_t(extra);
                 }
-                auto status = dispatchBuffers(context, partial, 3, convolutionScalarSpirv, &stage, sizeof(stage), tiles, parts, prepad ? 71 : 65);
+                auto status = dispatchBuffers(context, partial, 3, convolutionScalarSpirv, &stage, sizeof(stage), tiles, parts * blocks, prepad ? 71 : 65);
                 if (status != vkdnnSuccess) { return status; }
                 return dispatchBuffers(context, merge, 3, convolutionPatchPanelSpirv, &stage, sizeof(stage), (params.count + 63) / 64, 1, 7);
             }
         }
     }
-    const bool narrowPatch = params.kh == 3 && params.kw == 3 && params.ph == 1 && params.pw == 1
-        && params.sh == params.sw && params.fc && params.fc <= 8 && params.groups && (params.fc >= 2 || (params.groups == 1 && params.sh == 2))
+    const bool narrowPatch = params.kh == 3 && params.kw == 3 && params.ph <= 1 && params.pw <= 1
+        && params.sh == params.sw && params.fc && params.fc <= 8 && params.groups && (params.fc >= 2 || params.groups == 1)
         && params.k / params.groups <= 64 && params.k / params.groups >= 2
         && reductionSites >= (params.groups > 1 ? 2048u : 16384u);
     const bool squareFilter = params.groups == 1 && params.fc <= 2 && params.k <= 96 && params.kh == params.kw && (params.kh == 4 || params.kh == 5) && reductionSites >= 4096;
+    const bool rectPatch = params.kh >= 2 && params.kw >= 2 && params.kh * params.kw <= 25 && params.kh * params.kw >= 10 && params.fc <= 8 && params.groups && params.k / params.groups <= 16 && reductionSites >= 4096;
     const bool lineFilter = ((params.groups == 1 && params.fc <= 24 && params.k <= 16 && reductionSites >= 16384) || (params.groups > 1 && params.fc == 1 && params.k == params.groups && reductionSites >= 1024))
         && std::min(params.kh, params.kw) == 1 && (params.kh + params.kw == 6 || params.kh + params.kw == 8);
     const bool stripFilter = ((params.kh >= 5 && params.kw >= 5) || (params.groups == params.c && params.groups == params.k && params.kh >= 2 && params.kw >= 2 && (params.kh != params.kw || (!params.ph && !params.pw && reductionSites <= 8192)))) && params.kh <= 11 && params.kw <= 11
@@ -5097,7 +5107,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             || (params.groups == 1 && params.fc <= 64 && params.k <= 4))
         && reductionSites >= 1024;
     if (routes.vendor == DeviceVendor::Nvidia && params.op == 2 && routes.panel() && context->pointDwSubgroupSupported
-        && (narrowPatch || stripFilter || lineFilter || squareFilter) && params.dh == 1 && params.dw == 1 && params.sh <= 2 && params.sw <= 2
+        && (rectPatch || narrowPatch || stripFilter || lineFilter || squareFilter) && params.dh == 1 && params.dw == 1 && params.sh <= 2 && params.sw <= 2
         && params.n && params.c && params.k && params.oh && params.ow
         && uint64_t(params.h) * params.w <= (UINT32_MAX - params.aOffset) / params.c / params.n
         && uint64_t(params.oh) * params.ow <= (UINT32_MAX - params.bOffset) / params.k / params.n
@@ -5120,7 +5130,9 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
                 auto stage = params;
                 stage.nan = parts;
                 vkdnnMemory_t partial[] = { x, w, scratch };
-                auto status = dispatchBuffers(context, partial, 3, convolutionPointDwSubgroupSpirv, &stage, sizeof(stage), gx, gy, (lineFilter || squareFilter) ? params.kh * params.kw : uint32_t(stripFilter));
+                uint32_t kind = stripFilter ? 1 : params.kh * params.kw;
+                if (!stripFilter && (rectPatch || narrowPatch)) { kind += params.kw * 32; }
+                auto status = dispatchBuffers(context, partial, 3, convolutionPointDwSubgroupSpirv, &stage, sizeof(stage), gx, gy, kind);
                 if (status != vkdnnSuccess) { return status; }
                 stage.op = 8;
                 vkdnnMemory_t finalBuffers[] = { scratch, w, y };

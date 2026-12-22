@@ -670,8 +670,8 @@ void depthwisePatch()
 void narrowFilterGradient()
 {
     const uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1, sw = fixedGroupDepth >> 16, dil = (fixedGroupDepth >> 8) & 15;
-    const uint depth = fixedChannels * kh * kw, area = fixedOutputHeight * fixedOutputWidth, cols = (fixedFilters + 7) / 8;
-    uint l = gl_LocalInvocationIndex, first = gl_WorkGroupID.x * 64, part = gl_WorkGroupID.y;
+    const uint depth = fixedChannels * kh * kw, area = fixedOutputHeight * fixedOutputWidth, cols = fixedGroupCount > 1 ? 4 : (fixedFilters + 7) / 8;
+    uint l = gl_LocalInvocationIndex, first = gl_WorkGroupID.x * 64, part = gl_WorkGroupID.y / fixedGroupCount, firstK = gl_WorkGroupID.y % fixedGroupCount * 32;
     vec4 sum[6];
     [[unroll]] for (uint j = 0; j < cols; j++) { sum[j] = vec4(0); }
     uint bank = 0;
@@ -690,7 +690,7 @@ void narrowFilterGradient()
         vec4 more = vec4(0);
         [[unroll]] for (uint j = 0; j < cols; j++)
         {
-            uint k = l / 16 + j * 8;
+            uint k = firstK + l / 16 + j * 8;
             if (n < fixedBatchCount && k < fixedFilters)
             {
                 float v = w[VKDNN_INDEX(p.bOffset + (n * fixedFilters + k) * area + site)];
@@ -720,7 +720,7 @@ void narrowFilterGradient()
     }
     [[unroll]] for (uint j = 0; j < cols; j++)
     {
-        uint k = l / 16 + j * 8;
+        uint k = firstK + l / 16 + j * 8;
         [[unroll]] for (uint q = 0; q < 4; q++)
         {
             uint f = first + l % 16 + q * 8 + (l % 16 / 8) * 24;

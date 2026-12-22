@@ -53,7 +53,7 @@ void filterPatch(uint group)
     uint part = index / pairs, pair = index % pairs;
     if (part >= p.nan) { return; }
     uint ic = pair / tiles, oc = ic / p.fc * kg + pair % tiles * 4, valid = min(4u, kg - pair % tiles * 4);
-    uint taps = strip > 1 ? strip : 9;
+    uint taps = strip > 1 ? strip % 32 : 9;
     uint area = strip > 1 ? oh * ow : p.oh * p.ow, lane = gl_SubgroupInvocationID;
     vec4 acc[25];
     [[unroll]] for (uint t = 0; t < taps; ++t) { acc[t] = vec4(0); }
@@ -71,7 +71,12 @@ void filterPatch(uint group)
         [[unroll]] for (uint t = 0; t < taps; ++t)
         {
             uint r = row + t / 3 - 1, c = col + t % 3 - 1;
-            if (strip >= 16)
+            if (strip >= 32)
+            {
+                r = row + t / (strip / 32) - p.ph;
+                c = col + t % (strip / 32) - p.pw;
+            }
+            else if (strip >= 16)
             {
                 uint width = strip == 16 ? 4 : 5;
                 r = row + t / width - p.ph;

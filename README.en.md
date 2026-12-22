@@ -20,9 +20,9 @@ Each case must pass numerical checks and take at most 1.10× the reference time 
 |---|---:|---:|---:|---:|---:|
 | Convolution forward | 2000 | 1879 | 94.0% | 1765 (88.3%) | 1.397× |
 | Convolution input gradient (dX) | 2000 | 1941 | 97.1% | 1907 (95.4%) | 1.369× |
-| Convolution weight gradient (dW) | 2000 | 1778 | 88.9% | 1638 (81.9%) | 1.391× |
-| Convolution total (shape × direction × β) | 6000 | 5598 | 93.3% | 5310 (88.5%) | 1.397× |
-| Shapes passing all six combinations | 1000 | 808 | 80.8% | 712 (71.2%) | 1.397× |
+| Convolution weight gradient (dW) | 2000 | 1830 | 91.5% | 1677 (83.9%) | 1.394× |
+| Convolution total (shape × direction × β) | 6000 | 5650 | 94.2% | 5349 (89.2%) | 1.397× |
+| Shapes passing all six combinations | 1000 | 835 | 83.5% | 731 (73.1%) | 1.397× |
 | Matrix operations | 296 | 272 | 91.9% | 182 (61.5%) | 1.22× |
 | Normalization | 66 | 66 | 100.0% | 64 (97.0%) | 1.01× |
 | Activation | 566 | 566 | 100.0% | 561 (99.1%) | 1.08× |
