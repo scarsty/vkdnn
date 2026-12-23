@@ -7,6 +7,8 @@ harness.
 
 import argparse
 import csv
+import json
+from collections import defaultdict
 from pathlib import Path
 
 
@@ -38,6 +40,33 @@ def validate_matrix(rows):
         raise ValueError(f"matrix.csv: missing columns {sorted(missing)}")
     if any(row.get("group") != "matrix" for row in rows):
         raise ValueError("matrix.csv: every row must belong to group matrix")
+    directions = {
+        "mm": {"fwd", "dx", "dw"},
+        "bmm": {"fwd", "dx", "dw"},
+        "addmm": {"fwd", "dx", "dw", "db"},
+    }
+    by_case = defaultdict(dict)
+    for row in rows:
+        key = row["op"], row["id"], row["n"]
+        stage = row["stage"]
+        if row["op"] not in directions or stage in by_case[key]:
+            raise ValueError(f"matrix.csv: unknown operation or duplicate stage for {key}")
+        by_case[key][stage] = row
+    shapes = defaultdict(set)
+    for (op, identifier, outer), stages in by_case.items():
+        if set(stages) != directions[op]:
+            raise ValueError(f"matrix.csv: stages for {op} {identifier} N={outer} are incomplete")
+        forward = stages["fwd"]
+        for row in stages.values():
+            if any(row[field] != forward[field] for field in ("args", "buffers", "seed")):
+                raise ValueError(f"matrix.csv: inconsistent geometry or seed for {op} {identifier} N={outer}")
+        left, right = json.loads(forward["buffers"])[:2]
+        geometry = tuple(left), tuple(right)
+        if geometry in shapes[op]:
+            raise ValueError(f"matrix.csv: duplicate input shapes for {op} {identifier} N={outer}")
+        shapes[op].add(geometry)
+    if {key: len(shapes[key]) for key in directions} != dict.fromkeys(directions, 100):
+        raise ValueError("matrix.csv: MM, BMM, and AddMM each require 100 distinct input shapes")
 
 
 def validate_other(rows):

@@ -16,7 +16,7 @@ Both GPUs used the convolution shape list in [conv1000.csv](tests/conv1000.csv) 
 
 Each case must pass numerical checks and take at most 1.10× the reference time in all three rounds. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
 
-The [matrix suite](tests/matrix.csv) covers 296 MM, BMM and AddMM cases. In [other.csv](tests/other.csv), `group` matches the table rows and `suite` identifies 888 base cases (`base`), 95 training helpers (`training_helpers`) and 145 network and training cases (`network`).
+The [matrix suite](tests/matrix.csv) covers 1,000 cases, with 300 MM, 300 BMM and 400 AddMM cases. In [other.csv](tests/other.csv), `group` matches the table rows and `suite` identifies 888 base cases (`base`), 95 training helpers (`training_helpers`) and 145 network and training cases (`network`).
 
 ### NVIDIA RTX 5090
 
@@ -34,7 +34,10 @@ The [matrix suite](tests/matrix.csv) covers 296 MM, BMM and AddMM cases. In [oth
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Matrix multiplication total (MM, BMM, AddMM) | 296 | 272 | 91.9% | 182 (61.5%) | 1.22× |
+| MM | 300 | 244 | 81.3% | 223 (74.3%) | 12.36× |
+| BMM | 300 | 191 | 63.7% | 170 (56.7%) | 28.63× |
+| AddMM | 400 | 333 | 83.2% | 260 (65.0%) | 49.01× |
+| **Matrix multiplication total** | **1000** | **768** | **76.8%** | **653 (65.3%)** | **49.01×** |
 
 #### Other operators
 
@@ -69,17 +72,20 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward (β=0) | 1000 | 472 | 47.2% | 445 (44.5%) | 41.81× |
-| Convolution input gradient (dX, β=0) | 1000 | 474 | 47.4% | 436 (43.6%) | 89.41× |
-| Convolution weight gradient (dW, β=0) | 1000 | 663 | 66.3% | 641 (64.1%) | 75.24× |
-| **Convolution total** | **3000** | **1609** | **53.6%** | **1522 (50.7%)** | **89.41×** |
-| Shapes passing all three directions (β=0) | 1000 | 311 | 31.1% | 279 (27.9%) | 89.41× |
+| Convolution forward (β=0) | 1000 | 480 | 48.0% | 451 (45.1%) | 9.81× |
+| Convolution input gradient (dX, β=0) | 1000 | 561 | 56.1% | 510 (51.0%) | 9.90× |
+| Convolution weight gradient (dW, β=0) | 1000 | 775 | 77.5% | 748 (74.8%) | 9.86× |
+| **Convolution total** | **3000** | **1816** | **60.5%** | **1709 (57.0%)** | **9.90×** |
+| Shapes passing all three directions (β=0) | 1000 | 318 | 31.8% | 285 (28.5%) | 9.90× |
 
 #### Matrix multiplication
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Matrix multiplication total (MM, BMM, AddMM) | 296 | 260 | 87.8% | 215 (72.6%) | 1.47× |
+| MM | 300 | 229 | 76.3% | 205 (68.3%) | 8.09× |
+| BMM | 300 | 170 | 56.7% | 143 (47.7%) | 21.66× |
+| AddMM | 400 | 333 | 83.2% | 296 (74.0%) | 4.02× |
+| **Matrix multiplication total** | **1000** | **732** | **73.2%** | **644 (64.4%)** | **21.66×** |
 
 #### Other operators
 

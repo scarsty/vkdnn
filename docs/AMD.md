@@ -2,6 +2,12 @@
 
 更新于 2026-12-23。设备为 RX 7900 XTX（gfx11），Windows ROCm 10.1，卷积参照 MIOpen 3.6.1，矩阵运算参照 rocBLAS 5.7.0。本文集中维护 AMD 专项记录。跨设备历史数据见[双卡复测](CONVOLUTION.md#amd-gfx11)。
 
+## MIOpen 源码参考
+
+`GemmBwdRest` 将权重和上游梯度按组送入 GEMM，再用 `Col2ImGPU` 合并重叠输入位置。`GemmWrwUniversal` 先用 `Im2ColGPU` 展开输入，再用 GEMM 累加权重梯度。`ConvBinWinogradRxSf2x3` 与 `ConvBinWinogradRxSf3x2` 分别使用 F(2,3) 与 F(3,2) Winograd 变换。实测对照为 Windows MIOpen 3.6.1，源码参考来自[公开快照 `0697717`](https://github.com/ROCm/MIOpen/tree/0697717/src/solver/conv)。
+
+专项开始有 97 个有效项超过 10×。30158 dX 改用已有的 Vulkan 通道投影与重叠累加，三轮最大比值降至 1.86×，当前剩余 96 项超过 10×。在最初的 97 项中，MIOpen 选择了 39 项 `ConvBinWinogradRxSf2x3g1`、31 项 `ConvBinWinogradRxSf3x2`、12 项 `ConvBinWinogradRxSf2x3`、5 项 `GemmWrwUniversal`、5 项 `GemmBwdRest`、4 项 `GemmFwdRest` 和 1 项 `ConvDirectNaiveConvWrw`。候选按开发标准验证数值和性能，三轮均不超过 `1.10× MIOpen` 才计为达标。
+
 <a id="conv1000"></a>
 ## 卷积覆盖测试（1000 个形状，三个方向）
 
