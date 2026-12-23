@@ -7,7 +7,7 @@
 
 ### 2026-12-22 三轮结果（β=0，1000 个形状）
 
-[原始形状清单](../tests/conv1000.csv)含 1000 个互不重复的形状。本轮将每个形状统一展开为前向、输入梯度和权重梯度，全部使用 β=0。每个方向三轮，使用一个常驻进程批量执行。
+[卷积清单](../tests/conv1000.csv)包含 1000 个形状，共展开为 3000 项测试。本轮将每个形状统一展开为前向、输入梯度和权重梯度，全部使用 β=0。每个方向三轮，使用一个常驻进程批量执行。
 
 RX 7900 XTX，Release，严格 FP32，MIOpen 3.6.1。单个常驻进程 PID 35568 从 20:02:24 到 21:08:14 运行 3000 个方向组合，共 9000 次轮次测量。每个方向要求每轮数值检查为零误差、参照无错误、耗时比不超过 1.10。三轮均快于对照要求每轮比值小于 1。整形状达标要求三个方向全部满足相应条件。
 
@@ -347,7 +347,7 @@ TN 表示列主序 A 转置、B 不转置。对原 AMD 稠密 128×128 分块路
 
 ### 历史全表
 
-[合并清单](../tests/other.csv)保留原 404 项并新增 780 项。RX 7900 XTX，Release DLL 前缀 `169df713`，常驻进程 PID 47644。使用与基线相同的比较程序、输入、HIP 参照及 ROCm 库。单轮按 ABBA / BAAB 交替，每端取 10 个有效计时窗口的中位数。无效计时重试 1 组。要求结果有限且逐元素绝对误差 ≤ 0.0002 + 0.003 × |参照值|。数值通过且耗时比 ≤1.10 计为达标，<1 计为更快。卷积表沿用此前三轮结果。
+原 404 项和新增 780 项现分列于[矩阵乘清单](../tests/matrix.csv)和[其他算子清单](../tests/other.csv)的 `suite=base` 部分。RX 7900 XTX，Release DLL 前缀 `169df713`，常驻进程 PID 47644。使用与基线相同的比较程序、输入、HIP 参照及 ROCm 库。单轮按 ABBA / BAAB 交替，每端取 10 个有效计时窗口的中位数。无效计时重试 1 组。要求结果有限且逐元素绝对误差 ≤ 0.0002 + 0.003 × |参照值|。数值通过且耗时比 ≤1.10 计为达标，<1 计为更快。卷积表沿用此前三轮结果。
 
 | 范围 | 项数 | 数值通过 | 达标 | 更快 |
 |---|---:|---:|---:|---:|
@@ -1012,8 +1012,6 @@ Release 和 Debug 的卷积 CPU 参考测试通过。新增用例覆盖前向奇
 python tests\amd_conv_sample.py C:\project\experiments\nvidia-suite.zip build\batch01.csv --batch 1 --seed 7900
 tests\amd_conv_compare.cmd
 tests\amd_conv_compare.cmd --validation --rounds 2
-tests\amd_conv_compare.cmd --csv tests\amd_phase_focus.csv --rounds 3 --seed 7900
-tests\amd_conv_compare.cmd --validation --csv tests\amd_phase_focus.csv --rounds 2
 ```
 
 抽样命令仅使用 CPU。每条比较命令使用一个常驻 GPU 进程，依次运行，避免同时占用 GPU。默认清单为 [amd_conv_batch01.csv](../tests/amd_conv_batch01.csv)。首条命令可独立复现抽样，输出文件必须不存在。下一批沿用同一原包和种子，以 --batch 2 生成新文件并用 --csv 指定。设 --output 指定新目录，默认输出到 build/amd-compare/时间戳。验证模式需要 VK_LAYER_PATH 指向验证层目录，默认 build/amd-pair/validation。验证只核对输出和错误，不生成性能成绩。
@@ -1485,14 +1483,7 @@ Vulkan 用时间戳窗口，MIOpen 用同流 HIP 事件。默认算法编号依�
 
 主机计时包含录制、提交与同步，不含输入和权重上传、结果回读。ncnn 官方包 NCNN_BENCHMARK=0，使用公开 Vulkan Convolution 层，禁用低精度和 packing，每批 4 张图分别调用，在同一命令缓冲区提交。该数据不能用来判断单个 ncnn shader 的 GPU 耗时。其头文件 gpu.h 会产生 C4273 链接声明警告。
 
-#### 复现
-
-使用当前工程的 build/release-amd-ninja Release 配置，开启 VKDNN_WINDOW_TIMING，构建 vkdnn。脚本使用 ROCM101_ROOT 下的 sdk 和 bench10，NCNN_ROOT 指向官方预编译包 x64 目录，VK_LAYER_PATH 指向含 Khronos 验证层清单的目录。默认目录见测试脚本。ncnn 仅链接到独立测试。清单为 tests/amd_phase_focus.csv。
-
-```bat
-tests\amd_phase_benchmark.cmd timing
-tests\amd_phase_benchmark.cmd validation
-```
+#### 历史验证记录
 
 还原详细 solver 日志时，为 validation 进程设置 MIOPEN_ENABLE_LOGGING=1 和 MIOPEN_LOG_LEVEL=6。正式计时关闭日志及验证层。验证层 1.4.370.0 已确认加载，无 VUID 或 Validation Error，进程退出码 0。默认卷积 CPU 参考回归通过，单卡跳过多设备所有权测试。原始记录保存在 C:\project\experiments\amd862\phase-20261220，包括 pair-D.log、pair-E.log、pair-validation.log、regression.log 和 SHA256.txt。
 

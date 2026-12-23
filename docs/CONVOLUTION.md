@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-当前统一清单以 [tests/conv1000.csv](../tests/conv1000.csv) 为准。RTX 5090 覆盖三个方向及 β=0、1，共 6000 项。RX 7900 XTX 仅测 β=0，共 3000 项。各项最近三轮的汇总见 [README](../README.md)，AMD 结果见 [AMD 测试与优化](AMD.md)。下文旧清单的 12000 项统计仅供历史对照。
+当前统一清单以 [tests/conv1000.csv](../tests/conv1000.csv) 为准。运行 `python tests/expand_conv.py nvidia` 或 `python tests/expand_conv.py amd` 可将测试清单输出到标准输出。脚本按平台重新生成 `stage` 和 `beta`，忽略原始抽样值。RTX 5090 覆盖三个方向及 β=0、1，共 6000 项。RX 7900 XTX 仅测 β=0，共 3000 项。各项最近三轮的汇总见 [README](../README.md)，AMD 结果见 [AMD 测试与优化](AMD.md)。下文旧清单的 12000 项统计仅供历史对照。
 
 ### RTX 5090 数值复核和卷积反向优化
 

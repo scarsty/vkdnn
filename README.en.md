@@ -8,7 +8,7 @@ vkdnn is a Vulkan-based deep learning compute library for inference and training
 
 The core compute functionality for common FP32 inference and training workloads is largely in place. It includes device queries, device memory management and data transfer, general and batched matrix multiplication (GEMM), and forward and backward operations for convolution, activation, pooling, normalization, Softmax, and local attention.
 
-The [training helper suite](tests/training_helpers.csv) covers 16 FP32 APIs for elementwise operations, loss gradients, forward and backward reparameterization, axis reductions, gradient clipping, and optimizer updates. Only the RTX 5090 totals include these 95 cases. The reference uses PyTorch CUDA, with multiple operations combined for some helpers.
+The training helper subset of [other.csv](tests/other.csv) covers 16 FP32 APIs for elementwise operations, loss gradients, forward and backward reparameterization, axis reductions, gradient clipping, and optimizer updates. Only the RTX 5090 totals include these 95 cases. The reference uses PyTorch CUDA, with multiple operations combined for some helpers.
 
 Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS 13.4.0, cuDNN 9.20 and PyTorch 2.12.0+cu132. AMD references were ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0.
 
@@ -58,7 +58,7 @@ For the RTX 5090, the worst time ratio is the largest per-case median in each ro
 
 The RTX 5090 convolution table uses the latest three measurements for each case. Forward and weight-gradient convolutions account for most remaining misses. All other operators meet the performance acceptance threshold. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
 
-Broadcast addition uses `vkdnnAddBroadcastBackwardEx` for the backward pass. Matrix multiplication covers MM, BMM and AddMM. Other operators include the remaining 888 [base cases](tests/other.csv), 95 training helpers and 145 network and training cases. The last two groups were measured only on the RTX 5090 against PyTorch CUDA.
+Broadcast addition uses `vkdnnAddBroadcastBackwardEx` for the backward pass. The [matrix suite](tests/matrix.csv) covers 296 MM, BMM and AddMM cases. In [other.csv](tests/other.csv), `group` matches the table rows and `suite` identifies 888 base cases (`base`), 95 training helpers (`training_helpers`) and 145 network and training cases (`network`). The last two groups were measured only on the RTX 5090 against PyTorch CUDA.
 
 ### AMD RX 7900 XTX
 

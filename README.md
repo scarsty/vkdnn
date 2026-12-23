@@ -8,7 +8,7 @@ vkdnn 是基于 Vulkan 的深度学习计算库，为推理和训练框架提供
 
 常见 FP32 推理和训练所需的核心计算功能已基本具备，包括设备查询、显存管理和数据传输、通用矩阵乘法（GEMM）和批量矩阵乘法，以及卷积、激活、池化、归一化、Softmax 和局部注意力等算子的前向与反向计算。
 
-[训练辅助清单](tests/training_helpers.csv)覆盖 16 个 FP32 接口，包括逐元素运算、损失梯度、重参数化前后向、按轴归约、梯度裁剪和优化器更新。仅 RTX 5090 统计这 95 项，对照为 PyTorch CUDA，部分操作由多个算子组合实现。
+[其他算子清单](tests/other.csv)中的训练辅助部分覆盖 16 个 FP32 接口，包括逐元素运算、损失梯度、重参数化前后向、按轴归约、梯度裁剪和优化器更新。仅 RTX 5090 统计这 95 项，对照为 PyTorch CUDA，部分操作由多个算子组合实现。
 
 两张显卡均采用严格 FP32 测试。NVIDIA 对照库为 CUDA Runtime/cuBLAS 13.4.0、cuDNN 9.20 和 PyTorch 2.12.0+cu132，AMD 对照库为 ROCm 10.1、MIOpen 3.6.1 和 rocBLAS 5.7.0。
 
@@ -58,7 +58,7 @@ RTX 5090 的最慢项倍率按每项三轮「VKDNN 耗时 ÷ 同轮对照耗时�
 
 RTX 5090 卷积表按每项最近三轮实测汇总，未达标项主要集中在前向和权重梯度。所有其他算子均达到性能验收标准。详见[卷积报告](docs/CONVOLUTION.md)和[非卷积报告](docs/NOT_CONVOLUTION.md)。
 
-广播加法反向使用 `vkdnnAddBroadcastBackwardEx`。矩阵乘统计 MM、BMM 和 AddMM。其他算子包含[基础清单](tests/other.csv)其余 888 项、95 项训练辅助和 145 项网络与训练测试。后两组仅在 RTX 5090 上测试，均对照 PyTorch CUDA。
+广播加法反向使用 `vkdnnAddBroadcastBackwardEx`。[矩阵乘清单](tests/matrix.csv)包含 MM、BMM 和 AddMM 共 296 项。[其他算子清单](tests/other.csv)按 `group` 对应表格各行，按 `suite` 分为基础算子（`base`，888 项）、训练辅助（`training_helpers`，95 项）和网络与训练接口（`network`，145 项）。后两组仅在 RTX 5090 上测试，均对照 PyTorch CUDA。
 
 ### AMD RX 7900 XTX
 
