@@ -29,7 +29,8 @@ static constexpr uint32_t selection64[] =
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles)
 {
     static constexpr ShaderBinary code[] = { trainingSteps32, trainingSteps64 };
-    const bool nvidia = deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia;
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    const bool nvidia = vendor == DeviceVendor::Nvidia;
     if (p.op == TrainingStep::expertDX && usedTiles)
     {
         const auto& limits = context->properties.limits;
@@ -85,7 +86,32 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         vkdnnMemory_t merge[] = { scratch, buffers[1], buffers[2], buffers[1] };
         return launch(merge, stage, groups, 401u);
     }
-    if (nvidia)
+    if (vendor == DeviceVendor::Amd && p.op == TrainingStep::add && p.width <= 4 && p.inner >= 64)
+    {
+        const uint32_t tiles = (p.rows - 1) / 64 + 1;
+        const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, 256u);
+    }
+    // Neighbouring lanes load adjacent columns instead of striding across the reduction axis.
+    const bool reduction = p.op == TrainingStep::add || p.op == TrainingStep::maximum || p.op == TrainingStep::average || p.op == TrainingStep::norm;
+    const bool splitNorm = p.op == TrainingStep::norm && p.width <= 64 && p.width >= 32 && p.inner % 16 == 0;
+    // A single lane per column needs more independent outputs to fill the AMD device.
+    const bool amdColumns = vendor == DeviceVendor::Amd && (splitNorm || p.rows >= 32768);
+    if ((nvidia || amdColumns) && reduction && p.inner >= 32 && p.rows >= 4096 && p.width <= 128)
+    {
+        const uint32_t tiles = splitNorm ? p.rows / 16 : (p.rows - 1) / 64 + 1;
+        const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, splitNorm ? 279u : 260u + uint32_t(p.op));
+    }
+    if (p.op == TrainingStep::adamW && vendor == DeviceVendor::Amd && p.rows >= 262144
+        && ((p.rows | p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0)
+    {
+        const uint32_t tiles = (p.rows - 1) / 256 + 1;
+        const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, 427u);
+    }
+    const bool amdAttentionBackward = vendor == DeviceVendor::Amd && p.op >= TrainingStep::scoreGrad && p.op <= TrainingStep::valueGrad;
+    if (nvidia || amdAttentionBackward)
     {
         auto specialized = [&](uint32_t mode, uint32_t count)
         {
@@ -104,14 +130,6 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             static constexpr ShaderBinary subgroup[] = { selection32, selection64 };
             uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
             return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, 300u + (p.width / 128) * 8u + uint32_t(p.op));
-        }
-        if (p.op <= S::norm && p.inner >= 32 && p.rows >= 4096 && p.width <= 128)
-        {
-            if (p.op == S::norm && p.width <= 64 && p.width >= 32 && p.inner % 16 == 0)
-            {
-                return specialized(279u, p.rows / 16);
-            }
-            return specialized(260u + uint32_t(p.op), (p.rows + 63) / 64);
         }
         if ((p.op == S::clip || p.op == S::accumulate) && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0)
         {
@@ -172,13 +190,17 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             }
             return specialized(276u, p.rows);
         }
-    }
-    if (p.op == TrainingStep::add && p.width <= 4 && p.inner >= 64
-        && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd)
-    {
-        const uint32_t tiles = (p.rows - 1) / 64 + 1;
-        const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, 256u);
+        if (amdAttentionBackward && p.inner >= 16 && p.width >= 16 && p.rows >= 128)
+        {
+            const bool transposed = p.op == S::keyGrad || p.op == S::valueGrad;
+            const uint32_t queries = p.queries * p.groupSize;
+            const uint32_t rows = transposed ? p.width : queries;
+            const uint32_t cols = p.op == S::scoreGrad ? p.width : p.inner;
+            const uint32_t count = (p.rows / queries) * ((rows + 15) / 16) * ((cols + 15) / 16);
+            auto status = specialized(410u + uint32_t(p.op), count);
+            if (status != vkdnnSuccess || p.op != S::scoreGrad) { return status; }
+            return specialized(276u, p.rows);
+        }
     }
     if (p.op >= TrainingStep::swiglu)
     {
@@ -194,7 +216,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         const bool projection = p.op == S::expertPanel || p.op == S::expertLinear;
         const bool dx = p.op == S::expertPanelWideDX || p.op == S::expertDX;
         const bool dw = p.op == S::expertPanelDW || p.op == S::expertDW;
-        if (nvidia && (projection || dx || dw) && !p.queries && p.rows >= 64ull * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0)
+        if ((nvidia || vendor == DeviceVendor::Amd) && (projection || dx || dw) && !p.queries && p.rows >= 64ull * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0)
         {
             uint32_t count = (p.rows / 32 + p.groupSize) * ((dx ? p.inner : p.width) / 32);
             uint32_t mode = dx ? 76 : 75;
@@ -484,7 +506,8 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             }
         }
     }
-    const bool parallelPlan = context->biasChunkSupported && p.rows >= 32 && p.op >= TrainingStep::planCount && p.op <= TrainingStep::planFill;
+    const bool amdWideSubgroup = vendor == DeviceVendor::Amd && context->layerStripSupported;
+    const bool parallelPlan = (context->biasChunkSupported || amdWideSubgroup) && p.rows >= 32 && p.op >= TrainingStep::planCount && p.op <= TrainingStep::planFill;
     if (parallelPlan && p.op == TrainingStep::planCount)
     {
         groups = std::max(p.width, (p.rows - 1) / 32 + 1);
@@ -495,7 +518,13 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     }
     const uint32_t x = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
     static constexpr ShaderBinary selection[] = { selection32, selection64 };
-    if (nvidia && parallelPlan && p.rows >= 2048 && p.width <= 128)
+    // The 32 invocations fit in one subgroup, including a partially occupied wave64.
+    if (vendor == DeviceVendor::Amd && (context->biasChunkSupported || context->layerStripSupported)
+        && p.op == TrainingStep::blocks && p.width <= 32 && p.inner <= 4)
+    {
+        return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), x, (groups - 1) / x + 1, 373u);
+    }
+    if ((nvidia || amdWideSubgroup) && parallelPlan && p.rows >= 2048 && p.width <= 128)
     {
         // Each chunk needs one slot per expert in the temporary inverse map.
         uint32_t chunks = (p.rows + 255) / 256;

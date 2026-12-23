@@ -1,6 +1,6 @@
 # AMD RX 7900 XTX 测试与卷积优化
 
-更新于 2026-12-22。设备为 RX 7900 XTX（gfx11），Windows ROCm 10.1，卷积参照 MIOpen 3.6.1，矩阵运算参照 rocBLAS 5.7.0。本文集中维护 AMD 专项记录。跨设备历史数据见[双卡复测](CONVOLUTION.md#amd-gfx11)。
+更新于 2026-12-23。设备为 RX 7900 XTX（gfx11），Windows ROCm 10.1，卷积参照 MIOpen 3.6.1，矩阵运算参照 rocBLAS 5.7.0。本文集中维护 AMD 专项记录。跨设备历史数据见[双卡复测](CONVOLUTION.md#amd-gfx11)。
 
 <a id="conv1000"></a>
 ## 卷积覆盖测试（1000 个形状，三个方向）
@@ -223,8 +223,51 @@ NVIDIA 的 suite/bench.py 覆盖 core.measure。conv.py 虽根据耗时设置 co
 
 原始记录位于 `C:/project/experiments/conv1000` 下的 `baseline` 和 `resume`。用 `combine.py` 核对两段日志并生成 `combined/rounds.csv`、`summary.csv`、`stats.csv` 和 `segments.json`，再用 `audit_combined.py` 生成 `audit/breakdown.csv`、`ranked.csv`、`errors.csv`。
 
+<a id="other1128"></a>
+## 其他算子 1128 项 · 2026-12-23
+
+按 [other.csv](../tests/other.csv) 全量复测，未重测卷积或独立矩阵乘。RX 7900 XTX，Release，FP32，单个常驻进程 PID 5940 于 12:50:28 至 12:53:20 完成三轮，共 3384 次，耗时 2 分 52 秒。优化后，单个常驻进程 PID 18224 重测训练辅助 95 项和 MoE 33 项，三轮共 384 次，数值全部通过。随后 PID 18540 在单个常驻进程内完成激活组 566 项三轮复测，共 1698 次，数值全部通过。随后 PID 48060 完成注意力、MoE 和训练辅助 154 项三轮复测，共 462 次，数值全部通过。训练辅助 95 项改用本机 PyTorch 2.14.0+rocm10.1.0，在单个 Python 常驻进程 PID 39212 内完成三轮，共 285 项测量，数值全部通过。下表采用 PyTorch 常规执行模式的训练辅助结果，以及最近的注意力、MoE 和激活组结果，其余 408 项沿用全量数据。各算子类别见 [README](../README.md#amd-rx-7900-xtx)。
+
+| 清单分组 | 项数 | 数值通过 | 三轮达标 | 达标率 | 三轮更快 | 最慢项倍率 |
+|---|---:|---:|---:|---:|---:|---:|
+| 基础算子 | 888 | 888 | 877 | 98.8% | 857 | 1.37× |
+| 训练辅助 | 95 | 95 | 94 | 98.9% | 90 | 1.11× |
+| 网络与训练接口 | 145 | 145 | 137 | 94.5% | 133 | 1.29× |
+| **合计** | **1128** | **1128** | **1108** | **98.2%** | **1080** | **1.37×** |
+
+三轮依次采用正序、逆序和固定种子乱序。每轮每端取 10 个有效计时窗口的中位数，初次全量测试累计重试 21 组窗口。整数输出逐位比较，浮点输出要求有限且绝对误差 ≤ 0.0002 + 0.003 × |参考值|。每轮数值通过且耗时比均 ≤1.10 计为达标，均 <1 计为更快。最慢项倍率取数值通过项的最大单轮比值。
+
+AMD 非卷积对照规则为 PyTorch ROCm 优先。MIOpen 3.6.1 已实现的算子优先使用 MIOpen，包括池化、归一化、支持的激活和 Softmax。矩阵运算继续使用 rocBLAS 5.7.0，库未覆盖的接口使用独立 HIP 参考实现。训练辅助使用 PyTorch ROCm。当前表格保留历史批次的实际参照来源，尚未把既有项目全部重测为这一统一规则。网络组仍与 RTX 5090 的 PyTorch CUDA 对照不同，按清单指定的形状、模式和种子执行，清单未指定的参数见实验目录的 `run-info.txt` 和 `net.inc`。跨设备比较时应考虑这些差异。
+
+20 项至少有一轮超过 1.10×。最慢的是张量维度置换（1.37×）。MoE 最慢项为专家输出合并前向，约 1.18×。训练辅助仅 ID 85 的跨步最大值归约未达标，最慢一轮为 1.1136×。
+
+训练辅助沿用原有输入、种子、三轮顺序和误差限。每个窗口调用 4 次，使用 Vulkan 时间戳和 PyTorch GPU 事件。PyTorch 采用 eager 模式，AdamW 调用融合算子，其余按接口语义使用原生算子或组合，短操作的耗时可能受 Python 提交间隔影响。另测了图回放模式（PID 30616），95 项均快于参考，最大倍率 0.9752×，未合入主表。记录位于 `C:/project/experiments/vkdnn-tests/torch-rocm`，主表使用 `helpers.py` 和 `helpers.jsonl`，图回放使用 `graphs.py` 和 `graphs.jsonl`，汇总脚本为 `score.py`。
+
+AMD 对齐的 sigmoid 和 tanh 反向在设备支持时使用 512 线程工作组。同场 20 项的三轮中位耗时均降低，索引 861 从 11.56 降至 10.38 µs。LeakyReLU 前向索引 242 原有的 2.40× 峰值受 MIOpen 耗时波动影响，未保留前向实验改动。专项记录在 `other-be9a805/leaky`，`back0` 和 `back1` 为同场对照，`full` 和 `wide` 为优化前后的完整激活组，`audit.py` 汇总三类复测结果。
+
+AMD 跨步归约复用按列读取的实现。普通按列路径要求至少 32768 个输出，分组 L2 路径可从 4096 个输出启用。短行块选择在一个子组内按分数和列号选出前 k 项，再按列号顺序写回。下表耗时为优化前后各三轮中位数，倍率为优化后三轮相对独立 HIP 参考的最大值。
+
+AMD 对齐的 SDPA 反向复用 32×32 注意力分块，尾块路径以每线程 2×2 个输出处理非对齐尺寸。索引 987 至 990 的三轮最大倍率依次为 0.37×、0.19×、0.09× 和 0.44×。其中 197×77、深度 40 的反向中位耗时从 127.82 降至 59.66 µs。注意力 26 项三轮均快于各自对照。
+
+AMD 对齐的 Adam、较大规模 AdamW 使用四元素向量读写。MoE 在支持 64 线程子组的 AMD 设备上并行计算路由计数和前缀和，满足条件的专家线性层使用分块计算。记录见 `other-be9a805/attack` 下的 `base/raw.log`、`confirmed/raw.log` 和 `report.py`。
+
+| 操作 | 形状 | 原版 µs | 优化后 µs | 最慢倍率 |
+|---|---|---:|---:|---:|
+| 求和 | 50×50×4096 | 180.56 | 45.31 | 0.72× |
+| 最大值 | 50×50×4096 | 180.37 | 46.90 | 0.76× |
+| 均值 | 50×50×4096 | 182.11 | 45.30 | 0.71× |
+| L2 | 50×50×4096 | 286.13 | 43.26 | 0.69× |
+| L2 | 50×50×256 | 36.73 | 11.53 | 0.46× |
+| 块选择 | 256 行，每行 16 选 2 | 22.48 | 7.46 | 0.43× |
+
+专项记录在原始全量目录的同级目录 `axis`，基线为 `old/raw.log`，验收为 `verified10/raw.log`，合并统计使用 `check.py`。
+
+初次全量测试中有 4 项 Softmax 数值差异。900268 的前向在第一轮有 528 个元素超差，输入梯度在第三轮有 12 个元素超差。900312 的前向和输入梯度在第三轮分别有 192 和 58 个元素超差。每项首个差异点的 CPU 复算与 vkdnn 日志显示精度一致，其他差异点的原因尚未确认。这四项在优化前、后的两次完整激活组测试中均未复现，表中按最新的三轮结果计分。本次未修改 Softmax，差异原因仍待确认。
+
+原始日志、逐轮记录、逐项结果和未达标清单分别为 `C:/project/experiments/vkdnn-tests/other-be9a805/resident` 下的 `full.log`、`rounds.csv`、`results.csv` 和 `misses.csv`。分类统计见 `group.csv`，按清单分组汇总见 `suite.csv`。
+
 <a id="other1184"></a>
-## 非卷积 1,184 项 · 2026-12-21
+## 历史非卷积 1,184 项 · 2026-12-21
 
 <a id="unary-vector"></a>
 ### 2026-12-22 激活和逐元素复测
@@ -242,7 +285,7 @@ NVIDIA 的 suite/bench.py 覆盖 core.measure。conv.py 虽根据耗时设置 co
 
 ### 2026-12-21 非卷积按行复测
 
-对 `tests/amd_other_compare.cmd` 传入 `--category activation` 等参数，只在一个常驻进程内测该行的全部原始索引，输出在 `build/amd-other/activation`。支持 matrix、normalization、activation、pooling、concat、transform、elementwise、statistics。README 采用各行最近一次完整结果的合计，下面的全表记录作为历史基线。
+对 `tests/amd_other_compare.cmd` 传入 `--category activation` 等参数，只在一个常驻进程内测该行的全部原始索引，输出在 `build/amd-other/activation`。支持 matrix、normalization、activation、pooling、concat、transform、elementwise、statistics。当时的 README 采用各行最近一次完整结果的合计，下面的全表记录作为历史基线。
 
 | 行 | DLL 前缀 | PID | 数值通过 | 达标 | 更快 |
 |---|---|---:|---:|---:|---:|

@@ -5,6 +5,7 @@
 #extension GL_EXT_spirv_intrinsics : require
 // SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.
 spirv_execution_mode(capabilities = [4466], 4461, 32);
+layout(constant_id = 0) const uint singleBranch = 0;
 #endif
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer FirstInput { uint src[]; };
@@ -44,6 +45,7 @@ void main()
     bool second = selected == int(p.secondBranch);
     uint outIndex = p.dstOffset + i;
 #ifdef ROUTE_PAIR_BACKWARD
+    if (singleBranch != 0) { second = false; }
     float value = 0.0;
     if (first || second) { value = uintBitsToFloat(src[VKDNN_INDEX(p.srcOffset + i)]); }
     precise float scaled = 0.0;
@@ -51,7 +53,7 @@ void main()
     // Both +0 operations are significant, including for a signed zero or a NaN.
     precise float intermediate = scaled + (first ? value : 0.0);
     precise float result = 1.0 * intermediate + (second ? value : 0.0);
-    dst[VKDNN_INDEX(outIndex)] = floatBitsToUint(result);
+    dst[VKDNN_INDEX(outIndex)] = floatBitsToUint(singleBranch != 0 ? intermediate : result);
 #else
     if (first) { dst[VKDNN_INDEX(outIndex)] = src[VKDNN_INDEX(p.srcOffset + i)]; }
     else if (second) { dst[VKDNN_INDEX(outIndex)] = src2[VKDNN_INDEX(p.secondOffset + i)]; }

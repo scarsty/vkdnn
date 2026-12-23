@@ -822,6 +822,7 @@ void vectorStep(uint i)
 // Flatten all query heads that share K and V into one matrix.
 // Each of 64 lanes accumulates a 4 by 4 fragment of a 32 by 32 output tile.
 layout(std430, binding = 1) buffer VectorB { vec4 vb[]; };
+layout(std430, binding = 2) buffer VectorC { vec4 vc[]; };
 shared vec4 lhs[32][8];
 shared vec4 rhs[32][8];
 void attentionTile(uint block, uint lane)
@@ -931,6 +932,50 @@ void attentionTile(uint block, uint lane)
             }
         }
         vd[VKDNN_INDEX((p.od + r * cols + target) / 4)] = value;
+    }
+}
+
+// Mask output stores and reuse an in-range load when a 2x2 fragment crosses a tile boundary.
+void attentionPartialTile(uint block, uint lane)
+{
+    const bool score = variant == 422u, transposed = variant >= 424u;
+    uint queries = p.groupSize * p.queries;
+    uint rows = transposed ? p.width : queries, cols = score ? p.width : p.inner;
+    uint depth = score ? p.inner : (transposed ? queries : p.width);
+    uint across = (cols + 15) / 16, tiles = across * ((rows + 15) / 16);
+    uint batch = block / tiles;
+    uint row = block % tiles / across * 16 + lane / 8;
+    uint col = block % across * 16 + lane % 8;
+    if (batch >= p.rows / queries || row >= rows || col >= cols) { return; }
+    uint ar = transposed ? 1 : depth, bc = score ? depth : 1;
+    uint a0 = batch * rows * depth + row * ar;
+    uint b0 = batch * cols * depth + col * bc;
+    vec4 sum = vec4(0);
+    uint da = row + 8 < rows ? 8 * ar : 0;
+    uint db = col + 8 < cols ? 8 * bc : 0;
+    uint k = 0;
+    for (; k + 7 < depth; k += 8)
+    {
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            uint ai = a0 + (k + j) * (transposed ? rows : 1);
+            uint bi = b0 + (k + j) * (score ? 1 : cols);
+            sum += vec2(X(ai), X(ai + da)).xxyy * vec2(Y(bi), Y(bi + db)).xyxy;
+        }
+    }
+    for (; k < depth; ++k)
+    {
+        uint ai = a0 + k * (transposed ? rows : 1);
+        uint bi = b0 + k * (score ? 1 : cols);
+        sum += vec2(X(ai), X(ai + da)).xxyy * vec2(Y(bi), Y(bi + db)).xyxy;
+    }
+    uint dest = (batch * rows + row) * cols + col;
+    W(dest) = sum.x;
+    if (col + 8 < cols) { W(dest + 8) = sum.y; }
+    if (row + 8 < rows)
+    {
+        W(dest + 8 * cols) = sum.z;
+        if (col + 8 < cols) { W(dest + 8 * cols + 8) = sum.w; }
     }
 }
 
@@ -1057,6 +1102,23 @@ void main()
 {
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
 #ifdef SELECT_SUBGROUP
+    if (variant == 373u)
+    {
+        if (block >= p.rows) { return; }
+        uint key = 0, rank = 0;
+        if (l < p.width) { key = scoreKey(X(block * p.width + l)); }
+        // Break ties by column, even if all remaining scores are NaNs (key zero).
+        bool chosen = false;
+        for (uint i = 0; i < p.inner; ++i)
+        {
+            uint best = subgroupMax(chosen ? 0u : key);
+            uint winner = subgroupMin(!chosen && l < p.width && key == best ? l : 32u);
+            chosen = chosen || l == winner;
+            rank += uint(winner < l);
+        }
+        if (chosen) { ids[VKDNN_INDEX(p.bo + block * p.inner + rank)] = int(l); }
+        return;
+    }
     if (variant == 372u)
     {
         if (block >= p.rows) { return; }
@@ -1106,7 +1168,7 @@ void main()
     }
     if (variant >= 280u && variant <= 283u)
     {
-        chunkPlan(block, gl_SubgroupInvocationID);
+        chunkPlan(block, subgroupExclusiveAdd(1u));
         return;
     }
 #else
@@ -1233,6 +1295,24 @@ void main()
         attentionTile(block, l);
         return;
     }
+    if (variant == 427u)
+    {
+        uint i = block * 64 + l;
+        if (i >= p.rows / 4) { return; }
+        vec4 g = va[VKDNN_INDEX(p.ao / 4 + i)];
+        vec4 m = p.b1 * vc[VKDNN_INDEX(p.co / 4 + i)] + (1 - p.b1) * g;
+        vec4 v = p.b2 * vd[VKDNN_INDEX(p.od / 4 + i)] + (1 - p.b2) * g * g;
+        vc[VKDNN_INDEX(p.co / 4 + i)] = m;
+        vd[VKDNN_INDEX(p.od / 4 + i)] = v;
+        vb[VKDNN_INDEX(p.bo / 4 + i)] = (1 - p.scale * p.decay) * vb[VKDNN_INDEX(p.bo / 4 + i)]
+            - p.scale * (m * p.invFirst) / (sqrt(v * p.invSecond) + p.eps);
+        return;
+    }
+    if (variant >= 422u && variant < 426u)
+    {
+        attentionPartialTile(block, l);
+        return;
+    }
     if (variant == 276u)
     {
         softmaxGrad(block, l);
@@ -1256,7 +1336,7 @@ void main()
     if (op >= planCountOp)
     {
 #ifdef SELECT_SUBGROUP
-        parallelPlan(block, gl_SubgroupInvocationID);
+        parallelPlan(block, subgroupExclusiveAdd(1u));
 #else
         trainingUtility(block, l);
 #endif

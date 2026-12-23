@@ -463,7 +463,7 @@ static void parallelTraining(vkdnnHandle_t h)
     expectInts(offsets, prefix);
     expectInts(map, packed);
     expectInts(slots, inverse);
-    for (int inner : { 1, 64, 67 })
+    for (int inner : { 1, 64, 67, 513 })
     {
         int outer = inner == 1 ? 257 : 65;
         int width = inner == 1 ? 768 : 39;
@@ -485,6 +485,9 @@ static void parallelTraining(vkdnnHandle_t h)
         REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_NORM2, outer, width, inner, src.data, dst.data) == VKDNN_STATUS_SUCCESS);
         dst.expect(norm);
         REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_ADD, outer, width, inner, src.data, dst.data) == VKDNN_STATUS_SUCCESS);
+        dst.expect(sum);
+        REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_AVG, outer, width, inner, src.data, dst.data) == VKDNN_STATUS_SUCCESS);
+        for (auto& v : sum) { v /= width; }
         dst.expect(sum);
         REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_MAX, outer, width, inner, src.data, dst.data) == VKDNN_STATUS_SUCCESS);
         dst.expect(peak);
@@ -629,6 +632,9 @@ int main()
     {
         REQUIRE(vkSetExecutionMode(mode) == vkdnnSuccess);
         blocks(h, 7, 1);
+        blocks(h, 4, 4);
+        blocks(h, 19, 2);
+        blocks(h, 32, 4);
         blocks(h, 64, 64);
         blocks(h, 257, 65);
         blocks(h, 4097, 256);

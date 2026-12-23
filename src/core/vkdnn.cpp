@@ -2576,7 +2576,8 @@ static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vk
     const bool largeGroup = params.mode == VKDNN_ACTIVATION_ELU || params.mode == VKDNN_ACTIVATION_CLIPPED_RELU || params.mode == VKDNN_ACTIVATION_RELU || params.mode == VKDNN_ACTIVATION_SILU || params.mode == VKDNN_ACTIVATION_HARDSWISH;
     constexpr uint32_t wideLanes = 512;
     uint32_t wideGroups = (push.count - 1u) / wideLanes + 1u;
-    if (largeGroup && wideGroups <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupInvocations >= wideLanes && limits.maxComputeWorkGroupSize[0] >= wideLanes)
+    const bool savedOutput = params.mode == VKDNN_ACTIVATION_SIGMOID || params.mode == VKDNN_ACTIVATION_TANH;
+    if ((largeGroup || savedOutput) && wideGroups <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupInvocations >= wideLanes && limits.maxComputeWorkGroupSize[0] >= wideLanes)
     {
         return dispatchBuffers(context, buffers, 3, activationExtendedBackwardWideSpirv, &push, sizeof(push), wideGroups, 1, spec);
     }
@@ -2616,7 +2617,9 @@ vkdnnError_t vkdnn::activationBackwardBuffers(ContextHandle context, vkdnnMemory
     vkdnnMemory_t buffers[] = { x, y, dy, dx };
     uint32_t groups = (params.count - 1u) / 256u + 1u;
     uint32_t groupsX = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
-    return dispatchBuffers(context, buffers, 4, backwardSpirv, &params, sizeof(params), groupsX, (groups - 1u) / groupsX + 1u);
+    const bool vectorAdam = params.mode == activationBackwardAdamMode && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd
+        && ((params.count | params.xOffset | params.yOffset | params.dyOffset | params.dxOffset) & 3u) == 0;
+    return dispatchBuffers(context, buffers, 4, backwardSpirv, &params, sizeof(params), groupsX, (groups - 1u) / groupsX + 1u, uint32_t(vectorAdam));
 }
 
 #include "basic_training_backend.h"

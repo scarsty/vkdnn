@@ -172,6 +172,12 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     {
         return dispatchBuffers(ctx, memory, 4, routePairForwardSpirv, &p, sizeof(p), x, y);
     }
+    // A single branch must preserve the same signed-zero additions as the pair.
+    if (p.op == IndexingParams::RouteBackward && ctx->preserveFloat32
+        && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Amd)
+    {
+        return dispatchBuffers(ctx, memory, 3, routePairBackwardSpirv, &p, sizeof(p), x, y, 1);
+    }
     if (p.op == IndexingParams::RoutePairBackward)
     {
         if (ctx->preserveFloat32)

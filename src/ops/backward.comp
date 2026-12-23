@@ -3,6 +3,11 @@
 #include "gelu.glsl"
 #include "indexing.glsl"
 layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint vectorAdam = 0;
+layout(std430, binding = 0) readonly buffer Grad4 { vec4 grad4[]; };
+layout(std430, binding = 1) buffer Mean4 { vec4 mean4[]; };
+layout(std430, binding = 2) buffer Variance4 { vec4 variance4[]; };
+layout(std430, binding = 3) buffer Update4 { vec4 update4[]; };
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) buffer Activated { float y[]; };
 layout(set = 0, binding = 2, std430) buffer Gradient { float dy[]; };
@@ -119,6 +124,18 @@ void main()
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (group > (p.count - 1) / 256) { return; }
     uint i = group * 256 + gl_LocalInvocationID.x * 4;
+    if (vectorAdam != 0)
+    {
+        uint j = group * 64 + gl_LocalInvocationID.x;
+        if (j >= p.count / 4) { return; }
+        vec4 g = grad4[VKDNN_INDEX(p.xOffset / 4 + j)];
+        vec4 m = mean4[VKDNN_INDEX(p.yOffset / 4 + j)] * p.alpha + g * (1 - p.alpha);
+        vec4 v = variance4[VKDNN_INDEX(p.dyOffset / 4 + j)] * p.beta + g * g * (1 - p.beta);
+        mean4[VKDNN_INDEX(p.yOffset / 4 + j)] = m;
+        variance4[VKDNN_INDEX(p.dyOffset / 4 + j)] = v;
+        update4[VKDNN_INDEX(p.dxOffset / 4 + j)] = (m / p.correction1) / (sqrt(v / p.correction2) + p.epsilon);
+        return;
+    }
     if (p.mode == 0xffffffffu)
     {
         for (uint part = 0; part < 4; ++part)
