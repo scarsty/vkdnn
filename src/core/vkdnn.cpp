@@ -2236,6 +2236,10 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         stage.bOffset = p.offset[1];
         stage.cOffset = p.offset[2];
         stage.fc = p.offset[3];
+        if (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && p.w % 4 == 0 && p.count <= 32768 && p.c <= 128 && p.c % 8 == 0)
+        {
+            return dispatchBuffers(context, buffers, 4, code, &stage, sizeof(stage), (p.count + 511) / 512, 1, 8);
+        }
         if (p.w % 4 == 0 && p.w >= 128 && p.w <= 4096 && p.c >= 256 && (p.c <= 8192 || (p.c <= 65536 && p.h <= 128)) && (p.c % 64 == 0 || (p.c % 4 == 0 && p.c >= 1024 && p.c <= 8192 && p.h <= 32 && p.w % 64 == 0 && context->properties.vendorID == 0x10de)) && p.h >= 9 && p.h <= 8192 && ((p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384)
         {
             auto status = shortLinearGrid(context, buffers, stage, true);
@@ -2326,6 +2330,27 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         const uint32_t finish = p.op == 28 && context->properties.vendorID == 0x1002 ? 5 : 4;
         return dispatchBuffers(context, io, 4, code, &stage, sizeof(stage), 1, 1, finish);
     }
+    if (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia)
+    {
+        if (p.op == 8 && p.position && p.beta == 0 && ((p.w | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0)
+        {
+            const auto& limits = context->properties.limits;
+            const uint32_t groups = (p.h * (p.w / 4) - 1) / 128 + 1;
+            const uint32_t batches = p.n + p.interleaved;
+            if (groups <= limits.maxComputeWorkGroupCount[0] && batches <= limits.maxComputeWorkGroupCount[1])
+            {
+                return dispatchBuffers(context, buffers, 4, spatialSpirv, &p, sizeof(p), groups, batches, 48);
+            }
+        }
+        const bool token = p.op >= 7 && p.op <= 10 && ((p.w | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0;
+        const bool pad = (p.op == 25 && ((p.c | p.offset[1]) & 3u) == 0) || (p.op == 26 && ((p.w | p.offset[1]) & 3u) == 0);
+        if (token || pad)
+        {
+            const uint32_t groups = (p.count - 1) / 256 + 1;
+            const uint32_t grid = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+            return dispatchBuffers(context, buffers, 4, spatialSpirv, &p, sizeof(p), grid, (groups - 1) / grid + 1, p.op);
+        }
+    }
     if (p.op == 25 && p.w >= 32 && p.w <= 512)
     {
         const uint32_t rows = p.count / p.c;
@@ -2382,6 +2407,10 @@ vkdnnError_t vkdnn::rmsBuffers(ContextHandle context, vkdnnMemory_t* buffers, co
     if (count <= context->properties.limits.maxComputeWorkGroupCount[0] && p.width >= 32)
     {
         auto cooperative = p;
+        if (p.mode == 1 && p.width % 4 == 0 && p.width >= 256 && p.rows >= 512 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia)
+        {
+            return dispatchBuffers(context, buffers, 4, rmsSpirv, &p, sizeof(p), p.width / 4, 1, 1);
+        }
         cooperative.mode += 8;
         return dispatchBuffers(context, buffers, 4, rmsSpirv, &cooperative, sizeof(cooperative), count, 1);
     }
@@ -3357,6 +3386,12 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
             }
         }
     }
+    if (params.op == 11 && params.mode == 0 && params.kw == 2 && !params.sh && params.alpha == 1 && params.beta == 0 && ((params.w | params.xOffset) & 3u) == 0 && params.yOffset % 2 == 0 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia)
+    {
+        uint32_t count = (params.count - 1) / 512 + 1;
+        uint32_t grid = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 2, forwardSpirv, &params, sizeof(params), grid, (count - 1) / grid + 1, 2);
+    }
     if (params.op == 11 && params.mode == 0 && params.kw == 2 && (params.count / 4 + 63) / 64 <= context->properties.limits.maxComputeWorkGroupCount[0])
     {
         auto p = params;
@@ -3368,6 +3403,12 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
         auto limit = context->properties.limits.maxComputeWorkGroupCount[0];
         groupsY = (groups - 1) / limit + 1;
         groups = limit;
+    }
+    if (params.op == 13 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && ((params.count | params.xOffset | params.yOffset) & 3u) == 0)
+    {
+        const uint32_t count = (params.count - 1) / 256 + 1;
+        const uint32_t grid = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 2, forwardSpirv, &params, sizeof(params), grid, (count - 1) / grid + 1, 1);
     }
     // Copy and scale contiguous tensors, including partial final vectors.
     if (params.op == 4 && params.alpha != 0 && params.beta == 0 && params.c == params.outputC && params.h == params.oh && params.w == params.ow && uint64_t(params.n) * params.c * params.h * params.w == params.count && context->preserveFloat32 && context->properties.limits.maxComputeWorkGroupSize[0] >= 128 && context->properties.limits.maxComputeWorkGroupInvocations >= 128)

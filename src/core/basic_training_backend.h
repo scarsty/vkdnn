@@ -99,6 +99,13 @@ vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory,
             }
         }
     }
+    if (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && (p.op == BasicTrainingOp::addNumber || p.op == BasicTrainingOp::maximum)
+        && ((p.count | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0)
+    {
+        uint32_t groups = (p.count / 4 - 1) / lanes + 1;
+        uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, memory, 4, basicTrainingSpirv, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op));
+    }
     const auto groups = (p.count - 1) / lanes + 1;
     const auto x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
     const auto y = (groups - 1) / x + 1;

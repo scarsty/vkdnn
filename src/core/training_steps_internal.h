@@ -73,7 +73,8 @@ enum class TrainingStep : uint32_t
     expertPanelDX,
     expertPanelDW,
     expertPanelShort,
-    expertPanelWideDX
+    expertPanelWideDX,
+    addBroadcastGrad
 };
 static constexpr uint32_t intervalMask = 6;
 struct StepParams

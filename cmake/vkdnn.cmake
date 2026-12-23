@@ -108,6 +108,11 @@ vkdnn_shader("${expert_linear_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/expert_linear.comp" -o "${expert_linear_spv}"
     DEPENDS src/ops/expert_linear.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${expert_linear_spv}")
+set(expert_joint_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/expert_joint_spv.inc")
+vkdnn_shader("${expert_joint_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DEXPERT_JOINT -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/expert_linear.comp" -o "${expert_joint_spv}"
+    DEPENDS src/ops/expert_linear.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${expert_joint_spv}")
 set(tiled_attention_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/tiled_attention_spv.inc")
 vkdnn_shader("${tiled_attention_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/tiled_attention.comp" -o "${tiled_attention_spv}"

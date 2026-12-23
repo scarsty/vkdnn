@@ -8,7 +8,7 @@ vkdnn is a Vulkan-based deep learning compute library for inference and training
 
 The core compute functionality for common FP32 inference and training workloads is largely in place. It includes device queries, device memory management and data transfer, general and batched matrix multiplication (GEMM), and forward and backward operations for convolution, activation, pooling, normalization, Softmax, and local attention.
 
-The library also provides flat FP32 training helpers for thresholded sign, scalar addition, elementwise division, maximum and its backward pass, zero-limit, L1 and KL log-variance gradients, AdaDelta, RMSProp, and reparameterization with caller-supplied noise. See `vkdnn.h` for thresholds, accumulation, and aliasing rules. These helpers do not yet have standalone performance results.
+The [training helper suite](tests/training_helpers.csv) covers 16 FP32 APIs for elementwise operations, loss gradients, forward and backward reparameterization, axis reductions, gradient clipping, and optimizer updates. Only the RTX 5090 totals include these 95 cases. The reference uses PyTorch CUDA, with multiple operations combined for some helpers.
 
 Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS 13.4.0, cuDNN 9.20 and PyTorch 2.12.0+cu132. AMD references were ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0.
 
@@ -16,35 +16,72 @@ Both GPUs used the convolution shape list in [conv1000.csv](tests/conv1000.csv) 
 
 Each case must pass numerical checks and take at most 1.10× the reference time in all three rounds. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
 
-| RTX 5090 operator group | Cases | Passed | Pass rate | Faster than reference | Worst time ratio |
+### NVIDIA RTX 5090
+
+#### Convolution
+
+| Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio (three-round median) |
 |---|---:|---:|---:|---:|---:|
 | Convolution forward | 2000 | 1879 | 94.0% | 1765 (88.3%) | 1.397× |
 | Convolution input gradient (dX) | 2000 | 1941 | 97.1% | 1907 (95.4%) | 1.369× |
 | Convolution weight gradient (dW) | 2000 | 1830 | 91.5% | 1677 (83.9%) | 1.394× |
-| Convolution total (shape × direction × β) | 6000 | 5650 | 94.2% | 5349 (89.2%) | 1.397× |
-| Shapes passing all six combinations | 1000 | 835 | 83.5% | 731 (73.1%) | 1.397× |
-| Matrix operations | 296 | 272 | 91.9% | 182 (61.5%) | 1.22× |
-| Normalization | 66 | 66 | 100.0% | 64 (97.0%) | 1.01× |
+| **Convolution total** | **6000** | **5650** | **94.2%** | **5349 (89.2%)** | **1.397×** |
+| Shapes passing all three directions (β=0 and β=1) | 1000 | 835 | 83.5% | 731 (73.1%) | 1.397× |
+
+#### Matrix multiplication
+
+| Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio (three-round median) |
+|---|---:|---:|---:|---:|---:|
+| Matrix multiplication total (MM, BMM, AddMM) | 296 | 272 | 91.9% | 182 (61.5%) | 1.22× |
+
+#### Other operators
+
+| Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio (three-round median) |
+|---|---:|---:|---:|---:|---:|
+| Normalization | 76 | 76 | 100.0% | 74 (97.4%) | 1.01× |
 | Activation | 566 | 566 | 100.0% | 561 (99.1%) | 1.08× |
 | Pooling | 102 | 102 | 100.0% | 101 (99.0%) | 1.06× |
-| Tensor concatenation | 26 | 25 | 96.2% | 23 (88.5%) | 1.05× |
-| Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) | 0.96× |
-| Elementwise operations | 42 | 41 | 97.6% | 40 (95.2%) | 1.19× |
+| Tensor concatenation | 26 | 26 | 100.0% | 23 (88.5%) | 1.05× |
+| Tensor transforms | 76 | 76 | 100.0% | 71 (93.4%) | 1.08× |
+| Elementwise operations | 42 | 42 | 100.0% | 41 (97.6%) | 0.99× |
 | Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.85× |
-| Non-convolution total | 1184 | 1158 | 97.8% | 1057 (89.3%) | 1.22× |
+| Training helpers | 95 | 95 | 100.0% | 89 (93.7%) | 1.03× |
+| Attention | 26 | 26 | 100.0% | 25 (96.2%) | 1.01× |
+| MoE | 33 | 33 | 100.0% | 29 (87.9%) | 1.03× |
+| Embedding | 9 | 9 | 100.0% | 6 (66.7%) | 1.09× |
+| Dropout | 8 | 8 | 100.0% | 6 (75.0%) | 1.02× |
+| Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.65× |
+| Training utilities | 14 | 14 | 100.0% | 12 (85.7%) | 1.04× |
+| **Other total** | **1128** | **1128** | **100.0%** | **1093 (96.9%)** | **1.09×** |
 
 For the RTX 5090, the worst time ratio is the largest per-case median in each row. Each case uses three ratios, one per round, calculated as VKDNN time divided by the reference time in that round. The pass and faster counts still require all three rounds to meet their respective criteria.
 
-The RTX 5090 convolution table uses the latest three measurements for each case. Forward and weight-gradient convolutions account for most remaining misses. Matrix operations account for most non-convolution misses. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
+The RTX 5090 convolution table uses the latest three measurements for each case. Forward and weight-gradient convolutions account for most remaining misses. All other operators meet the performance acceptance threshold. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
 
-| RX 7900 XTX operator group | Cases | Passed | Pass rate | Faster than reference | Worst time ratio |
+Broadcast addition uses `vkdnnAddBroadcastBackwardEx` for the backward pass. Matrix multiplication covers MM, BMM and AddMM. Other operators include the remaining 888 [base cases](tests/other.csv), 95 training helpers and 145 network and training cases. The last two groups were measured only on the RTX 5090 against PyTorch CUDA.
+
+### AMD RX 7900 XTX
+
+#### Convolution
+
+| Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
 | Convolution forward (β=0) | 1000 | 472 | 47.2% | 445 (44.5%) | 41.81× |
 | Convolution input gradient (dX, β=0) | 1000 | 428 | 42.8% | 392 (39.2%) | 177.52× |
 | Convolution weight gradient (dW, β=0) | 1000 | 663 | 66.3% | 641 (64.1%) | 75.24× |
-| Convolution total (β=0, shape × direction) | 3000 | 1563 | 52.1% | 1478 (49.3%) | 177.52× |
-| Shapes passing all three β=0 directions | 1000 | 299 | 29.9% | 267 (26.7%) | 177.52× |
-| Matrix operations | 296 | 260 | 87.8% | 215 (72.6%) | 1.47× |
+| **Convolution total** | **3000** | **1563** | **52.1%** | **1478 (49.3%)** | **177.52×** |
+| Shapes passing all three directions (β=0) | 1000 | 299 | 29.9% | 267 (26.7%) | 177.52× |
+
+#### Matrix multiplication
+
+| Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
+|---|---:|---:|---:|---:|---:|
+| Matrix multiplication total (MM, BMM, AddMM) | 296 | 260 | 87.8% | 215 (72.6%) | 1.47× |
+
+#### Other operators
+
+| Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
+|---|---:|---:|---:|---:|---:|
 | Normalization | 66 | 66 | 100.0% | 66 (100.0%) | 0.98× |
 | Activation | 566 | 561 | 99.1% | 547 (96.6%) | 1.12× |
 | Pooling | 102 | 102 | 100.0% | 101 (99.0%) | 1.01× |
@@ -52,7 +89,7 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 | Tensor transforms | 44 | 44 | 100.0% | 44 (100.0%) | 0.90× |
 | Elementwise operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.92× |
 | Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.94× |
-| Non-convolution total | 1184 | 1143 | 96.5% | 1083 (91.5%) | 1.47× |
+| **Other total** | **888** | **883** | **99.4%** | **868 (97.7%)** | **1.12×** |
 
 AMD convolution uses a fixed minimum valid MIOpen time per case, retaining existing historical baselines. The worst ratio is the largest of the three-round peak times divided by their respective baselines across valid cases. Other AMD rows use the maximum ratio from the latest complete run for each group.
 

@@ -630,6 +630,21 @@ void dropout(vkdnnHandle_t handle)
     {
         CHECK((ayHost[i] == 2 && std::isnan(adxHost[i])) || (ayHost[i] == 0 && adxHost[i] == 0));
     }
+    // Exercise full vector groups, partial groups and unaligned in-place gradients.
+    for (int size : { 512, 516, 519 })
+    {
+        for (int prefix : { 1, 4 })
+        {
+            Descriptor shape(1, 1, 1, size);
+            DNN(vkdnnDropoutGetReserveSpaceSize(shape.d, &reserveBytes));
+            Device input(size, prefix), output(size, prefix), mask(int(reserveBytes / sizeof(float)));
+            input.put(std::vector<float>(size, 1.0f));
+            DNN(vkdnnSetDropoutDescriptor(desc, handle, 0.5f, nullptr, 0, seed));
+            DNN(vkdnnDropoutForward(handle, desc, shape.d, input.data(), shape.d, output.data(), mask.data(), reserveBytes));
+            DNN(vkdnnDropoutBackward(handle, desc, shape.d, input.data(), shape.d, input.data(), mask.data(), reserveBytes));
+            CHECK(input.get() == output.get());
+        }
+    }
     DNN(vkdnnDestroyDropoutDescriptor(desc));
 }
 }    //namespace

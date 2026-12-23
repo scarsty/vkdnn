@@ -72,6 +72,10 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 return dispatchStep(ctx, buffers, params, groups);
             };
             using S = TrainingStep;
+            if (p.op == S::addBroadcastGrad)
+            {
+                return send(p.op, (data.count[2] + 63) / 64, 0, 1, 2, 0);
+            }
             if (p.op >= S::swiglu)
             {
                 auto launch = [&](S op, uint32_t rows, uint64_t groups, unsigned a, unsigned b, unsigned c, unsigned out, unsigned saved)
@@ -120,6 +124,31 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                     }
                     bool small = p.rows <= uint64_t(p.groupSize) * 4 && p.inner >= 64;
                     return launch(small ? S::expertNarrow : S::expertLinear, p.rows, small ? uint64_t(p.rows) * p.width : blocks * ((p.width + 15) / 16), 0, 1, offsetsIdx, 3, p.queries ? 4 : 0);
+                }
+                // Ungated dX and dW read the same upstream gradient and write disjoint outputs.
+                if (!p.queries && p.rows >= 64ull * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((offsets[0] | offsets[1] | offsets[3] | offsets[6] | offsets[7]) & 15u) == 0)
+                {
+                    auto stage = p;
+                    unsigned slots[] = { 3, 1, offsetsIdx, 6, 7, 0 };
+                    vkdnnMemory_t io[6];
+                    for (unsigned i = 0; i < 6; ++i)
+                    {
+                        io[i] = mems[slots[i]];
+                        if (i < 4)
+                        {
+                            stage.offset[i] = uint32_t(offsets[slots[i]] / 4);
+                        }
+                        else
+                        {
+                            stage.extra[i - 4] = uint32_t(offsets[slots[i]] / 4);
+                        }
+                    }
+                    bool launched = false;
+                    auto result = dispatchStep(ctx, io, stage, 0, &launched);
+                    if (launched || result != vkdnnSuccess)
+                    {
+                        return result;
+                    }
                 }
                 unsigned delta = 3;
                 if (p.queries)

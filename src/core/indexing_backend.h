@@ -93,11 +93,21 @@ namespace vkdnn
 vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const IndexingParams& p, uint32_t clearElements)
 {
     const auto limit = ctx->properties.limits.maxComputeWorkGroupCount[0];
+    if ((p.op == IndexingParams::TileForward || (p.op == IndexingParams::TileBackward && p.value == 0)) && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia
+        && ((p.offset[0] | p.offset[2] | p.input[0]) & 3u) == 0)
+    {
+        uint32_t groups = (p.count / 4 - 1) / 64 + 1;
+        uint32_t x = std::min(groups, limit);
+        return dispatchBuffers(ctx, memory, 3, indexingSpirv, &p, sizeof(p), x, (groups - 1) / x + 1, p.op == IndexingParams::TileForward ? 1 : 2);
+    }
     if (p.op == IndexingParams::NearestForward && p.output[0] == 2 * p.input[0] && p.offset[2] % 2 == 0)
     {
         constexpr uint32_t lanes = 64;
         const bool duplicateRows = p.output[1] == 2 * p.input[1];
-        const uint32_t pairs = p.count / 2, elements = duplicateRows ? pairs / 2 : pairs;
+        const bool vectorRows = duplicateRows && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia && p.input[0] % 2 == 0 && p.offset[0] % 2 == 0 && p.offset[2] % 4 == 0;
+        const uint32_t pairs = p.count / 2;
+        uint32_t elements = duplicateRows ? pairs / 2 : pairs;
+        if (vectorRows) { elements /= 2; }
         const uint32_t groups = (elements - 1) / lanes + 1;
         const uint32_t x = std::min(groups, limit), y = (groups - 1) / x + 1;
         if (y <= ctx->properties.limits.maxComputeWorkGroupCount[1])
@@ -106,11 +116,19 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             const NearestForwardPairParams pair{ pairs, p.offset[0], p.offset[2] / 2, p.input[0],
                 nearestForwardPairDivisor(p.output[0]), nearestForwardPairDivisor(p.output[0] * rowsPerInput) };
             vkdnnMemory_t buffers[]{ memory[0], memory[2] };
-            return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, &pair, sizeof(pair), x, y, uint32_t(duplicateRows));
+            return dispatchBuffers(ctx, buffers, 2, nearestForwardPairSpirv, &pair, sizeof(pair), x, y, vectorRows ? 2 : uint32_t(duplicateRows));
         }
     }
     const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };
     const auto* preclear = clearElements ? &clear : nullptr;
+    if (p.op == IndexingParams::EmbedBackward && clearElements && clearElements <= 1048576 && p.offset[2] % 4 == 0 && clearElements % 4 == 0 && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia)
+    {
+        auto fill = p;
+        fill.count = clearElements;
+        auto result = dispatchBuffers(ctx, memory, 3, indexingSpirv, &fill, sizeof(fill), (clearElements + 255) / 256, 1, 3);
+        if (result != vkdnnSuccess) { return result; }
+        preclear = nullptr;
+    }
     if ((p.op == IndexingParams::EmbedForward || (p.op == IndexingParams::EmbedBackward && ctx->storageFloat32AtomicAdd)) && p.input[0] >= 64 && p.input[0] <= 1024)
     {
         const uint32_t tokens = p.count / p.input[0], x = std::min(tokens, limit), y = (tokens - 1) / x + 1;
@@ -119,7 +137,23 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             const uint32_t row[]{ tokens, p.input[0], p.offset[0], p.offset[1], p.offset[2], p.input[3] };
             if (p.op == IndexingParams::EmbedForward)
             {
-                return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), x, y);
+                const bool nvidia = deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia;
+                const bool aligned = ((p.offset[0] | p.offset[2] | p.input[0]) & 3u) == 0;
+                if (nvidia && aligned && p.input[0] <= 128)
+                {
+                    // Partition the workgroup into independent short rows.
+                    const uint32_t rowsPerGroup = p.input[0] <= 64 ? 4 : 2;
+                    const uint32_t groups = (tokens - 1) / rowsPerGroup + 1;
+                    const uint32_t grid = std::min(groups, limit);
+                    return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), grid, (groups - 1) / grid + 1, rowsPerGroup == 4 ? 4 : 3);
+                }
+                uint32_t mode = 0;
+                if (nvidia && p.input[0] > 128)
+                {
+                    if (aligned) { mode = 1; }
+                    else if (p.input[0] >= 256 && p.input[0] <= 320) { mode = 2; }
+                }
+                return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), x, y, mode);
             }
             return dispatchBuffers(ctx, memory, 3, embeddingRowAccumulateSpirv, &row, sizeof(row), x, y, 0, preclear);
         }

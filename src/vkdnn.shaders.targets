@@ -7,6 +7,7 @@
   <ItemGroup>
     <VkDnnShader Include="forward;backward;gemm;gemm_tn;rms;rms_backward_dx;spatial;local_attention" />
     <VkDnnShader Include="ctc_loss;prelu;gemm_batch_panel;flow_warp;expert_linear" Flags="-O" />
+    <VkDnnShader Include="expert_joint" Source="ops\expert_linear.comp" Flags="-O -DEXPERT_JOINT" />
     <VkDnnShader Include="flow_warp_atomic" Source="ops\flow_warp.comp" Flags="-O -DWARP_NATIVE_ATOMIC" />
     <VkDnnShader Include="tiled_attention" Flags="-O" ExtraInputs="ops\attention_options.glsl" />
     <VkDnnShader Include="gemm_nn_tail" Source="ops\gemm_nn_register_tile.comp" Preserve="true" Flags="-NnTile tail" />

@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 layout(local_size_x = 64) in;
@@ -61,8 +62,191 @@ uint reflectIndex(uint i, uint pad, uint width)
     }
     return i;
 }
+layout(constant_id = 0) const uint vectorOp = 0;
+layout(binding = 0, std430) readonly buffer VecInput { vec4 inputVec[]; };
+layout(binding = 1, std430) buffer VecOutput { vec4 outputVec[]; };
+layout(binding = 2, std430) buffer VecTable { vec4 tableVec[]; };
+void vectorLayout(uint i)
+{
+    if (i >= p.count / 4)
+    {
+        return;
+    }
+    uint a = p.offsets[0] / 4, b = p.offsets[1] / 4 + i, t = p.offsets[2] / 4, w = p.w / 4;
+    if (vectorOp == 25)
+    {
+        uint line = i / (p.c / 4), x = i * 4 - line * p.c;
+        uint pw = (p.c - p.w) / 2, ph = (p.n - p.h) / 2;
+        uint base = p.offsets[0] + (line / p.n * p.h + reflectIndex(line % p.n, ph, p.h)) * p.w;
+        vec4 v;
+        ivec4 pos = abs(ivec4(int(x) - int(pw)) + ivec4(0, 1, 2, 3));
+        pos = ivec4(p.w - 1) - abs(ivec4(p.w - 1) - pos);
+        for (uint j = 0; j < 4; j++)
+        {
+            v[j] = src[VKDNN_INDEX(base + uint(pos[j]))];
+        }
+        outputVec[VKDNN_INDEX(b)] = v;
+        return;
+    }
+    if (vectorOp == 26)
+    {
+        uint line = i / w, x0 = i % w * 4, y = line % p.h;
+        uint pw = (p.c - p.w) / 2, ph = (p.n - p.h) / 2;
+        uint center = p.offsets[0] + (line / p.h * p.n + y + ph) * p.c + x0 + pw;
+        vec4 sum = vec4(0);
+        for (uint side = 0; side < 3; side++)
+        {
+            uint delta = side == 1 ? y : p.h - 1 - y;
+            if (side != 0 && (delta == 0 || delta > ph))
+            {
+                continue;
+            }
+            uint row = center;
+            if (side == 1)
+            {
+                row -= 2 * delta * p.c;
+            }
+            if (side == 2)
+            {
+                row += 2 * delta * p.c;
+            }
+            for (uint q = 0; q < 4; q++)
+            {
+                uint x = x0 + q;
+                sum[q] += src[VKDNN_INDEX(row + q)];
+                if (x > 0 && x <= pw)
+                {
+                    sum[q] += src[VKDNN_INDEX(row + q - 2 * x)];
+                }
+                if (x + 1 < p.w && p.w - 1 - x <= pw)
+                {
+                    sum[q] += src[VKDNN_INDEX(row + q + 2 * (p.w - 1 - x))];
+                }
+            }
+        }
+        if (p.beta != 0)
+        {
+            sum += p.beta * outputVec[VKDNN_INDEX(b)];
+        }
+        outputVec[VKDNN_INDEX(b)] = sum;
+        return;
+    }
+    if (vectorOp == 7)
+    {
+        uint n = i / ((p.h + 1) * w), j = i - n * ((p.h + 1) * w);
+        if (j < w)
+        {
+            outputVec[VKDNN_INDEX(b)] = tableVec[VKDNN_INDEX(t + j)];
+        }
+        else
+        {
+            outputVec[VKDNN_INDEX(b)] = inputVec[VKDNN_INDEX(a + i - (n + 1) * w)];
+        }
+        return;
+    }
+    if (vectorOp == 9)
+    {
+        outputVec[VKDNN_INDEX(b)] = inputVec[VKDNN_INDEX(a + i + i / w * (p.h - 1) * w)];
+        return;
+    }
+    if (vectorOp == 8 && i < w && p.interleaved != 0)
+    {
+        vec4 sum = vec4(0);
+        uint stride = (p.h + 1) * w;
+        for (uint n = 0; n < p.n; n++)
+        {
+            sum += inputVec[VKDNN_INDEX(a + n * stride + i)];
+        }
+        if (p.betaCls != 0)
+        {
+            sum += p.betaCls * tableVec[VKDNN_INDEX(t + i)];
+        }
+        tableVec[VKDNN_INDEX(t + i)] = sum;
+    }
+    if (p.position == 0)
+    {
+        return;
+    }
+    uint n = i / (w * p.h), j = i - n * w * p.h;
+    vec4 v = vec4(0);
+    if (vectorOp == 8)
+    {
+        v = inputVec[VKDNN_INDEX(a + i + (n + 1) * w)];
+    }
+    else if (j < w)
+    {
+        v = inputVec[VKDNN_INDEX(a + n * w + j)];
+    }
+    if (p.beta != 0)
+    {
+        v += p.beta * outputVec[VKDNN_INDEX(b)];
+    }
+    outputVec[VKDNN_INDEX(b)] = v;
+}
 void main()
 {
+    if (vectorOp == 48)
+    {
+        uint w = p.w / 4, span = w * p.h;
+        if (gl_WorkGroupID.y >= p.interleaved)
+        {
+            uint n = gl_WorkGroupID.y - p.interleaved;
+            uint a = p.offsets[0] / 4 + n * (span + w) + w, b = p.offsets[1] / 4 + n * span;
+            [[unroll]] for (uint k = 0; k < 2; k++)
+            {
+                uint i = gl_WorkGroupID.x * 128 + gl_LocalInvocationIndex + k * 64;
+                if (i < span)
+                {
+                    outputVec[VKDNN_INDEX(b + i)] = inputVec[VKDNN_INDEX(a + i)];
+                }
+            }
+            return;
+        }
+        for (uint i = gl_GlobalInvocationID.x; i < w; i += gl_NumWorkGroups.x * 64)
+        {
+            vec4 sum = vec4(0);
+            uint stride = span + w, base = p.offsets[0] / 4 + i, j = 0;
+            // Issue independent reads in larger batches before handling the tail.
+            for (; j + 15 < p.n; j += 16)
+            {
+                [[unroll]] for (uint k = 0; k < 16; k++)
+                {
+                    sum += inputVec[VKDNN_INDEX(base + (j + k) * stride)];
+                }
+            }
+            for (; j + 7 < p.n; j += 8)
+            {
+                [[unroll]] for (uint k = 0; k < 8; k++)
+                {
+                    sum += inputVec[VKDNN_INDEX(base + (j + k) * stride)];
+                }
+            }
+            for (; j + 3 < p.n; j += 4)
+            {
+                vec4 x0 = inputVec[VKDNN_INDEX(base + j * stride)], x1 = inputVec[VKDNN_INDEX(base + (j + 1) * stride)], x2 = inputVec[VKDNN_INDEX(base + (j + 2) * stride)], x3 = inputVec[VKDNN_INDEX(base + (j + 3) * stride)];
+                sum += x0;
+                sum += x1;
+                sum += x2;
+                sum += x3;
+            }
+            for (; j < p.n; j++)
+            {
+                sum += inputVec[VKDNN_INDEX(base + j * stride)];
+            }
+            if (p.betaCls != 0)
+            {
+                sum += p.betaCls * tableVec[VKDNN_INDEX(p.offsets[2] / 4 + i)];
+            }
+            tableVec[VKDNN_INDEX(p.offsets[2] / 4 + i)] = sum;
+        }
+        return;
+    }
+    if (vectorOp != 0)
+    {
+        vectorLayout((gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationIndex);
+        return;
+    }
+
     if (p.op == 27)
     {
         uint line = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;

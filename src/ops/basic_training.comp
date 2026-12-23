@@ -27,11 +27,42 @@ float thresholdSign(float value, float magnitude, float threshold)
     return 0.0;
 }
 
+layout(constant_id = 0) const uint vectorOp = 0;
+layout(std430, binding = 0) readonly buffer A4 { vec4 a4[]; };
+layout(std430, binding = 1) buffer B4 { vec4 b4[]; };
+layout(std430, binding = 2) buffer C4 { vec4 c4[]; };
 void main()
 {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (group > (p.count - 1u) / 128u) { return; }
     uint i = group * 128u + gl_LocalInvocationID.x;
+    if (vectorOp != 0)
+    {
+        if (i >= p.count / 4)
+        {
+            return;
+        }
+        vec4 x = a4[VKDNN_INDEX(p.offset[0] / 4 + i)];
+        uint index = p.offset[1] / 4 + i;
+        if (vectorOp == 2u)
+        {
+            b4[VKDNN_INDEX(index)] = p.alpha + x * p.beta;
+        }
+        else
+        {
+            vec4 y = b4[VKDNN_INDEX(index)];
+            vec4 result = y;
+            for (uint j = 0; j < 4; j++)
+            {
+                if (orderedGreater(x[j], y[j]))
+                {
+                    result[j] = x[j];
+                }
+            }
+            c4[VKDNN_INDEX(p.offset[2] / 4 + i)] = result;
+        }
+        return;
+    }
     if (i >= p.count) { return; }
     uint ai = p.offset[0] + i, bi = p.offset[1] + i, ci = p.offset[2] + i, di = p.offset[3] + i;
 #ifdef BASIC_TRAINING_PAIR

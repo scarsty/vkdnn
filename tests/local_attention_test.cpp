@@ -111,12 +111,28 @@ void run(vkdnnHandle_t h, bool shared)
     auto expected = forward(x[0], x[1], x[2], x[3]);
     check(fwd() == VKDNN_STATUS_SUCCESS, "forward");
     y.compare(expected);
+    // Replace the masked slots with invalid values, including nonintegral IDs.
     auto bad = ids;
-    bad[0] = 0.5;
+    bad[3] = 0.5;
+    bad[4] = INFINITY;
+    bad[5] = L;
+    bad[8] = NAN;
     idx.put(bad);
-    check(fwd() == VKDNN_STATUS_BAD_PARAM, "fractional index");
+    check(fwd() == VKDNN_STATUS_SUCCESS, "invalid slots masked on device");
     y.compare(expected);
-    idx.put(ids);
+    bad[0] = -2;
+    bad[1] = 1e30;
+    bad[2] = -INFINITY;
+    idx.put(bad);
+    check(fwd() == VKDNN_STATUS_SUCCESS, "fully masked row");
+    auto masked = expected;
+    std::fill_n(masked.begin(), D, 0.0);
+    y.compare(masked);
+    bad[0] = ids[0];
+    bad[1] = ids[1];
+    bad[2] = ids[2];
+    idx.put(bad);
+    check(fwd() == VKDNN_STATUS_SUCCESS, "restore active neighbors");
     float beta[4] = { -.5f, 0, 0.25f, 1 };
     if (shared) { beta[1] = beta[2] = beta[0]; }
     Buffer* dst[] = { &gq, &gk, &gv, &gb };

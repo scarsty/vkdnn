@@ -109,9 +109,24 @@ static void mixedTraining(vkdnnHandle_t h)
     }
     REQUIRE(vkblasDestroy(blas) == VKBLAS_STATUS_SUCCESS);
 }
+static void broadcastAddGradient(vkdnnHandle_t h, int batch, int channels, int width, int inner, size_t offset)
+{
+    Values grad(batch * channels * width * inner), bias(channels * inner);
+    for (size_t i = 0; i < grad.size(); ++i)
+    {
+        grad[i] = float(int(i % 23) - 11) * .125f;
+        bias[(i / inner / width % channels) * inner + i % inner] += grad[i];
+    }
+    Buffer dy(grad, offset), dx(Values(grad.size(), NAN), offset), db(Values(bias.size(), NAN));
+    REQUIRE(vkdnnAddBroadcastBackwardEx(h, batch, channels, width, inner, dy.data, dx.data, db.data) == VKDNN_STATUS_SUCCESS);
+    dx.expect(grad);
+    db.expect(bias);
+    REQUIRE(vkdnnAddBroadcastBackwardEx(h, batch, channels, width, inner, dy.data, dy.data, db.data) == VKDNN_STATUS_BAD_PARAM);
+    REQUIRE(vkdnnAddBroadcastBackwardEx(h, 0, channels, width, inner, dy.data, dx.data, db.data) == VKDNN_STATUS_BAD_PARAM);
+}
 static void panelProjection(vkdnnHandle_t h)
 {
-    for (int rows : { 11, 25, 81 })
+    for (int rows : { 11, 25, 81, 223 })
     {
         const int k = 96, n = 64, e = 3;
         int32_t cuts[] = { 0, 3, 3, rows - 2 };
@@ -419,6 +434,62 @@ static void expectInts(Buffer& b, const std::vector<int32_t>& expected)
     REQUIRE(vkMemcpy(out.data(), b.data, b.n * 4, vkdnnMemcpyDeviceToHost) == vkdnnSuccess);
     REQUIRE(out == expected);
 }
+static void parallelTraining(vkdnnHandle_t h)
+{
+    // Nonuniform routes, invalid IDs and a partially filled final chunk.
+    constexpr int tokens = 1051, k = 3, experts = 37, n = tokens * k;
+    std::vector<int32_t> ids(n), prefix(experts + 1), packed(n, -1), inverse(n, -1);
+    for (int i = 0; i < n; ++i)
+    {
+        ids[i] = i % 5 == 0 ? 0 : (i * 17) % 41 - 1;
+    }
+    int cursor = 0;
+    for (int e = 0; e < experts; ++e)
+    {
+        prefix[e] = cursor;
+        for (int i = 0; i < n; ++i)
+        {
+            if (ids[i] == e)
+            {
+                packed[cursor] = i;
+                inverse[i] = cursor++;
+            }
+        }
+    }
+    prefix[experts] = cursor;
+    Buffer input(Values(n, 0)), offsets(Values(experts + 1, 0)), map(Values(n, 0)), slots(Values(n, 0));
+    REQUIRE(vkMemcpy(words(input), ids.data(), n * 4, vkdnnMemcpyHostToDevice) == vkdnnSuccess);
+    REQUIRE(vkdnnMoePlanEx(h, tokens, experts, k, words(input), words(offsets), words(map), words(slots)) == VKDNN_STATUS_SUCCESS);
+    expectInts(offsets, prefix);
+    expectInts(map, packed);
+    expectInts(slots, inverse);
+    for (int inner : { 1, 64, 67 })
+    {
+        int outer = inner == 1 ? 257 : 65;
+        int width = inner == 1 ? 768 : 39;
+        Values x(outer * width * inner), sum(outer * inner), norm(outer * inner), peak(outer * inner, -INFINITY);
+        for (int i = 0; i < int(x.size()); ++i)
+        {
+            int row = i / (width * inner) * inner + i % inner;
+            float value = float(i % 17 - 8) * .125f;
+            x[i] = value;
+            sum[row] += value;
+            norm[row] += value * value;
+            peak[row] = std::max(peak[row], value);
+        }
+        for (auto& v : norm)
+        {
+            v = std::sqrt(v);
+        }
+        Buffer src(x, 4), dst(Values(sum.size(), 0));
+        REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_NORM2, outer, width, inner, src.data, dst.data) == VKDNN_STATUS_SUCCESS);
+        dst.expect(norm);
+        REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_ADD, outer, width, inner, src.data, dst.data) == VKDNN_STATUS_SUCCESS);
+        dst.expect(sum);
+        REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_MAX, outer, width, inner, src.data, dst.data) == VKDNN_STATUS_SUCCESS);
+        dst.expect(peak);
+    }
+}
 static void expertDispatch(vkdnnHandle_t h)
 {
     const int32_t routes[] = { 2, 0, -1, 2, 7, 0 };
@@ -589,9 +660,22 @@ int main()
         sparseExperts(h, 3, 131, 65, 67, true, -0.5f);
         maskedExperts(h);
         mixedTraining(h);
+        broadcastAddGradient(h, 1, 3, 5, 17, 1);
+        broadcastAddGradient(h, 19, 4, 6, 33, 4);
+        broadcastAddGradient(h, 17, 3, 7, 11, 1);
+        for (int width : { 1, 31, 32, 33, 241, 256, 257 })
+        {
+            Values x(3 * width, 0);
+            x[width - 1] = -3;
+            x[2 * width] = 4;
+            Buffer input(x), output(Values(3, NAN));
+            REQUIRE(vkdnnReduceAxisEx(h, VKDNN_REDUCE_TENSOR_NORM2, 3, width, 1, input.data, output.data) == VKDNN_STATUS_SUCCESS);
+            output.expect({ 3, 0, 4 });
+        }
         panelProjection(h);
         packedProjection(h);
         rangeAttention(h);
+        parallelTraining(h);
         expertDispatch(h);
         gradientUtilities(h);
         maskedAttention(h);

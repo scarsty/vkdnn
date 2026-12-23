@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 layout(local_size_x = 64) in;
@@ -13,7 +14,7 @@ layout(push_constant) uniform Params
 {
     uint operation, rows, width, inner, experts, gated, dense, ao, bo, co, od;
     float scale, b1, b2, eps, decay, invFirst, invSecond;
-    uint so;
+    uint so, xo;
 }
 p;
 #define X(i) a[VKDNN_INDEX(p.ao + (i))]
@@ -218,9 +219,167 @@ void panel(uint block, uint lane)
         }
     }
 }
+const uint product = 75, productDX = 76, productDW = 77;
+shared vec4 leftPanel[64][8], rightPanel[64][8];
+#ifdef EXPERT_JOINT
+layout(std430, binding = 4) writeonly buffer GradWeights { vec4 gradWeights[]; };
+layout(std430, binding = 5) readonly buffer InputRows { vec4 inputRows[]; };
+#define INPUT_ROW(i) inputRows[VKDNN_INDEX((p.xo + (i)) / 4)]
+#define GRAD(i) AX(i)
+#define DELTA(i) X(i)
+#else
+#define INPUT_ROW(i) AX(i)
+#define GRAD(i) BY(i)
+#define DELTA(i) Y(i)
+#endif
+void expertProduct(uint block, uint lane, bool dx, bool dw)
+{
+    uint cols = op == product ? p.width : p.inner;
+    uint tiles = cols / 32, t = block / tiles, col = block % tiles * 32;
+    uint tx = lane % 8, ty = lane / 8;
+    uint e, first, last, valid, start = 0, end = dx ? p.width : p.inner;
+    if (dw)
+    {
+        e = t / (p.width / 32);
+        if (e >= p.experts)
+        {
+            return;
+        }
+        first = t % (p.width / 32) * 32;
+        last = p.width;
+        valid = last;
+        start = edge(e);
+        end = edge(e + 1);
+    }
+    else
+    {
+        if (t >= p.rows / 32 + p.experts)
+        {
+            return;
+        }
+        e = owner(t, 32);
+        uint base = edge(e);
+        first = base + (t - e - base / 32) * 32;
+        valid = edge(e + 1);
+        last = e + 1 == p.experts ? p.rows : valid;
+        if (first >= last)
+        {
+            return;
+        }
+    }
+    vec4 z[4];
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        z[j] = vec4(0);
+    }
+    uint fullEnd = dw ? end - (end - start) % 32 : end;
+    // Alternate shared panels so only one barrier is needed per tile.
+    for (uint r = start; r < fullEnd; r += 32)
+    {
+        uint bank = (r - start) & 32u;
+        mat4 l4, r4;
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint k = ty + j * 8, row = ty * 4 + j;
+            if (dw)
+            {
+                l4[j] = GRAD((r + k) * p.width + first + tx * 4);
+                r4[j] = INPUT_ROW((r + k) * p.inner + col + tx * 4);
+            }
+            else
+            {
+                l4[j] = first + row < valid ? AX((first + row) * end + r + tx * 4) : vec4(0);
+                if (dx)
+                {
+                    r4[j] = BY((e * p.width + r + k) * cols + col + tx * 4);
+                }
+                else
+                {
+                    r4[j] = BY((e * p.width + col + row) * end + r + tx * 4);
+                }
+            }
+        }
+        if (!dw)
+        {
+            l4 = transpose(l4);
+        }
+        if (op == product)
+        {
+            r4 = transpose(r4);
+        }
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            if (dw)
+            {
+                leftPanel[bank + ty + j * 8][tx] = l4[j];
+            }
+            else
+            {
+                leftPanel[bank + tx * 4 + j][ty ^ tx] = l4[j];
+            }
+            if (op == product)
+            {
+                rightPanel[bank + tx * 4 + j][ty ^ tx] = r4[j];
+            }
+            else
+            {
+                rightPanel[bank + ty + j * 8][tx] = r4[j];
+            }
+        }
+        barrier();
+        [[unroll]] for (uint u = 0; u < 32; u++)
+        {
+            vec4 l = leftPanel[bank + u][dw ? ty : ty ^ (u / 4)], v = rightPanel[bank + u][op == product ? tx ^ (u / 4) : tx];
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                z[j] = fma(vec4(l[j]), v, z[j]);
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 4; j++)
+    {
+        uint row = first + ty * 4 + j;
+        if (dw)
+        {
+            for (uint r = fullEnd; r < end; r++)
+            {
+                z[j] += DELTA(r * p.width + row) * INPUT_ROW(r * p.inner + col + tx * 4);
+            }
+        }
+        if (row < last)
+        {
+            uint id = dw ? e * p.width + row : row;
+#ifdef EXPERT_JOINT
+            if (dw)
+            {
+                gradWeights[VKDNN_INDEX((p.so + id * cols + col) / 4 + tx)] = z[j];
+                continue;
+            }
+#endif
+            vd[VKDNN_INDEX((p.od + id * cols + col) / 4 + tx)] = row < valid ? z[j] : vec4(0);
+        }
+    }
+}
 void main()
 {
     uint lane = gl_LocalInvocationIndex, block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#ifdef EXPERT_JOINT
+    uint split = (p.rows / 32 + p.experts) * (p.inner / 32);
+    if (block < split)
+    {
+        expertProduct(block, lane, true, false);
+    }
+    else
+    {
+        expertProduct(block - split, lane, false, true);
+    }
+    return;
+#endif
+    if (op >= product)
+    {
+        expertProduct(block, lane, op == productDX, op == productDW);
+        return;
+    }
     if (op >= panelForward)
     {
         panel(block, lane);

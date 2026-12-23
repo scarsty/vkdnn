@@ -659,9 +659,586 @@ void trainingUtility(uint block, uint lane)
     }
 }
 
+// Separate adjacent columns across lanes so a strided reduction reads full cache lines.
+void columnReduce(uint row)
+{
+    if (row >= p.rows)
+    {
+        return;
+    }
+    uint base = (row / p.inner) * p.width * p.inner + row % p.inner;
+    float scale = 0.0;
+    if (variant == 267u)
+    {
+        for (uint j = 0; j < p.width; ++j)
+        {
+            scale = larger(scale, abs(X(base + j * p.inner)));
+        }
+        if (scale == 0 || isnan(scale) || isinf(scale))
+        {
+            Y(row) = scale;
+            return;
+        }
+    }
+    float value = 0.0;
+    if (variant == 263u)
+    {
+        value = -uintBitsToFloat(0x7f800000u);
+    }
+    for (uint j = 0; j < p.width; ++j)
+    {
+        float x = X(base + j * p.inner);
+        if (variant == 263u)
+        {
+            value = larger(value, x);
+        }
+        else if (variant == 267u)
+        {
+            float z = x / scale;
+            value += z * z;
+        }
+        else
+        {
+            value += x;
+        }
+    }
+    if (variant == 265u)
+    {
+        value /= float(p.width);
+    }
+    if (variant == 267u)
+    {
+        value = scale * sqrt(value);
+    }
+    Y(row) = value;
+}
+
+layout(std430, binding = 0) buffer VectorA { vec4 va[]; };
+layout(std430, binding = 3) buffer VectorD { vec4 vd[]; };
+
+#ifdef SELECT_SUBGROUP
+// Keep one row in registers so the scaled L2 pass needs only one global read.
+void contiguousReduce(uint row, uint lane)
+{
+    if (row >= p.rows)
+    {
+        return;
+    }
+    uint base = (p.ao + row * p.width) / 4 + lane;
+    vec4 values[8];
+    float peak = -uintBitsToFloat(0x7f800000u);
+    vec4 accum = vec4(0);
+    const uint count = (variant - 300u) / 8u;
+    const uint reductionOp = (variant - 300u) % 8u;
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        if (i < count)
+        {
+            vec4 v = va[VKDNN_INDEX(base + 32 * i)];
+            if (reductionOp == 7u)
+            {
+                values[i] = v;
+            }
+            if (reductionOp == 7u || reductionOp == 3u)
+            {
+                if (reductionOp == 7u)
+                {
+                    v = abs(v);
+                }
+                peak = larger(peak, larger(larger(v.x, v.y), larger(v.z, v.w)));
+            }
+            else
+            {
+                accum += v;
+            }
+        }
+    }
+    if (reductionOp == 3u || reductionOp == 7u)
+    {
+        uint invalid = subgroupAdd(uint(isnan(peak)));
+        peak = subgroupMax(peak);
+        if (invalid != 0)
+        {
+            peak = uintBitsToFloat(0x7fc00000u);
+        }
+        if (reductionOp == 3u || peak == 0 || isnan(peak) || isinf(peak))
+        {
+            if (lane == 0)
+            {
+                Y(row) = peak;
+            }
+            return;
+        }
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            if (i < count)
+            {
+                vec4 v = values[i] / peak;
+                accum += v * v;
+            }
+        }
+    }
+    float total = subgroupAdd((accum.x + accum.y) + (accum.z + accum.w));
+    if (lane == 0)
+    {
+        if (reductionOp == 5u)
+        {
+            total /= float(p.width);
+        }
+        if (reductionOp == 7u)
+        {
+            total = peak * sqrt(total);
+        }
+        Y(row) = total;
+    }
+}
+#endif
+void vectorStep(uint i)
+{
+    if (i >= p.rows / 4)
+    {
+        return;
+    }
+    vec4 x = va[VKDNN_INDEX(p.ao / 4 + i)];
+    if (variant == 268u)
+    {
+        float norm = Y(0);
+        if (norm >= 0 && !isinf(norm))
+        {
+            va[VKDNN_INDEX(p.ao / 4 + i)] = x * min(1.0, p.scale / (norm + 1e-6));
+        }
+    }
+    else
+    {
+        vec4 value = x * p.b1;
+        if (p.scale != 0)
+        {
+            value += p.scale * vd[VKDNN_INDEX(p.od / 4 + i)];
+        }
+        vd[VKDNN_INDEX(p.od / 4 + i)] = value;
+    }
+}
+
+// Flatten all query heads that share K and V into one matrix.
+// Each of 64 lanes accumulates a 4 by 4 fragment of a 32 by 32 output tile.
+layout(std430, binding = 1) buffer VectorB { vec4 vb[]; };
+shared vec4 lhs[32][8];
+shared vec4 rhs[32][8];
+void attentionTile(uint block, uint lane)
+{
+    const bool score = variant == 270u || variant == 272u;
+    const bool transposed = variant == 274u || variant == 275u || variant == 277u;
+    uint queries = p.queries * p.groupSize;
+    uint rows = transposed ? p.width : queries;
+    uint cols = score ? p.width : p.inner;
+    uint depth = p.width;
+    if (transposed)
+    {
+        depth = queries;
+    }
+    if (score)
+    {
+        depth = p.inner;
+    }
+    uint tiles = rows / 32 * (cols / 32);
+    uint part = 0, beginDepth = 0, endDepth = depth;
+    if (variant == 277u)
+    {
+        uint blocks = tiles * (p.rows / queries);
+        part = block / blocks;
+        block %= blocks;
+        beginDepth = part * (depth / p.causal);
+        endDepth = beginDepth + depth / p.causal;
+    }
+    uint batch = block / tiles;
+    if (batch >= p.rows / queries)
+    {
+        return;
+    }
+    uint row = block % (tiles) / (cols / 32) * 32;
+    uint col = block % (cols / 32) * 32;
+    uint tx = lane % 8, ty = lane / 8;
+    vec4 sums[4];
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        sums[i] = vec4(0);
+    }
+    for (uint base = beginDepth; base < endDepth; base += 32)
+    {
+        barrier();
+        mat4 leftTile, rightTile;
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            uint r = 4 * ty + i, j = ty + i * 8;
+            if (transposed)
+            {
+                lhs[j][tx] = va[VKDNN_INDEX((p.ao + (batch * depth + base + j) * rows + row) / 4 + tx)];
+            }
+            else
+            {
+                leftTile[i] = va[VKDNN_INDEX((p.ao + (batch * rows + row + r) * depth + base) / 4 + tx)];
+            }
+            if (score)
+            {
+                rightTile[i] = vb[VKDNN_INDEX((p.bo + (batch * cols + col + r) * depth + base) / 4 + tx)];
+            }
+            else
+            {
+                rhs[j][tx] = vb[VKDNN_INDEX((p.bo + (batch * depth + base + j) * cols + col) / 4 + tx)];
+            }
+        }
+        if (!transposed)
+        {
+            leftTile = transpose(leftTile);
+        }
+        if (score)
+        {
+            rightTile = transpose(rightTile);
+        }
+        [[unroll]] for (uint i = 0; i < 4; i++)
+        {
+            if (!transposed)
+            {
+                lhs[4 * tx + i][ty ^ tx] = leftTile[i];
+            }
+            if (score)
+            {
+                rhs[4 * tx + i][ty ^ tx] = rightTile[i];
+            }
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < 32; k++)
+        {
+            vec4 a4 = lhs[k][transposed ? ty : ty ^ (k / 4)];
+            vec4 b4 = rhs[k][score ? tx ^ (k / 4) : tx];
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                sums[i] += a4[i] * b4;
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 4; i++)
+    {
+        uint r = (part * (p.rows / queries) + batch) * rows + row + ty * 4 + i;
+        uint target = col + tx * 4;
+        vec4 value = sums[i];
+        if (variant == 270u)
+        {
+            value *= p.scale;
+            if (p.causal != 0)
+            {
+                value = mix(value, vec4(-uintBitsToFloat(0x7f800000u)), greaterThan(uvec4(target) + uvec4(0, 1, 2, 3), uvec4(r % p.queries)));
+            }
+        }
+        vd[VKDNN_INDEX((p.od + r * cols + target) / 4)] = value;
+    }
+}
+
+void softmaxGrad(uint row, uint lane)
+{
+    if (row >= p.rows)
+    {
+        return;
+    }
+    uint base = row * p.width;
+    float total = 0;
+    for (uint j = lane; j < p.width; j += 64)
+    {
+        total += W(base + j) * Z(base + j);
+    }
+    total = reduce(total, false);
+    for (uint j = lane; j < p.width; j += 64)
+    {
+        W(base + j) = p.scale * Z(base + j) * (W(base + j) - total);
+    }
+}
+
+#ifdef SELECT_SUBGROUP
+// Use the inverse map as temporary storage for one count per (expert, chunk).
+// The last pass reconstructs the inverse map from the stable packed list.
+void chunkPlan(uint block, uint lane)
+{
+    uint chunks = (p.rows + 255) / 256;
+    if (variant == 281u)
+    {
+        if (block >= p.width)
+        {
+            return;
+        }
+        uint cursor = 0;
+        for (uint first = 0; first < chunks; first += 32)
+        {
+            uint index = block * chunks + first + lane;
+            uint count = 0;
+            if (first + lane < chunks)
+            {
+                count = uint(slotIds[VKDNN_INDEX(p.od + index)]);
+            }
+            uint pos = cursor + subgroupExclusiveAdd(count);
+            cursor += subgroupAdd(count);
+            if (first + lane < chunks)
+            {
+                slotIds[VKDNN_INDEX(p.od + index)] = int(pos);
+            }
+        }
+        if (lane == 0)
+        {
+            ids[VKDNN_INDEX(p.bo + block)] = int(cursor);
+        }
+        return;
+    }
+    if (variant == 283u)
+    {
+        uint pos = block * 32 + lane;
+        if (pos >= p.rows)
+        {
+            return;
+        }
+        if (uint(routes[VKDNN_INDEX(p.ao + pos)]) >= p.width)
+        {
+            slotIds[VKDNN_INDEX(p.od + pos)] = -1;
+        }
+        int slot = packedIds[VKDNN_INDEX(p.co + pos)];
+        if (slot >= 0)
+        {
+            slotIds[VKDNN_INDEX(p.od + uint(slot))] = int(pos);
+        }
+        return;
+    }
+    if (variant == 280u && block * 32 + lane < p.rows)
+    {
+        packedIds[VKDNN_INDEX(p.co + block * 32 + lane)] = -1;
+    }
+    if (block >= chunks * p.width)
+    {
+        return;
+    }
+    uint expert = block / chunks;
+    uint start = block % chunks * 256;
+    uint cursor = 0;
+    if (variant == 282u)
+    {
+        cursor = uint(ids[VKDNN_INDEX(p.bo + expert)] + slotIds[VKDNN_INDEX(p.od + block)]);
+    }
+    uint count = 0;
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        uint slot = start + lane + i * 32;
+        uint match = 0;
+        if (slot < p.rows)
+        {
+            match = uint(routes[VKDNN_INDEX(p.ao + slot)] == int(expert));
+        }
+        if (variant == 280u)
+        {
+            count += match;
+        }
+        else
+        {
+            uint pos = cursor + subgroupExclusiveAdd(match);
+            cursor += subgroupAdd(match);
+            if (match != 0)
+            {
+                packedIds[VKDNN_INDEX(p.co + pos)] = int(slot);
+            }
+        }
+    }
+    if (variant == 280u)
+    {
+        count = subgroupAdd(count);
+        if (lane == 0)
+        {
+            slotIds[VKDNN_INDEX(p.od + block)] = int(count);
+        }
+    }
+}
+#endif
 void main()
 {
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
+#ifdef SELECT_SUBGROUP
+    if (variant == 372u)
+    {
+        if (block >= p.rows) { return; }
+        // One subgroup per short row. Mask the final lanes before reading.
+        uint lane = gl_SubgroupInvocationID;
+        float values[8];
+        float peak = 0;
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            uint col = i * 32 + lane;
+            float x = 0;
+            if (col < p.width) { x = X(block * p.width + col); }
+            values[i] = x;
+            peak = larger(peak, abs(x));
+        }
+        uint invalid = subgroupAdd(uint(isnan(peak)));
+        peak = subgroupMax(peak);
+        if (invalid != 0)
+        {
+            peak = uintBitsToFloat(0x7fc00000u);
+        }
+        if (peak == 0 || isnan(peak) || isinf(peak))
+        {
+            if (lane == 0)
+            {
+                Y(block) = peak;
+            }
+            return;
+        }
+        float sum = 0;
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            float x = values[i] / peak;
+            sum += x * x;
+        }
+        float total = subgroupAdd(sum);
+        if (lane == 0)
+        {
+            Y(block) = peak * sqrt(total);
+        }
+        return;
+    }
+    if (variant >= 308u && variant <= 371u)
+    {
+        contiguousReduce(block, gl_SubgroupInvocationID);
+        return;
+    }
+    if (variant >= 280u && variant <= 283u)
+    {
+        chunkPlan(block, gl_SubgroupInvocationID);
+        return;
+    }
+#else
+    if (variant == 400u || variant == 402u)
+    {
+        const uint lanes = variant == 402u ? 4 : 1;
+        uint i = block * 64 + l, stride = p.groupSize * p.width * p.inner / lanes;
+        if (i >= stride * p.queries)
+        {
+            return;
+        }
+        uint part = i / stride, col = i % stride;
+        uint begin = part * (p.rows / p.queries);
+        uint end = part + 1 == p.queries ? p.rows : begin + p.rows / p.queries;
+        vec4 sum = vec4(0);
+        for (uint n = begin; n < end; n++)
+        {
+            uint index = n * stride + col;
+            if (variant == 402u)
+            {
+                vec4 value = va[VKDNN_INDEX(p.ao / 4 + index)];
+                vb[VKDNN_INDEX(p.bo / 4 + index)] = value;
+                sum += value;
+            }
+            else
+            {
+                float value = X(index);
+                Y(index) = value;
+                sum.x += value;
+            }
+        }
+        if (variant == 402u)
+        {
+            vd[VKDNN_INDEX(i)] = sum;
+        }
+        else
+        {
+            W(i) = sum.x;
+        }
+        return;
+    }
+    if (variant == 401u)
+    {
+        uint i = block * 64 + l;
+        if (i >= p.groupSize * p.inner)
+        {
+            return;
+        }
+        uint base = i / p.inner * p.width * p.inner + i % p.inner;
+        float sum = 0;
+        for (uint k = 0; k < p.queries; k++)
+        {
+            for (uint j = 0; j < p.width; j++)
+            {
+                sum += X(base + (k * p.groupSize * p.width + j) * p.inner);
+            }
+        }
+        Z(i) = sum;
+        return;
+    }
+    if (variant == 279u)
+    {
+        uint row = block * 16 + l % 16, part = l / 16;
+        if (block >= p.rows / 16)
+        {
+            return;
+        }
+        uint base = (row / p.inner) * p.width * p.inner + row % p.inner;
+        float values[16];
+        float peak = 0;
+        [[unroll]] for (uint i = 0; i < 16; i++)
+        {
+            uint j = i * 4 + part;
+            float v = 0;
+            if (j < p.width)
+            {
+                v = X(base + j * p.inner);
+            }
+            values[i] = v;
+            peak = larger(peak, abs(v));
+        }
+        temp[l] = peak;
+        barrier();
+        peak = larger(larger(temp[l % 16], temp[l % 16 + 16]), larger(temp[l % 16 + 32], temp[l % 16 + 48]));
+        float sum = 0;
+        [[unroll]] for (uint i = 0; i < 16; i++)
+        {
+            float v = values[i] / peak;
+            sum += v * v;
+        }
+        barrier();
+        temp[l] = sum;
+        barrier();
+        if (part == 0)
+        {
+            float total = (temp[l] + temp[l + 16]) + (temp[l + 32] + temp[l + 48]);
+            Y(row) = peak == 0 || isinf(peak) || isnan(peak) ? peak : peak * sqrt(total);
+        }
+        return;
+    }
+    if (variant >= 260u && variant <= 267u)
+    {
+        columnReduce(block * 64 + l);
+        return;
+    }
+    if (variant == 268u || variant == 295u)
+    {
+        vectorStep(block * 64 + l);
+        return;
+    }
+    if (variant == 278u)
+    {
+        uint i = block * 64 + l;
+        vec4 sum = vec4(0);
+        for (uint j = 0; j < p.causal; ++j)
+        {
+            sum += va[VKDNN_INDEX(j * (p.rows / 4) + i)];
+        }
+        vd[VKDNN_INDEX(p.od / 4 + i)] = sum;
+        return;
+    }
+    if ((variant >= 270u && variant <= 275u) || variant == 277u)
+    {
+        attentionTile(block, l);
+        return;
+    }
+    if (variant == 276u)
+    {
+        softmaxGrad(block, l);
+        return;
+    }
+#endif
     if (variant == 256u)
     {
         // Adjacent lanes own adjacent columns. Match the 64-lane tree's even/odd sums.

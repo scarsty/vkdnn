@@ -62,6 +62,19 @@ vkdnnStatus_t vkdnnSelectBlocksEx(vkdnnHandle_t h, int rows, int blocks, int k, 
     }
     return vkdnn::submitStep(h, { vkdnn::TrainingStep::blocks, uint32_t(rows), uint32_t(blocks), uint32_t(k) }, { { scores, indices }, { uint32_t(rows * blocks), uint32_t(rows * k) } });
 }
+vkdnnStatus_t vkdnnAddBroadcastBackwardEx(vkdnnHandle_t h, int batch, int channels, int width, int inner, const float* dy, float* dx, float* db)
+{
+    if (batch <= 0 || channels <= 0 || width <= 0 || inner <= 0 || !dy || !dx || !db)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (batch > INT_MAX / channels / width / inner)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t count = batch * channels * width * inner;
+    return vkdnn::submitStep(h, { vkdnn::TrainingStep::addBroadcastGrad, uint32_t(batch), uint32_t(width), uint32_t(inner), uint32_t(channels) }, { { dy, dx, db }, { count, count, uint32_t(channels * inner) } });
+}
 vkdnnStatus_t vkdnnReduceAxisEx(vkdnnHandle_t h, vkdnnReduceTensorOp_t op, int outer, int width, int inner, const float* x, float* y)
 {
     if (outer <= 0 || width <= 0 || inner <= 0)

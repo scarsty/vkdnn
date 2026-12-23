@@ -291,8 +291,35 @@ float realPower(float base, float e)
     }
     return negative && odd ? -result : result;
 }
+layout(binding=1,std430) buffer BlockOutput { vec2 py2[]; };
+layout(constant_id=0) const uint vectorMode=0;
+layout(binding=0,std430) readonly buffer PowerInput { vec4 px[]; };
+layout(binding=1,std430) buffer PowerOutput { vec4 py[]; };
 void main()
 {
+ if(vectorMode==2){
+ uint i=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64+gl_LocalInvocationIndex;
+ if(i>=p.count/8)return;
+ uint tiles=p.oh*p.ow,plane=i/(tiles/2),pair=i-plane*(tiles/2);
+ uint line=pair/(p.ow/2),col=pair%(p.ow/2);
+ uint first=p.xOffset/4+plane*tiles+line*(p.w/2)+col;
+ vec4 lo=px[VKDNN_INDEX(first)],hi=px[VKDNN_INDEX(first+p.w/4)];
+ uint base=p.yOffset/2+plane*2*tiles+pair;
+ py2[VKDNN_INDEX(base)]=lo.xz;
+ py2[VKDNN_INDEX(base+tiles/2)]=lo.yw;
+ py2[VKDNN_INDEX(base+tiles)]=hi.xz;
+ py2[VKDNN_INDEX(base+tiles+tiles/2)]=hi.yw;
+ return;
+ }
+ if(vectorMode!=0){
+ uint j=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64+gl_LocalInvocationIndex;
+ if(j>=p.count/4)return;
+ vec4 value=px[VKDNN_INDEX(p.xOffset/4+j)]+p.beta;
+ for(uint k=0;k<4;k++)value[k]=realPower(value[k],p.alpha);
+ py[VKDNN_INDEX(p.yOffset/4+j)]=value;
+ return;
+ }
+
     if (p.op == 14)
     {
         uint plane = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.h * p.w;

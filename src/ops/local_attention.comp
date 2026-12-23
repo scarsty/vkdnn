@@ -22,6 +22,11 @@ void addValue(uint j, float v)
         old = got;
     }
 }
+// FP32 global token IDs must be exactly representable before conversion.
+bool validIndex(float x)
+{
+    return x >= 0 && x <= 16777216 && floor(x) == x && (p.tokens > 16777216u || x < float(p.tokens));
+}
 void main()
 {
     uint id = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationID.x;
@@ -32,12 +37,7 @@ void main()
     {
         uint edge = id / p.heads, h = id % p.heads;
         float index = c[VKDNN_INDEX(cc + edge)], value = 0;
-        if (isnan(index) || isinf(index) || floor(index) != index || index < -1 || index > 16777216 || (index >= 0 && uint(index) >= p.tokens))
-        {
-            atomicOr(o[VKDNN_INDEX(oo + 2 * p.edges)], 1u);
-            return;
-        }
-        if (index >= 0)
+        if (validIndex(index))
         {
             uint q = (edge / p.slots) * p.width + h * dim, k = uint(index) * p.width + h * dim;
             for (uint d = 0; d < dim; ++d)
@@ -58,15 +58,10 @@ void main()
         for (uint s = 0; s < p.slots; ++s)
         {
             uint j = base + s * p.heads;
-            if (!(b[VKDNN_INDEX(bb + row * p.slots + s)] >= 0)) { continue; }
+            if (!validIndex(b[VKDNN_INDEX(bb + row * p.slots + s)])) { continue; }
             if (p.op == 1)
             {
                 float x = c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)];
-                if (isnan(x) || isinf(x))
-                {
-                    atomicOr(o[VKDNN_INDEX(oo + 2 * p.edges)], 1u);
-                    return;
-                }
                 mx = max(mx, x);
             }
             else
@@ -79,14 +74,14 @@ void main()
             for (uint s = 0; s < p.slots; ++s)
             {
                 uint j = base + s * p.heads;
-                if (b[VKDNN_INDEX(bb + row * p.slots + s)] >= 0) { sum += exp(c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)] - mx); }
+                if (validIndex(b[VKDNN_INDEX(bb + row * p.slots + s)])) { sum += exp(c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)] - mx); }
             }
         }
         for (uint s = 0; s < p.slots; ++s)
         {
             uint j = base + s * p.heads;
             float x = 0;
-            if (b[VKDNN_INDEX(bb + row * p.slots + s)] >= 0)
+            if (validIndex(b[VKDNN_INDEX(bb + row * p.slots + s)]))
             {
                 if (p.op == 1) { x = exp(c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)] - mx) / sum; }
                 else
@@ -117,7 +112,7 @@ void main()
     {
         uint edge = row * p.slots + s;
         float index = b[VKDNN_INDEX(bb + edge)];
-        if (index < 0) { continue; }
+        if (!validIndex(index)) { continue; }
         uint j = uint(index) * p.width + d, slot = edge * p.heads + h;
         if (p.op == 2) { sum += c[VKDNN_INDEX(cc + slot)] * a[VKDNN_INDEX(aa + j)]; }
         else if (p.op == 6) { sum += c[VKDNN_INDEX(cc + p.edges + slot)] * scale * a[VKDNN_INDEX(aa + j)]; }

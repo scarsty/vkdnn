@@ -26,8 +26,24 @@ vec2 reducePair(vec2 local, uint lane)
     barrier();
     return result;
 }
+layout(constant_id=0) const uint strip=0;
 void main()
 {
+ if(strip!=0){
+ uint col=gl_WorkGroupID.x*4+gl_LocalInvocationIndex%4, lane=gl_LocalInvocationIndex/4;
+ float sum=0;
+ for(uint r=lane;r<p.rows;r+=16){
+ uint i=r*p.width+col;
+ sum+=a[VKDNN_INDEX(p.offsets[0]+i)]*d[VKDNN_INDEX(p.offsets[3]+r)]*b[VKDNN_INDEX(p.offsets[1]+i)];
+ }
+ scratch[gl_LocalInvocationIndex].x=sum;barrier();
+ if(lane==0){
+ for(uint k=4;k<64;k+=4)sum+=scratch[gl_LocalInvocationIndex+k].x;
+ c[VKDNN_INDEX(p.offsets[2]+col)]=sum;
+ }
+ return;
+ }
+
     if (p.mode >= 8)
     {
         uint mode = p.mode - 8, lane = gl_LocalInvocationID.x, row = gl_WorkGroupID.x;

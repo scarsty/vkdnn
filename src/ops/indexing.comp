@@ -43,6 +43,9 @@ void addGradient(uint addr, float value)
     }
 }
 
+layout(constant_id = 0) const uint tileVector = 0;
+layout(binding = 0, std430) readonly buffer VectorInput { uvec4 src4[]; };
+layout(binding = 2, std430) writeonly buffer VectorOutput { uvec4 dst4[]; };
 void main()
 {
 #ifdef INDEXING_CAUSAL_ROW
@@ -62,6 +65,30 @@ void main()
     if (block > (p.count - 1) / gl_WorkGroupSize.x) { return; }
 #endif
     uint i = block * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (tileVector != 0)
+    {
+        if (i >= p.count / 4)
+        {
+            return;
+        }
+        if(tileVector==3){dst4[VKDNN_INDEX(p.dstOffset/4+i)]=uvec4(0);return;}
+        uvec4 dims = uvec4(p.iw / 4, p.ih, p.ic, p.inum);
+        if(tileVector==2){
+        uvec4 od=uvec4(p.ow/4,p.oh,p.oc,p.onum),reps=od/dims;
+        uint first=p.srcOffset/4+offset(coord(i,dims),od);
+        precise vec4 sum=vec4(0);
+        for(uint n=0;n<reps.w;++n)
+        for(uint c=0;c<reps.z;++c)
+        for(uint h=0;h<reps.y;++h)
+        for(uint w=0;w<reps.x;++w)
+        sum+=uintBitsToFloat(src4[VKDNN_INDEX(first+offset(dims*uvec4(w,h,c,n),od))]);
+        dst4[VKDNN_INDEX(p.dstOffset/4+i)]=floatBitsToUint(sum);
+        return;
+        }
+        uvec4 pos = coord(i, uvec4(p.ow / 4, p.oh, p.oc, p.onum)) % dims;
+        dst4[VKDNN_INDEX(p.dstOffset / 4 + i)] = src4[VKDNN_INDEX(p.srcOffset / 4 + offset(pos, dims))];
+        return;
+    }
     if (i >= p.count) { return; }
     uint dstIndex = p.dstOffset + i;
     if (p.op == Mask)

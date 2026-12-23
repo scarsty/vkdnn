@@ -29,6 +29,150 @@ static constexpr uint32_t selection64[] =
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles)
 {
     static constexpr ShaderBinary code[] = { trainingSteps32, trainingSteps64 };
+    const bool nvidia = deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia;
+    if (p.op == TrainingStep::expertDX && usedTiles)
+    {
+        const auto& limits = context->properties.limits;
+        if (!nvidia || limits.maxPerStageDescriptorStorageBuffers < 6 || limits.maxDescriptorSetStorageBuffers < 6 || limits.maxPerStageResources < 6)
+        {
+            return vkdnnSuccess;
+        }
+        static constexpr uint32_t joint32[] =
+#include "expert_joint_spv.inc"
+            ;
+        static constexpr uint32_t joint64[] =
+#include "expert_joint_index64_spv.inc"
+            ;
+        static constexpr ShaderBinary joint[] = { joint32, joint64 };
+        uint32_t count = (p.rows / 32 + p.groupSize + p.groupSize * (p.width / 32)) * (p.inner / 32);
+        uint32_t x = std::min(count, limits.maxComputeWorkGroupCount[0]);
+        if ((count - 1) / x >= limits.maxComputeWorkGroupCount[1] || limits.maxComputeSharedMemorySize < 16384) { return vkdnnSuccess; }
+        *usedTiles = true;
+        return dispatchBuffers(context, buffers, 6, joint, &p, sizeof(p), x, (count - 1) / x + 1, 78);
+    }
+    if (p.op == TrainingStep::addBroadcastGrad)
+    {
+        const auto& limits = context->properties.limits;
+        auto launch = [&](vkdnnMemory_t* io, const StepParams& stage, uint32_t size, uint32_t mode)
+        {
+            uint32_t gx = std::min(size, limits.maxComputeWorkGroupCount[0]);
+            uint32_t gy = (size - 1) / gx + 1;
+            if (gy > limits.maxComputeWorkGroupCount[1]) { return vkdnnErrorNotSupported; }
+            return dispatchBuffers(context, io, 4, code, &stage, sizeof(stage), gx, gy, mode);
+        };
+        uint32_t count = p.groupSize * p.width * p.inner;
+        // Copy dy while reducing each batch partition. Merge the partials over width.
+        const uint32_t parts = p.rows >= 16 ? 4 : 1;
+        const size_t bytes = size_t(count) * parts * sizeof(float);
+        auto status = reservePartial(context, bytes);
+        if (status != vkdnnSuccess)
+        {
+            return status;
+        }
+        auto scratch = context->convolutionPartial;
+        auto stage = p;
+        stage.offset[3] = 0;
+        vkdnnMemory_t io[] = { buffers[0], buffers[1], buffers[2], scratch };
+        stage.queries = parts;
+        const bool packed = ((count | p.offset[0] | p.offset[1]) & 3u) == 0;
+        uint32_t work = (packed ? count / 4 : count) * parts;
+        status = launch(io, stage, (work + 63) / 64, packed ? 402u : 400u);
+        if (status != vkdnnSuccess)
+        {
+            return status;
+        }
+        stage.offset[0] = 0;
+        vkdnnMemory_t merge[] = { scratch, buffers[1], buffers[2], buffers[1] };
+        return launch(merge, stage, groups, 401u);
+    }
+    if (nvidia)
+    {
+        auto specialized = [&](uint32_t mode, uint32_t count)
+        {
+            uint32_t gx = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
+            return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (count - 1) / gx + 1, mode);
+        };
+        using S = TrainingStep;
+        if (p.op == S::norm && p.inner == 1 && p.width <= 256 && context->biasChunkSupported && (p.rows - 1) / context->properties.limits.maxComputeWorkGroupCount[0] < context->properties.limits.maxComputeWorkGroupCount[1])
+        {
+            static constexpr ShaderBinary subgroup[] = { selection32, selection64 };
+            uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
+            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, 372u);
+        }
+        if (p.op <= S::norm && p.inner == 1 && p.width % 128 == 0 && p.width <= 1024 && p.rows >= 128 && p.offset[0] % 4 == 0 && context->biasChunkSupported)
+        {
+            static constexpr ShaderBinary subgroup[] = { selection32, selection64 };
+            uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
+            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, 300u + (p.width / 128) * 8u + uint32_t(p.op));
+        }
+        if (p.op <= S::norm && p.inner >= 32 && p.rows >= 4096 && p.width <= 128)
+        {
+            if (p.op == S::norm && p.width <= 64 && p.width >= 32 && p.inner % 16 == 0)
+            {
+                return specialized(279u, p.rows / 16);
+            }
+            return specialized(260u + uint32_t(p.op), (p.rows + 63) / 64);
+        }
+        if ((p.op == S::clip || p.op == S::accumulate) && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0)
+        {
+            return specialized(260u + uint32_t(p.op), (p.rows / 4 + 63) / 64);
+        }
+        // The four attention products use complete tiles. The reference paths handle tails.
+        if (((p.op >= S::scores && p.op <= S::valueGrad) || p.op == S::sharedScores || p.op == S::sharedOutput)
+            && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0 && p.width % 32 == 0 && p.inner % 32 == 0 && (p.groupSize * p.queries) % 32 == 0 && p.rows >= 128)
+        {
+            auto stage = p.op;
+            if (stage == S::sharedScores)
+            {
+                stage = S::scores;
+            }
+            if (stage == S::sharedOutput)
+            {
+                stage = S::output;
+            }
+            uint32_t count = p.rows / 32 * (p.inner / 32);
+            if (stage == S::scores || stage == S::scoreGrad)
+            {
+                count = p.rows / 32 * (p.width / 32);
+            }
+            if (stage == S::keyGrad || stage == S::valueGrad)
+            {
+                count = groups / 32 * (p.inner / 32);
+                // Split long shared-head reductions when there are too few independent output tiles.
+                const uint32_t depth = p.queries * p.groupSize;
+                if (count < 256 && depth >= 512 && depth % 256 == 0)
+                {
+                    uint32_t parts = 2;
+                    while (parts < 16 && count * parts < 512 && depth % (128 * parts) == 0) { parts *= 2; }
+                    const uint32_t elements = groups * p.inner;
+                    const size_t bytes = size_t(elements) * parts * sizeof(float);
+                    auto status = reservePartial(context, bytes, PartialPolicy::TryNext);
+                    if (status == vkdnnSuccess)
+                    {
+                        auto partial = p;
+                        partial.offset[3] = 0;
+                        partial.causal = parts;
+                        auto scratch = context->convolutionPartial;
+                        vkdnnMemory_t io[] = { buffers[0], buffers[1], buffers[2], scratch };
+                        status = dispatchBuffers(context, io, 4, code, &partial, sizeof(partial), count * parts, 1, 277);
+                        if (status != vkdnnSuccess) { return status; }
+                        partial.offset[0] = 0;
+                        partial.offset[3] = p.offset[3];
+                        partial.rows = elements;
+                        vkdnnMemory_t merge[] = { scratch, buffers[1], buffers[2], buffers[3] };
+                        return dispatchBuffers(context, merge, 4, code, &partial, sizeof(partial), elements / 256, 1, 278);
+                    }
+                    if (status != vkdnnErrorNotSupported) { return status; }
+                }
+            }
+            auto status = specialized(260u + uint32_t(stage), count);
+            if (status != vkdnnSuccess || stage != S::scoreGrad)
+            {
+                return status;
+            }
+            return specialized(276u, p.rows);
+        }
+    }
     if (p.op == TrainingStep::add && p.width <= 4 && p.inner >= 64
         && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd)
     {
@@ -45,6 +189,23 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
 #include "expert_linear_index64_spv.inc"
             ;
         static constexpr ShaderBinary expert[] = { code32, code64 };
+        // Long ungated expert runs reuse a complete input and weight tile.
+        using S = TrainingStep;
+        const bool projection = p.op == S::expertPanel || p.op == S::expertLinear;
+        const bool dx = p.op == S::expertPanelWideDX || p.op == S::expertDX;
+        const bool dw = p.op == S::expertPanelDW || p.op == S::expertDW;
+        if (nvidia && (projection || dx || dw) && !p.queries && p.rows >= 64ull * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0)
+        {
+            uint32_t count = (p.rows / 32 + p.groupSize) * ((dx ? p.inner : p.width) / 32);
+            uint32_t mode = dx ? 76 : 75;
+            if (dw)
+            {
+                count = p.groupSize * (p.width / 32) * (p.inner / 32);
+                mode = 77;
+            }
+            uint32_t x = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
+            return dispatchBuffers(context, buffers, 5, expert, &p, sizeof(p), x, (count - 1) / x + 1, mode);
+        }
         // Aligned SwiGLU reads four interleaved gate/value pairs per lane.
         StepParams stage = p;
         if (p.op == TrainingStep::swiglu && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
@@ -334,6 +495,35 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     }
     const uint32_t x = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
     static constexpr ShaderBinary selection[] = { selection32, selection64 };
+    if (nvidia && parallelPlan && p.rows >= 2048 && p.width <= 128)
+    {
+        // Each chunk needs one slot per expert in the temporary inverse map.
+        uint32_t chunks = (p.rows + 255) / 256;
+        uint32_t entries = chunks * p.width;
+        auto launchPlan = [&](uint32_t mode, uint32_t count)
+        {
+            uint32_t gx = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
+            return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), gx, (count - 1) / gx + 1, mode);
+        };
+        if (p.op == TrainingStep::planCount)
+        {
+            auto status = launchPlan(280u, std::max(entries, groups));
+            if (status != vkdnnSuccess)
+            {
+                return status;
+            }
+            return launchPlan(281u, p.width);
+        }
+        if (p.op == TrainingStep::planFill)
+        {
+            auto status = launchPlan(282u, entries);
+            if (status != vkdnnSuccess)
+            {
+                return status;
+            }
+            return launchPlan(283u, (p.rows + 31) / 32);
+        }
+    }
     // Same compute-stage subgroup arithmetic and width-32 requirement as bias reduction.
     const auto* binary = parallelPlan || (p.op == TrainingStep::blocks && context->biasChunkSupported) ? selection : code;
     return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op) + 1);

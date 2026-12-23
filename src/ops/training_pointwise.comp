@@ -268,6 +268,11 @@ uint dropoutMask(uint word)
     return keep.x | keep.y << 1 | keep.z << 2 | keep.w << 3;
 }
 #endif
+#ifdef TRAINING_DROPOUT_BACKWARD_128
+layout(constant_id = 0) const uint alignedVectors = 0;
+#else
+const uint alignedVectors = 0;
+#endif
 
 void main()
 {
@@ -285,7 +290,7 @@ void main()
     uint keep = masks[VKDNN_INDEX(p.offset[2] + 1 + word)];
     float scale = uintBitsToFloat(masks[VKDNN_INDEX(p.offset[2])]);
 #endif
-    if (((src | dst) & 3) == 0 && p.count - i >= 4)
+    if (alignedVectors != 0 || (((src | dst) & 3) == 0 && p.count - i >= 4))
     {
         bvec4 enabled = notEqual(uvec4(keep) & uvec4(1, 2, 4, 8), uvec4(0));
         bv[VKDNN_INDEX(dst / 4)] = mix(vec4(0), av[VKDNN_INDEX(src / 4)] * scale, enabled);

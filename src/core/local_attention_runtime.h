@@ -50,14 +50,10 @@ vkdnnError_t runtimeLocalAttention(int device, LocalAttentionParams p, const voi
                 }
                 return localAttentionDispatch(ctx, mem, p);
             };
-            const auto flag = offsets[6] + size_t(e) * 8;
-            auto status = setMemory(ctx, mems[6], flag, 0, 4);
-            if (status == vkdnnSuccess) { status = run(0, e, 0, 1, 3, 6); }
+            // All passes mask invalid neighbors on the device.
+            auto status = run(0, e, 0, 1, 3, 6);
             if (status == vkdnnSuccess) { status = run(1, p.tokens * p.heads, 4, 3, 6, 6); }
-            uint32_t invalid = 0;
-            if (status == vkdnnSuccess) { status = copyDtoH(ctx, &invalid, mems[6], flag, 4); }
             if (status != vkdnnSuccess) { return status; }
-            if (invalid) { return vkdnnErrorInvalidValue; }
             if (!back) { return run(2, n, 2, 3, 6, 5); }
             status = run(3, e, 5, 2, 3, 6);
             if (status == vkdnnSuccess) { status = run(4, p.tokens * p.heads, 6, 3, 6, 6); }

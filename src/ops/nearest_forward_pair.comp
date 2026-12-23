@@ -19,9 +19,20 @@ uint quotient(uint doubled, uvec2 divisor)
 }
 
 layout(constant_id = 0) const uint duplicateRows = 0;
+layout(binding=0,std430) readonly buffer PairInput { uvec2 pairInput[]; };
+layout(binding=1,std430) writeonly buffer VectorDest { uvec4 outputVector[]; };
 void main()
 {
     uint pair = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if(duplicateRows==2){
+ if(pair>=p.pairs/4)return;
+ uint row=quotient(pair<<2u,p.rowDivisor);
+ uint first=p.dstPairOffset/2+pair+row*(p.width/2);
+ uvec4 v=pairInput[VKDNN_INDEX(p.srcOffset/2+pair)].xxyy;
+ outputVector[VKDNN_INDEX(first)]=v;
+ outputVector[VKDNN_INDEX(first+p.width/2)]=v;
+ return;
+ }
     if (duplicateRows != 0)
     {
         if (pair >= p.pairs / 2)

@@ -806,6 +806,10 @@ typedef enum vkdnnReduceTensorOp_t
     VKDNN_REDUCE_TENSOR_AVG = 5,
     VKDNN_REDUCE_TENSOR_NORM2 = 7
 } vkdnnReduceTensorOp_t;
+/* Backward of [batch,channels,width,inner] + [1,channels,1,inner].
+ * Overwrites dx with dy and db with the sum over batch and width.
+ * All three contiguous FP32 buffers must be disjoint. */
+VKDNN_API vkdnnStatus_t vkdnnAddBroadcastBackwardEx(vkdnnHandle_t h, int batch, int channels, int width, int inner, const float* dy, float* dx, float* db);
 VKDNN_API vkdnnStatus_t vkdnnReduceAxisEx(vkdnnHandle_t handle, vkdnnReduceTensorOp_t op, int outer, int width, int inner, const float* x, float* y);
 /* In-place gradient clipping using one device scalar shared across tensors.
  * Factor min(1,maxNorm/(globalNorm+1e-6)). Invalid norms leave gradients intact. */
@@ -1017,8 +1021,9 @@ VKDNN_API vkdnnStatus_t vkdnnMoeBackward(vkdnnHandle_t handle, vkdnnMoeKind kind
 /* Dense FP32 Q/K/V/Y (N,1,T,D), indices (N,1,T,S), bias (N,T,S,heads).
  * Indices are global token IDs (or -1); duplicates are distinct softmax slots.
  * Provide disjoint device scratch of (2*biasElements+1) floats for either call.
- * Invalid index or nonfinite score returns BAD_PARAM before modifying outputs;
- * checking this condition synchronizes. Null gradient outputs skip that role.
+ * Invalid indices are ignored on the device and nonfinite scores follow the
+ * floating-point propagation rules. A fully masked row yields zero. No device
+ * data is read back for validation. Null gradient outputs skip that role.
  * Equal gradient destinations of equal size and beta merge contributions with
  * beta applied once; partial overlaps and output/input overlap are unsupported.
  * Keep device storage live until completion. No index derivative. */

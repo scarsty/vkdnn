@@ -461,7 +461,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                 &vector, sizeof(vector), x, y);
         }
     }
-    if (p.op == GroupBackward && (p.spatial >= 512 || (p.spatial >= 128 && p.count / p.channels / p.spatial >= 16)) && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
+    if (p.op == GroupBackward && (p.spatial >= 512 || (p.spatial >= 128 && (p.count / p.channels / p.spatial >= 16 || (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && p.spatial >= 256)))) && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
     {
         const uint32_t x = std::min(p.owners, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (p.owners - 1) / x + 1;
@@ -516,7 +516,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (dropout)
     {
-        const bool wide = p.op == DropoutBackward && p.count >= 512 && context->properties.vendorID == 0x10de
+        const bool wide = p.op == DropoutBackward && p.count >= 512 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
             && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
         const uint32_t groups = (p.count - 1) / (wide ? 512 : 256) + 1;
         const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
@@ -527,7 +527,9 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         }
         if (wide)
         {
-            return dispatchBuffers(context, memory, bindings, dropoutBackward128Spirv, &p, sizeof(p), x, y);
+            // A complete aligned vector never needs the scalar tail path.
+            const bool aligned = ((p.count | p.offset[0] | p.offset[1]) & 3u) == 0;
+            return dispatchBuffers(context, memory, bindings, dropoutBackward128Spirv, &p, sizeof(p), x, y, uint32_t(aligned));
         }
         return dispatchBuffers(context, memory, bindings, dropoutBackwardSpirv, &p, sizeof(p), x, y);
     }
