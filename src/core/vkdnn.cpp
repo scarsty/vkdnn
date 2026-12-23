@@ -8182,15 +8182,19 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                     context->tuningTimestampMask = UINT64_MAX >> (64 - bits);
                 }
             }
+            // A tensor may occupy a small slice of a much larger allocation.
+            // Preserve its offset for algorithm eligibility, but omit unrelated trailing storage.
+            const size_t outputBytes = (size_t(params.cOffset) + params.count) * sizeof(float);
+            const size_t previousScratch = context->convolutionPartial ? context->convolutionPartial->size : 0;
             auto& temporary = context->findTemporary;
             auto status = vkdnnSuccess;
-            if (temporary && temporary->size < y->size)
+            if (temporary && temporary->size < outputBytes)
             {
                 status = freeMemory(context, temporary);
                 if (status != vkdnnSuccess) { return status; }
                 temporary = nullptr;
             }
-            if (!temporary) { status = allocateMemory(context, &temporary, y->size); }
+            if (!temporary) { status = allocateMemory(context, &temporary, outputBytes); }
             if (status != vkdnnSuccess) { return status; }
             auto trial = params;
             trial.alpha = 1;
@@ -8544,11 +8548,15 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                     }
                 }
             }
-            auto released = vkdnnSuccess;
-            if (temporary->size > 64ull * 1024 * 1024)
+            // Trial kernels can require far more scratch than the selected algorithm.
+            // Discard only growth from the search. Normal execution still reuses its workspace.
+            auto released = freeMemory(context, temporary);
+            if (released == vkdnnSuccess) { temporary = nullptr; }
+            auto& scratch = context->convolutionPartial;
+            if (released == vkdnnSuccess && scratch && scratch->size > previousScratch)
             {
-                released = freeMemory(context, temporary);
-                if (released == vkdnnSuccess) { temporary = nullptr; }
+                released = freeMemory(context, scratch);
+                if (released == vkdnnSuccess) { scratch = nullptr; }
             }
             if (status != vkdnnSuccess) { return status; }
             if (released != vkdnnSuccess) { return released; }
