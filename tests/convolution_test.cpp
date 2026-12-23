@@ -40,7 +40,7 @@ int main()
     // Compare clipped tiles and channel padding against integer-valued CPU sums.
     // Each direction reads the same original tensors. Nonzero beta also checks
     // input sites skipped by the pointwise downsampling lattice.
-    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW, int groups = 1, int dilation = 1, int strideW = 0, int dilationW = 0, float beta = -0.25f)
+    auto checkTiles = [&](int c, int k, int h, int w, int r, int s, int stride, int padH, int padW, int groups = 1, int dilation = 1, int strideW = 0, int dilationW = 0, float beta = -0.25f, float alpha = 0.5f)
     {
         const int n = 2;
         if (!dilationW) { dilationW = dilation; }
@@ -68,7 +68,6 @@ int main()
         void* x = upload(input);
         void* weights = upload(filter);
         void* dy = upload(grad);
-        const float alpha = 0.5f;
         std::vector<float> dx(input.size()), dw(filter.size()), out(grad.size());
         for (int b = 0; b < n; ++b)
         {
@@ -253,6 +252,16 @@ int main()
     checkTiles(32, 68, 27, 25, 3, 3, 2, 0, 0);
     checkTiles(3, 43, 21, 29, 5, 5, 2, 2, 2);
     checkTiles(15, 40, 19, 23, 5, 5, 2, 1, 1);
+    // Mixed strides exercise both fold orientations, partial channel tiles and groups.
+    checkTiles(13, 17, 19, 15, 10, 2, 2, 4, 0, 1, 1, 1, 0, 0.f, 1.f);
+    checkTiles(18, 22, 16, 17, 3, 7, 1, 1, 3, 2, 1, 2, 0, 0.f, 1.f);
+    // Large stride-two dX covers partial tiles, uneven channel panels and asymmetric padding.
+    checkTiles(17, 9, 21, 25, 7, 5, 2, 0, 1, 1, 1, 0, 0, 0.f, 1.f);
+    checkTiles(7, 21, 18, 19, 6, 6, 2, 2, 2, 1, 1, 0, 0, 0.f, 1.f);
+    checkTiles(34, 38, 12, 13, 5, 3, 1, 0, 0, 2, 1, 0, 0, 0.f, 1.f);
+    checkTiles(17, 9, 19, 23, 11, 11, 2, 5, 5, 1, 1, 0, 0, 0.f, 1.f);
+    checkTiles(14, 18, 17, 21, 8, 10, 2, 0, 4, 2, 1, 0, 0, 0.f, 1.f);
+    checkTiles(8, 7, 12, 15, 12, 12, 2, 6, 3, 1, 1, 0, 0, 0.f, 1.f);
     checkTiles(67, 73, 11, 15, 5, 5, 2, 0, 0);
     checkTiles(96, 80, 12, 9, 5, 5, 2, 2, 2, 1, 1, 0, 0, 0.f);
     checkTiles(64, 80, 12, 16, 3, 3, 2, 0, 0);

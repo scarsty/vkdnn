@@ -6,6 +6,8 @@ layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint mode = 7;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) writeonly buffer Output { vec4 y[]; };
+layout(binding = 0, std430) readonly buffer PairInput { vec2 pairX[]; };
+layout(binding = 1, std430) writeonly buffer PairOutput { vec2 pairY[]; };
 layout(push_constant) uniform Params
 {
     uint count, xOffset, yOffset;
@@ -15,12 +17,6 @@ p;
 
 vec4 evaluate(vec4 v)
 {
-    if (mode == 2)
-    {
-        vec4 e = exp(-2.0 * min(abs(v), vec4(80.0)));
-        vec4 result = sign(v) * (1.0 - e) / (1.0 + e);
-        return mix(result, v, mix(lessThan(abs(v), vec4(0.0001)), bvec4(true), isnan(v)));
-    }
     if (mode == 14) { return abs(v); }
     if (mode == 7) { return mix(v, p.coef * v, lessThan(v, vec4(0))); }
     if (mode == 8)
@@ -56,5 +52,32 @@ void main()
 {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
-    if (i < p.count) { y[VKDNN_INDEX(p.yOffset + i)] = evaluate(x[VKDNN_INDEX(p.xOffset + i)]); }
+    if (i >= p.count) { return; }
+    if ((mode & 32u) != 0)
+    {
+        vec2 v = pairX[VKDNN_INDEX(p.xOffset + i)];
+        vec2 result = abs(v);
+        if (mode == 32) // Sigmoid
+        {
+            vec2 e = exp(-abs(v));
+            result = mix(e, vec2(1), greaterThanEqual(v, vec2(0))) / (1 + e);
+        }
+        if (mode == 34) // Tanh
+        {
+            vec2 e = exp(-2.0 * min(abs(v), vec2(80.0)));
+            result = sign(v) * (1.0 - e) / (1.0 + e);
+            result = mix(result, v, mix(lessThan(abs(v), vec2(0.0001)), bvec2(true), isnan(v)));
+        }
+        if (mode == 50) // HardSigmoid
+        {
+            result = mix(clamp(v + 3, 0, 6) / 6, v, isnan(v));
+        }
+        if (mode == 49) // HardSwish
+        {
+            result = mix(mix(v * (v + 3) / 6, vec2(0), lessThanEqual(v, vec2(-3))), v, greaterThanEqual(v, vec2(3)));
+        }
+        pairY[VKDNN_INDEX(p.yOffset + i)] = result;
+        return;
+    }
+    y[VKDNN_INDEX(p.yOffset + i)] = evaluate(x[VKDNN_INDEX(p.xOffset + i)]);
 }

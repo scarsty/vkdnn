@@ -6,7 +6,7 @@
 
 RTX 5090 的[矩阵乘清单](../tests/matrix.csv)包含 MM、BMM 和 AddMM 共 296 项。[其他算子清单](../tests/other.csv)包含 1128 项，其中 1128 项达标，1088 项三轮均快于对照。池化 102 项和 Softmax 122 项使用直接 cuDNN 对照，其余 904 项对照 PyTorch CUDA。所有用例均通过三轮数值检查。每轮耗时均不超过对照的 1.10 倍才计为达标。池化、Softmax 和张量拼接均已达到 1.10 倍门槛。当前最慢项为 Softmax 反向，三轮耗时比中位数为 1.09×。LayerNorm 使用统计量接口。
 
-RX 7900 XTX 全量测试后对训练辅助、MoE、注意力和激活组进行了三轮复测。训练辅助改用 PyTorch ROCm 对照。合并后 1128 项数值全部通过，1108 项达标（98.2%），1080 项三轮均快于对照（95.7%）。最慢的是张量维度置换（1.37×）。原有 4 项 Softmax 数值差异在复测中未复现，原因仍待确认。各组对照和统计口径见 [AMD 测试报告](AMD.md#other1128)。
+RX 7900 XTX 的池化和 Softmax 使用 MIOpen 3.6.1，其余 904 项使用 PyTorch ROCm。1128 项数值全部通过，1107 项三轮达标（98.1%），1094 项三轮均快于对照（97.0%）。最大单轮倍率为 HardSigmoid 前向的 2.26×。各组对照和统计口径见 [AMD 测试报告](AMD.md#other1128)。
 
 NVIDIA 使用 CUDA Runtime/cuBLAS 13.4.0、cuDNN 9.20 和 PyTorch 2.12.0+cu132。非卷积清单的 MM、BMM 以及 AddMM 输入梯度和权重梯度对照 cuBLAS，AddMM 前向、偏置梯度与归一化对照 PyTorch CUDA。独立的大矩阵严格 FP32 GEMM 专项沿用 5% 目标。AMD 使用 ROCm 10.1、rocBLAS 5.7.0 和 MIOpen 3.6.1。
 

@@ -146,6 +146,36 @@ static void testExtendedActivations(vkdnnHandle_t handle)
         for (int i = 0; i < 252; ++i) { compare(actual[i], i == 1 ? NAN : example.y); }
         REQUIRE(actual[252] == 123);
     }
+    // Distinct offsets and a partial group exercise the vector address units.
+    for (auto mode : { VKDNN_ACTIVATION_ABS, VKDNN_ACTIVATION_HARDSWISH, VKDNN_ACTIVATION_SIGMOID,
+             VKDNN_ACTIVATION_HARDSIGMOID, VKDNN_ACTIVATION_TANH })
+    {
+        const float one = 1;
+        OK(vkdnnSetActivationDescriptor(descriptor, mode, VKDNN_NOT_PROPAGATE_NAN, 0));
+        OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 1, 1, 1, 244));
+        for (int i = 0; i < elements; ++i) { source[i] = float(i - 127); }
+        source[4] = -0.f;
+        source[5] = -INFINITY;
+        source[6] = INFINITY;
+        source[247] = NAN;
+        RT(vkMemcpy(data[0], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(data[1], source.data(), dataBytes, vkdnnMemcpyHostToDevice));
+        OK(vkdnnActivationForward(handle, descriptor, &one, tensor, static_cast<float*>(data[0]) + 4,
+            &overwrite, tensor, static_cast<float*>(data[1]) + 8));
+        RT(vkMemcpy(actual.data(), data[1], dataBytes, vkdnnMemcpyDeviceToHost));
+        if (mode == VKDNN_ACTIVATION_ABS) { REQUIRE(!std::signbit(actual[8])); }
+        for (int i = 0; i < elements; ++i)
+        {
+            if (i < 8 || i >= 252) { compare(actual[i], source[i]); continue; }
+            const double v = source[i - 4];
+            double expected = std::abs(v);
+            if (mode == VKDNN_ACTIVATION_SIGMOID) { expected = 1 / (1 + std::exp(-v)); }
+            if (mode == VKDNN_ACTIVATION_HARDSWISH) { expected = v <= -3 ? 0 : v >= 3 ? v : v * (v + 3) / 6; }
+            if (mode == VKDNN_ACTIVATION_HARDSIGMOID) { expected = v <= -3 ? 0 : v >= 3 ? 1 : (v + 3) / 6; }
+            if (mode == VKDNN_ACTIVATION_TANH) { expected = std::tanh(v); }
+            compare(actual[i], expected);
+        }
+    }
     OK(vkdnnSetTensor4dDescriptor(tensor, VKDNN_TENSOR_NCHW, VKDNN_DATA_FLOAT, 7, 1, 1, 37));
     for (const auto& example : examples)
     {

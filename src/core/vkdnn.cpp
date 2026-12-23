@@ -3052,8 +3052,11 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
 {
     vkdnnMemory_t buffers[] = { x, y };
     const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    const bool amdPair = vendor == DeviceVendor::Amd && (params.mode == VKDNN_ACTIVATION_ABS
+        || params.mode == VKDNN_ACTIVATION_HARDSIGMOID || params.mode == VKDNN_ACTIVATION_TANH
+        || params.mode == VKDNN_ACTIVATION_SIGMOID || params.mode == VKDNN_ACTIVATION_HARDSWISH);
     if (params.op == 0 && (vendor == DeviceVendor::Amd || vendor == DeviceVendor::Nvidia) && context->preserveFloat32
-        && ((vendor == DeviceVendor::Amd && params.mode == VKDNN_ACTIVATION_TANH)
+        && (amdPair
             || (params.mode >= VKDNN_ACTIVATION_LEAKY_RELU && params.mode <= VKDNN_ACTIVATION_SIN_PLUS)
             || (params.mode >= VKDNN_ACTIVATION_ZIGZAG && params.mode <= VKDNN_ACTIVATION_SOFTPLUS))
         && params.alpha == 1 && params.beta == 0 && ((params.count | params.xOffset | params.yOffset) & 3u) == 0
@@ -3066,14 +3069,17 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
 #include "activation_unary_vector_index64_spv.inc"
             ;
         static constexpr vkdnn::ShaderBinary unary[] = { unary32, unary64 };
+        const uint32_t lanes = amdPair ? 2u : 4u;
+        // Bit 5 selects paired loads and keeps sigmoid (mode zero) distinct from an unset specialization.
+        const uint32_t variant = amdPair ? (params.mode | 32u) : params.mode;
         struct Push
         {
             uint32_t count, xOffset, yOffset;
             float coef;
-        } push{ params.count / 4, params.xOffset / 4, params.yOffset / 4, params.activationCoef };
+        } push{ params.count / lanes, params.xOffset / lanes, params.yOffset / lanes, params.activationCoef };
         const uint32_t groups = (push.count - 1) / 128 + 1;
         const uint32_t gx = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 2, unary, &push, sizeof(push), gx, (groups - 1) / gx + 1, params.mode);
+        return dispatchBuffers(context, buffers, 2, unary, &push, sizeof(push), gx, (groups - 1) / gx + 1, variant);
     }
     if (params.op == 0 && params.mode == VKDNN_ACTIVATION_SIN_STEP && params.alpha != 0
         && (vendor == DeviceVendor::Amd || vendor == DeviceVendor::Nvidia) && context->preserveFloat32)
@@ -3268,6 +3274,21 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
             uint32_t width = 0;
             if (p.sw == 1 && p.kw == p.c && p.kh == p.c * p.w) { width = p.h * p.w; }
             if (p.kh == 1 && p.sw == p.h && p.kw == p.c * p.h) { width = p.w; }
+            if (width && p.count >= 262144)
+            {
+                const uint32_t height = p.count / width;
+                const uint32_t channels = std::min(width, height);
+                const uint32_t span = std::max(width, height);
+                const uint32_t gx = (span + 63) / 64;
+                if (channels < 16 && gx <= limits.maxComputeWorkGroupCount[0])
+                {
+                    // Fold the two contiguous axes into one plane for the channel packer.
+                    p.w = width;
+                    p.h = height;
+                    const uint32_t route = (width < height ? 32u : 48u) + channels;
+                    return dispatchBuffers(context, buffers, 2, code, &p, sizeof(p), gx, 1, route);
+                }
+            }
             if (width >= 16 && p.count / width >= 16 && p.count >= 262144
                 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256)
             {
@@ -5113,6 +5134,52 @@ extern "C" __declspec(dllexport) uint64_t vkDiagnosticForcePhaseForward(int enab
 static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, uint32_t splits, int implementation = -1, bool scalarOutput = false, bool allowTuning = true)
 {
     const ConvolutionRoutes routes{ params, context->properties.limits, context->preserveFloat32, deviceVendorFromId(context->properties.vendorID) };
+    // Reuse channel projections for mixed strides, even filters with equal parity counts and dense unpadded groups.
+    if (routes.vendor == DeviceVendor::Amd && params.op == 1 && params.mode == 1 && context->preserveFloat32
+        && params.alpha == 1 && params.beta == 0 && params.groups && params.groups <= 64
+        && params.fc >= 4 && params.fc <= 512 && params.k / params.groups >= 4
+        && ((params.sh == 1 && params.sw == 2) || (params.sh == 2 && params.sw == 1)
+            || (params.sh == 2 && params.sw == 2 && params.kh >= 5 && params.kw >= 5 && !(params.kh % 2) && !(params.kw % 2)
+                && params.kh * params.kw < 49)
+            || (params.sh == 1 && params.sw == 1 && !params.ph && !params.pw && params.groups > 1
+                && params.fc >= 16 && params.k / params.groups >= 16 && params.kh >= 3 && params.kw >= 3 && params.kh <= 5 && params.kw <= 5))
+        && params.dh == 1 && params.dw == 1 && params.kh <= 11 && params.kw <= 11 && params.ph < params.kh && params.pw < params.kw
+        && params.n && params.n <= 256 && params.h && params.w && params.h <= 65535 && params.w <= 65535
+        && routes.workgroup(8192) && x->size <= routes.limits.maxStorageBufferRange
+        && w->size <= routes.limits.maxStorageBufferRange && y->size <= routes.limits.maxStorageBufferRange)
+    {
+        const auto status = projectInputPatches(context, x, w, y, params);
+        if (status != vkdnnErrorNotSupported) { return status; }
+    }
+    // One workgroup covers a single stride parity, 16 local channels and an 8x8 gradient tile.
+    const auto& latticeLimits = routes.limits;
+    if (routes.vendor == DeviceVendor::Amd && params.op == 1 && params.mode == 1 && context->preserveFloat32
+        && params.alpha == 1 && params.beta == 0 && params.sh == 2 && params.sw == 2 && params.dh == 1 && params.dw == 1
+        && params.kh >= 5 && params.kw >= 5 && params.kh <= 12 && params.kw <= 12
+        && (params.kh * params.kw >= 49 || (params.kh * params.kw >= 30 && params.fc < 32 && params.groups && params.k / params.groups >= 4))
+        && params.ph < params.kh && params.pw < params.kw && params.fc >= 4 && params.groups && params.n
+        && params.h && params.w && params.oh && params.ow && params.k
+        && latticeLimits.maxComputeWorkGroupSize[0] >= 64 && latticeLimits.maxComputeWorkGroupInvocations >= 64
+        && latticeLimits.maxComputeSharedMemorySize >= 2980 && params.count <= UINT32_MAX - params.cOffset
+        && uint64_t(params.k) * params.fc <= (UINT32_MAX - params.aOffset) / params.kh / params.kw
+        && uint64_t(params.n) * params.k <= (UINT32_MAX - params.bOffset) / params.oh / params.ow
+        && x->size <= latticeLimits.maxStorageBufferRange && w->size <= latticeLimits.maxStorageBufferRange && y->size <= latticeLimits.maxStorageBufferRange)
+    {
+        const uint64_t gx = ((uint64_t(params.h) + 15) / 16) * ((uint64_t(params.w) + 15) / 16) * 4;
+        const uint64_t gy = ((uint64_t(params.fc) + 15) / 16) * params.groups * params.n;
+        if (gx <= latticeLimits.maxComputeWorkGroupCount[0] && gy <= latticeLimits.maxComputeWorkGroupCount[1])
+        {
+            static constexpr uint32_t lattice32[] =
+#include "convolution_dx_lattice_spv.inc"
+                ;
+            static constexpr uint32_t lattice64[] =
+#include "convolution_dx_lattice_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary lattice[] = { lattice32, lattice64 };
+            vkdnnMemory_t io[] = { x, w, y };
+            return dispatchBuffers(context, io, 3, lattice, &params, sizeof(params), uint32_t(gx), uint32_t(gy));
+        }
+    }
     // Reuse each gradient across a small patch or a strip of larger filters.
     const uint64_t reductionSites = uint64_t(params.n) * params.oh * params.ow;
     // Keep the 64-feature tile busy across images. A second output block

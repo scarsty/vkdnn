@@ -1,0 +1,90 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Weight { float weights[]; };
+layout(binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(binding = 2, std430) writeonly buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+} p;
+
+// Each parity of a 16x16 input region needs an 8x8 gradient tile plus a halo.
+// Up to six taps per axis, with filters transposed to make channels contiguous.
+shared float tile[13 * 13];
+shared float coeff[36 * 16];
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint phase = gl_WorkGroupID.x % 4;
+    uint block = gl_WorkGroupID.x / 4;
+    uint across = (p.w + 15) / 16;
+    uint y = block / across * 16 + phase / 2;
+    uint x = block % across * 16 + phase % 2;
+    uint panels = (p.fc + 15) / 16;
+    uint first = gl_WorkGroupID.y % panels * 16;
+    uint g = gl_WorkGroupID.y / panels % p.groups;
+    uint n = gl_WorkGroupID.y / panels / p.groups;
+    uint kg = p.k / p.groups;
+    uint ry = (y + p.ph) % 2, rx = (x + p.pw) % 2;
+    uint rows = (p.kh + 1 - ry) / 2, cols = (p.kw + 1 - rx) / 2;
+    uint top = (y + p.ph) / 2 + 1 - rows;
+    uint left = (x + p.pw) / 2 + 1 - cols;
+    uint row = lane % 8, col = (lane / 8 % 2) * 4;
+    uint c = lane / 16 * 4;
+    precise vec4 sums[4];
+    for (uint j = 0; j < 4; ++j) sums[j] = vec4(0);
+    for (uint k = g * kg; k < (g + 1) * kg; ++k)
+    {
+        barrier();
+        for (uint i = lane; i < 169; i += 64)
+        {
+            uint yy = top + i / 13, xx = left + i % 13;
+            uint addr = p.bOffset + ((n * p.k + k) * p.oh + yy) * p.ow + xx;
+            tile[i] = yy < p.oh && xx < p.ow ? dy[VKDNN_INDEX(addr)] : 0;
+        }
+        for (uint i = lane; i < rows * cols * 16; i += 64)
+        {
+            uint ch = first + i % 16, t = i / 16;
+            uint r = ry + 2 * (rows - 1 - t / cols);
+            uint s = rx + 2 * (cols - 1 - t % cols);
+            uint addr = p.aOffset + ((k * p.fc + ch) * p.kh + r) * p.kw + s;
+            coeff[i] = ch < p.fc ? weights[VKDNN_INDEX(addr)] : 0;
+        }
+        barrier();
+        for (uint r = 0; r < rows; ++r)
+        {
+            if (top + row + r >= p.oh) continue;
+            [[unroll]] for (uint s = 0; s < 6; ++s)
+            {
+                if (s >= cols) continue;
+                uint a = (row + r) * 13 + col + s;
+                vec4 v = vec4(tile[a], tile[a+1], tile[a+2], tile[a+3]);
+                uint b = (r * cols + s) * 16 + c;
+                bvec4 valid = lessThan(left + col + s + uvec4(0,1,2,3), uvec4(p.ow));
+                [[unroll]] for (uint j = 0; j < 4; ++j)
+                    sums[j] = mix(sums[j], fma(v, vec4(coeff[b+j]), sums[j]), valid);
+            }
+        }
+    }
+    y += row * 2;
+    for (uint j = 0; j < 4; ++j)
+    {
+        uint ch = first + c + j;
+        if (ch >= p.fc || y >= p.h) continue;
+        uint base = p.cOffset + (((n * p.groups + g) * p.fc + ch) * p.h + y) * p.w;
+        for (uint i = 0; i < 4; ++i)
+        {
+            uint xx = x + 2 * (col + i);
+            if (xx < p.w) dx[VKDNN_INDEX(base + xx)] = sums[j][i];
+        }
+    }
+}

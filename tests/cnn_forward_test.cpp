@@ -160,9 +160,11 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
 
     // Both rotations fold to a matrix transpose. Check partial tiles,
     // disjoint unaligned views and the inverse against the original data.
+    for (int cols : { 3, 6, 15, 67 })
     {
-        constexpr int rows = 77 * 53, cols = 67, count = rows * cols;
-        int shape[] = { 77, 53, cols }, rotated[] = { cols, 77, 53 };
+        const int height = cols < 16 ? 1701 : 77;
+        const int rows = height * 53, count = rows * cols;
+        int shape[] = { height, 53, cols }, rotated[] = { cols, height, 53 };
         int axes[] = { 2, 0, 1 }, inverse[] = { 1, 2, 0 };
         std::vector<float> input(count), expected(count), actual(count);
         for (int i = 0; i < count; ++i)
