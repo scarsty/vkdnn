@@ -12,10 +12,32 @@ layout(constant_id = 0) const uint window = 0;
 layout(binding = 0) readonly buffer Input { float src[]; };
 layout(binding = 0) readonly buffer Pairs { vec2 pairX[]; };
 layout(binding = 2) writeonly buffer Output { float dst[]; };
+layout(binding = 2) writeonly buffer Wide { vec4 wide[]; };
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
     if (i >= p.pairs) { return; }
+    if ((window & 0xc0000000u) == 0xc0000000u)
+    {
+        const uint stride = window & 0x3fffffffu;
+        uint base = i + (i / stride) * stride;
+        vec4 a = x[VKDNN_INDEX(p.a + base)], b = x[VKDNN_INDEX(p.a + base + stride)];
+        vec2 g = d[VKDNN_INDEX(p.b + i)];
+        vec4 u = vec4(0), v = vec4(0);
+        for (uint j = 0; j < 2; ++j)
+        {
+            vec4 t = vec4(a[2 * j], a[2 * j + 1], b[2 * j], b[2 * j + 1]);
+            vec4 clean = mix(t, vec4(uintBitsToFloat(0xff800000u)), isnan(t));
+            float m = max(max(clean.x, clean.y), max(clean.z, clean.w));
+            if (t.x == m) { u[2 * j] = g[j]; }
+            else if (t.y == m) { u[2 * j + 1] = g[j]; }
+            else if (t.z == m) { v[2 * j] = g[j]; }
+            else if (t.w == m) { v[2 * j + 1] = g[j]; }
+        }
+        wide[VKDNN_INDEX(p.c + base)] = u;
+        wide[VKDNN_INDEX(p.c + base + stride)] = v;
+        return;
+    }
     if ((window & 0x80000000u) != 0)
     {
         const uint stride = window & 0x7fffffffu;

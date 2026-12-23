@@ -1,0 +1,168 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer X { float x[]; };
+layout(binding = 1, std430) readonly buffer D { float dy[]; };
+layout(binding = 2, std430) buffer Y { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint h, w, oh, ow, ph, pw, a, b, c;
+}
+p;
+
+layout(constant_id = 0) const uint geometry = 0x03311;
+const uint sh = geometry & 15, sw = (geometry >> 4) & 15;
+const uint kh = (geometry >> 8) & 15, kw = (geometry >> 12) & 15;
+const uint side = kw == 3 ? 8 : 16;
+const uint lanes = side * side;
+const uint planesPerGroup = 256 / lanes;
+const uint pitch = side + 2;
+const uint planeSlots = sh == 1 ? 18 * 34 : planesPerGroup * (side + 1) * pitch;
+
+shared uint winners[planeSlots];
+shared float gradients[planeSlots];
+
+bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+
+// Each cell writes a 2x2 gradient block. Valid 3x3 windows need a top halo,
+// padded 3x5 windows a bottom halo. Four small planes can share one group.
+void planeGradient()
+{
+    uint lane = gl_LocalInvocationIndex % lanes, part = gl_LocalInvocationIndex / lanes;
+    uint plane = gl_WorkGroupID.y * planesPerGroup + part;
+    uint offset = part * (side + 1) * pitch;
+    uint ox = lane % side, oy = lane / side;
+    uint slot = offset + (oy + uint(kw == 3)) * pitch + ox + 1;
+    uint base = plane * p.h * p.w;
+    uint bestIndex = 0xffffffffu;
+    float best = uintBitsToFloat(0xff800000u);
+    float grad = 0;
+    if (ox < p.ow && oy < p.oh)
+    {
+        grad = dy[VKDNN_INDEX(p.b + (plane * p.oh + oy) * p.ow + ox)];
+        // Clamping repeats edge samples without changing the first maximum.
+        [[unroll]] for (int r = -int(kh / 2); r <= int(kh / 2); ++r)
+        {
+            uint y = uint(clamp(int(2 * oy) + r + int(kw == 3), 0, int(p.h) - 1));
+            [[unroll]] for (int c = -int(kw / 2); c <= int(kw / 2); ++c)
+            {
+                uint col = uint(clamp(int(2 * ox) + c + int(kw == 3), 0, int(p.w) - 1));
+                uint index = y * p.w + col;
+                float v = x[VKDNN_INDEX(p.a + base + index)];
+                bool take = !nanBits(v) && (bestIndex == 0xffffffffu || v > best);
+                bestIndex = take ? index : bestIndex;
+                best = take ? v : best;
+            }
+        }
+    }
+    winners[slot] = bestIndex;
+    gradients[slot] = grad;
+    if (lane < side)
+    {
+        uint pos = offset + (lane + uint(kw == 3)) * pitch;
+        winners[pos] = winners[pos + pitch - 1] = 0xffffffffu;
+        gradients[pos] = gradients[pos + pitch - 1] = 0;
+    }
+    if (lane < pitch)
+    {
+        uint pos = offset + lane;
+        if (kw != 3) { pos += side * pitch; }
+        winners[pos] = 0xffffffffu;
+        gradients[pos] = 0;
+    }
+    barrier();
+    if (2 * ox >= p.w || 2 * oy >= p.h) { return; }
+    if (kw == 3) { slot -= pitch; }
+    uint start = 2 * (oy * p.w + ox);
+    uvec4 indices = start + uvec4(0, 1, p.w, p.w + 1);
+    vec4 sums = vec4(0);
+    [[unroll]] for (uint row = 0; row < 2; ++row)
+    {
+        [[unroll]] for (uint col = 0; col < (kw + 1) / 2; ++col)
+        {
+            uint pos = slot + row * pitch + col - 1;
+
+            sums += mix(vec4(0), vec4(gradients[pos]), equal(uvec4(winners[pos]), indices));
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        if (2 * ox + j % 2 < p.w && 2 * oy + j / 2 < p.h)
+        {
+            dx[VKDNN_INDEX(p.c + base + indices[j])] = nanBits(sums[j]) ? uintBitsToFloat(0x7fc00000u) : sums[j];
+        }
+    }
+}
+// Two adjacent windows share the middle two columns. Pad the shared
+// winner map so each input can gather without edge branches.
+void denseGradient()
+{
+    uint lane = gl_LocalInvocationIndex, plane = gl_WorkGroupID.y;
+    uint col = (lane % 16) * 2, row = lane / 16;
+    uint slot = (row + 1) * 34 + col + 1;
+    uint base = plane * p.h * p.w;
+    if (lane < 34)
+    {
+        winners[lane] = winners[17 * 34 + lane] = 0xffffffffu;
+        gradients[lane] = gradients[17 * 34 + lane] = 0;
+    }
+    if (col == 0)
+    {
+        winners[slot - 1] = winners[slot + 32] = 0xffffffffu;
+        gradients[slot - 1] = gradients[slot + 32] = 0;
+    }
+    uvec2 pick = uvec2(0xffffffffu);
+    vec2 best = vec2(uintBitsToFloat(0xff800000u));
+    if (row < p.h && col < p.w)
+    {
+        [[unroll]] for (int r = -1; r <= 1; ++r)
+        {
+            uint y = uint(clamp(int(row) + r, 0, int(p.h) - 1));
+            [[unroll]] for (int j = -1; j <= 2; ++j)
+            {
+                uint index = y * p.w + uint(clamp(int(col) + j, 0, int(p.w) - 1));
+                float v = x[VKDNN_INDEX(p.a + base + index)];
+                [[unroll]] for (int k = 0; k < 2; ++k)
+                {
+                    if (abs(j - k) <= 1 && !nanBits(v) && (pick[k] == 0xffffffffu || v > best[k]))
+                    {
+                        best[k] = v;
+                        pick[k] = index;
+                    }
+                }
+            }
+        }
+    }
+    uint pos = row * p.w + col;
+    [[unroll]] for (uint k = 0; k < 2; ++k)
+    {
+        bool valid = row < p.h && col + k < p.w;
+        winners[slot + k] = valid ? pick[k] : 0xffffffffu;
+        gradients[slot + k] = valid ? dy[VKDNN_INDEX(p.b + base + pos + k)] : 0;
+    }
+    barrier();
+    [[unroll]] for (uint k = 0; k < 2; ++k)
+    {
+        precise float g = 0;
+        [[unroll]] for (uint r = 0; r < 3; ++r)
+        {
+            [[unroll]] for (uint j = 0; j < 3; ++j)
+            {
+                uint t = slot + k - 35 + 34 * r + j;
+                if (winners[t] == pos + k) { g += gradients[t]; }
+            }
+        }
+        if (row < p.h && col + k < p.w) { dx[VKDNN_INDEX(p.c + base + pos + k)] = nanBits(g) ? uintBitsToFloat(0x7fc00000u) : g; }
+    }
+}
+void main()
+{
+    if (sh == 1) { denseGradient(); }
+    else
+    {
+        planeGradient();
+    }
+}

@@ -2524,16 +2524,17 @@ int main(int argc, char** argv)
         check(dx.get(), expected, 1, 0);
     }
     // Cover single and paired stride tiles, asymmetric overlap, gaps and padded edges.
-    for (const auto& window : std::vector<std::array<int, 7>>{
-             { 31, 35, 2, 2, 3, 5, 1 }, { 19, 37, 2, 1, 2, 3, 1 }, { 38, 51, 1, 3, 3, 5, 1 }, { 38, 51, 5, 5, 7, 7, 1 }, { 38, 51, 12, 12, 14, 14, 1 }, { 38, 51, 13, 13, 15, 15, 1 },
+    for (const auto& window : std::vector<std::array<int, 8>>{
+             { 15, 27, 1, 1, 3, 3, 1 }, { 16, 32, 1, 1, 3, 3, 1 }, { 17, 33, 1, 1, 3, 3, 1 }, { 18, 28, 2, 2, 2, 2, 0 }, { 31, 35, 2, 2, 3, 5, 1 }, { 31, 29, 2, 2, 3, 5, 1, 2 }, { 32, 32, 2, 2, 3, 5, 1, 2 }, { 33, 28, 2, 2, 3, 5, 1, 2 }, { 19, 37, 2, 1, 2, 3, 1 }, { 38, 51, 1, 3, 3, 5, 1 }, { 38, 51, 5, 5, 7, 7, 1 }, { 38, 51, 12, 12, 14, 14, 1 }, { 38, 51, 13, 13, 15, 15, 1 },
              { 38, 51, 15, 15, 17, 17, 1 }, { 38, 51, 16, 16, 18, 18, 1 }, { 713, 741, 12, 13, 14, 15, 1 },
              { 761, 753, 16, 15, 14, 17, 1 }, { 761, 753, 15, 16, 17, 14, 1 }, { 761, 753, 16, 16, 14, 14, 1 }, { 14, 14, 2, 2, 2, 2, 0 }, { 13, 13, 2, 2, 3, 3, 0 }, { 16, 16, 2, 2, 3, 3, 0 }, { 32, 35, 2, 2, 3, 3, 0 }, { 35, 34, 2, 2, 3, 3, 0 }, { 6, 80, 3, 2, 3, 2, 0 }, { 16, 28, 8, 2, 8, 2, 0 } })
     {
-        const auto [height, width, sh, stride, kh, kw, pad] = window;
-        const int ow = (width + 2 * pad - kw) / stride + 1, oh = (height + 2 * pad - kh) / sh + 1, size = width * height;
+        const auto [height, width, sh, stride, kh, kw, pad, horizontalPad] = window;
+        const int pw = horizontalPad ? horizontalPad : pad;
+        const int ow = (width + 2 * pw - kw) / stride + 1, oh = (height + 2 * pad - kh) / sh + 1, size = width * height;
         set(xd, 1, 1, height, width);
         set(yd, 1, 1, oh, ow);
-        OK(vkdnnSetPooling2dDescriptor(pd, vkdnnPoolingMode_t(0), vkdnnNanPropagation_t(0), kh, kw, pad, pad, sh, stride));
+        OK(vkdnnSetPooling2dDescriptor(pd, vkdnnPoolingMode_t(0), vkdnnNanPropagation_t(0), kh, kw, pad, pw, sh, stride));
         Buffer x(size), y(ow * oh), dy(ow * oh), dx(size);
         std::vector<float> input(size), grad(ow * oh);
         std::vector<double> expected(size), average(size);
@@ -2548,7 +2549,7 @@ int main(int argc, char** argv)
             int winner = -1;
             for (int row = i / ow * sh - pad; row < i / ow * sh + kh - pad; row++)
             {
-                for (int col = i % ow * stride - pad; col < i % ow * stride + kw - pad; col++)
+                for (int col = i % ow * stride - pw; col < i % ow * stride + kw - pw; col++)
                 {
                     if (row < 0 || col < 0 || row >= height || col >= width)
                     {
@@ -2577,7 +2578,7 @@ int main(int argc, char** argv)
         OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &one, xd, dx.p));
         for (auto& value : expected) { value *= 2; }
         check(dx.get(), expected, 1, 0);
-        OK(vkdnnSetPooling2dDescriptor(pd, VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, VKDNN_NOT_PROPAGATE_NAN, kh, kw, pad, pad, sh, stride));
+        OK(vkdnnSetPooling2dDescriptor(pd, VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, VKDNN_NOT_PROPAGATE_NAN, kh, kw, pad, pw, sh, stride));
         dx.put(std::vector<float>(size, NAN));
         OK(vkdnnPoolingForward(handle, pd, &one, xd, x.p, &zero, yd, y.p));
         OK(vkdnnPoolingBackward(handle, pd, &one, yd, y.p, yd, dy.p, xd, x.p, &zero, xd, dx.p));

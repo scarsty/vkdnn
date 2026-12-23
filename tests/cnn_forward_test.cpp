@@ -1195,6 +1195,7 @@ static void parallelForward(vkdnnHandle_t handle)
         int mode = scenario < 5 ? scenario : 0;
         int n = scenario >= 10 ? 517 : 2, c = scenario < 5 ? 4099 : widths[scenario - 5], h = 1, w = 1;
         if (c == 49) { n = 65537; }
+        if (c == 63) { n = 516; }
         if (mode == 1)
         {
             n = 9;

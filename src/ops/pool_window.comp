@@ -10,13 +10,51 @@ p;
 layout(constant_id = 0) const uint geometry = 0x03311;
 const uint sh = geometry & 15, sw = (geometry >> 4) & 15;
 const uint kh = (geometry >> 8) & 15, kw = (geometry >> 12) & 15;
-const uint mode = geometry >> 16;
+const uint mode = (geometry >> 16) & 15;
+const uint stride = geometry >> 20;
 
 void main()
 {
     uint pixel = gl_GlobalInvocationID.x, plane = gl_WorkGroupID.y;
     if (pixel >= p.oh * p.ow) { return; }
-    uint top = pixel / p.ow * sh - p.ph, left = pixel % p.ow * sw - p.pw;
+    if (stride != 0)
+    {
+        pixel *= 2;
+        if (pixel >= p.oh * p.ow) { return; }
+        uint base = plane * p.oh * p.ow + pixel;
+        uint top = pixel / stride - 1, left = pixel % stride - 1;
+        float empty = mode == 0 ? uintBitsToFloat(0xff800000u) : 0;
+        precise vec2 result = vec2(empty);
+        vec2 count = vec2(0);
+        [[unroll]] for (uint r = 0; r < 3; ++r)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint y0 = top + r, x0 = left + j;
+                bool valid = y0 < p.h && x0 < stride;
+                float v = x[VKDNN_INDEX(p.a + base + (valid ? (r - 1) * stride + j - 1 : 0))];
+                if (!valid || isnan(v)) { v = empty; }
+                if (j < 3)
+                {
+                    result.x = mode == 0 ? max(result.x, v) : result.x + v;
+                    count.x += float(valid);
+                }
+                if (j > 0)
+                {
+                    result.y = mode == 0 ? max(result.y, v) : result.y + v;
+                    count.y += float(valid);
+                }
+            }
+        }
+        if (mode == 1) { result /= 9; }
+        if (mode == 2) { result /= count; }
+        result = mix(result, vec2(uintBitsToFloat(0x7fc00000u)), isnan(result));
+        y[VKDNN_INDEX(p.b + base)] = result.x;
+        y[VKDNN_INDEX(p.b + base + 1)] = result.y;
+        return;
+    }
+    uint width = p.ow;
+    uint top = pixel / width * sh - p.ph, left = pixel % width * sw - p.pw;
     float empty = mode == 0 ? uintBitsToFloat(0xff800000u) : 0;
     precise float value = empty;
     uint valid = 0;

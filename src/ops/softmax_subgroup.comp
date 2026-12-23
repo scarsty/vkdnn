@@ -7,7 +7,8 @@
 
 layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint rowSpec = 2048;
-const uint width = rowSpec >> 3;
+const uint width = (rowSpec & 0xffffu) >> 3;
+const bool quad = (rowSpec & 65536) != 0;
 const bool paired = (rowSpec & 4) != 0;
 const bool logMode = (rowSpec & 2) != 0;
 const bool wide = width > 256;
@@ -120,7 +121,85 @@ void main()
 {
     // Each subgroup owns one row or two adjacent rows with independent reductions.
     uint row = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * rowsPerGroup + gl_SubgroupID;
+#if !defined(SOFTMAX_VECTOR) && defined(SOFTMAX_BACKWARD)
+    if (paired)
+    {
+        row *= 2;
+        if (row >= p.rows) { return; }
+        uint lane = gl_SubgroupInvocationID;
+        uint a = p.inputOffset + row * width, b = p.gradientOffset + row * width, c = p.outputOffset + row * width;
+        uint next = row + 1 < p.rows ? width : 0;
+        vec2 u[3], v[3];
+        vec2 partial = vec2(0);
+        for (uint i = 0; i < (width + lanes - 1) / lanes; ++i)
+        {
+            uint k = lane + i * lanes;
+            u[i] = vec2(loadInputElement(a, k, 0), loadInputElement(a + next, k, 0));
+            v[i] = vec2(loadGradientElement(b, k), loadGradientElement(b + next, k));
+            partial += logMode ? v[i] : u[i] * v[i];
+        }
+        vec2 total = subgroupAdd(partial);
+        if (subgroupAny(nanBits(partial.x))) { total.x = canonicalNan(); }
+        if (subgroupAny(nanBits(partial.y))) { total.y = canonicalNan(); }
+        for (uint i = 0; i < (width + lanes - 1) / lanes; ++i)
+        {
+            uint k = lane + i * lanes;
+            vec2 result = logMode ? v[i] - exp(u[i]) * total : u[i] * (v[i] - total);
+            store(c, k, result.x);
+            if (next != 0) { store(c + next, k, result.y); }
+        }
+        return;
+    }
+#endif
 #if !defined(SOFTMAX_VECTOR) && !defined(SOFTMAX_BACKWARD)
+    if (quad)
+    {
+        row *= 4;
+        if (row >= p.rows) { return; }
+        uint lane = gl_SubgroupInvocationID;
+        vec4 u, v;
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint a = p.inputOffset + (row + j) * width;
+            u[j] = inputValues[VKDNN_INDEX(a + lane)];
+            v[j] = loadInputElement(a, lane + lanes, uintBitsToFloat(0xff800000u));
+        }
+        vec4 m = subgroupMax(max(u, v));
+        vec4 e = exp(u - m), f = exp(v - m);
+        vec4 r = 1.0 / subgroupAdd(e + f);
+        for (uint j = 0; j < 4; ++j)
+        {
+            uint c = p.outputOffset + (row + j) * width;
+            if (subgroupAny(nanBits(u[j]) || nanBits(v[j])) || isinf(m[j])) { r[j] = canonicalNan(); }
+            store(c, lane, e[j] * r[j]);
+            store(c, lane + lanes, f[j] * r[j]);
+        }
+        return;
+    }
+    if (paired && width > 8 * lanes)
+    {
+        if (row >= p.rows) { return; }
+        uint lane = gl_SubgroupInvocationID;
+        uint a = p.inputOffset + row * width, c = p.outputOffset + row * width;
+        // Align full strips to cache sectors and mask both ends.
+        uint shift = a & 7;
+        float v[9];
+        float m = uintBitsToFloat(0xff800000u);
+        uint bits = 0;
+        for (uint i = 0; i < 9; ++i)
+        {
+            v[i] = loadInputElement(a, lane + i * lanes - shift, uintBitsToFloat(0xff800000u));
+            m = max(m, v[i]);
+            bits = max(bits, floatBitsToUint(v[i]) & 0x7fffffffu);
+        }
+        m = subgroupMax(m);
+        for (uint i = 0; i < 9; ++i) { v[i] = exp(v[i] - m); }
+        float sum = ((v[0] + v[1]) + (v[2] + v[3])) + ((v[4] + v[5]) + (v[6] + v[7])) + v[8];
+        float scale = 1.0 / subgroupAdd(sum);
+        if (subgroupAny(bits > 0x7f800000u) || isinf(m)) { scale = canonicalNan(); }
+        for (uint i = 0; i < 9; ++i) { store(c, lane + i * lanes - shift, v[i] * scale); }
+        return;
+    }
     if (paired)
     {
         row *= 2;

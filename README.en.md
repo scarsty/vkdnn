@@ -36,29 +36,32 @@ Each case must pass numerical checks and take at most 1.10× the reference time 
 
 #### Other operators
 
-| Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
+| Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio (three-round median) |
 |---|---:|---:|---:|---:|---:|
-| Normalization | 76 | 76 | 100.0% | 74 (97.4%) | 1.01× |
-| Activation | 566 | 566 | 100.0% | 561 (99.1%) | 1.08× |
-| Pooling | 102 | 102 | 100.0% | 101 (99.0%) | 1.06× |
-| Tensor concatenation | 26 | 26 | 100.0% | 23 (88.5%) | 1.05× |
-| Tensor transforms | 76 | 76 | 100.0% | 71 (93.4%) | 1.08× |
-| Elementwise operations | 42 | 42 | 100.0% | 41 (97.6%) | 0.99× |
-| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.85× |
+| Pooling (cuDNN) | 102 | 102 | 100.0% | 99 (97.1%) | 1.06× |
+| Softmax (cuDNN) | 122 | 122 | 100.0% | 113 (92.6%) | 1.09× |
+| Normalization | 76 | 76 | 100.0% | 73 (96.1%) | 1.01× |
+| Activation | 444 | 444 | 100.0% | 441 (99.3%) | 1.04× |
+| Tensor concatenation | 26 | 26 | 100.0% | 25 (96.2%) | 1.04× |
+| Tensor transforms | 76 | 76 | 100.0% | 72 (94.7%) | 1.01× |
+| Elementwise operations | 42 | 42 | 100.0% | 40 (95.2%) | 0.98× |
+| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.89× |
 | Training helpers | 95 | 95 | 100.0% | 89 (93.7%) | 1.03× |
-| Attention | 26 | 26 | 100.0% | 25 (96.2%) | 1.01× |
-| MoE | 33 | 33 | 100.0% | 29 (87.9%) | 1.03× |
-| Embedding | 9 | 9 | 100.0% | 6 (66.7%) | 1.09× |
-| Dropout | 8 | 8 | 100.0% | 6 (75.0%) | 1.02× |
-| Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.65× |
-| Training utilities | 14 | 14 | 100.0% | 12 (85.7%) | 1.04× |
-| **Other total** | **1128** | **1128** | **100.0%** | **1093 (96.9%)** | **1.09×** |
+| Attention | 26 | 26 | 100.0% | 25 (96.2%) | 1.03× |
+| MoE | 33 | 33 | 100.0% | 30 (90.9%) | 1.02× |
+| Embedding | 9 | 9 | 100.0% | 7 (77.8%) | 1.03× |
+| Dropout | 8 | 8 | 100.0% | 7 (87.5%) | 1.01× |
+| Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.64× |
+| Training utilities | 14 | 14 | 100.0% | 12 (85.7%) | 1.03× |
+| **Other total** | **1128** | **1128** | **100.0%** | **1088 (96.5%)** | **1.09×** |
+
+Pooling and Softmax (including LogSoftmax) use cuDNN directly. All other categories use PyTorch CUDA.
 
 For the RTX 5090, the worst time ratio is the largest per-case median in each row. Each case uses three ratios, one per round, calculated as VKDNN time divided by the reference time in that round. The pass and faster counts still require all three rounds to meet their respective criteria.
 
-The RTX 5090 convolution table uses the latest three measurements for each case. Forward and weight-gradient convolutions account for most remaining misses. All other operators meet the performance acceptance threshold. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
+The RTX 5090 convolution table uses the latest three measurements for each case. Forward and weight-gradient convolutions account for most remaining misses. See the [convolution report](docs/CONVOLUTION.md) and [non-convolution report](docs/NOT_CONVOLUTION.md).
 
-The [matrix suite](tests/matrix.csv) covers 296 MM, BMM and AddMM cases. In [other.csv](tests/other.csv), `group` matches the table rows and `suite` identifies 888 base cases (`base`), 95 training helpers (`training_helpers`) and 145 network and training cases (`network`). The RTX 5090 uses PyTorch CUDA for the last two suites.
+The [matrix suite](tests/matrix.csv) covers 296 MM, BMM and AddMM cases. In [other.csv](tests/other.csv), `group` matches the table rows and `suite` identifies 888 base cases (`base`), 95 training helpers (`training_helpers`) and 145 network and training cases (`network`).
 
 ### AMD RX 7900 XTX
 

@@ -2209,7 +2209,13 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         {
             return dispatchBuffers(context, buffers, 32, code, push, sizeof(push), (p.w * p.n - 1) / 512 + 1, p.interleaved, p.c);
         }
-        return dispatchBuffers(context, buffers, 32, code, push, sizeof(push), first + rest * (p.interleaved - 1), p.n, p.c);
+        // Let the compiler discard unused storage bindings for multi-input joins.
+        uint32_t mode = p.c;
+        if (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia)
+        {
+            mode |= p.interleaved << 1;
+        }
+        return dispatchBuffers(context, buffers, 32, code, push, sizeof(push), first + rest * (p.interleaved - 1), p.n, mode);
     }
     if (p.op == 31)
     {
@@ -2987,14 +2993,17 @@ static vkdnnError_t dispatchSoftmaxSubgroup(ContextHandle context, vkdnnMemory_t
         uint32_t rows, inputOffset, gradientOffset, outputOffset;
         float alpha, beta;
     } push{ rows, a / packing, b / packing, c / packing, alpha, beta };
-    // Overlap two independent reductions for unaligned rows spanning two scalar strips.
-    const bool paired = !backward && !logMode && packing == 1 && width > softmaxLanes && width <= 2 * softmaxLanes
+    // Overlap independent reductions for short unaligned rows. Four-row groups require a full final quartet.
+    const bool paired = (backward || !logMode) && packing == 1 && width > softmaxLanes && width <= (backward ? 3u : 2u) * softmaxLanes
         && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia;
-    const uint32_t groupRows = paired ? 2 * softmaxRowsPerGroup : softmaxRowsPerGroup;
+    const bool quad = paired && !backward && width > softmaxLanes + softmaxLanes / 2 && rows % 4 == 0;
+    uint32_t groupRows = paired ? 2 * softmaxRowsPerGroup : softmaxRowsPerGroup;
+    if (quad) { groupRows *= 2; }
     uint32_t groups = (rows - 1) / groupRows + 1;
     uint32_t groupsX = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
     uint32_t groupsY = (groups - 1) / groupsX + 1;
-    uint32_t spec = (width << 3) | (uint32_t(paired) << 2) | (uint32_t(logMode) << 1) | uint32_t(beta != 0);
+    const bool tail = !backward && !logMode && packing == 1 && width > 8 * softmaxLanes && width <= 9 * softmaxLanes - 7 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia;
+    uint32_t spec = (uint32_t(quad) << 16) | (width << 3) | (uint32_t(paired || tail) << 2) | (uint32_t(logMode) << 1) | uint32_t(beta != 0);
     if (packing == 1)
     {
         if (backward)
@@ -3163,7 +3172,7 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
             return dispatchBuffers(context, io, 3, poolMaxOverlapSpirv, push, sizeof(push), planes, 1);
         }
     }
-    if (params.op == 1 && context->properties.vendorID == 0x1002 && context->preserveFloat32
+    if (params.op == 1 && (vendor == DeviceVendor::Amd || (vendor == DeviceVendor::Nvidia && params.kh == 3 && params.kw == 3 && params.sh == 1 && params.sw == 1 && params.ph == 1 && params.pw == 1)) && context->preserveFloat32
         && !params.nan && params.alpha == 1 && params.beta == 0 && params.mode <= 2
         && params.kh >= 2 && params.kh <= 5 && params.kw >= 2 && params.kw <= 5
         && params.sh <= 2 && params.sw <= 2 && (params.kh > params.sh || params.kw > params.sw)
@@ -3171,7 +3180,8 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
     {
         const uint32_t area = params.oh * params.ow;
         const uint32_t planes = params.count / area;
-        const uint32_t blocks = (area - 1) / 64 + 1;
+        const bool pairColumns = vendor == DeviceVendor::Nvidia && params.ow % 2 == 0 && params.ow <= 4095;
+        const uint32_t blocks = (area - 1) / (pairColumns ? 128 : 64) + 1;
         const auto& limits = context->properties.limits;
         if (blocks <= limits.maxComputeWorkGroupCount[0] && planes <= limits.maxComputeWorkGroupCount[1])
         {
@@ -3182,7 +3192,8 @@ vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnn
 #include "pool_window_index64_spv.inc"
                 ;
             static constexpr vkdnn::ShaderBinary window[] = { window32, window64 };
-            const uint32_t geometry = params.sh | (params.sw << 4) | (params.kh << 8) | (params.kw << 12) | (params.mode << 16);
+            uint32_t geometry = params.sh | (params.sw << 4) | (params.kh << 8) | (params.kw << 12) | (params.mode << 16);
+            if (pairColumns) { geometry |= params.ow << 20; }
             uint32_t push[] = { params.h, params.w, params.oh, params.ow, params.ph, params.pw, params.xOffset, params.yOffset };
             return dispatchBuffers(context, buffers, 2, window, push, sizeof(push), blocks, planes, geometry);
         }
@@ -7742,7 +7753,11 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             return dispatchBuffers(context, buffers, 3, poolMaxOverlapSpirv, push, sizeof(push), tiles, planes, params.sh | (params.sw << 8) | (params.kh << 16) | (params.kw << 24));
         }
     }
-    if (params.op == 4 && params.mode == 0 && params.nan == 0 && params.alpha == 1 && params.beta == 0 && params.kw == 3 && params.kh == 3 && params.sw == 2 && params.sh == 2 && ((params.pw == 1 && params.ph == 1 && (params.w + 1) / 2 == params.ow && (params.h + 1) / 2 == params.oh) || (params.pw == 0 && params.ph == 0 && (params.w - 1) / 2 == params.ow && (params.h - 1) / 2 == params.oh)) && context->preserveFloat32)
+    const bool smallValid = params.op == 4 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
+        && params.mode == 0 && params.nan == 0 && params.alpha == 1 && params.beta == 0 && params.kw == 3 && params.kh == 3
+        && params.sw == 2 && params.sh == 2 && !params.ph && !params.pw && params.h <= 16 && params.w <= 16
+        && params.count / (params.h * params.w) % 4 == 0;
+    if (!smallValid && params.op == 4 && params.mode == 0 && params.nan == 0 && params.alpha == 1 && params.beta == 0 && params.kw == 3 && params.kh == 3 && params.sw == 2 && params.sh == 2 && ((params.pw == 1 && params.ph == 1 && (params.w + 1) / 2 == params.ow && (params.h + 1) / 2 == params.oh) || (params.pw == 0 && params.ph == 0 && (params.w - 1) / 2 == params.ow && (params.h - 1) / 2 == params.oh)) && context->preserveFloat32)
     {
         const auto& limits = context->properties.limits;
         const uint32_t planes = params.count / (params.h * params.w);
@@ -7775,12 +7790,16 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     {
         const auto& limits = context->properties.limits;
         const uint32_t planes = params.count / (params.h * params.w);
-        const bool compact = params.h <= 8 && params.w <= 8 && planes % 4 == 0;
-        const uint32_t tiles = ((params.h + 15) / 16) * ((params.w + 15) / 16);
+        const bool compact = smallValid || (params.h <= 8 && params.w <= 8 && planes % 4 == 0);
+        const bool dense = deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && !compact
+            && params.mode == 0 && params.sh == 1 && params.sw == 1 && params.kh == 3 && params.kw == 3
+            && params.ph == 1 && params.pw == 1 && params.h <= 16 && params.w <= 32;
+        const bool plane = smallValid || dense || (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && !compact && params.mode == 0 && params.sh == 2 && params.sw == 2 && params.kh == 3 && params.kw == 5 && params.ph == 1 && params.pw == 2 && params.h <= 32 && params.w <= 32);
+        const uint32_t tiles = plane ? 1 : ((params.h + 15) / 16) * ((params.w + 15) / 16);
         const uint32_t batches = compact ? planes / 4 : planes;
         if (tiles <= limits.maxComputeWorkGroupCount[0] && batches <= limits.maxComputeWorkGroupCount[1]
             && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256
-            && limits.maxComputeSharedMemorySize >= 4 * 12 * 12 * 8)
+            && limits.maxComputeSharedMemorySize >= (dense ? 18 * 34 : 4 * 12 * 12) * 8)
         {
             static constexpr uint32_t tile32[] =
 #include "pool_gradient_tile_spv.inc"
@@ -7791,8 +7810,23 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             static constexpr vkdnn::ShaderBinary tile[] = { tile32, tile64 };
             const uint32_t geometry = params.sh | (params.sw << 4) | (params.kh << 8) | (params.kw << 12) | (params.mode << 16) | (uint32_t(compact) << 18);
             uint32_t push[] = { params.h, params.w, params.oh, params.ow, params.ph, params.pw, params.aOffset, params.bOffset, params.cOffset };
-            return dispatchBuffers(context, buffers, 3, tile, push, sizeof(push), tiles, batches, geometry);
+            static constexpr uint32_t plane32[] =
+#include "pool_gradient_plane_spv.inc"
+                ;
+            static constexpr uint32_t plane64[] =
+#include "pool_gradient_plane_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary planeCode[] = { plane32, plane64 };
+            return dispatchBuffers(context, buffers, 3, plane ? planeCode : tile, push, sizeof(push), tiles, batches, geometry);
         }
+    }
+    if (params.op == 4 && params.mode == 0 && params.alpha == 1 && params.beta == 0 && !params.nan && context->preserveFloat32
+        && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && params.kw == 2 && params.kh == 2
+        && params.sw == 2 && params.sh == 2 && !params.pw && !params.ph && params.w == 2 * params.ow && params.h == 2 * params.oh
+        && ((params.w | params.aOffset | params.cOffset) & 3) == 0 && params.bOffset % 2 == 0 && (params.count / 8 + 63) / 64 <= context->properties.limits.maxComputeWorkGroupCount[0])
+    {
+        uint32_t push[] = { params.count / 8, params.w, params.aOffset / 4, params.bOffset / 2, params.cOffset / 4, 1, 1 };
+        return dispatchBuffers(context, buffers, 3, poolPairSpirv, push, sizeof(push), (push[0] + 63) / 64, 1, 0xc0000000u | (params.w / 4));
     }
     if (params.op == 4 && params.mode != 0 && params.alpha == 1 && params.beta == 0 && params.nan == 0 && params.kw == 2 && params.kh == 2 && params.sw == 2 && params.sh == 2 && params.pw == 0 && params.ph == 0 && params.w == 2 * params.ow && params.h == 2 * params.oh && params.w % 4 == 0 && params.aOffset % 4 == 0 && params.bOffset % 2 == 0 && params.cOffset % 2 == 0 && (params.count / 8 + 63) / 64 <= context->properties.limits.maxComputeWorkGroupCount[0])
     {
