@@ -34,10 +34,10 @@ The [matrix suite](tests/matrix.csv) covers 1,000 cases, with 300 MM, 300 BMM an
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| MM | 300 | 265 | 88.3% | 251 (83.7%) | 2.26× |
-| BMM | 300 | 249 | 83.0% | 221 (73.7%) | 2.07× |
-| AddMM | 400 | 351 | 87.8% | 275 (68.8%) | 2.37× |
-| **Matrix multiplication total** | **1000** | **865** | **86.5%** | **747 (74.7%)** | **2.37×** |
+| MM | 300 | 262 | 87.3% | 240 (80.0%) | 1.87× |
+| BMM | 300 | 233 | 77.7% | 197 (65.7%) | 1.91× |
+| AddMM | 400 | 350 | 87.5% | 274 (68.5%) | 1.95× |
+| **Matrix multiplication total** | **1000** | **845** | **84.5%** | **711 (71.1%)** | **1.95×** |
 
 #### Other operators
 

@@ -1,0 +1,118 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+
+layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
+layout(binding = 0) readonly buffer ScalarA { float scalarA[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) writeonly buffer Partial { vec4 partial[]; };
+layout(binding = 2) writeonly buffer ScalarPartial { float scalarPartial[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, aOffset, bOffset, slices, strideA, strideB, batches;
+}
+p;
+layout(constant_id = 0) const uint variant = 0;
+const bool scalarRows = (variant & 4u) != 0;
+const bool transposeA = (variant & 2u) != 0;
+const bool transposeB = (variant & 1u) != 0;
+shared vec4 rows[16][32];
+shared vec4 cols[16][16];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n + 63) / 64;
+    uint plane = gl_WorkGroupID.y / tiles;
+    uint batch = plane % p.batches, slice = plane / p.batches;
+    uint left = p.aOffset + batch * p.strideA, rightBase = p.bOffset + batch * p.strideB;
+    uint x = gl_WorkGroupID.x * 32;
+    uint y = gl_WorkGroupID.y % tiles * 64;
+    // Partition whole K8 slabs evenly. Only the last slab may have a short tail.
+    uint slabs = (p.k + 7) / 8;
+    uint first = slice * slabs / p.slices;
+    uint stop = (slice + 1) * slabs / p.slices;
+    uint r = lane % 16, s = lane / 16;
+    uint ax = lane % 32, ay = lane / 32;
+    uint bx = transposeB ? lane % 16 : lane / 8, by = transposeB ? lane / 16 : lane % 8;
+    precise vec4 sums[16];
+    [[unroll]] for (uint i = 0; i < 16; ++i) { sums[i] = vec4(0); }
+    for (uint slab = first; slab < stop; ++slab)
+    {
+        uint base = slab * 8, slot = base % 16;
+        vec4 bv;
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            uint col = y + bx + j * 16;
+            uint addr = transposeB ? col + (base + by) * p.ldb : base + by + col * p.ldb;
+            bv[j] = col < p.n && base + by < p.k ? b[VKDNN_INDEX(rightBase + addr)] : 0;
+        }
+        if (scalarRows)
+        {
+            [[unroll]] for (uint t = 0; t < 2; ++t)
+            {
+                uint k = base + ay + 4 * t;
+                vec4 val;
+                [[unroll]] for (uint z = 0; z < 4; ++z)
+                {
+                    uint rr = 4 * x + ax + 32 * z;
+                    val[z] = rr < p.m && k < p.k ? scalarA[VKDNN_INDEX(left + rr + k * p.lda)] : 0;
+                }
+                rows[slot + ay + 4 * t][ax] = val;
+            }
+        }
+        else if (transposeA)
+        {
+            // Each lane transposes a quartet of rows in registers before sharing it.
+            uint row = 4 * x + lane % 16 + lane / 64 * 16;
+            [[unroll]] for (uint t = 0; t < 2; ++t)
+            {
+                uint k = base + lane / 16 % 4 + 4 * t;
+                vec4 val;
+                [[unroll]] for (uint z = 0; z < 4; ++z)
+                {
+                    uint rr = row + 32 * z;
+                    val[z] = rr < p.m && k < p.k ? a[VKDNN_INDEX(left / 4 + rr * (p.lda / 4) + k / 4)][k % 4] : 0;
+                }
+                rows[slot + 4 * t + lane / 16 % 4][row - 4 * x] = val;
+            }
+        }
+        else
+        {
+            [[unroll]] for (uint j = 0; j < 2; ++j)
+            {
+                uint k = base + ay + j * 4;
+                rows[slot + ay + j * 4][ax] = x + ax < p.m / 4 && k < p.k ? a[VKDNN_INDEX(left / 4 + x + ax + k * (p.lda / 4))] : vec4(0);
+            }
+        }
+        cols[slot + by][bx] = bv;
+        barrier();
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            vec4 lo = rows[slot + j][r], hi = rows[slot + j][r + 16];
+            [[unroll]] for (uint t = 0; t < 2; ++t)
+            {
+                vec4 right = cols[slot + j][s + 8 * t];
+                [[unroll]] for (uint i = 0; i < 4; ++i)
+                {
+                    sums[4 * t + i] = fma(lo, vec4(right[i]), sums[4 * t + i]);
+                    sums[8 + 4 * t + i] = fma(hi, vec4(right[i]), sums[8 + 4 * t + i]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 16; ++i)
+    {
+        uint row = x + r + i / 8 * 16, col = y + s + i / 4 % 2 * 8 + i % 4 * 16;
+        if (transposeA || scalarRows)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint dstRow = 4 * x + r + i / 8 * 16 + j * 32;
+                if (dstRow < p.m && col < p.n) { scalarPartial[VKDNN_INDEX(dstRow + (col + plane * p.n) * p.m)] = sums[i][j]; }
+            }
+        }
+        else if (row < p.m / 4 && col < p.n) { partial[VKDNN_INDEX(row + (col + plane * p.n) * (p.m / 4))] = sums[i]; }
+    }
+}

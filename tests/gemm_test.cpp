@@ -955,6 +955,16 @@ int main()
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 157, 163, 4, false, false, 64);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 157, 64, 4, false, true, 163);
     batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 143, 64, 3, false, false, 155);
+    // Split reduction with short K slabs, odd output axes and padded B.
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 513, 512, 1, false, true, 512, true);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 512, 512, 1, false, false, 511, true);
+    batchedLongReduction(handle, VKBLAS_OP_T, VKBLAS_OP_N, 0, 512, 513, 1, false, true, 512, true);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0.25f, 257, 448, 1, false, false, 449, true);
+    // Dense batches share a merge even with an odd input pitch or an odd output width.
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 257, 127, 8, false, true, 193, true);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 257, 256, 8, false, false, 127, true);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_T, 0, 513, 127, 4, false, true, 192, true);
+    batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 4103, 97, 1, false, false, 131, true);
     // Forty-column attention tiles with row, column and reduction tails and a misaligned fallback.
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 56, 199, 3, false, true, 194);
     batchedLongReduction(handle, VKBLAS_OP_N, VKBLAS_OP_N, 0, 197, 64, 3, false, false, 199);

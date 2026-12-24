@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-[矩阵乘清单](../tests/matrix.csv)包含 MM、BMM 和 AddMM 共 1000 项。RTX 5090 有 865 项达标，RX 7900 XTX 有 732 项达标。两张卡的全部用例均通过三轮数值检查。各类统计见 [README](../README.md)。
+[矩阵乘清单](../tests/matrix.csv)包含 MM、BMM 和 AddMM 共 1000 项。RTX 5090 有 845 项达标，RX 7900 XTX 有 732 项达标。两张卡的全部用例均通过三轮数值检查。各类统计见 [README](../README.md)。
 
 RTX 5090 的[其他算子清单](../tests/other.csv)包含 1128 项，其中 1128 项达标，1088 项三轮均快于对照。池化 102 项和 Softmax 122 项使用直接 cuDNN 对照，其余 904 项对照 PyTorch CUDA。所有用例均通过三轮数值检查。每轮耗时均不超过对照的 1.10 倍才计为达标。池化、Softmax 和张量拼接均已达到 1.10 倍门槛。当前最慢项为 Softmax 反向，三轮耗时比中位数为 1.09×。LayerNorm 使用统计量接口。
 
