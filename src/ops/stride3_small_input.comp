@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -15,7 +16,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint mode = 1;
+layout(constant_id = 0) const uint mode = STRIDE3_SMALL_BASE;
 shared float samples[1296];
 shared float values[32][37];
 void storeGradient(uint index, float sum)
@@ -28,9 +29,9 @@ void storeGradient(uint index, float sum)
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
-    if (mode >= 19)
+    if (mode >= STRIDE3_SMALL_STRIDE_BASE)
     {
-        const uint stride = mode >= 19 ? mode - 16 : 1;
+        const uint stride = mode >= STRIDE3_SMALL_STRIDE_BASE ? mode - STRIDE3_SMALL_STRIDE_BASE : 1;
         uint t = gl_WorkGroupID.x * 8 + lane % 8;
         uint plane = gl_WorkGroupID.y;
         float sums[stride];
@@ -70,12 +71,12 @@ void main()
         }
         return;
     }
-    if (mode == 7 || mode == 9 || mode == 10)
+    if (mode == STRIDE3_SMALL_VECTOR || mode == STRIDE3_SMALL_VECTOR_DX || mode == STRIDE3_SMALL_CHANNEL)
     {
         // Only taps congruent to this input coordinate can see an output gradient.
         uint i = gl_GlobalInvocationID.x;
         uint area = p.h * p.w;
-        if (mode == 9)
+        if (mode == STRIDE3_SMALL_VECTOR_DX)
         {
             uint width = (p.w + p.sw - 1) / p.sw;
             uint height = (p.h + p.sh - 1) / p.sh;
@@ -87,7 +88,7 @@ void main()
             i = iy * p.w + ix;
         }
         else if (i >= area) { return; }
-        const uint channels = mode == 10 ? 1 : 4;
+        const uint channels = mode == STRIDE3_SMALL_CHANNEL ? 1 : 4;
         uint plane = gl_WorkGroupID.y * channels;
         uint row = i / p.w + p.ph, col = i % p.w + p.pw;
         uint filters = p.k / p.groups;
@@ -104,7 +105,7 @@ void main()
                 if (ox >= p.ow) { continue; }
                 uint a = p.aOffset + (start * p.fc + plane % p.fc) * taps + r * p.kw + s;
                 uint b = p.bOffset + ((plane / p.c * p.k + start) * p.oh + oy) * p.ow + ox;
-                const uint step = mode == 9 ? 4 : 1;
+                const uint step = mode == STRIDE3_SMALL_VECTOR_DX ? 4 : 1;
                 for (uint k = 0; k < filters; k += step)
                 {
                     [[unroll]] for (uint q = 0; q < step; ++q)
@@ -119,7 +120,7 @@ void main()
         for (uint j = 0; j < channels; ++j) { storeGradient((plane + j) * area + i, sums[j]); }
         return;
     }
-    if (mode == 6)
+    if (mode == STRIDE3_SMALL_DW)
     {
         // Reuse the output gradient for up to four adjacent filter taps.
         const uint width = 4;
@@ -162,7 +163,7 @@ void main()
         }
         return;
     }
-    if (mode == 5)
+    if (mode == STRIDE3_SMALL_DX)
     {
         // Read consecutive coefficients together and reduce the partitions in a fixed order.
         const uint width = 16;
@@ -200,7 +201,7 @@ void main()
     uint left = block % tiles * 16;
     uint col = left + lane % 16;
     // Partial filter gradients use partition-major storage for the common merge.
-    if (mode == 3)
+    if (mode == STRIDE3_SMALL_REDUCE)
     {
         uint firstC = group % ((p.c + 3) / 4) * 4, firstK = group / ((p.c + 3) / 4) * 32;
         uint c = lane / 32, k = lane % 32;

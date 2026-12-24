@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 #ifdef VKDNN_SHORT_PANEL
 layout(local_size_x = 64) in;
@@ -83,12 +84,12 @@ void writeRow(uint n, uint oc, uint start, vec4 lo)
 // input channel is padded so the reduction can read both halves safely.
 #ifdef VKDNN_PACK_FILTER
 layout(binding = 3, std430) buffer Coefficients { vec4 packedData[]; };
-layout(constant_id = 0) const uint stage = 0;
+layout(constant_id = 0) const uint stage = STRIDE2_STAGE_BASE;
 #endif
 void main()
 {
 #ifdef VKDNN_PACK_FILTER
-    if (stage == 1)
+    if (stage == STRIDE2_STAGE_SPECIAL)
     {
         uint group = gl_WorkGroupID.y;
         uint row = gl_WorkGroupID.x * 8 + gl_LocalInvocationID.x / 8;

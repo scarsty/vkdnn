@@ -1,3 +1,4 @@
+#include "shader_constants.h"
 #ifndef VKDNN_ATTENTION_OPTIONS_GLSL
 #define VKDNN_ATTENTION_OPTIONS_GLSL
 // Integer mixing gives each (row,key) a reproducible draw without a mask buffer.

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #ifdef ROUTE_PAIR_BACKWARD
 #extension GL_EXT_spirv_intrinsics : require
 // SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.

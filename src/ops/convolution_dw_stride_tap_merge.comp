@@ -3,3 +3,4 @@
 #include "indexing.glsl"
 #define VKDNN_TAP_MAJOR
 #include "convolution_dw_merge.glsl"
+#include "shader_constants.h"

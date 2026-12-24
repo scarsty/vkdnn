@@ -3,3 +3,4 @@
 #extension GL_EXT_buffer_reference : require
 #define VKDNN_PANEL_ADDRESS
 #include "gemm_nn_short_row_panel.glsl"
+#include "shader_constants.h"

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -14,9 +15,9 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
-const bool maskedImage = betaZero == 5 || betaZero == 11;
-const bool imageReduction = betaZero == 3 || maskedImage;
+layout(constant_id = 0) const uint betaZero = GEMM_TN_REGISTER_DEFAULT;
+const bool maskedImage = betaZero == GEMM_TN_REGISTER_MASKED_IMAGE || betaZero == GEMM_TN_REGISTER_PARTITION_IMAGE;
+const bool imageReduction = betaZero == GEMM_TN_REGISTER_IMAGE_REDUCTION || maskedImage;
 shared vec4 tileA[32][16];
 shared vec4 tileB[32][16];
 
@@ -24,7 +25,7 @@ void main()
 {
     // Mode 10 batches independent convolution groups in the Y grid.
     uint columnTile = gl_WorkGroupID.y, panel = 0;
-    if (betaZero == 10)
+    if (betaZero == GEMM_TN_REGISTER_BATCH_GROUP)
     {
         uint span = gl_NumWorkGroups.y / p.batches;
         panel = (columnTile / span) * (p.strideA / 4);
@@ -35,7 +36,10 @@ void main()
     // Specialization 2 writes independent K slices into consecutive output matrices.
     // Specialization 5 rounds up only the dispatch grid, keeping the dense output stride.
     uint split = 0;
-    if (betaZero >= 2 && betaZero != 4)
+    const bool splitOutput = betaZero == GEMM_TN_REGISTER_SPLIT || betaZero == GEMM_TN_REGISTER_IMAGE_REDUCTION
+        || betaZero == GEMM_TN_REGISTER_MASKED_IMAGE || betaZero == GEMM_TN_REGISTER_BATCH_GROUP
+        || betaZero == GEMM_TN_REGISTER_PARTITION_IMAGE;
+    if (splitOutput)
     {
         uint span = maskedImage ? ((p.n + 63) / 64) * 16 : p.n / 4;
         split = colGroup / span;
@@ -44,7 +48,7 @@ void main()
     // Mode 11 partitions each image separately. Keep the original
     // split index for the partial destination and clip the last vector load.
     uint spatialBase = 0, imageBase = split;
-    if (betaZero == 11)
+    if (betaZero == GEMM_TN_REGISTER_PARTITION_IMAGE)
     {
         spatialBase = (split % p.strideA) * p.k / 4;
         imageBase = split / p.strideA;
@@ -83,10 +87,10 @@ void main()
                 bOffset += (image + imageBase * batches) * p.n * ldb;
             }
 
-            vec4 b0 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset)];
-            vec4 b1 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + ldb)];
-            vec4 b2 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 2 * ldb)];
-            vec4 b3 = ((betaZero == 4 || maskedImage) && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 3 * ldb)];
+            vec4 b0 = ((betaZero == GEMM_TN_REGISTER_DIRECT || maskedImage) && 4 * (colGroup + loadCoordinate) + 0 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset)];
+            vec4 b1 = ((betaZero == GEMM_TN_REGISTER_DIRECT || maskedImage) && 4 * (colGroup + loadCoordinate) + 1 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + ldb)];
+            vec4 b2 = ((betaZero == GEMM_TN_REGISTER_DIRECT || maskedImage) && 4 * (colGroup + loadCoordinate) + 2 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 2 * ldb)];
+            vec4 b3 = ((betaZero == GEMM_TN_REGISTER_DIRECT || maskedImage) && 4 * (colGroup + loadCoordinate) + 3 >= p.n) || ((imageReduction) && spatialBase + base / 4 + loadK >= lda) ? vec4(0) : b[VKDNN_INDEX(bOffset + 3 * ldb)];
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 tileB[4 * loadK + j][loadCoordinate ^ loadK] = vec4(b0[j], b1[j], b2[j], b3[j]);
@@ -117,13 +121,13 @@ void main()
     uint cStart = split * (p.m / 4) * p.n + panel + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
-        if ((maskedImage || betaZero == 4) && (rowGroup + quartet >= p.m / 4 || 4 * colGroup + 8 * kLane + i >= p.n))
+        if ((maskedImage || betaZero == GEMM_TN_REGISTER_DIRECT) && (rowGroup + quartet >= p.m / 4 || 4 * colGroup + 8 * kLane + i >= p.n))
         {
             continue;
         }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0 || (betaZero == 4 && p.beta != 0)) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        if (betaZero == GEMM_TN_REGISTER_DEFAULT || (betaZero == GEMM_TN_REGISTER_DIRECT && p.beta != 0)) { value += p.beta * c[VKDNN_INDEX(index)]; }
         c[VKDNN_INDEX(index)] = value;
     }
 }

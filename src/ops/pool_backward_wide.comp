@@ -1,14 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 // Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
-const uint VKDNN_POOL_BACKWARD_WIDE_MODE_MAX = 1u;
-const uint VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE = 2u;
-const uint VKDNN_POOL_BACKWARD_WIDE_MODE_MAX_WIDE = 5u;
-const uint VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE_WIDE = 6u;
-const uint VKDNN_POOL_BACKWARD_WIDE_MODE_MAX_OVERLAP = 3u;
-const uint VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE_OVERLAP = 4u;
-const uint VKDNN_POOL_BACKWARD_WIDE_MODE_SPECIAL = 7u;
 layout(local_size_x = 128) in;
 layout(binding = 0, std430) readonly buffer X { vec4 x[]; };
 layout(binding = 1, std430) readonly buffer D { vec2 d[]; };
@@ -20,7 +14,7 @@ vec4 maskNan(vec4 inputValue, vec4 gradient)
     bvec4 bad = greaterThan(floatBitsToUint(inputValue) & uvec4(0x7fffffffu), uvec4(0x7f800000u));
     return mix(gradient, vec4(0.0), bad);
 }
-layout(constant_id = 0) const uint mode = 0;
+layout(constant_id = 0) const uint mode = POOL_BACKWARD_WIDE_MODE_MAX;
 layout(binding = 0, std430) readonly buffer Scalars { float src[]; };
 layout(binding = 1, std430) readonly buffer Gradients { float diff[]; };
 layout(binding = 2, std430) buffer Results { float dst[]; };
@@ -29,9 +23,9 @@ void main()
 {
     uint i = gl_GlobalInvocationID.x;
     // Short planes share a workgroup. Inactive lanes still join the barriers.
-    if (mode == VKDNN_POOL_BACKWARD_WIDE_MODE_MAX || mode == VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE || mode == VKDNN_POOL_BACKWARD_WIDE_MODE_MAX_WIDE || mode == VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE_WIDE)
+    if (mode == POOL_BACKWARD_WIDE_MODE_MAX || mode == POOL_BACKWARD_WIDE_MODE_AVERAGE || mode == POOL_BACKWARD_WIDE_MODE_MAX_WIDE || mode == POOL_BACKWARD_WIDE_MODE_AVERAGE_WIDE)
     {
-        uint lanes = mode >= VKDNN_POOL_BACKWARD_WIDE_MODE_MAX_WIDE ? 32 : 128;
+        uint lanes = mode >= POOL_BACKWARD_WIDE_MODE_MAX_WIDE ? 32 : 128;
         uint plane = i / lanes, lane = i % lanes, slot = gl_LocalInvocationIndex;
         float total = 0;
         if (plane < p.pairs)
@@ -46,7 +40,7 @@ void main()
                 sums += maskNan(v, v);
             }
             total = (sums.x + sums.y) + (sums.z + sums.w);
-            if (mode == VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE || mode == VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE_WIDE)
+            if (mode == POOL_BACKWARD_WIDE_MODE_AVERAGE || mode == POOL_BACKWARD_WIDE_MODE_AVERAGE_WIDE)
             {
                 if (lane < head || (lane >= head && lane + 4 * vectors < p.rowWidth))
                 {
@@ -66,19 +60,19 @@ void main()
         return;
     }
     if (i >= p.pairs) { return; }
-    if (mode == VKDNN_POOL_BACKWARD_WIDE_MODE_MAX_OVERLAP)
+    if (mode == POOL_BACKWARD_WIDE_MODE_MAX_OVERLAP)
     {
         vec4 v = x[VKDNN_INDEX(p.xOffset / 4 + i)];
         y[VKDNN_INDEX(p.yOffset / 4 + i)] = maskNan(v, vec4(diff[VKDNN_INDEX(p.dOffset + i / p.rowWidth)] / float(4 * p.rowWidth)));
         return;
     }
-    if (mode == VKDNN_POOL_BACKWARD_WIDE_MODE_AVERAGE_OVERLAP)
+    if (mode == POOL_BACKWARD_WIDE_MODE_AVERAGE_OVERLAP)
     {
         float v = src[VKDNN_INDEX(p.xOffset + i)];
         dst[VKDNN_INDEX(p.yOffset + i)] = (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u ? 0 : diff[VKDNN_INDEX(p.dOffset + i / p.rowWidth)] / float(p.rowWidth);
         return;
     }
-    if (mode == VKDNN_POOL_BACKWARD_WIDE_MODE_SPECIAL)
+    if (mode == POOL_BACKWARD_WIDE_MODE_SPECIAL)
     {
         uint height = p.height;
         uint base = i + (i / p.rowWidth) * p.rowWidth * (height - 1);

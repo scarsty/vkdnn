@@ -1,27 +1,13 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE = 1u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_PACKED = 6u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_SCALE = 10u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_SUM = 11u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_BROADCAST_ROWS = 12u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_ADD = 13u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_MULTIPLY = 14u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_AXPY = 15u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD = 16u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_MULTIPLY = 17u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_BROADCAST = 18u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_COLUMN_REDUCE = 19u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_16 = 20u;
-const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_32 = 21u;
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 // 1: strided dot products. 2-9: scalar add/multiply with
 // optional channel and batch broadcasting. 10 and 15: scale.
 // 11: row sum. 12: broadcast over rows. 13-14: dense vectors.
-layout(constant_id = 0) const uint mode = 0;
+layout(constant_id = 0) const uint mode = CHANNEL_DOT_REDUCE;
 layout(binding = 0, std430) readonly buffer A { float a[]; };
 layout(binding = 1, std430) readonly buffer B { float b[]; };
 layout(binding = 2, std430) buffer C { float c[]; };
@@ -37,9 +23,9 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     // Four or eight short, packed dots share a workgroup. Preserve the original reduction tree.
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_16 || mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_32)
+    if (mode == CHANNEL_DOT_REDUCE_16 || mode == CHANNEL_DOT_REDUCE_32)
     {
-        uint span = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_16 ? 16 : 32, dots = 128 / span;
+        uint span = mode == CHANNEL_DOT_REDUCE_16 ? 16 : 32, dots = 128 / span;
         if (block > (p.count - 1) / dots) { return; }
         uint row = block * dots + lane / span, col = lane % span;
         float sum = 0;
@@ -74,7 +60,7 @@ void main()
         if (col == 0 && row < p.count) { c[VKDNN_INDEX(p.co + row)] = partial[lane]; }
         return;
     }
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE)
+    if (mode == CHANNEL_DOT_REDUCE)
     {
         if (block >= p.count) { return; }
         uint start = block * p.width;
@@ -98,7 +84,7 @@ void main()
         if (lane == 0) { c[VKDNN_INDEX(p.co + block)] = partial[0]; }
         return;
     }
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_BROADCAST)
+    if (mode == CHANNEL_ROW_BROADCAST)
     {
         // Full 64-row blocks with contiguous groups of 32 channels.
         uint col = gl_WorkGroupID.x * 32 + lane % 32;
@@ -117,15 +103,15 @@ void main()
         }
         return;
     }
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD || mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_MULTIPLY)
+    if (mode == CHANNEL_VECTOR_ADD || mode == CHANNEL_VECTOR_MULTIPLY)
     {
-        uint cols = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD ? 32 : 8;
+        uint cols = mode == CHANNEL_VECTOR_ADD ? 32 : 8;
         uint col = gl_WorkGroupID.x * cols + lane % cols;
         uint first = gl_WorkGroupID.y * 64;
         float sum = 0;
         if (col < p.count)
         {
-            uint end = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD ? min(p.width, first + 64) : p.width;
+            uint end = mode == CHANNEL_VECTOR_ADD ? min(p.width, first + 64) : p.width;
             for (uint row = first + lane / cols; row < end; row += 128 / cols) { sum += a[VKDNN_INDEX(p.ao + row * p.count + col)]; }
         }
         partial[lane] = sum;
@@ -137,7 +123,7 @@ void main()
         if (lane < cols && col < p.count) { c[VKDNN_INDEX(p.co + gl_WorkGroupID.y * p.count + col)] = partial[lane]; }
         return;
     }
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_SUM)
+    if (mode == CHANNEL_ROW_SUM)
     {
         uint col = block * 128 + lane;
         if (col >= p.count) { return; }
@@ -148,7 +134,7 @@ void main()
     }
     // Single-sample average with NaNs ignored. Start the sum at positive zero.
     // Mode 18 reduces rows for bias gradients. Mode 19 copies single-sample averages.
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_COLUMN_REDUCE)
+    if (mode == CHANNEL_COLUMN_REDUCE)
     {
         uint i = block * 128 + lane;
         if (i < p.count / 4)
@@ -161,7 +147,7 @@ void main()
         }
         return;
     }
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ADD || mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_MULTIPLY)
+    if (mode == CHANNEL_ADD || mode == CHANNEL_MULTIPLY)
     {
         if (p.extra != 0) { block = gl_NumWorkGroups.x * gl_NumWorkGroups.y - 1 - block; }
         uint i = block * 128 + lane;
@@ -172,11 +158,11 @@ void main()
             u = mix(u, vec4(0), greaterThan(floatBitsToUint(u) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
             v = mix(v, vec4(0), greaterThan(floatBitsToUint(v) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
         }
-        vec4 result = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ADD ? u + v : u * v;
+        vec4 result = mode == CHANNEL_ADD ? u + v : u * v;
         cv[VKDNN_INDEX(p.co / 4 + i)] = mix(result, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(result) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
         return;
     }
-    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_AXPY)
+    if (mode == CHANNEL_AXPY)
     {
         uint i = block * 128 + lane;
         if (i < p.count / 4) { cv[VKDNN_INDEX(p.co / 4 + i)] = uintBitsToFloat(p.extra) * av[VKDNN_INDEX(p.ao / 4 + i)]; }
@@ -187,14 +173,14 @@ void main()
     {
         uint i = block * 512 + lane + j * 128;
         if (i >= p.count) { return; }
-        if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_SCALE)
+        if (mode == CHANNEL_SCALE)
         {
             c[VKDNN_INDEX(p.co + i)] = uintBitsToFloat(p.extra) * a[VKDNN_INDEX(p.ao + i)];
             continue;
         }
         uint idx = ((mode - 2) & 2) != 0 ? i / p.width : i;
-        if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_BROADCAST_ROWS) { idx = (i / p.width / p.extra % p.cycle) * p.width + i % p.width; }
-        if (mode < VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_PACKED) { idx %= p.cycle; }
+        if (mode == CHANNEL_BROADCAST_ROWS) { idx = (i / p.width / p.extra % p.cycle) * p.width + i % p.width; }
+        if (mode < CHANNEL_DOT_REDUCE_PACKED) { idx %= p.cycle; }
         float v = a[VKDNN_INDEX(p.ao + i)], w = b[VKDNN_INDEX(p.bo + idx)];
         if (p.nan == 0)
         {
@@ -205,3 +191,4 @@ void main()
         c[VKDNN_INDEX(p.co + i)] = bad(z) ? uintBitsToFloat(0x7fc00000u) : z;
     }
 }
+

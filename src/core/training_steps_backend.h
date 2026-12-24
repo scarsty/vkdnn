@@ -26,6 +26,47 @@ static constexpr uint32_t selection32[] =
 static constexpr uint32_t selection64[] =
 #include "block_selection_index64_spv.inc"
     ;
+
+constexpr uint32_t streamingRoute(TrainingStep op)
+{
+    switch (op)
+    {
+    case TrainingStep::streamStats: return STREAM_STATS;
+    case TrainingStep::streamOutput: return STREAM_OUTPUT;
+    case TrainingStep::streamDelta: return STREAM_DELTA;
+    case TrainingStep::streamDQ: return STREAM_DQ;
+    case TrainingStep::streamDKV: return STREAM_DKV;
+    case TrainingStep::streamMergeStats: return STREAM_MERGE_STATS;
+    case TrainingStep::streamMergeVector: return STREAM_MERGE_VECTOR;
+    case TrainingStep::streamOnline: return STREAM_ONLINE;
+    case TrainingStep::streamOnlinePair: return STREAM_ONLINE_PAIR;
+    case TrainingStep::streamDQPair: return STREAM_DQ_PAIR;
+    case TrainingStep::streamDKVPair: return STREAM_DKV_PAIR;
+    case TrainingStep::streamMergeOnline: return STREAM_MERGE_ONLINE;
+    case TrainingStep::streamDenseGrad: return STREAM_DENSE_GRAD;
+    case TrainingStep::streamDenseDQ: return STREAM_DENSE_DQ;
+    default: return STREAM_STATS;
+    }
+}
+
+constexpr uint32_t tiledRoute(TrainingStep op)
+{
+    switch (op)
+    {
+    case TrainingStep::streamTiled: return TILED_SCORES;
+    case TrainingStep::streamTiledGrad: return TILED_SCORE_GRAD;
+    case TrainingStep::streamNormalize: return TILED_NORMALIZE;
+    case TrainingStep::streamProduct: return TILED_PRODUCT;
+    case TrainingStep::streamProductDQ: return TILED_PRODUCT_DQ;
+    case TrainingStep::streamProductDKV: return TILED_PRODUCT_DKV;
+    case TrainingStep::streamMergeKV: return TILED_MERGE_KV;
+    case TrainingStep::streamSplitProduct: return TILED_SPLIT_OUTPUT;
+    case TrainingStep::streamSplitDQ: return TILED_SPLIT_DQ;
+    case TrainingStep::streamMergeProduct: return TILED_MERGE_PRODUCT;
+    default: return TILED_SCORES;
+    }
+}
+
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles)
 {
     static constexpr ShaderBinary code[] = { trainingSteps32, trainingSteps64 };
@@ -49,7 +90,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         uint32_t x = std::min(count, limits.maxComputeWorkGroupCount[0]);
         if ((count - 1) / x >= limits.maxComputeWorkGroupCount[1] || limits.maxComputeSharedMemorySize < 16384) { return vkdnnSuccess; }
         *usedTiles = true;
-        return dispatchBuffers(context, buffers, 6, joint, &p, sizeof(p), x, (count - 1) / x + 1, 78);
+        return dispatchBuffers(context, buffers, 6, joint, &p, sizeof(p), x, (count - 1) / x + 1, MOE_EXPERT_JOINT);
     }
     if (p.op == TrainingStep::addBroadcastGrad)
     {
@@ -77,20 +118,20 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         stage.queries = parts;
         const bool packed = ((count | p.offset[0] | p.offset[1]) & 3u) == 0;
         uint32_t work = (packed ? count / 4 : count) * parts;
-        status = launch(io, stage, (work + 63) / 64, packed ? 402u : 400u);
+        status = launch(io, stage, (work + 63) / 64, packed ? TRAIN_ROUTE_BROADCAST_PACKED : TRAIN_ROUTE_BROADCAST);
         if (status != vkdnnSuccess)
         {
             return status;
         }
         stage.offset[0] = 0;
         vkdnnMemory_t merge[] = { scratch, buffers[1], buffers[2], buffers[1] };
-        return launch(merge, stage, groups, 401u);
+        return launch(merge, stage, groups, TRAIN_ROUTE_BROADCAST_MERGE);
     }
     if (vendor == DeviceVendor::Amd && p.op == TrainingStep::add && p.width <= 4 && p.inner >= 64)
     {
         const uint32_t tiles = (p.rows - 1) / 64 + 1;
         const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, 256u);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, TRAIN_ROUTE_WIDE_ADD);
     }
     // Neighbouring lanes load adjacent columns instead of striding across the reduction axis.
     const bool reduction = p.op == TrainingStep::add || p.op == TrainingStep::maximum || p.op == TrainingStep::average || p.op == TrainingStep::norm;
@@ -101,14 +142,18 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     {
         const uint32_t tiles = splitNorm ? p.rows / 16 : (p.rows - 1) / 64 + 1;
         const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, splitNorm ? 279u : 260u + uint32_t(p.op));
+        uint32_t route = TRAIN_ROUTE_REDUCTION_WIDE;
+        if (p.op == TrainingStep::average) { route = TRAIN_ROUTE_REDUCTION_AVERAGE; }
+        if (p.op == TrainingStep::norm) { route = TRAIN_ROUTE_REDUCTION_NORM; }
+        if (splitNorm) { route = TRAIN_ROUTE_REDUCTION_STATS; }
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, route);
     }
     if (p.op == TrainingStep::adamW && vendor == DeviceVendor::Amd && p.rows >= 262144
         && ((p.rows | p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0)
     {
         const uint32_t tiles = (p.rows - 1) / 256 + 1;
         const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, 427u);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, TRAIN_ROUTE_EXPERT);
     }
     const bool amdAttentionBackward = vendor == DeviceVendor::Amd && p.op >= TrainingStep::scoreGrad && p.op <= TrainingStep::valueGrad;
     if (nvidia || amdAttentionBackward)
@@ -123,17 +168,18 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         {
             static constexpr ShaderBinary subgroup[] = { selection32, selection64 };
             uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
-            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, 372u);
+            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, TRAIN_ROUTE_SELECTION);
         }
         if (p.op <= S::norm && p.inner == 1 && p.width % 128 == 0 && p.width <= 1024 && p.rows >= 128 && p.offset[0] % 4 == 0 && context->biasChunkSupported)
         {
             static constexpr ShaderBinary subgroup[] = { selection32, selection64 };
             uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
-            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, 300u + (p.width / 128) * 8u + uint32_t(p.op));
+            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, TRAIN_ROUTE_DYNAMIC_REDUCTION);
         }
         if ((p.op == S::clip || p.op == S::accumulate) && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0)
         {
-            return specialized(260u + uint32_t(p.op), (p.rows / 4 + 63) / 64);
+            const uint32_t route = p.op == TrainingStep::clip ? TRAIN_ROUTE_REDUCTION_TAIL : TRAIN_ROUTE_EXPERT_MERGE;
+            return specialized(route, (p.rows / 4 + 63) / 64);
         }
         // The four attention products use complete tiles. The reference paths handle tails.
         if (((p.op >= S::scores && p.op <= S::valueGrad) || p.op == S::sharedScores || p.op == S::sharedOutput)
@@ -172,23 +218,26 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
                         partial.causal = parts;
                         auto scratch = context->convolutionPartial;
                         vkdnnMemory_t io[] = { buffers[0], buffers[1], buffers[2], scratch };
-                        status = dispatchBuffers(context, io, 4, code, &partial, sizeof(partial), count * parts, 1, 277);
+                        status = dispatchBuffers(context, io, 4, code, &partial, sizeof(partial), count * parts, 1, TRAIN_ROUTE_ATTENTION_TRANSPOSED_END);
                         if (status != vkdnnSuccess) { return status; }
                         partial.offset[0] = 0;
                         partial.offset[3] = p.offset[3];
                         partial.rows = elements;
                         vkdnnMemory_t merge[] = { scratch, buffers[1], buffers[2], buffers[3] };
-                        return dispatchBuffers(context, merge, 4, code, &partial, sizeof(partial), elements / 256, 1, 278);
+                        return dispatchBuffers(context, merge, 4, code, &partial, sizeof(partial), elements / 256, 1, TRAIN_ROUTE_MERGE);
                     }
                     if (status != vkdnnErrorNotSupported) { return status; }
                 }
             }
-            auto status = specialized(260u + uint32_t(stage), count);
+            uint32_t route = TRAIN_ROUTE_ATTENTION_VALUE;
+            if (stage == S::scores || stage == S::sharedScores || stage == S::scoreGrad) { route = TRAIN_ROUTE_ATTENTION_SCORE; }
+            if (stage == S::keyGrad || stage == S::valueGrad) { route = TRAIN_ROUTE_ATTENTION_TRANSPOSED; }
+            auto status = specialized(route, count);
             if (status != vkdnnSuccess || stage != S::scoreGrad)
             {
                 return status;
             }
-            return specialized(276u, p.rows);
+            return specialized(TRAIN_ROUTE_SPECIAL_MERGE, p.rows);
         }
         if (amdAttentionBackward && p.inner >= 16 && p.width >= 16 && p.rows >= 128)
         {
@@ -197,9 +246,12 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             const uint32_t rows = transposed ? p.width : queries;
             const uint32_t cols = p.op == S::scoreGrad ? p.width : p.inner;
             const uint32_t count = (p.rows / queries) * ((rows + 15) / 16) * ((cols + 15) / 16);
-            auto status = specialized(410u + uint32_t(p.op), count);
+            uint32_t route = TRAIN_ROUTE_ATTENTION_EXT_VALUE;
+            if (p.op == S::scoreGrad) { route = TRAIN_ROUTE_ATTENTION_EXT_SCORE; }
+            if (p.op == S::keyGrad || p.op == S::valueGrad) { route = TRAIN_ROUTE_ATTENTION_EXT_TRANSPOSED; }
+            auto status = specialized(route, count);
             if (status != vkdnnSuccess || p.op != S::scoreGrad) { return status; }
-            return specialized(276u, p.rows);
+            return specialized(TRAIN_ROUTE_SPECIAL_MERGE, p.rows);
         }
     }
     if (p.op >= TrainingStep::swiglu)
@@ -219,11 +271,11 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         if ((nvidia || vendor == DeviceVendor::Amd) && (projection || dx || dw) && !p.queries && p.rows >= 64ull * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0)
         {
             uint32_t count = (p.rows / 32 + p.groupSize) * ((dx ? p.inner : p.width) / 32);
-            uint32_t mode = dx ? 76 : 75;
+            uint32_t mode = dx ? MOE_EXPERT_PRODUCT_DX : MOE_EXPERT_PRODUCT;
             if (dw)
             {
                 count = p.groupSize * (p.width / 32) * (p.inner / 32);
-                mode = 77;
+                mode = MOE_EXPERT_PRODUCT_DW;
             }
             uint32_t x = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
             return dispatchBuffers(context, buffers, 5, expert, &p, sizeof(p), x, (count - 1) / x + 1, mode);
@@ -252,40 +304,41 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         auto launch = [&](vkdnnMemory_t* io, const StepParams& stage, uint32_t count)
         {
             const uint32_t x = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
-            // Bits 6-11 specialize tails, scalar depth, wide normalization, masks, dropout and row intervals.
-            uint32_t mode = uint32_t(stage.op);
+            // The shader route is a compact family-local identifier.  TrainingStep
+            // is a public operation enum and its values are not specialization IDs.
+            const bool useTiles = (stage.op >= TrainingStep::streamTiled && stage.op <= TrainingStep::streamMergeKV) || stage.op >= TrainingStep::streamSplitProduct;
+            uint32_t mode = useTiles ? tiledRoute(stage.op) : streamingRoute(stage.op);
             if (stage.mask == intervalMask)
             {
-                mode |= 2048u;
+                mode |= ATTENTION_FLAG_RANGED;
             }
-            const bool useTiles = (stage.op >= TrainingStep::streamTiled && stage.op <= TrainingStep::streamMergeKV) || stage.op >= TrainingStep::streamSplitProduct;
             if (useTiles)
             {
                 if (stage.mask)
                 {
-                    mode |= 512u;
+                    mode |= ATTENTION_FLAG_MASKED;
                 }
                 if (stage.dropout > 0)
                 {
-                    mode |= 1024u;
+                    mode |= ATTENTION_FLAG_DROPOUT;
                 }
                 if (stage.width % 32 || stage.queries * stage.groupSize % 32)
                 {
-                    mode |= 64u;
+                    mode |= ATTENTION_FLAG_TAIL;
                 }
                 if (stage.op == TrainingStep::streamNormalize && stage.width > 1024)
                 {
-                    mode |= 256u;
+                    mode |= ATTENTION_FLAG_WIDE_NORMALIZE;
                 }
                 if (stage.inner % 32)
                 {
-                    mode |= 128u;
+                    mode |= ATTENTION_FLAG_SCALAR_DEPTH;
                 }
             }
             // Retain the per-component dot loop for partitioned dQ.
             if ((stage.op == TrainingStep::streamDKV || (stage.op == TrainingStep::streamDQ && stage.parts == 0)) && !stage.mask && stage.dropout == 0 && stage.queries * stage.groupSize <= 64 && stage.inner <= 64 && ((stage.inner | stage.offset[0] | stage.offset[1] | stage.offset[2] | stage.extra[2]) & 3) == 0)
             {
-                mode = uint32_t(stage.op == TrainingStep::streamDKV ? TrainingStep::streamDenseGrad : TrainingStep::streamDenseDQ);
+                mode = stage.op == TrainingStep::streamDKV ? STREAM_DENSE_GRAD : STREAM_DENSE_DQ;
             }
             return dispatchBuffers(context, io, 8, useTiles ? tiled : streaming, &stage, sizeof(stage), x, (count - 1) / x + 1, mode);
         };
@@ -522,7 +575,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     if (vendor == DeviceVendor::Amd && (context->biasChunkSupported || context->layerStripSupported)
         && p.op == TrainingStep::blocks && p.width <= 32 && p.inner <= 4)
     {
-        return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), x, (groups - 1) / x + 1, 373u);
+        return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), x, (groups - 1) / x + 1, TRAIN_ROUTE_SELECTION_WIDE);
     }
     if ((nvidia || amdWideSubgroup) && parallelPlan && p.rows >= 2048 && p.width <= 128)
     {
@@ -536,25 +589,25 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         };
         if (p.op == TrainingStep::planCount)
         {
-            auto status = launchPlan(280u, std::max(entries, groups));
+            auto status = launchPlan(TRAIN_ROUTE_PLAN_COUNT, std::max(entries, groups));
             if (status != vkdnnSuccess)
             {
                 return status;
             }
-            return launchPlan(281u, p.width);
+            return launchPlan(TRAIN_ROUTE_PLAN_PREFIX, p.width);
         }
         if (p.op == TrainingStep::planFill)
         {
-            auto status = launchPlan(282u, entries);
+            auto status = launchPlan(TRAIN_ROUTE_PLAN_FILL, entries);
             if (status != vkdnnSuccess)
             {
                 return status;
             }
-            return launchPlan(283u, (p.rows + 31) / 32);
+            return launchPlan(TRAIN_ROUTE_PLAN_COUNT, (p.rows + 31) / 32);
         }
     }
     // Same compute-stage subgroup arithmetic and width-32 requirement as bias reduction.
     const auto* binary = parallelPlan || (p.op == TrainingStep::blocks && context->biasChunkSupported) ? selection : code;
-    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op) + 1u);
+    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op));
 }
 }    //namespace vkdnn

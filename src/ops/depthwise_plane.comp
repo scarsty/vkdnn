@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -16,10 +17,11 @@ layout(push_constant) uniform Params
 p;
 
 layout(constant_id = 0) const uint spec = 51;
-const uint taps = (spec % 128) / 16;
-const uint stepSize = spec >= 128 ? 2 : 1;
-const uint dilation = spec % 16 / 3;
-const uint direction = spec % 16 % 3;
+const bool semanticFilterGradient = spec == DEPTHWISE_PLANE_FILTER_GRADIENT;
+const uint taps = semanticFilterGradient ? 3u : (spec % 128) / 16;
+const uint stepSize = 1u + uint(!semanticFilterGradient && spec >= 128);
+const uint dilation = semanticFilterGradient ? 1u : spec % 16 / 3;
+const uint direction = semanticFilterGradient ? 2u : spec % 16 % 3;
 const uint pad = (taps / 2) * dilation;
 const uint pitch = 16 + 2 * pad;
 shared float tile[pitch * pitch];

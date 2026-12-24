@@ -3,6 +3,7 @@
 #include "gelu.glsl"
 #include "indexing.glsl"
 #include "activation_codes.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
@@ -67,7 +68,7 @@ void channelSoftmax()
     {
         uint idx = base + j * stride;
         float z = loadX(idx) - m;
-        float result = p.op == 17 ? z - logSum : exp(z) / sum;
+        float result = p.op == FORWARD_OP_SOFTMAX_LOG ? z - logSum : exp(z) / sum;
         y[VKDNN_INDEX(p.yOffset + idx)] = bad || isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
     }
 }
@@ -78,7 +79,7 @@ void softmax()
     uint lane = gl_LocalInvocationID.x;
     uint spatial = p.h * p.w;
     uint length = p.c * spatial, stride = 1, base = group * length;
-    if (p.mode == VKDNN_ACT_RELU)
+    if (p.mode == ACT_RELU)
     {
         length = p.c;
         stride = spatial;
@@ -129,21 +130,21 @@ void softmax()
     {
         float z = loadX(base + j * stride) - m;
         float v = exp(z) / sum;
-        if (p.op == 3) { v = z - log(sum); }
+        if (p.op == FORWARD_OP_SOFTMAX_LOG) { v = z - log(sum); }
         if (bad != 0) { v = uintBitsToFloat(0x7fc00000u); }
         storeY(base + j * stride, v);
     }
 }
 float extendedActivation(float v)
 {
-    if (p.mode == VKDNN_ACT_CLIPPED_RELU)
+    if (p.mode == ACT_CLIPPED_RELU)
     {
         if (isNanBits(v)) { return p.nan == 0 ? 0.0 : v; }
         return min(max(v, 0.0), p.activationCoef);
     }
     if (isNanBits(v)) { return v; }
-    if (p.mode == VKDNN_ACT_LEAKY_RELU) { return v >= 0.0 ? v : p.activationCoef * v; }
-    if (p.mode == VKDNN_ACT_ELU || p.mode == VKDNN_ACT_SELU)
+    if (p.mode == ACT_LEAKY_RELU) { return v >= 0.0 ? v : p.activationCoef * v; }
+    if (p.mode == ACT_ELU || p.mode == ACT_SELU)
     {
         float value = v;
         if (v <= 0.0)
@@ -155,13 +156,13 @@ float extendedActivation(float v)
             {
                 e = exp(v) - 1.0;
             }
-            float negativeScale = p.mode == VKDNN_ACT_ELU ? p.activationCoef : 1.6732632423543772;
+            float negativeScale = p.mode == ACT_ELU ? p.activationCoef : 1.6732632423543772;
             value = negativeScale * e;
         }
-        return p.mode == VKDNN_ACT_ELU ? value : 1.0507009873554805 * value;
+        return p.mode == ACT_ELU ? value : 1.0507009873554805 * value;
     }
-    if (p.mode == VKDNN_ACT_ABS) { return uintBitsToFloat(floatBitsToUint(v) & 0x7fffffffu); }
-    if (p.mode == VKDNN_ACT_SILU)
+    if (p.mode == ACT_ABS) { return uintBitsToFloat(floatBitsToUint(v) & 0x7fffffffu); }
+    if (p.mode == ACT_SILU)
     {
         if (isinf(v))
         {
@@ -172,15 +173,15 @@ float extendedActivation(float v)
         float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
         return v * s;
     }
-    if (p.mode == VKDNN_ACT_GELU_ERF) { return geluNormal(v, false); }
-    if (p.mode == VKDNN_ACT_HARDSWISH) { return clamp(v + 3, 0, 6) / 6; }
-    if (p.mode == VKDNN_ACT_HARDSIGMOID)
+    if (p.mode == ACT_GELU_ERF) { return geluNormal(v, false); }
+    if (p.mode == ACT_HARDSWISH) { return clamp(v + 3, 0, 6) / 6; }
+    if (p.mode == ACT_HARDSIGMOID)
     {
         if (v <= -3) { return 0; }
         if (v >= 3) { return v; }
         return v * (v + 3.0) / 6.0;
     }
-    if (p.mode == VKDNN_ACT_SOFTPLUS)
+    if (p.mode == ACT_SOFTPLUS)
     {
         if (isinf(v)) { return max(v, 0.0); }
         float t = exp(-abs(v));
@@ -196,10 +197,10 @@ float extendedActivation(float v)
         return max(v, 0.0) + correction;
     }
     if (isinf(v)) { return uintBitsToFloat(0x7fc00000u); }
-    if (p.mode == VKDNN_ACT_SIN) { return sin(v); }
-    if (p.mode == VKDNN_ACT_COS) { return cos(v); }
-    if (p.mode == VKDNN_ACT_SIN_PLUS) { return 0.5 * v + 0.5 * sin(v); }
-    if (p.mode == VKDNN_ACT_SIN_STEP)
+    if (p.mode == ACT_SIN) { return sin(v); }
+    if (p.mode == ACT_COS) { return cos(v); }
+    if (p.mode == ACT_SIN_PLUS) { return 0.5 * v + 0.5 * sin(v); }
+    if (p.mode == ACT_SIN_STEP)
     {
         float angle = 201.06192982974676 * v;
         if (isinf(angle)) { return uintBitsToFloat(0x7fc00000u); }
@@ -221,19 +222,19 @@ void activation(uint i)
         return;
     }
     float v = loadX(i);
-    if (p.mode == VKDNN_ACT_CLIPPED_RELU || p.mode == VKDNN_ACT_ELU || p.mode >= 7)
+    if (p.mode == ACT_CLIPPED_RELU || p.mode == ACT_ELU || p.mode >= ACT_LEAKY_RELU)
     {
         storeY(i, extendedActivation(v));
         return;
     }
-    if (p.mode == VKDNN_ACT_SIGMOID || p.mode == VKDNN_ACT_TANH)
+    if (p.mode == ACT_SIGMOID || p.mode == ACT_TANH)
     {
         if (isNanBits(v))
         {
             storeY(i, uintBitsToFloat(0x7fc00000u));
             return;
         }
-        if (p.mode == VKDNN_ACT_TANH)
+        if (p.mode == ACT_TANH)
         {
             if (abs(v) < 0.0001) { storeY(i, v); }
             else
@@ -254,7 +255,7 @@ void activation(uint i)
         storeY(i, v);
         return;
     }
-    if (p.mode == VKDNN_ACT_GELU)
+    if (p.mode == ACT_GELU)
     {
         float z = 0.7978845608 * (v + 0.044715 * v * v * v);
         storeY(i, 0.5 * v * (1.0 + tanh(z)));
@@ -321,7 +322,7 @@ void main()
  return;
  }
 
-    if (p.op == 14)
+    if (p.op == FORWARD_OP_POOL_BACKWARD)
     {
         uint plane = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.h * p.w;
         if (p.alpha == 0)
@@ -375,24 +376,24 @@ void main()
         if (lane == 0) { storeY(plane, invalid[0] != 0 ? uintBitsToFloat(0x7fc00000u) : reduction[0] / float(area)); }
         return;
     }
-    if (p.op == 16 || p.op == 17)
+    if (p.op == FORWARD_OP_SOFTMAX_CHANNEL || p.op == SOFTMAX_LOG)
     {
         channelSoftmax();
         return;
     }
-    if (p.op == 2 || p.op == 3)
+    if (p.op == FORWARD_OP_SOFTMAX || p.op == FORWARD_OP_SOFTMAX_LOG)
     {
         softmax();
         return;
     }
     uint i = gl_GlobalInvocationID.x;
-    if (p.op == 13)
+    if (p.op == FORWARD_OP_POWER)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i < p.count) { y[VKDNN_INDEX(p.yOffset + i)] = realPower(loadX(i) + p.beta, p.alpha); }
         return;
     }
-    if (p.op == 15)
+    if (p.op == FORWARD_OP_POOL_PAIR)
     {
         uint tiles = p.ow * p.oh;
         uint tile = i % tiles, plane = i / tiles;
@@ -410,19 +411,19 @@ void main()
         }
         return;
     }
-    if (p.op == 11 || p.op == 12)
+    if (p.op == FORWARD_OP_LAYOUT || p.op == FORWARD_OP_PERMUTE)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count) { return; }
         uint xx = i % p.w, yy = i / p.w % p.h, ch = i / (p.w * p.h) % p.c, batch = i / (p.w * p.h * p.c);
-        if (p.op == 12)
+        if (p.op == FORWARD_OP_PERMUTE)
         {
             storeY(i, loadX(xx * p.kw + yy * p.kh + ch * p.sw + batch * p.sh));
             return;
         }
         uint feature = (ch * p.kw + yy % p.kw) * p.kw + xx % p.kw, token = yy / p.kw * p.ow + xx / p.kw, tiles = p.oh * p.ow, features = p.c * p.kw * p.kw;
         uint target = batch * tiles * features;
-        if (p.mode == VKDNN_ACT_SIGMOID) { target += feature * tiles + token; }
+        if (p.mode == ACT_SIGMOID) { target += feature * tiles + token; }
         else
         {
             target += token * features + feature;
@@ -434,7 +435,7 @@ void main()
         }
         return;
     }
-    if (p.op == 10)
+    if (p.op == FORWARD_OP_REVERSE_POOL_UPSAMPLE)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count / 4) { return; }
@@ -451,14 +452,14 @@ void main()
         }
         return;
     }
-    if ((p.op == 8 || p.op == 9) && p.kw == 2 && p.kh == 2 && p.sw == 2 && p.sh == 2 && p.ph == 0 && p.pw == 0 && p.oh == 2 * p.h && p.ow == 2 * p.w)
+    if ((p.op == FORWARD_OP_REVERSE_POOL || p.op == FORWARD_OP_REVERSE_POOL_BACKWARD) && p.kw == 2 && p.kh == 2 && p.sw == 2 && p.sh == 2 && p.ph == 0 && p.pw == 0 && p.oh == 2 * p.h && p.ow == 2 * p.w)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count) { return; }
         precise float v = 0;
         if (p.alpha != 0)
         {
-            if (p.op == 8)
+            if (p.op == FORWARD_OP_REVERSE_POOL)
             {
                 uint source = (i / (p.oh * p.ow) * p.h + (i / p.ow % p.oh) / 2) * p.w + (i % p.ow) / 2;
                 v = loadX(source) * 0.25;
@@ -476,10 +477,10 @@ void main()
         }
         v *= p.alpha;
         if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(p.yOffset + i)]; }
-        y[VKDNN_INDEX(p.yOffset + i)] = v * (p.op == 8 ? 4.0 : 0.25);
+        y[VKDNN_INDEX(p.yOffset + i)] = v * (p.op == FORWARD_OP_REVERSE_POOL ? 4.0 : 0.25);
         return;
     }
-    if (p.op == 8 || p.op == 9)
+    if (p.op == FORWARD_OP_REVERSE_POOL || p.op == FORWARD_OP_REVERSE_POOL_BACKWARD)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count) { return; }
@@ -487,7 +488,7 @@ void main()
         float area = float(p.kh * p.kw);
         if (p.alpha != 0)
         {
-            if (p.op == 8)
+            if (p.op == FORWARD_OP_REVERSE_POOL)
             {
                 uint xx = i % p.ow, yy = i / p.ow % p.oh, plane = i / (p.ow * p.oh);
                 int px = int(xx + p.pw), py = int(yy + p.ph);
@@ -521,7 +522,7 @@ void main()
         }
         precise float result = p.alpha * sum;
         if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(p.yOffset + i)]; }
-        if (p.op == 8) { result *= area; }
+        if (p.op == FORWARD_OP_REVERSE_POOL) { result *= area; }
         else
         {
             result /= area;
@@ -529,7 +530,7 @@ void main()
         y[VKDNN_INDEX(p.yOffset + i)] = result;
         return;
     }
-    if (p.op == 23)
+    if (p.op == FORWARD_OP_ELEMENTWISE_VECTOR)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
@@ -539,7 +540,7 @@ void main()
         }
         return;
     }
-    if (p.op == 22)
+    if (p.op == FORWARD_OP_PERMUTE_VECTOR)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
@@ -550,7 +551,7 @@ void main()
         }
         return;
     }
-    if (p.op == 7)
+    if (p.op == FORWARD_OP_COPY)
     {
         i = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
@@ -563,7 +564,7 @@ void main()
         }
         return;
     }
-    if (p.op == 6)
+    if (p.op == FORWARD_OP_SOFTMAX_BACKWARD)
     {
         i = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x;
         float bias = 0.0;
@@ -571,31 +572,31 @@ void main()
         for (uint j = 0; j < 4; ++j) { storeY(i + 64 * j, bias); }
         return;
     }
-    if (p.op == 0)
+    if (p.op == FORWARD_OP_ACTIVATION)
     {
         uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
         if (group > (p.count - 1) / 256) { return; }
         i = group * 256 + gl_LocalInvocationID.x;
         if (i >= p.count) { return; }
-        if (p.count - i <= 192 || p.alpha == 0.0 || p.mode == VKDNN_ACT_CLIPPED_RELU || p.mode == VKDNN_ACT_ELU || p.mode >= 7)
+        if (p.count - i <= 192 || p.alpha == 0.0 || p.mode == ACT_CLIPPED_RELU || p.mode == ACT_ELU || p.mode >= ACT_LEAKY_RELU)
         {
             for (uint k = 0; k < 4 && k * 64 < p.count - i; ++k) { activation(i + k * 64); }
             return;
         }
         vec4 v = vec4(loadX(i), loadX(i + 64), loadX(i + 128), loadX(i + 192));
         vec4 r;
-        if (p.mode == VKDNN_ACT_SIGMOID)
+        if (p.mode == ACT_SIGMOID)
         {
             vec4 e = exp(-abs(v));
             r = mix(e / (1.0 + e), 1.0 / (1.0 + e), greaterThanEqual(v, vec4(0.0)));
         }
-        else if (p.mode == VKDNN_ACT_TANH)
+        else if (p.mode == ACT_TANH)
         {
             vec4 e = exp(-2.0 * min(abs(v), vec4(80.0)));
             r = sign(v) * (1.0 - e) / (1.0 + e);
             r = mix(r, v, lessThan(abs(v), vec4(0.0001)));
         }
-        else if (p.mode == VKDNN_ACT_GELU)
+        else if (p.mode == ACT_GELU)
         {
             vec4 z = 0.7978845608 * (v + 0.044715 * v * v * v);
             r = 0.5 * v * (1.0 + tanh(z));
@@ -609,18 +610,18 @@ void main()
             if (isNanBits(v[k]))
             {
                 r[k] = uintBitsToFloat(0x7fc00000u);
-                if (p.mode == VKDNN_ACT_RELU && p.nan == 0) { r[k] = 0.0; }
+                if (p.mode == ACT_RELU && p.nan == 0) { r[k] = 0.0; }
             }
             storeY(i + k * 64, r[k]);
         }
         return;
     }
     if (i >= p.count) { return; }
-    if (p.op == 5)
+    if (p.op == FORWARD_OP_SET)
     {
         y[VKDNN_INDEX(p.yOffset + i)] = p.alpha;
     }
-    else if (p.op == 4)
+    else if (p.op == FORWARD_OP_ELEMENTWISE)
     {
         if (p.alpha == 0.0)
         {
@@ -636,9 +637,9 @@ void main()
         if (p.n == 1) { nn = 0; }
         storeY(i, loadX(((nn * p.c + cc) * p.h + yy) * p.w + xx));
     }
-    else if (p.op == 1)
+    else if (p.op == FORWARD_OP_POOL)
     {
-        if (p.mode != VKDNN_ACT_SIGMOID && p.kh == p.h && p.kw == 1 && p.ph == 0 && p.pw == 0 && p.sw == 1 && p.oh == 1 && p.ow == p.w)
+        if (p.mode != ACT_SIGMOID && p.kh == p.h && p.kw == 1 && p.ph == 0 && p.pw == 0 && p.sw == 1 && p.oh == 1 && p.ow == p.w)
         {
             uint base = (i / p.w) * p.w * p.h + i % p.w;
             float sum = 0;
@@ -661,7 +662,7 @@ void main()
         uint ox = i % p.ow, oy = (i / p.ow) % p.oh, nc = i / (p.ow * p.oh);
         int top = int(oy * p.sh) - int(p.ph), left = int(ox * p.sw) - int(p.pw);
         float v = 0.0;
-        if (p.mode == VKDNN_ACT_SIGMOID)
+        if (p.mode == ACT_SIGMOID)
         {
             v = uintBitsToFloat(0xff800000u);
         }
@@ -686,7 +687,7 @@ void main()
                     }
                     continue;
                 }
-                if (p.mode == VKDNN_ACT_SIGMOID)
+                if (p.mode == ACT_SIGMOID)
                 {
                     v = max(v, t);
                 }
@@ -696,11 +697,11 @@ void main()
                 }
             }
         }
-        if (p.mode == VKDNN_ACT_RELU)
+        if (p.mode == ACT_RELU)
         {
             v /= float(p.kh * p.kw);
         }
-        if (p.mode == VKDNN_ACT_TANH)
+        if (p.mode == ACT_TANH)
         {
             v /= float(valid);
         }
@@ -711,3 +712,6 @@ void main()
         storeY(i, v);
     }
 }
+
+
+

@@ -2,7 +2,6 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 // Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
-const uint VKDNN_MOE_KIND_MOE_FORWARD = 1u;
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Arena { float a[]; };
 layout(push_constant) uniform Params
@@ -82,6 +81,7 @@ void main()
     name = cursor; \
     cursor += (len);
 #include "moe_layout.inc"
+#include "shader_constants.h"
 #undef L
     uint t = i / (s * c) * s + i % s;
     uint ch = i / s % c;
@@ -376,7 +376,7 @@ void main()
         {
             uint ex = group * e + j;
             float task = 0;
-            if (p.stage == 23) { task = a[VKDNN_INDEX(LOGIT_GRAD + i * e + j)]; }
+            if (p.stage == MOE_STAGE_LOGIT_GRADIENT) { task = a[VKDNN_INDEX(LOGIT_GRAD + i * e + j)]; }
             else
             {
                 for (uint k = 0; k < c; k++)
@@ -436,7 +436,7 @@ void main()
     case 27:
     {
         uint lane = i % 64, idx = i / 64;
-        bool weight = p.stage == 26;
+        bool weight = p.stage == MOE_STAGE_WEIGHT;
         uint ex = weight ? idx / (e * c) * e + idx % e : idx;
         float v = 0;
         for (uint z = lane; z < n * s; z += 64)
@@ -496,7 +496,7 @@ void main()
     case 25:
     case 17:
     {
-        bool coop = p.stage >= 24, weight = p.stage == 16 || p.stage == 24;
+        bool coop = p.stage >= MOE_STAGE_COOPERATIVE, weight = p.stage == MOE_STAGE_WEIGHT_COOPERATIVE || p.stage == MOE_STAGE_WEIGHT_PAIR;
         uint lane = i % 64;
         if (coop) { i /= 64; }
         uint row = weight ? i / c : i;
@@ -504,7 +504,7 @@ void main()
         for (uint z = coop ? lane : 0; z < n * s; z += coop ? 64 : 1)
         {
             uint ex;
-            if (kind == VKDNN_MOE_KIND_MOE_FORWARD)
+            if (kind == MOE_FORWARD)
             {
                 ex = route(z);
             }
@@ -517,7 +517,7 @@ void main()
                 continue;
             }
             float grad;
-            if (kind == VKDNN_MOE_KIND_MOE_FORWARD)
+            if (kind == MOE_FORWARD)
             {
                 grad = a[VKDNN_INDEX(DELTA + xi(z, row % o))];
             }

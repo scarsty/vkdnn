@@ -1,10 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint stage = 1;
-const uint path = stage > 3 ? stage - 3 : stage;
+layout(constant_id = 0) const uint stage = WINOGRAD_IMAGE_BASE;
+const uint path = stage >= WINOGRAD_IMAGE_FILTER ? stage - 3u : stage;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
 layout(binding = 2, std430) buffer Output { float y[]; };
@@ -46,7 +47,7 @@ void inverseTile(float x[6], out float z[4])
 float weight(uint i, uint o, uint tap, uint group)
 {
     uint addr = (o * p.c + i) * 9 + tap;
-    if (p.nan == 19)
+    if (p.nan == CONV_ALGO_WINOGRAD)
     {
         addr = (i * p.k + o) * 9 + 8 - tap;
     }
@@ -58,7 +59,7 @@ void main()
 {
     uint id = (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y) * 64 + gl_LocalInvocationID.x;
     uint pitch = p.groups, inputs = p.fc, outputs = p.mode, tw = extent(p.ow, p.dw), tiles = tw * extent(p.oh, p.dh);
-    uint groups = stage > 3 ? p.sh : 1;
+    uint groups = stage >= WINOGRAD_IMAGE_FILTER ? p.sh : 1;
     uint plane = pitch * inputs;
     if (path == 2)
     {
@@ -69,7 +70,7 @@ void main()
         plane = pitch * p.k;
     }
     uint group = 0;
-    if (stage > 3)
+    if (stage >= WINOGRAD_IMAGE_FILTER)
     {
         // Group is the inner batch index in all 36 matrix products.
         group = id / plane;

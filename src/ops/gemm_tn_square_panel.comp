@@ -1,11 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-const uint VKDNN_GEMM_TN_SQUARE_DIRECT_WRITE = 0u;
-const uint VKDNN_GEMM_TN_SQUARE_OVERWRITE = 1u;
-const uint VKDNN_GEMM_TN_SQUARE_MASKED_WRITE = 2u;
-const uint VKDNN_GEMM_TN_SQUARE_WIDE_WRITE = 3u;
 
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -30,7 +27,7 @@ void main()
     // Each lane owns eight rows and four groups of four columns.
     uint lane = gl_LocalInvocationIndex, rowGroup = gl_WorkGroupID.x * 32, colGroup = gl_WorkGroupID.y * 32;
     uint slice = 0;
-    if ((writeMode == VKDNN_GEMM_TN_SQUARE_MASKED_WRITE || writeMode == VKDNN_GEMM_TN_SQUARE_WIDE_WRITE))
+    if ((writeMode == GEMM_TN_SQUARE_MASKED_WRITE || writeMode == GEMM_TN_SQUARE_WIDE_WRITE))
     {
         uint groups = (p.n + 127) / 128;
         slice = gl_WorkGroupID.y / groups;
@@ -49,7 +46,7 @@ void main()
     uint aStart = p.aOffset / 4 + 4 * (rowGroup + coordinate) * lda + loadK;
     uint bStart = p.bOffset / 4 + 4 * (colGroup + coordinate) * ldb + loadK;
     // Incomplete TN panels load a valid column quartet for inactive lanes.
-    if ((writeMode == VKDNN_GEMM_TN_SQUARE_MASKED_WRITE || writeMode == VKDNN_GEMM_TN_SQUARE_WIDE_WRITE) && 4 * (colGroup + coordinate) >= p.n)
+    if ((writeMode == GEMM_TN_SQUARE_MASKED_WRITE || writeMode == GEMM_TN_SQUARE_WIDE_WRITE) && 4 * (colGroup + coordinate) >= p.n)
     {
         bStart = p.bOffset / 4 + loadK;
     }
@@ -107,13 +104,13 @@ void main()
     }
     [[unroll]] for (uint i = 0; i < 16; i++)
     {
-        if ((writeMode == VKDNN_GEMM_TN_SQUARE_MASKED_WRITE || writeMode == VKDNN_GEMM_TN_SQUARE_WIDE_WRITE) && 4 * (colGroup + col) + i % 4 + i / 4 * 32 >= p.n)
+        if ((writeMode == GEMM_TN_SQUARE_MASKED_WRITE || writeMode == GEMM_TN_SQUARE_WIDE_WRITE) && 4 * (colGroup + col) + i % 4 + i / 4 * 32 >= p.n)
         {
             continue;
         }
         uint index = p.cOffset / 4 + slice * (p.m / 4) * p.n + rowGroup + row + (4 * (colGroup + col) + i % 4 + i / 4 * 32) * ldc;
         precise vec4 val = p.alpha * sums[i], top = p.alpha * upper[i];
-        if (writeMode == VKDNN_GEMM_TN_SQUARE_DIRECT_WRITE)
+        if (writeMode == GEMM_TN_SQUARE_DIRECT_WRITE)
         {
             val += p.beta * c[VKDNN_INDEX(index)];
             top += p.beta * c[VKDNN_INDEX(index + 16)];

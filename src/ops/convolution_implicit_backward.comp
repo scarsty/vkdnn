@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "convolution_codes.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint residentChannels = 8;
@@ -32,9 +33,9 @@ float multiply(float first, float second)
 }
 uint inputOffset(uint tap, uint position)
 {
-    if (p.nan == VKDNN_CONV_ROUTE_DW_WIDE) { return lookupData[VKDNN_INDEX(p.count + tap * p.oh * p.ow + position)]; }
+    if (p.nan == CONV_ROUTE_DW_WIDE) { return lookupData[VKDNN_INDEX(p.count + tap * p.oh * p.ow + position)]; }
     uint rowTap = tap / p.kw, columnTap = tap % p.kw;
-    if (p.mode == 0)
+    if (p.mode == IMPLICIT_MODE_FORWARD)
     {
         rowTap = p.kh - 1 - rowTap;
         columnTap = p.kw - 1 - columnTap;
@@ -59,7 +60,7 @@ void addResult(uint address, float value)
 void main()
 {
     uint linear = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
-    if (p.op == VKDNN_CONV_OP_IMPLICIT_DX_WIDE)
+    if (p.op == CONV_OP_IMPLICIT_DX_WIDE)
     {
         uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.oh * p.ow, tiles = area / 64;
         uint pos = g % tiles * 64 + lane, block = g / tiles % (p.k / 8) * 8, n = g / tiles / (p.k / 8), plane = p.h * p.w;
@@ -132,7 +133,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DX_WIDE)
+    if (p.op == CONV_OP_DX_WIDE)
     {
         uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.oh * p.ow, tiles = area / 64, pos = g % tiles * 64, block = g / tiles % (p.k / 8) * 8, n = g / tiles / (p.k / 8);
         float sums[8];
@@ -170,7 +171,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DX_PACKED)
+    if (p.op == CONV_OP_DX_PACKED)
     {
         uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.h * p.w, tiles = area / 128, pos = g % tiles * 128, block = g / tiles % ((p.k + 7) / 8) * 8, n = g / tiles / ((p.k + 7) / 8);
         vec4 sums[4];
@@ -213,7 +214,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_IMPLICIT_DX)
+    if (p.op == CONV_OP_IMPLICIT_DX)
     {
         uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
         if (group >= p.count / 256) { return; }
@@ -231,7 +232,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DX_PAIRED)
+    if (p.op == CONV_OP_DX_PAIRED)
     {
         uint g = linear / 64, lane = gl_LocalInvocationID.x, n = g / (p.h * p.w / 16);
         if (n >= p.n) { return; }
@@ -286,7 +287,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DX_RGB_WINDOW)
+    if (p.op == CONV_OP_DX_RGB_WINDOW)
     {
         uint g = linear / 64, lane = gl_LocalInvocationID.x, n = g / (p.h * p.w / 8);
         if (n >= p.n) { return; }
@@ -321,7 +322,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_RGB_PANEL)
+    if (p.op == CONV_OP_RGB_PANEL)
     {
         uint group = linear / 64, lane = gl_LocalInvocationID.x, parts = p.cOffset, part = group % parts, tile = group / parts, tap = tile % 9, oc = tile / 9 * 4;
         if (oc >= p.k) { return; }
@@ -357,7 +358,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DW_PANEL_WIDE)
+    if (p.op == CONV_OP_DW_PANEL_WIDE)
     {
         uint group = linear / 64, lane = gl_LocalInvocationID.x, parts = p.cOffset, part = group % parts, tile = group / parts, ic = tile % (p.c / 4) * 4, oc = tile / (p.c / 4) * 2;
         if (oc >= p.k) { return; }
@@ -390,7 +391,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DW_GROUP)
+    if (p.op == CONV_OP_DW_GROUP)
     {
         uint group = linear / 64, lane = gl_LocalInvocationID.x, parts = p.cOffset, part = group % parts, tile = group / parts, tap = tile % 9, ic = tile / 9 % (p.c / 32) * 32, oc = tile / 9 / (p.c / 32) * 32;
         if (oc >= p.k) { return; }
@@ -442,7 +443,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DW_PACKED)
+    if (p.op == CONV_OP_DW_PACKED)
     {
         uint group = linear / 64, lane = gl_LocalInvocationID.x, area = p.oh * p.ow;
         if (group >= p.count / 512) { return; }
@@ -545,7 +546,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DX_STRIDE2)
+    if (p.op == CONV_OP_DX_STRIDE2)
     {
         uint group = linear / 64, lane = gl_LocalInvocationID.x, area = p.oh * p.ow;
         if (group >= p.count / 256) { return; }
@@ -588,12 +589,12 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_BIAS_REDUCE)
+    if (p.op == CONV_OP_BIAS_REDUCE)
     {
         if (linear < p.count) { outputData[VKDNN_INDEX(linear)] = 0; }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_MERGE)
+    if (p.op == CONV_OP_MERGE)
     {
         if (linear >= p.count) { return; }
         float value = multiply(p.alpha, inputData[VKDNN_INDEX(linear)]);
@@ -602,13 +603,13 @@ void main()
         outputData[VKDNN_INDEX(p.cOffset + linear)] = floatBitsToUint(value);
         return;
     }
-    if (p.op == VKDNN_CONV_OP_PARTIAL)
+    if (p.op == CONV_OP_PARTIAL)
     {
         if (linear >= p.kh * p.kw * p.oh * p.ow) { return; }
         outputData[VKDNN_INDEX(p.count + linear)] = inputOffset(linear / (p.oh * p.ow), linear % (p.oh * p.ow));
         return;
     }
-    if (p.op == VKDNN_CONV_OP_TRANSFORM_INPUT)
+    if (p.op == CONV_OP_TRANSFORM_INPUT)
     {
         uint tileWidth = (p.ow + 1) / 2, tileHeight = (p.oh + 1) / 2;
         uint tiles = tileWidth * tileHeight, inputTiles = p.n * p.c * tiles;
@@ -687,7 +688,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_GATHER)
+    if (p.op == CONV_OP_GATHER)
     {
         if (linear >= p.count) { return; }
         uint channel = linear / 9 / p.c, inputChannel = linear / 9 % p.c;
@@ -782,7 +783,7 @@ void main()
         outputData[VKDNN_INDEX(p.cOffset + linear)] = floatBitsToUint(value);
         return;
     }
-    if (p.op == VKDNN_CONV_OP_PRODUCT_OUTPUT)
+    if (p.op == CONV_OP_PRODUCT_OUTPUT)
     {
         uint lane = gl_LocalInvocationID.x;
         uint groupIndex = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -917,7 +918,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_FOLD_OUTPUT)
+    if (p.op == CONV_OP_FOLD_OUTPUT)
     {
         if (linear >= p.count) { return; }
         float sum = 0.0, correction = 0.0;
@@ -946,8 +947,8 @@ void main()
         outputData[VKDNN_INDEX(p.cOffset + linear)] = floatBitsToUint(value);
         return;
     }
-    bool dataGradient = p.op == VKDNN_CONV_OP_DW_ROWS;
-    bool deterministic = p.nan == VKDNN_CONV_ROUTE_DX_PACKED || p.nan == VKDNN_CONV_ROUTE_DW_SLIM;
+    bool dataGradient = p.op == CONV_OP_DW_ROWS;
+    bool deterministic = p.nan == CONV_ROUTE_DX_PACKED || p.nan == CONV_ROUTE_DW_SLIM;
     uint partitions = p.cOffset;
     if (dataGradient) { partitions = 8; }
     uint lane = gl_LocalInvocationID.x;
@@ -995,7 +996,7 @@ void main()
             if (dataGradient && valid)
             {
                 uint tap = reduction % (p.kh * p.kw), rowTap = tap / p.kw, columnTap = tap % p.kw;
-                if (p.mode == 0)
+                if (p.mode == IMPLICIT_MODE_FORWARD)
                 {
                     rowTap = p.kh - 1 - rowTap;
                     columnTap = p.kw - 1 - columnTap;

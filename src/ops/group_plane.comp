@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -37,7 +38,7 @@ void store(uint i, float v)
 const uint laneChannels = spec == 153 ? 2 : 8;
 const uint lanePositions = 128 / laneChannels;
 const uint tileWidth = 16, tileHeight = lanePositions / 4;
-const uint forwardSpan = spec == 148 ? 16 : (spec == 144 ? 24 : 32);
+const uint forwardSpan = 32u - 16u * uint(spec == 148) - 8u * uint(spec == 144);
 const uint outputChannels = (spec == 141 || spec == 145 || spec == 152 || spec == 153) ? laneChannels : forwardSpan;
 // Each spatial block shares a one-pixel halo and up to 32 output filters.
 const uint rowPitch = tileWidth + 2;

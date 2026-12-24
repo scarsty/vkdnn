@@ -27,7 +27,7 @@ function(vkdnn_shader output)
     add_custom_command(OUTPUT "${output}" "${wide}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
         ${commands} ${wide_commands}
-        DEPENDS src/ops/indexing.glsl ${dependencies})
+        DEPENDS src/ops/indexing.glsl src/ops/shader_constants.h ${dependencies})
 endfunction()
 
 set(FORWARD_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/forward_spv.inc")

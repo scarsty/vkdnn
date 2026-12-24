@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_spirv_intrinsics : require
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 

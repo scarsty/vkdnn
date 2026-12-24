@@ -1,3 +1,4 @@
+#include "shader_constants.h"
 layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint path = 1;
 layout(binding = 0, std430) readonly buffer Input { float src[]; };
@@ -32,7 +33,7 @@ float directValue(uint b, uint outCh, uint row, uint column)
             uint yy = row + tap / 3 * p.dh - p.ph, xx = column + tap % 3 * p.dw - p.pw;
             if (yy < p.h && xx < p.w)
             {
-                uint at = p.nan == 19 ? (ic * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + ic) * 9 + tap;
+                uint at = p.nan == CONV_ALGO_WINOGRAD ? (ic * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + ic) * 9 + tap;
                 t += src[VKDNN_INDEX(p.aOffset + ((b * p.c + ic) * p.h + yy) * p.w + xx)] * w[VKDNN_INDEX(p.bOffset + (path == 6 ? b % p.groups * p.c * p.k * 9 : 0) + at)];
             }
         }
@@ -99,7 +100,7 @@ void main()
                 uint tap = j * 3 + i;
                 if (outCh < p.k && inputCh < p.c)
                 {
-                    uint address = p.nan == 19 ? (inputCh * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + inputCh) * 9 + tap;
+                    uint address = p.nan == CONV_ALGO_WINOGRAD ? (inputCh * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + inputCh) * 9 + tap;
                     v[i] = w[VKDNN_INDEX(p.bOffset + group * p.c * p.k * 9 + address)];
                 }
             }

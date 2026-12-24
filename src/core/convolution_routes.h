@@ -33,8 +33,9 @@ struct ConvolutionRoutes
     bool panel() const
     {
         if (!preserveFloat32 || p.alpha == 0 || p.mode != 1) { return false; }
-        if (p.op == 0) { return p.nan <= 1 || p.nan == 15; }
-        return (p.op == 1 || p.op == 2) && (p.nan == 1 || p.nan == 100);
+        if (p.op == uint32_t(ConvolutionOperation::Forward)) { return p.nan <= uint32_t(CONV_ALGO_FORWARD_LOCAL); }
+        return (p.op == uint32_t(ConvolutionOperation::BackwardData) || p.op == uint32_t(ConvolutionOperation::BackwardFilter))
+            && (p.nan == uint32_t(CONV_ALGO_DIRECT) || p.nan == uint32_t(CONV_ALGO_GATHER));
     }
     bool dense() const { return panel() && p.groups == 1 && p.fc == p.c && p.dh == 1 && p.dw == 1; }
     bool unitStride() const { return p.sh == 1 && p.sw == 1; }
@@ -45,11 +46,11 @@ struct ConvolutionRoutes
     // With at most two taps per stride phase, adjacent output gradients suffice.
     bool lineGradient() const
     {
-        if (!dense() || p.op == 0 || p.h != 1 || p.oh != 1 || p.kh != 1 || p.ph || p.sh != 1 || p.sw < 3 || p.sw > 8 || !p.kw || p.kw > 2 * p.sw || p.pw > p.kw / 2) { return false; }
+        if (!dense() || p.op == uint32_t(ConvolutionOperation::Forward) || p.h != 1 || p.oh != 1 || p.kh != 1 || p.ph || p.sh != 1 || p.sw < 3 || p.sw > 8 || !p.kw || p.kw > 2 * p.sw || p.pw > p.kw / 2) { return false; }
         if (!p.n || !p.c || p.c > 4 || p.k < 32 || p.ow < 128 || !workgroup((1296 + 32 * 37) * sizeof(float))) { return false; }
         const uint32_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
         if (room / p.n / p.c < p.w || room / p.n / p.k < p.ow || room / p.k / p.c < p.kw) { return false; }
-        if (p.op == 2) { return p.k * p.c * ((p.kw + 3) / 4) <= limits.maxComputeWorkGroupCount[0]; }
+        if (p.op == uint32_t(ConvolutionOperation::BackwardFilter)) { return p.k * p.c * ((p.kw + 3) / 4) <= limits.maxComputeWorkGroupCount[0]; }
         return p.n * p.c <= limits.maxComputeWorkGroupCount[1] && (uint64_t(p.w) + p.pw + 8 * p.sw - 1) / (8 * p.sw) <= limits.maxComputeWorkGroupCount[0];
     }
     bool strideMatrix() const
@@ -66,21 +67,21 @@ struct ConvolutionRoutes
         if (p.kh == 1 && !p.ph)
         {
             // Packing two nearly empty channel tiles costs more than the reduction.
-            if (p.op == 2 && std::min(p.c, p.k) < 64 && area < 128) { return false; }
-            if (p.op != 0 && p.c < 96 && p.k < 96 && area * p.n <= 256) { return false; }
+            if (p.op == uint32_t(ConvolutionOperation::BackwardFilter) && std::min(p.c, p.k) < 64 && area < 128) { return false; }
+            if (p.op != uint32_t(ConvolutionOperation::Forward) && p.c < 96 && p.k < 96 && area * p.n <= 256) { return false; }
             return true;
         }
         // Even spatial dimensions can still leave channel tails outside the direct stride-two panel.
-        const bool channelTail = p.op != 1 && p.c >= 64 && p.k >= 32 && (p.c % 16 || p.k % 32);
+        const bool channelTail = p.op != uint32_t(ConvolutionOperation::BackwardData) && p.c >= 64 && p.k >= 32 && (p.c % 16 || p.k % 32);
         return p.kh == 3 && p.ph == 1 && (channelTail || area % 64 != 0 || p.h % 2 || p.w % 2);
     }
     // The fused GEMM accesses complete channel tiles and expands each
     // gradient into a complete 2x2 cell unless only accumulating at samples.
     bool sampledPoint() const
     {
-        if (!strideMatrix() || p.kh != 1 || p.op > 1 || ((p.h % 2 || p.w % 2) && (p.op != 1 || p.beta != 1 || uint64_t(p.oh) * p.ow < 256)) || p.c % 64 || p.k % 64 || (p.aOffset | p.bOffset | p.cOffset) % 4 || !workgroup(16896)) { return false; }
+        if (!strideMatrix() || p.kh != 1 || p.op > uint32_t(ConvolutionOperation::BackwardData) || ((p.h % 2 || p.w % 2) && (p.op != uint32_t(ConvolutionOperation::BackwardData) || p.beta != 1 || uint64_t(p.oh) * p.ow < 256)) || p.c % 64 || p.k % 64 || (p.aOffset | p.bOffset | p.cOffset) % 4 || !workgroup(16896)) { return false; }
         // Many short images can share a spatial tile in the packed forward path.
-        if (p.op == 0 && p.n > 1 && p.oh * p.ow <= 256 && p.c >= 512) { return false; }
+        if (p.op == uint32_t(ConvolutionOperation::Forward) && p.n > 1 && p.oh * p.ow <= 256 && p.c >= 512) { return false; }
         const uint32_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
         return room / p.n / std::max(p.c, p.k) / p.h >= p.w && room / p.c >= p.k;
     }
@@ -88,7 +89,7 @@ struct ConvolutionRoutes
     // spatial and channel tails. Keep the existing aligned tuning path.
     bool strideTail() const
     {
-        if (!dense() || p.op != 1 || p.sh != 2 || p.sw != 2 || !p.n || p.c < 64 || p.k < 64 || p.kh != p.kw || p.ph != p.pw || !workgroup(12288)) { return false; }
+        if (!dense() || p.op != uint32_t(ConvolutionOperation::BackwardData) || p.sh != 2 || p.sw != 2 || !p.n || p.c < 64 || p.k < 64 || p.kh != p.kw || p.ph != p.pw || !workgroup(12288)) { return false; }
         const uint64_t area = uint64_t(p.oh) * p.ow;
         const bool point = p.kh == 1 && p.ph == 0;
         const bool aligned = p.h == 2ull * p.oh && p.w == 2ull * p.ow && p.c % 32 == 0 && p.k % 16 == 0 && area % 64 == 0 && p.ow % 2 == 0;
@@ -112,7 +113,7 @@ struct ConvolutionRoutes
     // every receptive field. Limit both the flattened index and external strides.
     bool phaseGradient() const
     {
-        if (!panel() || p.op != 1 || (p.sh <= 2 && p.sw <= 2) || p.sh > 16 || p.sw > 16 || p.kh > 16 || p.kw > 16 || p.ph >= p.kh || p.pw >= p.kw || p.dh != 1 || p.dw != 1 || !p.fc || !p.groups || p.k / p.groups > 256 || !workgroup((1296 + 32 * 37) * sizeof(float))) { return false; }
+        if (!panel() || p.op != uint32_t(ConvolutionOperation::BackwardData) || (p.sh <= 2 && p.sw <= 2) || p.sh > 16 || p.sw > 16 || p.kh > 16 || p.kw > 16 || p.ph >= p.kh || p.pw >= p.kw || p.dh != 1 || p.dw != 1 || !p.fc || !p.groups || p.k / p.groups > 256 || !workgroup((1296 + 32 * 37) * sizeof(float))) { return false; }
         const uint32_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
         return p.h <= 65535 && p.w <= 65535 && p.n && room / p.n / p.c / p.h >= p.w && room / p.n / p.k / p.oh >= p.ow && room / p.k / p.fc / p.kh >= p.kw
             && (p.h * p.w - 1) / 128 < limits.maxComputeWorkGroupCount[0] && uint64_t(p.n) * p.c / (p.fc % 4 ? 1 : 4) <= limits.maxComputeWorkGroupCount[1];
@@ -121,7 +122,7 @@ struct ConvolutionRoutes
     {
         if (!panel() || !workgroup(16896) || !p.c || !p.k || !p.n || !p.groups || !p.sh || !p.sw) { return false; }
         // The input-gradient panel reverses taps and padding, including a zero padding origin.
-        const bool rectGradient = vendor == DeviceVendor::Nvidia && p.op == 1 && p.kh != p.kw && p.ph < p.kh && p.pw < p.kw
+        const bool rectGradient = vendor == DeviceVendor::Nvidia && p.op == uint32_t(ConvolutionOperation::BackwardData) && p.kh != p.kw && p.ph < p.kh && p.pw < p.kw
             && p.sh <= 2 && p.sw <= 2 && p.dh == 1 && p.dw == 1 && p.kh <= 16 && p.kw <= 16
             && p.fc >= 4 && p.k / p.groups >= 4 && p.n <= 256 && p.c <= 1024 && p.k <= 1024
             && uint64_t(p.n) * p.groups * ((p.fc + 63) / 64) <= limits.maxComputeWorkGroupCount[1];
@@ -129,9 +130,9 @@ struct ConvolutionRoutes
         if (p.sh > 2 || p.sw > 2)
         {
             // Small filters with a short reduction cost less without packing and merging partials.
-            if (p.op == 2 && p.groups == 1 && p.k <= 16 && p.count <= 3072 && uint64_t(p.n) * p.oh * p.ow <= 512 && uint64_t(p.count) * p.n * p.oh * p.ow <= 1048576) { return false; }
+            if (p.op == uint32_t(ConvolutionOperation::BackwardFilter) && p.groups == 1 && p.k <= 16 && p.count <= 3072 && uint64_t(p.n) * p.oh * p.ow <= 512 && uint64_t(p.count) * p.n * p.oh * p.ow <= 1048576) { return false; }
             // Group-local patches carry the physical padding and may have even extents.
-            if (p.op == 1 && (p.groups != 1 || p.sh > 4 || p.sw > 4 || p.sh * p.sw > 4 || p.c < 16 || p.k < 16 || p.kh > 5 || p.kw > 5 || p.nan != 100)) { return false; }
+            if (p.op == uint32_t(ConvolutionOperation::BackwardData) && (p.groups != 1 || p.sh > 4 || p.sw > 4 || p.sh * p.sw > 4 || p.c < 16 || p.k < 16 || p.kh > 5 || p.kw > 5 || p.nan != uint32_t(CONV_ALGO_GATHER))) { return false; }
             if (p.h == 1 || p.sh > 16 || p.sw > 16 || p.kh > 16 || p.kw > 16 || p.dh != 1 || p.dw != 1 || p.ph >= p.kh || p.pw >= p.kw || p.groups > 16 || p.fc < 2) { return false; }
         }
         else if (!rectGradient)
@@ -150,18 +151,18 @@ struct ConvolutionRoutes
     }
     bool implicitPanel() const
     {
-        if (p.op == 1 || p.n > 16 || (p.groups == 1 && (p.c > 1024 || p.k > 1024)) || !workgroup(16896)) { return false; }
-        const bool compactFilter = dense() && unitStride() && p.op == 2 && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.c >= 16 && p.k >= 16 && p.h == p.oh && p.w == p.ow && uint64_t(p.h) * p.w <= 2048;
+        if (p.op == uint32_t(ConvolutionOperation::BackwardData) || p.n > 16 || (p.groups == 1 && (p.c > 1024 || p.k > 1024)) || !workgroup(16896)) { return false; }
+        const bool compactFilter = dense() && unitStride() && p.op == uint32_t(ConvolutionOperation::BackwardFilter) && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.c >= 16 && p.k >= 16 && p.h == p.oh && p.w == p.ow && uint64_t(p.h) * p.w <= 2048;
         if (!compactFilter && !groupPanel() && !strideMatrix()) { return false; }
         const uint64_t area = uint64_t(p.oh) * p.ow;
         // Grouped forward writes directly for long spatial planes.
         // The flattened address checks below still cover the entire tensor.
-        const uint64_t maxArea = p.groups > 1 && p.op == 0 ? 65536 : 8192;
+        const uint64_t maxArea = p.groups > 1 && p.op == uint32_t(ConvolutionOperation::Forward) ? 65536 : 8192;
         if (area > maxArea || area < 64) { return false; }
         if (p.kh == 1)
         {
             if (area < 128 || (p.c >= 224 && p.k >= 224 && area <= 1024)) { return false; }
-            if (p.op == 2 && ((p.k < 32 && p.c < 128) || (p.c % 64 == 0 && p.k % 64 == 0 && p.c >= 64))) { return false; }
+            if (p.op == uint32_t(ConvolutionOperation::BackwardFilter) && ((p.k < 32 && p.c < 128) || (p.c % 64 == 0 && p.k % 64 == 0 && p.c >= 64))) { return false; }
         }
         else
         {
@@ -169,10 +170,10 @@ struct ConvolutionRoutes
             // counts are already bounded by the index and grid checks.
             const bool groupedPanel = p.groups > 1 && p.k / p.groups <= 256;
             // A dense stride-two filter gradient masks both channel tails without packing.
-            const bool wideFilter = p.groups == 1 && p.op == 2 && p.sh == 2;
+            const bool wideFilter = p.groups == 1 && p.op == uint32_t(ConvolutionOperation::BackwardFilter) && p.sh == 2;
             if ((!wideFilter && p.fc > 256) || (!groupedPanel && (p.c > 512 || p.k > 512))) { return false; }
             // Fully aligned wide kernels reuse the packed matrix across output tiles.
-            if (p.groups == 1 && !compactFilter && p.c % 32 == 0 && p.k % 64 == 0 && p.c >= 64 && p.op == 2 && area <= 128) { return false; }
+            if (p.groups == 1 && !compactFilter && p.c % 32 == 0 && p.k % 64 == 0 && p.c >= 64 && p.op == uint32_t(ConvolutionOperation::BackwardFilter) && area <= 128) { return false; }
         }
         const uint64_t room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
         const uint64_t features = uint64_t(p.fc) * p.kh * p.kw;
@@ -180,7 +181,7 @@ struct ConvolutionRoutes
     }
     bool groupFilterPair() const
     {
-        if (!groupPanel() || p.op != 2 || !unitStride() || p.fc % 2 || p.k / p.groups % 2 || p.k / p.groups > 16 || p.fc > 64 || !workgroup(16384)) { return false; }
+        if (!groupPanel() || p.op != uint32_t(ConvolutionOperation::BackwardFilter) || !unitStride() || p.fc % 2 || p.k / p.groups % 2 || p.k / p.groups > 16 || p.fc > 64 || !workgroup(16384)) { return false; }
         const auto room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
         return room / std::max(p.c, p.k) / p.n / p.h >= p.w && room / p.fc / 9 >= p.k && uint64_t(p.n) * p.h * p.w <= (p.k / p.groups <= 4 ? 65536u : 32768u);
     }
@@ -188,7 +189,7 @@ struct ConvolutionRoutes
     {
         if (!groupPanel() || !workgroup(16384)) { return false; }
         const auto filters = p.k / p.groups;
-        if (p.op == 0)
+        if (p.op == uint32_t(ConvolutionOperation::Forward))
         {
             // Small grids need the additional parallelism from splitting the patch reduction.
             const uint64_t tiles = uint64_t(p.n) * p.groups * ((uint64_t(p.h) * p.w + 63) / 64);
@@ -197,23 +198,23 @@ struct ConvolutionRoutes
         }
         // A partially occupied second tile can reuse the forward sampler.
         if ((p.fc >= 32 || compactGroupInput()) && groupInputPanel()) { return false; }
-        const bool amdWidePartial = vendor == DeviceVendor::Amd && p.op == 1 && p.sh == 2 && p.sw == 2
+        const bool amdWidePartial = vendor == DeviceVendor::Amd && p.op == uint32_t(ConvolutionOperation::BackwardData) && p.sh == 2 && p.sw == 2
             && p.fc > 64 && p.fc <= 80 && filters <= 16;
-        return p.op == 1 && (p.fc <= 64 || amdWidePartial) && filters < 64
+        return p.op == uint32_t(ConvolutionOperation::BackwardData) && (p.fc <= 64 || amdWidePartial) && filters < 64
             && (unitStride() || amdWidePartial || (p.fc <= 16 && filters <= 16));
     }
     // A narrow image wastes lanes in the 16-wide halo tile. Flatten the
     // spatial positions instead when each group has a small output panel.
     bool compactGroupInput() const
     {
-        return vendor == DeviceVendor::Nvidia && p.op == 1 && p.w <= 16 && p.fc > 8 && p.fc <= 16
+        return vendor == DeviceVendor::Nvidia && p.op == uint32_t(ConvolutionOperation::BackwardData) && p.w <= 16 && p.fc > 8 && p.fc <= 16
             && p.groups > 1 && p.k / p.groups >= 20 && p.k / p.groups < 64;
     }
     bool groupInputPanel() const
     {
         // Preserve the tiled fallback outside the sampler's spatial limits.
         const uint64_t area = uint64_t(p.oh) * p.ow;
-        if (area < 64 || area > 65536 || !groupPanel() || p.op != 1 || !unitStride() || p.n > 16 || !workgroup(16896)) { return false; }
+        if (area < 64 || area > 65536 || !groupPanel() || p.op != uint32_t(ConvolutionOperation::BackwardData) || !unitStride() || p.n > 16 || !workgroup(16896)) { return false; }
         const auto filters = p.k / p.groups;
         const bool wideReduction = filters >= 64 && uint64_t(p.n) * p.groups * ((area + 63) / 64) >= 320;
         const auto room = UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset });
@@ -296,7 +297,7 @@ struct ConvolutionRoutes
             && p.ph == 0
             && p.pw == 0
             && p.c >= 4 && p.k >= 4
-            && (std::min(p.c, p.k) < 16 || (p.h * p.w | p.c | p.k) % 4 != 0 || (p.op == 2 && uint64_t(p.h) * p.w > 8192));
+            && (std::min(p.c, p.k) < 16 || (p.h * p.w | p.c | p.k) % 4 != 0 || (p.op == uint32_t(ConvolutionOperation::BackwardFilter) && uint64_t(p.h) * p.w > 8192));
     }
     bool depthwisePlane() const
     {
@@ -309,7 +310,7 @@ struct ConvolutionRoutes
             && p.w <= 2048
             && p.ph == (p.kh / 2) * p.dh
             && p.pw == (p.kw / 2) * p.dw
-            && (p.op != 2 || uint64_t(p.n) * p.h * p.w <= 131072)
+            && (p.op != uint32_t(ConvolutionOperation::BackwardFilter) || uint64_t(p.n) * p.h * p.w <= 131072)
             && uint64_t(p.c) * p.n <= limits.maxComputeWorkGroupCount[1]
             && ((p.h + 15) / 16) * ((p.w + 15) / 16) <= limits.maxComputeWorkGroupCount[0]
             && uint64_t(p.n) * p.c * p.h * p.w <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
@@ -385,7 +386,7 @@ struct ConvolutionRoutes
     bool rgbCrop() const
     {
         return panel()
-            && p.op == 0
+            && p.op == uint32_t(ConvolutionOperation::Forward)
             && p.h >= 4
             && p.w >= 4
             && p.bOffset % 4 == 0
@@ -456,7 +457,7 @@ struct ConvolutionRoutes
     bool patchVector() const
     {
         return dense()
-            && p.op != 2
+            && p.op != uint32_t(ConvolutionOperation::BackwardFilter)
             && p.c <= 8
             && p.kw == 4
             && p.kh == 4

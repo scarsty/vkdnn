@@ -1,6 +1,7 @@
 #ifndef VKDNN_GEMM_NN_SHORT_ROW_PANEL_GLSL
 #define VKDNN_GEMM_NN_SHORT_ROW_PANEL_GLSL
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 #ifdef VKDNN_PANEL_ADDRESS

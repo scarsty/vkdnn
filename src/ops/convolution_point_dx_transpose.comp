@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 
 // One workgroup computes a 32-channel by 64-position tile of dX for one batch.
 // Binding 0 is the original KxC filter, binding 1 is dY, binding 2 is dX.
@@ -70,8 +71,15 @@ void main()
         {
             uint pos = spatial + s0 + j;
             if (pos >= p.area) { continue; }
-            float sum = j < 4u ? (j == 0u ? accum0.x : (j == 1u ? accum0.y : (j == 2u ? accum0.z : accum0.w)))
-                : (j == 4u ? accum1.x : (j == 5u ? accum1.y : (j == 6u ? accum1.z : accum1.w)));
+            float sum = 0.0;
+            if (j == 0u) { sum = accum0.x; }
+            else if (j == 1u) { sum = accum0.y; }
+            else if (j == 2u) { sum = accum0.z; }
+            else if (j == 3u) { sum = accum0.w; }
+            else if (j == 4u) { sum = accum1.x; }
+            else if (j == 5u) { sum = accum1.y; }
+            else if (j == 6u) { sum = accum1.z; }
+            else { sum = accum1.w; }
             uint index = p.dstOffset + (batch * p.channels + channel + c) * p.area + pos;
             float value = p.alpha * sum;
             if (p.beta != 0.0) { value += p.beta * outputValue[VKDNN_INDEX(index)]; }

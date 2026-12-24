@@ -1,9 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint mode = 0;
-const uint backward = mode & 1;
+layout(constant_id = 0) const uint mode = CONCAT_MANY_FORWARD;
+const uint backward = mode & CONCAT_MANY_BACKWARD;
 const uint parts = mode >> 1;
 layout(binding = 0, std430) buffer Joined { vec4 joined[]; };
 layout(push_constant) uniform Params { uint first, width, stride, firstTiles, tiles, rows; }

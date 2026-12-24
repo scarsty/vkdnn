@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_spirv_intrinsics : require
@@ -8,12 +9,13 @@
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 
 layout(local_size_x = 128) in;
+
 // Stage 33 retains up to eight vec4 values per lane and uses affine stage 4.
 // Statistics / affine pairs: 1-2 small aligned planes, 3-4 medium aligned,
 // 8-9 scalar, 10-11 large, 12-13 large aligned, 14-15 short scalar.
 // Stage 16 keeps a medium plane in registers and reuses affine stage 4.
 // Stages 5-7 own a full channel and do not use scratch.
-layout(constant_id = 0) const uint stage = 1;
+layout(constant_id = 0) const uint stage = TRAIN_STAGE_SMALL_ALIGNED;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) buffer Output { vec4 y[]; };
 layout(binding = 2, std430) readonly buffer Scale { float scale[]; };
@@ -42,7 +44,7 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
     uint channel = plane % p.channels, batch = plane / p.channels;
     uint base = p.offset[0] / 4 + plane * width;
     float total = 0, m2 = 0, residual = 0;
-    if (stage == 17)
+    if (stage == TRAIN_STAGE_REGISTER_REDUCE)
     {
         // Retain one plane per subgroup across both centered reductions.
         vec4 values[8], sum = vec4(0);
@@ -64,7 +66,7 @@ void reducePlane(uint plane, uint lane, uint batches, uint width)
         m2 = subgroupAdd(sum4(sq));
         residual = subgroupAdd(sum4(dev));
     }
-    else if (stage == 3)
+    else if (stage == TRAIN_STAGE_MEDIUM)
     {
         vec4 sums = vec4(0);
         for (uint i = lane; i < width; i += Lanes) { sums += x[VKDNN_INDEX(base + i)]; }
@@ -189,15 +191,15 @@ vec2 combine(vec2 v)
 void registerChannel(uint k)
 {
     uint lane = gl_LocalInvocationIndex;
-    const uint samples = stage >= 23 ? 2 : 1;
+    const uint samples = stage >= TRAIN_STAGE_COOPERATIVE_LIMIT ? 2 : 1;
     // Stages 19-22 handle full batches with one plane per group of lanes.
     // Stages 23-26 process two planes at once. Stage 18 retains its partial-batch guard.
-    const uint slots = stage == 18 ? 8 : (16u << ((stage - 19u) % 4u)) / samples;
+    const uint slots = stage == TRAIN_STAGE_COOPERATIVE ? 8 : (16u << (stage - TRAIN_STAGE_COOPERATIVE_WIDE)) / samples;
     uint spatial = lane % (128 / samples);
     uint batch = lane / (128 / samples);
     uint start = k * p.spatial + spatial;
     uint stride = p.channels * p.spatial;
-    const bool guarded = stage == 18;
+    const bool guarded = stage == TRAIN_STAGE_COOPERATIVE;
     float values[slots];
     float total = 0;
     [[unroll]] for (uint n = 0; n < slots; n++)
@@ -227,8 +229,8 @@ void registerChannel(uint k)
 // Stages 27-29 process one image per tile, 30-32 process two.
 void backwardChannel(uint k)
 {
-    const uint samples = stage >= 30 ? 2 : 1;
-    const uint slots = (16u << ((stage - 27u) % 3u)) / samples;
+    const uint samples = stage >= TRAIN_STAGE_BATCHED_BACKWARD ? 2 : 1;
+    const uint slots = (16u << (stage - TRAIN_STAGE_BATCHED)) / samples;
     uint lane = gl_LocalInvocationIndex;
     uint j = lane % (128 / samples);
     uint batch = lane / (128 / samples);
@@ -268,7 +270,7 @@ void channelPass(uint k)
     uint lane = gl_LocalInvocationIndex;
     uint batches = p.inner / p.spatial;
     float mean = 0, inv = 0;
-    if (stage == 5)
+    if (stage == TRAIN_STAGE_CHANNEL_AFFINE)
     {
         float total = 0;
         for (uint n = 0; n < batches; ++n)
@@ -293,7 +295,7 @@ void channelPass(uint k)
         {
             uint idx = (n * p.channels + k) * p.spatial + j;
             float u = inputData[VKDNN_INDEX(p.offset[0] + idx)] - mean;
-            if (stage == 5) { local.x += u * u; }
+            if (stage == TRAIN_STAGE_CHANNEL_AFFINE) { local.x += u * u; }
             else
             {
                 float delta = second[VKDNN_INDEX(p.offset[1] + idx)];
@@ -303,7 +305,7 @@ void channelPass(uint k)
         sum += local;
     }
     sum = combine(sum);
-    if (stage == 5)
+    if (stage == TRAIN_STAGE_CHANNEL_AFFINE)
     {
         inv = inversesqrt(sum.x / float(p.inner) + p.epsilon);
         if (lane == 0) { publish(k, mean, inv, sum.x); }
@@ -324,7 +326,7 @@ void channelPass(uint k)
         {
             uint i = start + j;
             float u = (inputData[VKDNN_INDEX(p.offset[0] + i)] - mean) * inv;
-            if (stage == 5) { second[VKDNN_INDEX(p.offset[1] + i)] = scale[VKDNN_INDEX(p.offset[2] + k)] * u + bias[VKDNN_INDEX(p.offset[3] + k)]; }
+            if (stage == TRAIN_STAGE_CHANNEL_AFFINE) { second[VKDNN_INDEX(p.offset[1] + i)] = scale[VKDNN_INDEX(p.offset[2] + k)] * u + bias[VKDNN_INDEX(p.offset[3] + k)]; }
             else
             {
                 dx[VKDNN_INDEX(p.offset[2] + i)] = (bias[VKDNN_INDEX(p.offset[3] + k)] * inv) * (second[VKDNN_INDEX(p.offset[1] + i)] - sum.y - u * sum.x);
@@ -425,7 +427,7 @@ void longApply(uint group, uint lane, uint batches)
     uint k = plane % p.channels;
     if (gl_SubgroupID == 0) { merge(k, plane / p.channels == 0 && chunk == 0 ? 0 : 1, lane, batches); }
     barrier();
-    if (stage == 13)
+    if (stage == TRAIN_STAGE_LARGE_ALIGNED_TAIL)
     {
         vec2 affine = moments[VKDNN_INDEX(p.channels * batches + k)].xy;
         uint start = plane * (p.spatial / 4);
@@ -453,7 +455,7 @@ void registerPlane(uint plane, uint batches)
     uint lane = gl_LocalInvocationIndex;
     uint k = plane % p.channels, n = plane / p.channels;
     uint base = p.offset[0] / 4 + plane * (p.spatial / 4);
-    const uint steps = stage == 16 ? 4 : (stage == 33 ? 8 : 40);
+    const uint steps = 40u - 36u * uint(stage == TRAIN_STAGE_MEDIUM_REGISTER) - 32u * uint(stage == TRAIN_STAGE_BATCHED_LIMIT);
     vec4 vals[steps];
     vec4 sum = vec4(0);
     [[unroll]] for (uint j = 0; j < steps; j++)
@@ -506,22 +508,22 @@ void shortPlane(uint plane, uint lane, uint batches)
 }
 void main()
 {
-    if (stage >= 27 && stage < 33)
+    if (stage >= TRAIN_STAGE_BATCHED && stage < TRAIN_STAGE_BATCHED_LIMIT)
     {
         backwardChannel(gl_WorkGroupID.x);
         return;
     }
-    if (stage >= 18 && stage < 27)
+    if (stage >= TRAIN_STAGE_COOPERATIVE && stage < TRAIN_STAGE_BATCHED)
     {
         registerChannel(gl_WorkGroupID.x);
         return;
     }
-    if (stage == 7)
+    if (stage == TRAIN_STAGE_CHANNEL_REDUCE)
     {
         gradientPlane(gl_WorkGroupID.x);
         return;
     }
-    if (stage == 5 || stage == 6)
+    if (stage == TRAIN_STAGE_CHANNEL_AFFINE || stage == TRAIN_STAGE_CHANNEL_AFFINE_GRADIENT)
     {
         channelPass(gl_WorkGroupID.x);
         return;
@@ -530,34 +532,34 @@ void main()
     uint lane = gl_SubgroupInvocationID;
     uint batches = p.inner / p.spatial, width = p.spatial / 4;
     if (group >= p.counterHigh) { return; }
-    if (stage == 12 || stage == 16 || stage == 33)
+    if (stage == TRAIN_STAGE_LARGE_ALIGNED || stage == TRAIN_STAGE_MEDIUM_REGISTER || stage == TRAIN_STAGE_BATCHED_LIMIT)
     {
         registerPlane(group, batches);
         return;
     }
-    if (stage == 14)
+    if (stage == TRAIN_STAGE_SHORT_AFFINE)
     {
         uint plane = group * 4 + gl_SubgroupID;
         if (plane < p.count / p.spatial) { shortPlane(plane, lane, batches); }
         return;
     }
-    if (stage == 10)
+    if (stage == TRAIN_STAGE_LARGE)
     {
         longPlane(group, batches);
         return;
     }
-    if (stage == 11 || stage == 13)
+    if (stage == TRAIN_STAGE_LARGE_TAIL || stage == TRAIN_STAGE_LARGE_ALIGNED_TAIL)
     {    // Start with the planes most recently read by the statistics pass.
         longApply(p.counterHigh - 1 - group, lane, batches);
         return;
     }
-    if (stage == 8)
+    if (stage == TRAIN_STAGE_SHORT_SCALAR)
     {
         uint plane = group * 4 + gl_SubgroupID;
         if (plane < p.count / p.spatial) { scalarPlane(plane, lane, batches); }
         return;
     }
-    if (stage == 1 || stage == 3 || stage == 17)
+    if (stage == TRAIN_STAGE_SMALL_ALIGNED || stage == TRAIN_STAGE_MEDIUM || stage == TRAIN_STAGE_REGISTER_REDUCE)
     {
         uint plane = group * Planes + gl_SubgroupID;
         if (plane < p.count / p.spatial) { reducePlane(plane, lane, batches, width); }
@@ -568,15 +570,16 @@ void main()
     {
         group = p.counterHigh - 1 - group;
     }
-    bool contiguous = stage != 2 && batches >= 32 && p.spatial <= 1024;
+    bool contiguous = stage != TRAIN_STAGE_SMALL_ALIGNED_TAIL && batches >= 32 && p.spatial <= 1024;
     uint channel = contiguous ? group % p.channels : group / p.counterLow;
-    uint firstBatch = contiguous ? group / p.channels : (group % p.counterLow) * (stage == 2 ? Planes : 1);
+    uint batchStride = stage == TRAIN_STAGE_SMALL_ALIGNED_TAIL ? Planes : 1;
+    uint firstBatch = contiguous ? group / p.channels : (group % p.counterLow) * batchStride;
     if (gl_SubgroupID == 0) { merge(channel, firstBatch, lane, batches); }
     barrier();
-    if (stage == 9 || stage == 15)
+    if (stage == TRAIN_STAGE_SHORT_SCALAR_TAIL || stage == TRAIN_STAGE_SHORT_AFFINE_GRADIENT)
     {
         vec2 affine = moments[VKDNN_INDEX(p.channels * batches + channel)].xy;
-        if (stage == 15 && ((p.offset[0] | p.offset[1]) & 3u) == 0 && p.alpha == 1 && p.beta == 0)
+        if (stage == TRAIN_STAGE_SHORT_AFFINE_GRADIENT && ((p.offset[0] | p.offset[1]) & 3u) == 0 && p.alpha == 1 && p.beta == 0)
         {
             uint start = (firstBatch * p.channels + channel) * p.spatial;
             uint head = (4 - (start & 3u)) & 3u;
@@ -601,7 +604,7 @@ void main()
         }
         return;
     }
-    if (stage == 4)
+    if (stage == TRAIN_STAGE_MEDIUM_TAIL)
     {
         vec2 affine = moments[VKDNN_INDEX(p.channels * batches + channel)].xy;
         for (uint j = gl_LocalInvocationIndex; j < width; j += 128) { apply((firstBatch * p.channels + channel) * width + j, affine); }

@@ -2,9 +2,9 @@
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint op = 61;
-const uint gate = 61, gateGrad = 62, linear = 63, linearDX = 64, linearDW = 65, narrow = 66, narrowDX = 67, narrowDW = 68, wideDX = 69;
+layout(constant_id = 0) const uint op = MOE_EXPERT_GATE;
 layout(std430, binding = 0) readonly buffer A { float a[]; };
 layout(std430, binding = 1) readonly buffer B { float b[]; };
 layout(std430, binding = 2) readonly buffer Offsets { int offsets[]; };
@@ -71,12 +71,11 @@ layout(std430, binding = 1) readonly buffer VB { vec4 vb[]; };
 layout(std430, binding = 3) writeonly buffer VD { vec4 vd[]; };
 #define AX(i) va[VKDNN_INDEX((p.ao + (i)) / 4)]
 #define BY(i) vb[VKDNN_INDEX((p.bo + (i)) / 4)]
-const uint panelForward = 70, panelDX = 71, panelDW = 72, panelShort = 73, panelWideDX = 74;
 shared vec4 partA[64], partB[64];
 void panel(uint block, uint lane)
 {
     uint k = p.inner, n = p.width, channels = n * (1 + p.gated);
-    if (op == panelDW)
+    if (op == MOE_EXPERT_PANEL_DW)
     {
         // Each lane owns a 4 by 4 weight gradient tile. Empty experts write zeros.
         uint tile = block / (k / 32);
@@ -107,10 +106,10 @@ void panel(uint block, uint lane)
         }
         return;
     }
-    const bool dx = op == panelDX || op == panelWideDX;
-    const uint lanes = op == panelWideDX ? 8 : 4;
+    const bool dx = op == MOE_EXPERT_PANEL_DX || op == MOE_EXPERT_PANEL_WIDE_DX;
+    const uint lanes = op == MOE_EXPERT_PANEL_WIDE_DX ? 8 : 4;
     uint tiles = dx ? k / (4 * lanes) : n / 8;
-    const uint height = op == panelForward ? 8 : 4;
+    const uint height = op == MOE_EXPERT_PANEL ? 8 : 4;
     uint t = block / tiles;
     if (t >= p.rows / height + p.experts)
     {
@@ -219,7 +218,6 @@ void panel(uint block, uint lane)
         }
     }
 }
-const uint product = 75, productDX = 76, productDW = 77;
 shared vec4 leftPanel[64][8], rightPanel[64][8];
 #ifdef EXPERT_JOINT
 layout(std430, binding = 4) writeonly buffer GradWeights { vec4 gradWeights[]; };
@@ -234,7 +232,7 @@ layout(std430, binding = 5) readonly buffer InputRows { vec4 inputRows[]; };
 #endif
 void expertProduct(uint block, uint lane, bool dx, bool dw)
 {
-    uint cols = op == product ? p.width : p.inner;
+    uint cols = op == MOE_EXPERT_PRODUCT ? p.width : p.inner;
     uint tiles = cols / 32, t = block / tiles, col = block % tiles * 32;
     uint tx = lane % 8, ty = lane / 8;
     uint e, first, last, valid, start = 0, end = dx ? p.width : p.inner;
@@ -303,7 +301,7 @@ void expertProduct(uint block, uint lane, bool dx, bool dw)
         {
             l4 = transpose(l4);
         }
-        if (op == product)
+        if (op == MOE_EXPERT_PRODUCT)
         {
             r4 = transpose(r4);
         }
@@ -317,7 +315,7 @@ void expertProduct(uint block, uint lane, bool dx, bool dw)
             {
                 leftPanel[bank + tx * 4 + j][ty ^ tx] = l4[j];
             }
-            if (op == product)
+            if (op == MOE_EXPERT_PRODUCT)
             {
                 rightPanel[bank + tx * 4 + j][ty ^ tx] = r4[j];
             }
@@ -329,7 +327,7 @@ void expertProduct(uint block, uint lane, bool dx, bool dw)
         barrier();
         [[unroll]] for (uint u = 0; u < 32; u++)
         {
-            vec4 l = leftPanel[bank + u][dw ? ty : ty ^ (u / 4)], v = rightPanel[bank + u][op == product ? tx ^ (u / 4) : tx];
+            vec4 l = leftPanel[bank + u][dw ? ty : ty ^ (u / 4)], v = rightPanel[bank + u][op == MOE_EXPERT_PRODUCT ? tx ^ (u / 4) : tx];
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
                 z[j] = fma(vec4(l[j]), v, z[j]);
@@ -375,17 +373,17 @@ void main()
     }
     return;
 #endif
-    if (op >= product)
+    if (op >= MOE_EXPERT_PRODUCT)
     {
-        expertProduct(block, lane, op == productDX, op == productDW);
+        expertProduct(block, lane, op == MOE_EXPERT_PRODUCT_DX, op == MOE_EXPERT_PRODUCT_DW);
         return;
     }
-    if (op >= panelForward)
+    if (op >= MOE_EXPERT_PANEL)
     {
         panel(block, lane);
         return;
     }
-    if (op == gate && p.width == 4)
+    if (op == MOE_EXPERT_GATE && p.width == 4)
     {
         uint i = block * 64 + lane;
         if (i >= p.rows / 4) { return; }
@@ -396,7 +394,7 @@ void main()
         vd[VKDNN_INDEX(p.od / 4 + i)] = u * s * v;
         return;
     }
-    if (op == gate || op == gateGrad)
+    if (op == MOE_EXPERT_GATE || op == MOE_EXPERT_GATE_GRADIENT)
     {
         uint i = block * 64 + lane;
         if (i >= p.rows)
@@ -404,7 +402,7 @@ void main()
             return;
         }
         float u = X(2 * i), v = X(2 * i + 1), s = sigmoid(u);
-        if (op == gate)
+        if (op == MOE_EXPERT_GATE)
         {
             OUT(i) = u * s * v;
         }
@@ -417,7 +415,7 @@ void main()
         return;
     }
     uint n = p.width, k = p.inner, channels = n * (1 + p.gated);
-    if (op == narrowDW)
+    if (op == MOE_EXPERT_NARROW_DW)
     {
         uint i = block * 64 + lane;
         if (i >= p.experts * channels * k)
@@ -434,9 +432,9 @@ void main()
         OUT(i) = acc;
         return;
     }
-    if (op == narrowDX || op == wideDX)
+    if (op == MOE_EXPERT_NARROW_DX || op == MOE_EXPERT_WIDE_DX)
     {
-        const uint span = op == wideDX ? 8 : 2;
+        const uint span = op == MOE_EXPERT_WIDE_DX ? 8 : 2;
         uint tiles = (k + span - 1) / span, row = block / tiles, col = block % tiles * span + lane % span;
         if (row >= p.rows)
         {
@@ -472,7 +470,7 @@ void main()
         }
         return;
     }
-    if (op == narrow)
+    if (op == MOE_EXPERT_NARROW)
     {
         uint row = block / n, col = block % n;
         if (row >= p.rows)
@@ -509,8 +507,8 @@ void main()
         }
         return;
     }
-    bool dw = op == linearDW, dx = op == linearDX;
-    uint cols = op == linear ? n : k;
+    bool dw = op == MOE_EXPERT_LINEAR_DW, dx = op == MOE_EXPERT_LINEAR_DX;
+    uint cols = op == MOE_EXPERT_LINEAR ? n : k;
     uint tiles = (cols + 15) / 16;
     uint t = block / tiles, col = block % tiles * 16;
     uint e, first, limit, begin = 0, end = k;
@@ -607,7 +605,7 @@ void main()
             {
                 tileA[r][c] = left;
             }
-            if (op == linear)
+            if (op == MOE_EXPERT_LINEAR)
             {
                 tileB[c][r] = right;
                 if (p.gated != 0)
@@ -628,7 +626,7 @@ void main()
             {
                 float l = tileA[y + i][j];
                 u[i] += l * z;
-                if (op == linear && p.gated != 0)
+                if (op == MOE_EXPERT_LINEAR && p.gated != 0)
                 {
                     v[i] += l * vec2(tileV[j][x], tileV[j][x + 1]);
                 }
@@ -644,7 +642,7 @@ void main()
             {
                 continue;
             }
-            if (op == linear)
+            if (op == MOE_EXPERT_LINEAR)
             {
                 project(row * n + c, row < validEnd ? u[i][j] : 0, row < validEnd ? v[i][j] : 0);
             }

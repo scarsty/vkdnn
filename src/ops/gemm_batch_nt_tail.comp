@@ -1,21 +1,13 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-const uint VKDNN_GEMM_NT_TAIL_BASE = 0u;
-const uint VKDNN_GEMM_NT_TAIL_PACKED_PANEL = 1u;
-const uint VKDNN_GEMM_NT_TAIL_REDUCE = 2u;
-const uint VKDNN_GEMM_NT_TAIL_PACKED_TAIL = 3u;
-const uint VKDNN_GEMM_NT_TAIL_COLUMN_MAJOR = 4u;
-const uint VKDNN_GEMM_NT_TAIL_WIDE_DEPTH = 5u;
-const uint VKDNN_GEMM_NT_TAIL_SWAP_INPUTS = 6u;
-const uint VKDNN_GEMM_NT_TAIL_HALF_PANEL = 7u;
-const uint VKDNN_GEMM_NT_TAIL_HALF_PANEL_SWAP = 8u;
 
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint rawMode = 0;
-const uint mode = rawMode == 0u ? VKDNN_GEMM_NT_TAIL_BASE : rawMode == 2u ? VKDNN_GEMM_NT_TAIL_PACKED_PANEL : rawMode == 3u ? VKDNN_GEMM_NT_TAIL_REDUCE : rawMode == 4u ? VKDNN_GEMM_NT_TAIL_PACKED_TAIL : rawMode == 5u ? VKDNN_GEMM_NT_TAIL_COLUMN_MAJOR : rawMode == 6u ? VKDNN_GEMM_NT_TAIL_WIDE_DEPTH : rawMode == 7u ? VKDNN_GEMM_NT_TAIL_SWAP_INPUTS : rawMode == 8u ? VKDNN_GEMM_NT_TAIL_HALF_PANEL : VKDNN_GEMM_NT_TAIL_HALF_PANEL_SWAP;
-const bool wideA = mode != VKDNN_GEMM_NT_TAIL_BASE;
+const uint mode = rawMode;
+const bool wideA = mode != GEMM_NT_TAIL_BASE;
 layout(binding = 1) readonly buffer A { float a[]; };
 layout(binding = 0) readonly buffer B { vec4 b[]; };
 layout(binding = 2) buffer C { float c[]; };
@@ -28,16 +20,16 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-const uint packedWidth = mode == VKDNN_GEMM_NT_TAIL_PACKED_TAIL ? 10 : 8;
-const uint depth = mode >= VKDNN_GEMM_NT_TAIL_WIDE_DEPTH ? 8 : 16;
-shared vec4 wide[depth][mode >= VKDNN_GEMM_NT_TAIL_PACKED_PANEL && mode <= VKDNN_GEMM_NT_TAIL_PACKED_TAIL ? packedWidth : 16];
-shared float narrow[depth][mode >= VKDNN_GEMM_NT_TAIL_PACKED_PANEL ? 65 : 32];
+const uint packedWidth = mode == GEMM_NT_TAIL_PACKED_TAIL ? 10 : 8;
+const uint depth = mode >= GEMM_NT_TAIL_WIDE_DEPTH ? 8 : 16;
+shared vec4 wide[depth][mode >= GEMM_NT_TAIL_PACKED_PANEL && mode <= GEMM_NT_TAIL_PACKED_TAIL ? packedWidth : 16];
+shared float narrow[depth][mode >= GEMM_NT_TAIL_PACKED_PANEL ? 65 : 32];
 layout(binding = 1) readonly buffer PackedB { vec4 pb[]; };
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
     // TN with aligned dot products. Each lane computes a 5 by 5 patch.
-    if (mode == VKDNN_GEMM_NT_TAIL_PACKED_TAIL)
+    if (mode == GEMM_NT_TAIL_PACKED_TAIL)
     {
         uint tiles = (p.n + 39) / 40, image = gl_WorkGroupID.y / tiles, row = gl_WorkGroupID.x * 40, col = (gl_WorkGroupID.y % tiles) * 40;
         float acc[25];
@@ -88,11 +80,11 @@ void main()
     }
     // Modes 8 and 9 halve the 64-row panel. The exchanged layouts restore
     // output order when storing each 40-column strip.
-    if (mode >= VKDNN_GEMM_NT_TAIL_COLUMN_MAJOR)
+    if (mode >= GEMM_NT_TAIL_COLUMN_MAJOR)
     {
-        const bool swapInputs = mode == VKDNN_GEMM_NT_TAIL_SWAP_INPUTS;
-        const uint vectors = mode >= VKDNN_GEMM_NT_TAIL_HALF_PANEL ? 8 : 16;
-        const uint outputs = mode >= VKDNN_GEMM_NT_TAIL_HALF_PANEL ? 5 : 10;
+        const bool swapInputs = mode == GEMM_NT_TAIL_SWAP_INPUTS;
+        const uint vectors = mode >= GEMM_NT_TAIL_HALF_PANEL ? 8 : 16;
+        const uint outputs = mode >= GEMM_NT_TAIL_HALF_PANEL ? 5 : 10;
         uint cols = swapInputs ? p.m : p.n;
         uint left = swapInputs ? p.ldb : p.lda, right = swapInputs ? p.lda : p.ldb;
         uint tiles = (cols + 39) / 40, image = gl_WorkGroupID.y / tiles, row = gl_WorkGroupID.x * vectors, col = (gl_WorkGroupID.y % tiles) * 40;
@@ -113,7 +105,7 @@ void main()
             [[unroll]] for (uint j = 0; j < depth * 5 / 8; j++)
             {
                 uint k = lane % vectors, offset = lane / vectors + j * (64 / vectors);
-                if (mode >= VKDNN_GEMM_NT_TAIL_WIDE_DEPTH)
+                if (mode >= GEMM_NT_TAIL_WIDE_DEPTH)
                 {
                     if (j < 4)
                     {
@@ -126,7 +118,7 @@ void main()
                         offset = lane % 8 + 32;
                     }
                 }
-                uint idx = mode == VKDNN_GEMM_NT_TAIL_COLUMN_MAJOR ? (col + offset) * right + base + k : (base + k) * right + col + offset;
+                uint idx = mode == GEMM_NT_TAIL_COLUMN_MAJOR ? (col + offset) * right + base + k : (base + k) * right + col + offset;
                 narrow[k][offset] = base + k < p.k && col + offset < cols ? a[VKDNN_INDEX(rhs + idx)] : 0;
             }
             barrier();
@@ -161,7 +153,7 @@ void main()
         return;
     }
     // A packed 32-row slab paired with a masked panel of up to 64 columns.
-    if (mode >= VKDNN_GEMM_NT_TAIL_PACKED_PANEL)
+    if (mode >= GEMM_NT_TAIL_PACKED_PANEL)
     {
         uint tilesN = (p.n + 63) / 64;
         uint image = gl_WorkGroupID.y / tilesN;
@@ -179,7 +171,7 @@ void main()
             }
             [[unroll]] for (uint j = 0; j < 16; j++)
             {
-                if (mode == VKDNN_GEMM_NT_TAIL_REDUCE)
+                if (mode == GEMM_NT_TAIL_REDUCE)
                 {
                     uint k = lane % 16, offset = lane / 16 + j * 4;
                     narrow[k][offset] = base + k < p.k && col + offset < p.n ? a[VKDNN_INDEX(startB + (col + offset) * p.ldb + base + k)] : 0;

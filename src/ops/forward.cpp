@@ -171,7 +171,7 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
     p.oh = yd->h;
     p.ow = yd->w;
     p.outputC = yd->c;
-    if (p.op < 2 || p.op == 4 || p.op == 5)
+    if (p.op < computeValue(ComputeOperation::SoftmaxForward) || p.op == computeValue(ComputeOperation::Elementwise) || p.op == computeValue(ComputeOperation::SetTensor))
     {
         p.count = yd->count;
     }
@@ -185,8 +185,8 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
         p.count = xd->n * xd->h * xd->w;
     }
     size_t xBytes = size_t(xd->count) * 4;
-    if (p.op == 5) { xBytes = 0; }
-    if ((p.op == 0 || p.op == 4) && p.alpha == 0) { xBytes = 0; }
+    if (p.op == computeValue(ComputeOperation::SetTensor)) { xBytes = 0; }
+    if ((p.op == 0 || p.op == computeValue(ComputeOperation::Elementwise)) && p.alpha == 0) { xBytes = 0; }
     return mapStatus(runtimeCompute(handle->device, x, xBytes, y, size_t(yd->count) * 4, p, allowExactInPlace));
 }
 vkdnnStatus_t convolutionShape(vkdnnConvolutionDescriptor_t p, vkdnnTensorDescriptor_t x,
@@ -351,7 +351,9 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
     }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD) { return specializedConvolution(x, f, p, algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED ? 2 : 1); }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3) { return p->groups == 1; }
-    if (algo == 8 || algo == 32 || algo == 64) { return groups <= 65535; }
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8
+        || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32
+        || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64) { return groups <= 65535; }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64)
     {
         uint64_t dispatchGroups = uint64_t(f->count) / 5 * 32;
@@ -362,13 +364,13 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
             && dispatchGroups <= 65535;
     }
     if (!specializedConvolution(x, f, p)) { return false; }
-    if (algo == 259) { return uint64_t((f->k + 15) / 16) * ((f->c * 9 + 31) / 32) * 32 <= 65535; }
-    if (algo == 260) { return uint64_t((f->k + 15) / 16) * ((f->c * 9 + 31) / 32) * 64 <= 65535; }
-    if (algo == 128) { return uint64_t(f->count) / 3 * 8 <= 65535; }
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32) { return uint64_t((f->k + 15) / 16) * ((f->c * 9 + 31) / 32) * 32 <= 65535; }
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64) { return uint64_t((f->k + 15) / 16) * ((f->c * 9 + 31) / 32) * 64 <= 65535; }
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_3X3) { return uint64_t(f->count) / 3 * 8 <= 65535; }
     uint32_t splits = 32;
-    if (algo == 257) { splits = 8; }
-    else if (algo == 258) { splits = 64; }
-    else if (algo != 256) { return false; }
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_8) { splits = 8; }
+    else if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_64) { splits = 64; }
+    else if (algo != VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_32) { return false; }
     return uint64_t((f->k + 3) / 4) * f->c * 3 * splits <= 65535;
 }
 }    //namespace
@@ -385,7 +387,7 @@ vkdnnStatus_t vkdnnGetConvolutionBackwardDataWorkspaceSize(vkdnnHandle_t handle,
             if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH)
             {
                 auto q = backwardParams(x, f, p, y, 1);
-                q.nan = uint32_t(algo);
+                q.nan = algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL ? CONV_ALGO_POINT_PANEL : CONV_ALGO_POINT_BATCH;
                 s = mapStatus(runtimeCheckPointPanel(handle->device, q));
                 if (s != VKDNN_STATUS_SUCCESS) { return s; }
             }
@@ -406,7 +408,7 @@ vkdnnStatus_t vkdnnGetConvolutionBackwardFilterWorkspaceSize(vkdnnHandle_t handl
             {
                 auto q = backwardParams(x, f, p, y, 2);
                 q.count = f->count;
-                q.nan = uint32_t(algo);
+                q.nan = CONV_ALGO_POINT_BATCH_FILTER;
                 s = mapStatus(runtimeCheckPointPanel(handle->device, q));
                 if (s != VKDNN_STATUS_SUCCESS) { return s; }
             }
@@ -427,10 +429,13 @@ vkdnnStatus_t vkdnnConvolutionBackwardData(vkdnnHandle_t handle, const void* alp
             (void)workspaceBytes;
             auto q = backwardParams(x, f, p, y, 1);
             q.nan = uint32_t(algo);
-            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0) { q.nan = 300; }
-            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_1) { q.nan = 301; }
-            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT) { q.nan = 306; }
-            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING) { q.nan = 307; }
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER) { q.nan = CONV_ALGO_GATHER; }
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL) { q.nan = CONV_ALGO_POINT_PANEL; }
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH) { q.nan = CONV_ALGO_POINT_BATCH; }
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_0) { q.nan = CONV_ALGO_DX_GATHER; }
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_1) { q.nan = CONV_ALGO_DX_GATHER; }
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT) { q.nan = CONV_ALGO_FFT; }
+            if (algo == VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING) { q.nan = CONV_ALGO_FUSED_TRANSFORM; }
             q.count = x->count;
             return backwardExecute(handle, alpha, beta, weights, size_t(f->count) * 4, dy, size_t(y->count) * 4, dx, size_t(x->count) * 4, q);
         });
@@ -448,13 +453,16 @@ vkdnnStatus_t vkdnnConvolutionBackwardFilter(vkdnnHandle_t handle, const void* a
             (void)workspaceBytes;
             auto q = backwardParams(x, f, p, y, 2);
             q.nan = uint32_t(algo);
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0) { q.nan = 302; }
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1) { q.nan = 303; }
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3) { q.nan = 304; }
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT) { q.nan = 306; }
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING) { q.nan = 307; }
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED) { q.nan = 305; }
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD) { q.nan = 308; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER) { q.nan = CONV_ALGO_GATHER; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP) { q.nan = CONV_ALGO_POINT_DW_SUBGROUP; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH) { q.nan = CONV_ALGO_POINT_BATCH_FILTER; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0) { q.nan = CONV_ALGO_DW_DIRECT; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1) { q.nan = CONV_ALGO_DW_WIDE; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3) { q.nan = CONV_ALGO_DW_SLIM; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT) { q.nan = CONV_ALGO_FFT; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING) { q.nan = CONV_ALGO_FUSED_TRANSFORM; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED) { q.nan = CONV_ALGO_DIRECT_FALLBACK; }
+            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD) { q.nan = CONV_ALGO_DIRECT_FALLBACK; }
             q.count = f->count;
             return backwardExecute(handle, alpha, beta, input, size_t(x->count) * 4, dy, size_t(y->count) * 4, dw, size_t(f->count) * 4, q);
         });
@@ -515,35 +523,42 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
                 {
                     switch (algorithm)
                     {
-                    case 1: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_DIRECT; break;
-                    case 15: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM; break;
-                    case 20: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_GEMM; break;
-                    case 23: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM; break;
-                    case 306: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_FFT; break;
-                    case 307: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING; break;
-                    case 18: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD; break;
-                    case 22: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED; break;
+                    case CONV_ALGO_DIRECT: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_DIRECT; break;
+                    case CONV_ALGO_FORWARD_LOCAL: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM; break;
+                    case CONV_ALGO_FORWARD_STRIDE2: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_GEMM; break;
+                    case CONV_ALGO_FORWARD_PANEL_BATCH: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM; break;
+                    case CONV_ALGO_FFT: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_FFT; break;
+                    case CONV_ALGO_FUSED_TRANSFORM: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING; break;
+                    case CONV_ALGO_FORWARD_WINOGRAD: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD; break;
+                    case CONV_ALGO_FORWARD_PANEL_WIDE: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED; break;
+                    case CONV_ALGO_POINT_PANEL: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL; break;
+                    case CONV_ALGO_POINT_BATCH: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH; break;
                     }
                 }
-                else if (algorithm == 1) { algorithm = 100; }
-                else if (algorithm == 300 || algorithm == 302) { algorithm = 0; }
-                else if (algorithm == 301 || algorithm == 303) { algorithm = 1; }
-                else if (algorithm == 304) { algorithm = 3; }
-                else if (algorithm == 305) { algorithm = 5; }
-                else if (algorithm == 308) { algorithm = 4; }
-                else if (algorithm == 306) { algorithm = 2; }
-                else if (algorithm == 307)
+                else if (algorithm == CONV_ALGO_DIRECT) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER; }
+                else if (algorithm == CONV_ALGO_DX_GATHER) { algorithm = VKDNN_CONVOLUTION_BWD_DATA_ALGO_0; }
+                else if (algorithm == CONV_ALGO_DW_DIRECT) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0; }
+                else if (algorithm == CONV_ALGO_DX_PACKED) { algorithm = VKDNN_CONVOLUTION_BWD_DATA_ALGO_1; }
+                else if (algorithm == CONV_ALGO_DW_WIDE) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1; }
+                else if (algorithm == CONV_ALGO_DW_SLIM) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3; }
+                else if (algorithm == CONV_ALGO_WINOGRAD) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED; }
+                else if (algorithm == CONV_ALGO_DIRECT_FALLBACK) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER; }
+                else if (algorithm == CONV_ALGO_FFT) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT; }
+                else if (algorithm == CONV_ALGO_FUSED_TRANSFORM)
                 {
-                    algorithm = 3;
-                    if (operation == 2) { algorithm = 6; }
+                    algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD;
                 }
+                else if (operation == 2 && algorithm == CONV_ALGO_DW_THREE_TAP8) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8; }
+                else if (operation == 2 && algorithm == CONV_ALGO_DW_THREE_TAP32) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32; }
+                else if (operation == 2 && algorithm == CONV_ALGO_DW_THREE_TAP64) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64; }
                 if (operation == 1 && !dataAlgorithm(static_cast<vkdnnConvolutionBwdDataAlgo_t>(algorithm), x, f, p)) { continue; }
                 if (operation == 2 && !filterAlgorithm(static_cast<vkdnnConvolutionBwdFilterAlgo_t>(algorithm), x, f, p)) { continue; }
                 result.algo = static_cast<decltype(result.algo)>(algorithm);
                 result.status = VKDNN_STATUS_SUCCESS;
                 result.time = float(timing.second / 1000);
                 result.determinism = VKDNN_DETERMINISTIC;
-                if (operation != 0 && (algorithm == 0 || (operation == 2 && algorithm == 3))) { result.determinism = VKDNN_NON_DETERMINISTIC; }
+                if (operation != 0 && (algorithm == (operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0)
+                    || (operation == 2 && algorithm == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3))) { result.determinism = VKDNN_NON_DETERMINISTIC; }
                 result.mathType = VKDNN_DEFAULT_MATH;
                 results[count++] = result;
             }
@@ -586,7 +601,7 @@ vkdnnStatus_t vkdnnConvolutionBackwardBias(vkdnnHandle_t handle, const void* alp
         {
             if (!tensor(y) || !tensor(b) || b->n != 1 || b->h != 1 || b->w != 1 || b->c != y->c) { return VKDNN_STATUS_BAD_PARAM; }
             ConvolutionParams q{};
-            q.op = 3;
+            q.op = uint32_t(ConvolutionOperation::Bias);
             q.count = b->count;
             q.n = y->n;
             q.k = y->c;
@@ -606,7 +621,7 @@ vkdnnStatus_t vkdnnPoolingBackward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_
             int h, w;
             if (!outputDim(p, x, h, w) || y->n != x->n || y->c != x->c || y->h != uint32_t(h) || y->w != uint32_t(w)) { return VKDNN_STATUS_BAD_PARAM; }
             ConvolutionParams q{};
-            q.op = 4;
+            q.op = convolutionOperationValue(ConvolutionOperation::Pool);
             q.count = x->count;
             q.h = x->h;
             q.w = x->w;
@@ -836,7 +851,7 @@ vkdnnStatus_t vkdnnAddTensor(vkdnnHandle_t handle, const void* alpha, vkdnnTenso
                 return VKDNN_STATUS_BAD_PARAM;
             }
             ComputeParams p{};
-            p.op = 4;
+            p.op = computeValue(ComputeOperation::Elementwise);
             return execute(handle, alpha, a, x, beta, c, y, p);
         });
 }
@@ -961,7 +976,7 @@ vkdnnStatus_t vkdnnGetConvolutionForwardWorkspaceSize(vkdnnHandle_t handle, vkdn
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH)
             {
                 auto q = backwardParams(x, f, p, y, 0);
-                q.nan = uint32_t(algo);
+                q.nan = algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL ? CONV_ALGO_POINT_PANEL : CONV_ALGO_POINT_BATCH;
                 s = mapStatus(runtimeCheckPointPanel(handle->device, q));
                 if (s != VKDNN_STATUS_SUCCESS) { return s; }
             }
@@ -1018,14 +1033,15 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
             q.dw = p->dw;
             q.groups = p->groups;
             q.mode = p->mode;
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL || algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH) { q.nan = uint32_t(algo); }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM) { q.nan = 15; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_GEMM) { q.nan = 20; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT) { q.nan = 306; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING) { q.nan = 307; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM) { q.nan = 23; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && (f->h != 5 || q.alpha != 0)) { q.nan = 18; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) { q.nan = 22; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL) { q.nan = CONV_ALGO_POINT_PANEL; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH) { q.nan = CONV_ALGO_POINT_BATCH; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM) { q.nan = CONV_ALGO_FORWARD_LOCAL; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_GEMM) { q.nan = CONV_ALGO_FORWARD_STRIDE2; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT) { q.nan = CONV_ALGO_FFT; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING) { q.nan = CONV_ALGO_FUSED_TRANSFORM; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM) { q.nan = CONV_ALGO_FORWARD_PANEL_BATCH; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && (f->h != 5 || q.alpha != 0)) { q.nan = CONV_ALGO_FORWARD_WINOGRAD; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) { q.nan = CONV_ALGO_FORWARD_PANEL_WIDE; }
             size_t xb = 0, fb = 0;
             if (q.alpha != 0)
             {
@@ -1135,15 +1151,15 @@ static vkdnnStatus_t concatChannels(vkdnnHandle_t handle, int count, const vkdnn
 vkdnnStatus_t vkdnnConcatChannelsForwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output) { return concatChannels(handle, count, inputs, output, 0, false); }
 vkdnnStatus_t vkdnnConcatChannelsBackwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output, float beta) { return concatChannels(handle, count, inputs, output, beta, true); }
 
-static vkdnnStatus_t spatialPool(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView pooled, const float* phase, float beta, unsigned op)
+static vkdnnStatus_t spatialPool(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView pooled, const float* phase, float beta, SpatialOperation op)
 {
     return guarded(handle, [&]
         {
             auto full = viewCount(image), small = viewCount(pooled);
             if (!full || !small || pooled.n != image.n || pooled.c != image.c || pooled.h != (image.h + 1) / 2 || pooled.w != (image.w + 1) / 2) { return VKDNN_STATUS_BAD_PARAM; }
-            bool back = op % 2 != 0;
+            bool back = op == SpatialOperation::BlurPoolBackward || op == SpatialOperation::ApsBackward;
             SpatialParams p{};
-            p.op = op;
+            p.op = uint32_t(op);
             p.count = back ? full : small;
             p.n = image.n;
             p.c = image.c;
@@ -1151,14 +1167,14 @@ static vkdnnStatus_t spatialPool(vkdnnHandle_t handle, vkdnnTensorView image, vk
             p.w = image.w;
             p.beta = beta;
             const void* addr[] = { back ? pooled.gradient : image.data, back ? image.gradient : pooled.data, phase, nullptr };
-            size_t sizes[] = { back ? small : full, back ? full : small, op >= 2 ? size_t(image.n) : 0, 0 };
+            size_t sizes[] = { back ? small : full, back ? full : small, op == SpatialOperation::ApsForward || op == SpatialOperation::ApsBackward ? size_t(image.n) : 0, 0 };
             return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
         });
 }
-vkdnnStatus_t vkdnnBlurPoolForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y) { return spatialPool(h, x, y, nullptr, 0, 0); }
-vkdnnStatus_t vkdnnBlurPoolBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float beta) { return spatialPool(h, x, y, nullptr, beta, 1); }
-vkdnnStatus_t vkdnnApsForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float* phase) { return spatialPool(h, x, y, phase, 0, 2); }
-vkdnnStatus_t vkdnnApsBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, const float* phase, float beta) { return spatialPool(h, x, y, phase, beta, 3); }
+vkdnnStatus_t vkdnnBlurPoolForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y) { return spatialPool(h, x, y, nullptr, 0, SpatialOperation::BlurPoolForward); }
+vkdnnStatus_t vkdnnBlurPoolBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float beta) { return spatialPool(h, x, y, nullptr, beta, SpatialOperation::BlurPoolBackward); }
+vkdnnStatus_t vkdnnApsForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float* phase) { return spatialPool(h, x, y, phase, 0, SpatialOperation::ApsForward); }
+vkdnnStatus_t vkdnnApsBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, const float* phase, float beta) { return spatialPool(h, x, y, phase, beta, SpatialOperation::ApsBackward); }
 vkdnnStatus_t vkdnnRopeEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, const float* cosTable, const float* sinTable, int position, int interleaved, int transpose)
 {
     return guarded(handle, [&]
@@ -1180,15 +1196,15 @@ vkdnnStatus_t vkdnnRopeEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTens
         });
 }
 
-static vkdnnStatus_t tokenLayout(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y, const float* cls, float beta, float betaCls, unsigned op)
+static vkdnnStatus_t tokenLayout(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y, const float* cls, float beta, float betaCls, SpatialOperation op)
 {
     return guarded(handle, [&]
         {
             auto nx = viewCount(x), ny = viewCount(y);
-            if (!nx || !ny || x.c != 1 || y.c != 1 || x.w != y.w || x.n != y.n || y.h != (op <= 8 ? x.h + 1 : 1)) { return VKDNN_STATUS_BAD_PARAM; }
-            bool back = op == 8 || op == 10;
+            if (!nx || !ny || x.c != 1 || y.c != 1 || x.w != y.w || x.n != y.n || y.h != (op == SpatialOperation::PrependTokenForward || op == SpatialOperation::PrependTokenBackward ? x.h + 1 : 1)) { return VKDNN_STATUS_BAD_PARAM; }
+            bool back = op == SpatialOperation::PrependTokenBackward || op == SpatialOperation::FirstTokenBackward;
             SpatialParams p{};
-            p.op = op;
+            p.op = uint32_t(op);
             p.w = x.w;
             p.h = x.h;
             p.n = x.n;
@@ -1197,11 +1213,11 @@ static vkdnnStatus_t tokenLayout(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnT
             p.count = back ? nx : ny;
             p.position = back && x.gradient != nullptr;
             p.interleaved = cls != nullptr;
-            if (op == 8 && !x.gradient && !cls) { return VKDNN_STATUS_BAD_PARAM; }
+            if (op == SpatialOperation::PrependTokenBackward && !x.gradient && !cls) { return VKDNN_STATUS_BAD_PARAM; }
             const void* addr[] = { back ? y.gradient : x.data, back ? x.gradient : y.data, cls, nullptr };
             size_t sizes[] = { back ? ny : nx, back ? nx : ny, cls ? size_t(x.w) : 0, 0 };
-            if (op == 7 && !cls) { return VKDNN_STATUS_BAD_PARAM; }
-            if (op == 8 && !x.gradient)
+            if (op == SpatialOperation::PrependTokenForward && !cls) { return VKDNN_STATUS_BAD_PARAM; }
+            if (op == SpatialOperation::PrependTokenBackward && !x.gradient)
             {
                 sizes[1] = 0;
                 p.count = x.w;
@@ -1209,10 +1225,10 @@ static vkdnnStatus_t tokenLayout(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnT
             return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
         });
 }
-vkdnnStatus_t vkdnnPrependTokenForwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* cls, vkdnnTensorView y) { return tokenLayout(h, x, y, cls, 0, 0, 7); }
-vkdnnStatus_t vkdnnPrependTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, float* cls, vkdnnTensorView y, float beta, float betaCls) { return tokenLayout(h, x, y, cls, beta, betaCls, 8); }
-vkdnnStatus_t vkdnnFirstTokenForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y) { return tokenLayout(h, x, y, nullptr, 0, 0, 9); }
-vkdnnStatus_t vkdnnFirstTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float beta) { return tokenLayout(h, x, y, nullptr, beta, 0, 10); }
+vkdnnStatus_t vkdnnPrependTokenForwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* cls, vkdnnTensorView y) { return tokenLayout(h, x, y, cls, 0, 0, SpatialOperation::PrependTokenForward); }
+vkdnnStatus_t vkdnnPrependTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, float* cls, vkdnnTensorView y, float beta, float betaCls) { return tokenLayout(h, x, y, cls, beta, betaCls, SpatialOperation::PrependTokenBackward); }
+vkdnnStatus_t vkdnnFirstTokenForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y) { return tokenLayout(h, x, y, nullptr, 0, 0, SpatialOperation::FirstTokenForward); }
+vkdnnStatus_t vkdnnFirstTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float beta) { return tokenLayout(h, x, y, nullptr, beta, 0, SpatialOperation::FirstTokenBackward); }
 
 vkdnnStatus_t vkdnnLinearForwardEx(vkdnnHandle_t handle, uint32_t rows, uint32_t depth, uint32_t cols, const float* input, const float* weight, const float* bias, float* output)
 {
@@ -1227,7 +1243,7 @@ vkdnnStatus_t vkdnnLinearForwardEx(vkdnnHandle_t handle, uint32_t rows, uint32_t
                 return VKDNN_STATUS_NOT_SUPPORTED;
             }
             SpatialParams p{};
-            p.op = uint32_t(SpatialOperation::LinearForward);
+            p.op = spatialValue(SpatialOperation::LinearForward);
             p.count = rows * cols;
             p.h = rows;
             p.w = cols;
@@ -1246,7 +1262,7 @@ vkdnnStatus_t vkdnnL1LossMeanForwardEx(vkdnnHandle_t handle, size_t count, const
                 return VKDNN_STATUS_BAD_PARAM;
             }
             SpatialParams p{};
-            p.op = uint32_t(SpatialOperation::L1LossMean);
+            p.op = spatialValue(SpatialOperation::L1LossMean);
             p.count = uint32_t(count);
             const void* addr[] = { prediction, target, loss, nullptr };
             size_t sizes[] = { count, count, 1, 0 };
@@ -1365,25 +1381,25 @@ static vkdnnStatus_t flowWarp(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTens
             if (!total || !fields || x.n != y.n || x.c != y.c || x.h != y.h || x.w != y.w || flow.n != x.n || flow.c != 2 || flow.h != x.h || flow.w != x.w || !std::isfinite(beta) || !std::isfinite(betaFlow)) { return VKDNN_STATUS_BAD_PARAM; }
             if (x.h > 16777216 || x.w > 16777216) { return VKDNN_STATUS_NOT_SUPPORTED; }
             SpatialParams p{};
-            p.op = op;
+            p.op = uint32_t(op);
             p.w = x.w;
             p.h = x.h;
             p.c = x.c;
-            p.count = op == 45 ? fields / 2 : total;
+            p.count = op == spatialValue(SpatialOperation::WarpBackwardFlow) ? fields / 2 : total;
             p.beta = beta;
             p.betaCls = betaFlow;
-            const void* result = op == 43 ? y.data : x.gradient;
-            const void* addr[] = { op == 44 ? y.gradient : x.data, op == 45 ? flow.gradient : result, flow.data, y.gradient, flow.gradient };
-            size_t sizes[] = { total, op == 45 ? fields : total, fields, (op == 45 || op == 47) ? total : 0u, fields };
+            const void* result = op == spatialValue(SpatialOperation::WarpForward) ? y.data : x.gradient;
+            const void* addr[] = { op == spatialValue(SpatialOperation::WarpBackwardData) ? y.gradient : x.data, op == spatialValue(SpatialOperation::WarpBackwardFlow) ? flow.gradient : result, flow.data, y.gradient, flow.gradient };
+            size_t sizes[] = { total, op == spatialValue(SpatialOperation::WarpBackwardFlow) ? fields : total, fields, (op == spatialValue(SpatialOperation::WarpBackwardFlow) || op == spatialValue(SpatialOperation::WarpBackward)) ? total : 0u, fields };
             return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
         });
 }
-vkdnnStatus_t vkdnnWarpForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y) { return flowWarp(handle, x, flow, y, 0, 43); }
-vkdnnStatus_t vkdnnWarpBackwardDataEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta) { return flowWarp(handle, x, flow, y, beta, 44); }
-vkdnnStatus_t vkdnnWarpBackwardFlowEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta) { return flowWarp(handle, x, flow, y, beta, 45); }
+vkdnnStatus_t vkdnnWarpForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y) { return flowWarp(handle, x, flow, y, 0, spatialValue(SpatialOperation::WarpForward)); }
+vkdnnStatus_t vkdnnWarpBackwardDataEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta) { return flowWarp(handle, x, flow, y, beta, spatialValue(SpatialOperation::WarpBackwardData)); }
+vkdnnStatus_t vkdnnWarpBackwardFlowEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float beta) { return flowWarp(handle, x, flow, y, beta, spatialValue(SpatialOperation::WarpBackwardFlow)); }
 vkdnnStatus_t vkdnnWarpBackwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView flow, vkdnnTensorView y, float betaData, float betaFlow)
 {
-    return flowWarp(handle, x, flow, y, betaData, 47, betaFlow);
+    return flowWarp(handle, x, flow, y, betaData, spatialValue(SpatialOperation::WarpBackward), betaFlow);
 }
 vkdnnStatus_t vkdnnWindowMaskEx(vkdnnHandle_t handle, vkdnnTensorView labels, vkdnnTensorView mask, float maskedValue)
 {
@@ -1392,7 +1408,7 @@ vkdnnStatus_t vkdnnWindowMaskEx(vkdnnHandle_t handle, vkdnnTensorView labels, vk
             const auto count = viewCount(mask), regions = viewCount(labels);
             if (!count || !regions || labels.n != mask.n || labels.c != mask.c || labels.h != 1 || labels.w != mask.w || mask.w != mask.h || std::isnan(maskedValue)) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
-            p.op = 46;
+            p.op = spatialValue(SpatialOperation::WindowMask);
             p.w = labels.w;
             p.count = count;
             p.beta = maskedValue;
@@ -1402,28 +1418,28 @@ vkdnnStatus_t vkdnnWindowMaskEx(vkdnnHandle_t handle, vkdnnTensorView labels, vk
         });
 }
 
-static vkdnnStatus_t prelu(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta, uint32_t op)
+static vkdnnStatus_t prelu(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta, SpatialOperation op)
 {
     return guarded(handle, [&]
         {
             const auto total = viewCount(x), channels = viewCount(slope);
             if (!total || x.n != y.n || x.c != y.c || x.h != y.h || x.w != y.w || (channels != 1 && channels != uint32_t(x.c)) || !std::isfinite(beta)) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
-            p.op = op;
+            p.op = uint32_t(op);
             p.w = x.w * x.h;
             p.c = channels;
             p.count = total;
             p.beta = beta;
-            const bool dw = op == 42;
-            const void* result = op == 40 ? y.data : x.gradient;
+            const bool dw = op == SpatialOperation::PReluBackwardSlope;
+            const void* result = op == SpatialOperation::PReluForward ? y.data : x.gradient;
             const void* addr[] = { x.data, dw ? slope.gradient : result, dw ? nullptr : slope.data, y.gradient };
-            size_t sizes[] = { total, dw ? channels : total, dw ? 0u : channels, op == 40 ? 0u : total };
+            size_t sizes[] = { total, dw ? channels : total, dw ? 0u : channels, op == SpatialOperation::PReluForward ? 0u : total };
             return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
         });
 }
-vkdnnStatus_t vkdnnPReluForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y) { return prelu(handle, x, slope, y, 0, 40); }
-vkdnnStatus_t vkdnnPReluBackwardDataEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta) { return prelu(handle, x, slope, y, beta, 41); }
-vkdnnStatus_t vkdnnPReluBackwardSlopeEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta) { return prelu(handle, x, slope, y, beta, 42); }
+vkdnnStatus_t vkdnnPReluForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y) { return prelu(handle, x, slope, y, 0, SpatialOperation::PReluForward); }
+vkdnnStatus_t vkdnnPReluBackwardDataEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta) { return prelu(handle, x, slope, y, beta, SpatialOperation::PReluBackwardData); }
+vkdnnStatus_t vkdnnPReluBackwardSlopeEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta) { return prelu(handle, x, slope, y, beta, SpatialOperation::PReluBackwardSlope); }
 
 static vkdnnStatus_t bilinear(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y, float beta, bool back)
 {
@@ -1492,24 +1508,24 @@ static vkdnnStatus_t maskedLoss(vkdnnHandle_t handle, vkdnnTensorView x, const f
 vkdnnStatus_t vkdnnMaskedLossForwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* labels, const float* weights, vkdnnMaskedLoss loss, float eps, float* result) { return maskedLoss(h, x, labels, weights, loss, eps, 1, 0, result, false); }
 vkdnnStatus_t vkdnnMaskedLossBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* labels, const float* weights, vkdnnMaskedLoss loss, float eps, float alpha, float beta) { return maskedLoss(h, x, labels, weights, loss, eps, alpha, beta, nullptr, true); }
 
-static vkdnnStatus_t windowMap(vkdnnHandle_t handle, vkdnnTensorView x, const float* windows, const float* valid, vkdnnTensorView y, float arg, unsigned op)
+static vkdnnStatus_t windowMap(vkdnnHandle_t handle, vkdnnTensorView x, const float* windows, const float* valid, vkdnnTensorView y, float arg, SpatialOperation op)
 {
     return guarded(handle, [&]
         {
             auto nx = viewCount(x), ny = viewCount(y);
             if (!nx || !ny || x.n != y.n) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
-            p.op = op;
+            p.op = uint32_t(op);
             p.w = x.w;
             p.h = x.h;
             p.c = x.c;
             p.n = x.n;
             p.count = nx;
             p.beta = arg;
-            bool back = op == 18;
+            bool back = op == SpatialOperation::OverlapFusionBackward;
             const void* addr[] = { back ? y.gradient : x.data, back ? x.gradient : y.data, valid, windows };
             size_t sizes[] = { nx, ny, size_t(x.w) * x.h * x.n, size_t(x.n) * 5 };
-            if (op == 20)
+            if (op == SpatialOperation::SpatialNeighborsForward)
             {
                 if (x.c != 1 || x.w != 2 || y.c != 1 || y.h != x.h || nx / 2 > 16777216 || !(arg > 0 && std::isfinite(arg))) { return VKDNN_STATUS_BAD_PARAM; }
                 p.count = nx / 2;
@@ -1520,7 +1536,7 @@ static vkdnnStatus_t windowMap(vkdnnHandle_t handle, vkdnnTensorView x, const fl
             else
             {
                 if (x.w != y.w || x.h != y.h || x.c != y.c) { return VKDNN_STATUS_BAD_PARAM; }
-                if (op == 19)
+                if (op == SpatialOperation::ZeroInvalid)
                 {
                     if (x.c != 1) { return VKDNN_STATUS_BAD_PARAM; }
                     sizes[2] = size_t(x.n) * x.h;
@@ -1530,10 +1546,10 @@ static vkdnnStatus_t windowMap(vkdnnHandle_t handle, vkdnnTensorView x, const fl
             return mapStatus(runtimeSpatial(handle->device, addr, sizes, p));
         });
 }
-vkdnnStatus_t vkdnnOverlapFusionForwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* windows, const float* valid, vkdnnTensorView y) { return windowMap(h, x, windows, valid, y, 0, 17); }
-vkdnnStatus_t vkdnnOverlapFusionBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* windows, const float* valid, vkdnnTensorView y, float beta) { return windowMap(h, x, windows, valid, y, beta, 18); }
-vkdnnStatus_t vkdnnZeroInvalidEx(vkdnnHandle_t h, vkdnnTensorView x, const float* valid, vkdnnTensorView y, float beta) { return windowMap(h, x, nullptr, valid, y, beta, 19); }
-vkdnnStatus_t vkdnnSpatialNeighborsEx(vkdnnHandle_t h, vkdnnTensorView xy, const float* ids, const float* valid, float radius, vkdnnTensorView edges) { return windowMap(h, xy, ids, valid, edges, radius, 20); }
+vkdnnStatus_t vkdnnOverlapFusionForwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* windows, const float* valid, vkdnnTensorView y) { return windowMap(h, x, windows, valid, y, 0, SpatialOperation::OverlapFusionForward); }
+vkdnnStatus_t vkdnnOverlapFusionBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, const float* windows, const float* valid, vkdnnTensorView y, float beta) { return windowMap(h, x, windows, valid, y, beta, SpatialOperation::OverlapFusionBackward); }
+vkdnnStatus_t vkdnnZeroInvalidEx(vkdnnHandle_t h, vkdnnTensorView x, const float* valid, vkdnnTensorView y, float beta) { return windowMap(h, x, nullptr, valid, y, beta, SpatialOperation::ZeroInvalid); }
+vkdnnStatus_t vkdnnSpatialNeighborsEx(vkdnnHandle_t h, vkdnnTensorView xy, const float* ids, const float* valid, float radius, vkdnnTensorView edges) { return windowMap(h, xy, ids, valid, edges, radius, SpatialOperation::SpatialNeighborsForward); }
 
 vkdnnStatus_t vkdnnElementPowEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float exponent, float bias)
 {
@@ -1542,7 +1558,7 @@ vkdnnStatus_t vkdnnElementPowEx(vkdnnHandle_t handle, vkdnnTensorView input, vkd
             auto count = viewCount(input);
             if (!count || input.n != output.n || input.c != output.c || input.h != output.h || input.w != output.w) { return VKDNN_STATUS_BAD_PARAM; }
             ComputeParams p{};
-            p.op = 13;
+            p.op = computeValue(ComputeOperation::Power);
             p.count = count;
             p.alpha = exponent;
             p.beta = bias;
@@ -1570,7 +1586,7 @@ static vkdnnStatus_t blockLayout(vkdnnHandle_t handle, vkdnnTensorView image, vk
                 return VKDNN_STATUS_BAD_PARAM;
             }
             ComputeParams p{};
-            p.op = 11;
+            p.op = computeValue(ComputeOperation::BlockLayout);
             p.mode = layout;
             p.sh = backward;
             p.w = image.w;
@@ -1602,7 +1618,7 @@ vkdnnStatus_t vkdnnPermuteNdEx(vkdnnHandle_t handle, int rank, const int* dimens
                 count *= uint32_t(dimensions[i]);
             }
             ComputeParams p{};
-            p.op = 24;
+            p.op = computeValue(ComputeOperation::PermuteGeneral);
             p.count = count;
             p.beta = beta;
             // Pack the six output extents and corresponding input strides, innermost first.
@@ -1638,7 +1654,7 @@ vkdnnStatus_t vkdnnPermute4dEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdn
                 used |= 1 << ax;
             }
             ComputeParams p{};
-            p.op = 12;
+            p.op = computeValue(ComputeOperation::Permute4D);
             p.count = count;
             p.w = output.w;
             p.h = output.h;
@@ -1667,7 +1683,7 @@ static vkdnnStatus_t reversePool(vkdnnHandle_t handle, vkdnnTensorView low, vkdn
             if (!shape(high.h, ph, kh, sh, low.h) || !shape(high.w, pw, kw, sw, low.w)) { return VKDNN_STATUS_BAD_PARAM; }
             ComputeParams p{};
             p.op = backward ? 9 : 8;
-            if (!backward && kh == 2 && kw == 2 && sh == 2 && sw == 2 && !ph && !pw && high.h == 2 * low.h && high.w == 2 * low.w) { p.op = 10; }
+            if (!backward && kh == 2 && kw == 2 && sh == 2 && sw == 2 && !ph && !pw && high.h == 2 * low.h && high.w == 2 * low.w) { p.op = computeValue(ComputeOperation::ReversePoolingUpsample); }
             p.count = backward ? l : h;
             p.h = low.h;
             p.w = low.w;
@@ -1775,7 +1791,7 @@ vkdnnStatus_t vkdnnPoolingForward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_t
                 return VKDNN_STATUS_BAD_PARAM;
             }
             ComputeParams p{};
-            p.op = 1;
+            p.op = computeValue(ComputeOperation::PoolingForward);
             p.mode = pool->mode;
             p.nan = pool->nan;
             p.kh = pool->kh;
@@ -1805,8 +1821,8 @@ vkdnnStatus_t vkdnnSoftmaxForward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t 
                 return VKDNN_STATUS_BAD_PARAM;
             }
             ComputeParams p{};
-            p.op = 2;
-            if (algo == VKDNN_SOFTMAX_LOG) { p.op = 3; }
+            p.op = computeValue(ComputeOperation::SoftmaxForward);
+            if (algo == VKDNN_SOFTMAX_LOG) { p.op = computeValue(ComputeOperation::SoftmaxLogForward); }
             p.mode = mode;
             p.nan = algo;
             return execute(handle, alpha, xd, x, beta, yd, y, p);
@@ -1818,7 +1834,7 @@ vkdnnStatus_t vkdnnSetTensor(vkdnnHandle_t handle, vkdnnTensorDescriptor_t yd, v
         {
             if (!tensor(yd)) { return VKDNN_STATUS_BAD_PARAM; }
             ComputeParams p{};
-            p.op = 5;
+            p.op = computeValue(ComputeOperation::SetTensor);
             float zero = 0;
             return execute(handle, value, yd, nullptr, &zero, yd, y, p);
         });
@@ -1884,7 +1900,7 @@ vkdnnStatus_t vkdnnOpTensor(vkdnnHandle_t handle, vkdnnOpTensorDescriptor_t d,
             s = runtimeHostScalar(static_cast<const float*>(beta), p.beta);
             if (s != vkdnnSuccess) { return mapStatus(s); }
             p.alpha = 1;
-            p.op = 5;
+            p.op = computeValue(ComputeOperation::SetTensor);
             p.mode = d->op;
             p.nan = d->nan;
             p.count = c->count;
@@ -1922,7 +1938,7 @@ vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t
             if (s != vkdnnSuccess) { return mapStatus(s); }
             s = runtimeHostScalar(static_cast<const float*>(beta), p.beta);
             if (s != vkdnnSuccess) { return mapStatus(s); }
-            p.op = 6;
+            p.op = computeValue(ComputeOperation::SoftmaxBackward);
             p.n = yd->n;
             p.mode = mode;
             p.nan = algo;
@@ -1944,3 +1960,4 @@ vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t
 #include "roi_align_public.h"
 #include "routing_embedding_public.h"
 #include "training_public.h"
+

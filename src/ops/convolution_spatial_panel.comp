@@ -1,9 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint path = 1;
+layout(constant_id = 0) const uint path = SPATIAL_PATH_FORWARD;
 layout(set = 0, binding = 0, std430) readonly buffer First { float a[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Second { float b[]; };
 layout(set = 0, binding = 2, std430) buffer Result { float y[]; };
@@ -18,13 +19,13 @@ layout(push_constant) uniform Params
 p;
 // Specialization IDs: 1 forward, 2 input gradient, 3 filter gradient,
 // 4 input gradient by parity, 5 merge, 6/7 pack, 8 narrow filter panel.
-const bool slim = path == 8;
+const bool slim = path == SPATIAL_PATH_NARROW_FILTER;
 // Narrow RGB filters share the gradient panel across multiple taps.
-const bool rgb = path == 9;
-const bool filterGrad = path == 3 || slim || rgb;
+const bool rgb = path == SPATIAL_PATH_RGB;
+const bool filterGrad = path == SPATIAL_PATH_FILTER_GRAD || slim || rgb;
 const uint width = slim ? 32 : 64;
 const uint perLane = width / 8;
-const bool inputGrad = path == 2 || path == 4;
+const bool inputGrad = path == SPATIAL_PATH_INPUT_GRAD || path == SPATIAL_PATH_INPUT_GRAD_PARITY;
 shared float leftTile[16][65];
 shared float rightTile[16][65];
 void storeResult(uint at, float value)
@@ -90,12 +91,12 @@ void main()
 {
     uint lane = gl_LocalInvocationIndex;
     uint id = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    if (path == 6 || path == 7)
+    if (path == SPATIAL_PATH_PACK || path == SPATIAL_PATH_PACK_WIDE)
     {
         // Repack each call so updated training weights are visible immediately.
         const uint side = 16;
         uint taps = p.kh * p.kw;
-        if (path == 6)
+        if (path == SPATIAL_PATH_PACK)
         {
             // Transpose a channel tile in shared memory. Both global writes
             // and the channel dimension of the incoming patch stay contiguous.
@@ -133,7 +134,7 @@ void main()
         }
         return;
     }
-    if (path == 5)
+    if (path == SPATIAL_PATH_MERGE)
     {
         uint i = id * 64 + lane;
         if (i >= p.count)
@@ -157,7 +158,7 @@ void main()
     uint nt = (cols + width - 1) / width, mt = (rows + 63) / 64;
     uint tx = id % nt * width, ty = id / nt % mt * 64, z = id / nt / mt;
     uint batch = z, phase = 0, part = 0;
-    if (path == 4)
+    if (path == SPATIAL_PATH_INPUT_GRAD_PARITY)
     {
         batch = z / 4;
         phase = z % 4;
@@ -188,7 +189,7 @@ void main()
     uint channels = inputGrad ? p.k : p.c;
     uint steps = (channels + 15) / 16;
     uint blocks = taps * steps;
-    if (path == 4)
+    if (path == SPATIAL_PATH_INPUT_GRAD_PARITY)
     {
         blocks = (taps / 4) * steps;
     }
@@ -219,7 +220,7 @@ void main()
     [[dont_unroll]] for (uint block = part; block < blocks; ++block)
     {
         uint tap = block / steps;
-        if (path == 4)
+        if (path == SPATIAL_PATH_INPUT_GRAD_PARITY)
         {
             if (p.kh == 2)
             {
@@ -273,7 +274,7 @@ void main()
         {
             uint off = lane % 64, pos = tx + off;
             uint row = pos / p.ow, col = pos % p.ow;
-            if (path == 4)
+            if (path == SPATIAL_PATH_INPUT_GRAD_PARITY)
             {
                 row = (row * 2 + phase / 2 - uint(dr)) / 2;
                 col = (col * 2 + phase % 2 - uint(dc)) / 2;
@@ -380,7 +381,7 @@ void main()
             }
             else
             {
-                if (path == 4)
+                if (path == SPATIAL_PATH_INPUT_GRAD_PARITY)
                 {
                     pos = (pos / p.ow * 2 + phase / 2) * p.w + pos % p.ow * 2 + phase % 2;
                 }

@@ -8,6 +8,7 @@ const uint partitions = 4;
 const uint sharedDepth = 32;
 const uint rowVectors = 64;
 #include "gemm_nt_split.glsl"
+#include "shader_constants.h"
 
 void loadPanel(uint row, uint col, uint start, out vec4 left[4], out vec4 right[2])
 {

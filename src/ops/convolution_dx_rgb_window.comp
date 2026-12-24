@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
@@ -18,8 +19,8 @@ layout(push_constant) uniform Params
 p;
 
 layout(constant_id = 0) const uint variant = 5;
-const uint kernel = variant == 1 ? 3 : variant;
-const uint planes = variant == 1 ? 1 : 3;
+const uint kernel = variant == RGB_DX_SINGLE_PLANE ? 3 : variant;
+const uint planes = variant == RGB_DX_SINGLE_PLANE ? 1 : 3;
 const uint lanes = 16, span = 4;
 shared vec4 partial[128][3];
 void main()

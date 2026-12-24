@@ -34,7 +34,7 @@ typedef enum vkdnnError
     vkdnnErrorDeviceLost = 8,
     vkdnnErrorNotImplemented = 9,
     vkdnnErrorNotReady = 10,
-    vkdnnErrorUnknown = 999
+    vkdnnErrorUnknown = 11
 } vkdnnError_t;
 
 typedef enum vkdnnMemcpyKind
@@ -141,11 +141,11 @@ typedef enum vkblasStatus_t
 {
     VKBLAS_STATUS_SUCCESS = 0,
     VKBLAS_STATUS_NOT_INITIALIZED = 1,
-    VKBLAS_STATUS_ALLOC_FAILED = 3,
-    VKBLAS_STATUS_INVALID_VALUE = 7,
-    VKBLAS_STATUS_EXECUTION_FAILED = 13,
-    VKBLAS_STATUS_INTERNAL_ERROR = 14,
-    VKBLAS_STATUS_NOT_SUPPORTED = 15
+    VKBLAS_STATUS_ALLOC_FAILED = 2,
+    VKBLAS_STATUS_INVALID_VALUE = 3,
+    VKBLAS_STATUS_EXECUTION_FAILED = 4,
+    VKBLAS_STATUS_INTERNAL_ERROR = 5,
+    VKBLAS_STATUS_NOT_SUPPORTED = 6
 } vkblasStatus_t;
 typedef enum vkblasOperation_t
 {
@@ -214,23 +214,23 @@ typedef enum vkdnnStatus_t
     VKDNN_STATUS_ALLOC_FAILED = 2,
     VKDNN_STATUS_BAD_PARAM = 3,
     VKDNN_STATUS_INTERNAL_ERROR = 4,
-    VKDNN_STATUS_EXECUTION_FAILED = 8,
-    VKDNN_STATUS_NOT_SUPPORTED = 9
+    VKDNN_STATUS_EXECUTION_FAILED = 5,
+    VKDNN_STATUS_NOT_SUPPORTED = 6
 } vkdnnStatus_t;
 typedef enum vkdnnDataType_t
 {
     VKDNN_DATA_FLOAT = 0,
     VKDNN_DATA_DOUBLE = 1,
     VKDNN_DATA_HALF = 2,
-    VKDNN_DATA_BFLOAT16 = 9
+    VKDNN_DATA_BFLOAT16 = 3
 } vkdnnDataType_t;
 typedef enum vkblasComputeType_t
 {
-    VKBLAS_COMPUTE_32F = 68
+    VKBLAS_COMPUTE_32F = 0
 } vkblasComputeType_t;
 typedef enum vkblasGemmAlgo_t
 {
-    VKBLAS_GEMM_DEFAULT = -1
+    VKBLAS_GEMM_DEFAULT = 0
 } vkblasGemmAlgo_t;
 /* Same column-major and HOST scalar semantics as SGEMM. Supports BF16 A/B
  * with FP32 C and FP32 computation, or FP32 throughout. BF16 views use
@@ -310,8 +310,8 @@ typedef enum vkdnnConvolutionFwdAlgo_t
     VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING = 5,
     VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD = 6,
     VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED = 7,
-    VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL = 310,
-    VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH = 311
+    VKDNN_CONVOLUTION_FWD_ALGO_POINT_PANEL = 8,
+    VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH = 9
 } vkdnnConvolutionFwdAlgo_t;
 typedef enum vkdnnConvolutionBwdDataAlgo_t
 {
@@ -319,38 +319,38 @@ typedef enum vkdnnConvolutionBwdDataAlgo_t
     VKDNN_CONVOLUTION_BWD_DATA_ALGO_1 = 1,
     VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT = 2,
     VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING = 3,
-    VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER = 100,
-    VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 = 102,
-    VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3 = 103,
-    VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD = 4,
-    VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED = 5,
-    VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL = 310,
-    VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH = 311
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER = 4,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 = 5,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_PAIR_3X3 = 6,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD = 7,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED = 8,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_PANEL = 9,
+    VKDNN_CONVOLUTION_BWD_DATA_ALGO_POINT_BATCH = 10
 } vkdnnConvolutionBwdDataAlgo_t;
 typedef enum vkdnnConvolutionBwdFilterAlgo_t
 {
     VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0 = 0,
     VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1 = 1,
     VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT = 2,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING = 6,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3 = 3,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT_TILING = 3,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3 = 4,
     VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED = 5,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD = 4,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER = 100,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD = 6,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER = 7,
     VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8 = 8,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32 = 32,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64 = 64,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_3X3 = 128,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32 = 129,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32 = 131,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64 = 132,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_32 = 256,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_8 = 257,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_64 = 258,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32 = 259,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64 = 260,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP = 309,
-    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH = 312
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32 = 9,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64 = 10,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_3X3 = 11,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32 = 12,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32 = 13,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64 = 14,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_32 = 15,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_8 = 16,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_64 = 17,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_32 = 18,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_MATRIX_3X3_64 = 19,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP = 20,
+    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH = 21
 } vkdnnConvolutionBwdFilterAlgo_t;
 
 /* Implemented: handle/tensor/filter/convolution/ReLU/sigmoid/tanh/pooling descriptors and their forward calls,
@@ -575,28 +575,28 @@ VKDNN_API vkdnnStatus_t vkdnnSinTimeEmbedForwardEx(vkdnnHandle_t handle, vkdnnTe
 
 typedef enum vkdnnActivationKind
 {
-    VKDNN_HELPER_RELU,
-    VKDNN_HELPER_SIGMOID,
-    VKDNN_HELPER_TANH,
-    VKDNN_HELPER_SOFTMAX,
-    VKDNN_HELPER_SOFTMAX_FAST,
-    VKDNN_HELPER_SOFTMAX_LOG,
-    VKDNN_HELPER_SOFTMAX_CHANNEL,
-    VKDNN_HELPER_GELU_TANH,
-    VKDNN_HELPER_CLIPPED_RELU,
-    VKDNN_HELPER_ELU,
-    VKDNN_HELPER_LEAKY_RELU,
-    VKDNN_HELPER_SELU,
-    VKDNN_HELPER_SIN,
-    VKDNN_HELPER_COS,
-    VKDNN_HELPER_SIN_PLUS,
-    VKDNN_HELPER_SIN_STEP,
-    VKDNN_HELPER_ZIGZAG,
-    VKDNN_HELPER_ABS,
-    VKDNN_HELPER_SOFTPLUS,
-    VKDNN_HELPER_SILU,
-    VKDNN_HELPER_HARDSWISH,
-    VKDNN_HELPER_HARDSIGMOID
+    VKDNN_HELPER_RELU = 0,
+    VKDNN_HELPER_SIGMOID = 1,
+    VKDNN_HELPER_TANH = 2,
+    VKDNN_HELPER_SOFTMAX = 3,
+    VKDNN_HELPER_SOFTMAX_FAST = 4,
+    VKDNN_HELPER_SOFTMAX_LOG = 5,
+    VKDNN_HELPER_SOFTMAX_CHANNEL = 6,
+    VKDNN_HELPER_GELU_TANH = 7,
+    VKDNN_HELPER_CLIPPED_RELU = 8,
+    VKDNN_HELPER_ELU = 9,
+    VKDNN_HELPER_LEAKY_RELU = 10,
+    VKDNN_HELPER_SELU = 11,
+    VKDNN_HELPER_SIN = 12,
+    VKDNN_HELPER_COS = 13,
+    VKDNN_HELPER_SIN_PLUS = 14,
+    VKDNN_HELPER_SIN_STEP = 15,
+    VKDNN_HELPER_ZIGZAG = 16,
+    VKDNN_HELPER_ABS = 17,
+    VKDNN_HELPER_SOFTPLUS = 18,
+    VKDNN_HELPER_SILU = 19,
+    VKDNN_HELPER_HARDSWISH = 20,
+    VKDNN_HELPER_HARDSIGMOID = 21
 } vkdnnActivationKind;
 
 /* Dense disjoint FP32 views. Pool output has ceil(H/2),ceil(W/2).
@@ -610,8 +610,8 @@ VKDNN_API vkdnnStatus_t vkdnnApsBackwardEx(vkdnnHandle_t, vkdnnTensorView image,
 VKDNN_API vkdnnStatus_t vkdnnRopeEx(vkdnnHandle_t, vkdnnTensorView input, vkdnnTensorView output, const float* cosTable, const float* sinTable, int position, int interleaved, int transpose);
 typedef enum vkdnnBlockLayout
 {
-    VKDNN_SPACE_TO_DEPTH,
-    VKDNN_PATCH_TOKENS
+    VKDNN_SPACE_TO_DEPTH = 0,
+    VKDNN_PATCH_TOKENS = 1
 } vkdnnBlockLayout;
 /* Dense disjoint FP32. Window records contain [originX,originY,validW,validH,slideId]
  * per batch; valid is [N,1,H,W]. Origins, extents and IDs are exact integers. */
@@ -623,8 +623,8 @@ VKDNN_API vkdnnStatus_t vkdnnZeroInvalidEx(vkdnnHandle_t, vkdnnTensorView input,
 VKDNN_API vkdnnStatus_t vkdnnSpatialNeighborsEx(vkdnnHandle_t, vkdnnTensorView xy, const float* ids, const float* valid, float radius, vkdnnTensorView edges);
 typedef enum vkdnnMaskedLoss
 {
-    VKDNN_MASKED_BCE_WITH_LOGITS,
-    VKDNN_MASKED_DICE
+    VKDNN_MASKED_BCE_WITH_LOGITS = 0,
+    VKDNN_MASKED_DICE = 1
 } vkdnnMaskedLoss;
 /* Device scalar output. Weights are nonnegative and zero masks out even NaNs.
  * Active labels are in [0,1]. Invalid active data yields NaN. */
@@ -802,9 +802,9 @@ VKDNN_API vkdnnStatus_t vkdnnReversePoolingBackwardEx(vkdnnHandle_t handle, vkdn
 typedef enum vkdnnReduceTensorOp_t
 {
     VKDNN_REDUCE_TENSOR_ADD = 0,
-    VKDNN_REDUCE_TENSOR_MAX = 3,
-    VKDNN_REDUCE_TENSOR_AVG = 5,
-    VKDNN_REDUCE_TENSOR_NORM2 = 7
+    VKDNN_REDUCE_TENSOR_MAX = 1,
+    VKDNN_REDUCE_TENSOR_AVG = 2,
+    VKDNN_REDUCE_TENSOR_NORM2 = 3
 } vkdnnReduceTensorOp_t;
 /* Backward of [batch,channels,width,inner] + [1,channels,1,inner].
  * Overwrites dx with dy and db with the sum over batch and width.
@@ -853,11 +853,11 @@ VKDNN_API vkdnnStatus_t vkdnnAccumulateGradEx(vkdnnHandle_t handle, size_t count
 typedef enum vkdnnSdpaMask
 {
     VKDNN_SDPA_MASK_NONE = 0,
-    VKDNN_SDPA_MASK_K,
-    VKDNN_SDPA_MASK_QK,
-    VKDNN_SDPA_MASK_BQK,
-    VKDNN_SDPA_MASK_BHQK,
-    VKDNN_SDPA_MASK_BK
+    VKDNN_SDPA_MASK_K = 1,
+    VKDNN_SDPA_MASK_QK = 2,
+    VKDNN_SDPA_MASK_BQK = 3,
+    VKDNN_SDPA_MASK_BHQK = 4,
+    VKDNN_SDPA_MASK_BK = 5
 } vkdnnSdpaMask;
 typedef struct vkdnnSdpaOptions
 {
@@ -954,9 +954,9 @@ VKDNN_API vkdnnStatus_t vkdnnFindConvolutionBackwardFilterAlgorithmViewEx(vkdnnH
 
 typedef enum vkdnnMoeKind
 {
-    VKDNN_MOE_GLOBAL,
-    VKDNN_MOE_TOKEN,
-    VKDNN_MOE_FC
+    VKDNN_MOE_GLOBAL = 0,
+    VKDNN_MOE_TOKEN = 1,
+    VKDNN_MOE_FC = 2
 } vkdnnMoeKind;
 typedef struct vkdnnMoeShape
 {
@@ -969,33 +969,33 @@ typedef struct vkdnnMoeParams
 } vkdnnMoeParams;
 typedef enum vkdnnMoeSlot
 {
-    MOE_X,
-    MOE_Y,
-    MOE_GROUP,
-    MOE_FEATURE,
-    MOE_CENTER,
-    MOE_SUM,
-    MOE_COUNT,
-    MOE_CONTEXT,
-    MOE_ROUTER_W,
-    MOE_ROUTER_B,
-    MOE_EXPERT_W,
-    MOE_EXPERT_B,
-    MOE_ROUTE,
-    MOE_PROB,
-    MOE_PROB_SUM,
-    MOE_HARD_COUNT,
-    MOE_CROP,
-    MOE_DY,
-    MOE_DX,
-    MOE_DCONTEXT,
-    MOE_DRW,
-    MOE_DRB,
-    MOE_DEW,
-    MOE_DEB,
-    MOE_DELTA,
-    MOE_LOGIT_GRAD,
-    MOE_SLOTS
+    MOE_X = 0,
+    MOE_Y = 1,
+    MOE_GROUP = 2,
+    MOE_FEATURE = 3,
+    MOE_CENTER = 4,
+    MOE_SUM = 5,
+    MOE_COUNT = 6,
+    MOE_CONTEXT = 7,
+    MOE_ROUTER_W = 8,
+    MOE_ROUTER_B = 9,
+    MOE_EXPERT_W = 10,
+    MOE_EXPERT_B = 11,
+    MOE_ROUTE = 12,
+    MOE_PROB = 13,
+    MOE_PROB_SUM = 14,
+    MOE_HARD_COUNT = 15,
+    MOE_CROP = 16,
+    MOE_DY = 17,
+    MOE_DX = 18,
+    MOE_DCONTEXT = 19,
+    MOE_DRW = 20,
+    MOE_DRB = 21,
+    MOE_DEW = 22,
+    MOE_DEB = 23,
+    MOE_DELTA = 24,
+    MOE_LOGIT_GRAD = 25,
+    MOE_SLOTS = 26
 } vkdnnMoeSlot;
 typedef struct vkdnnMoeLayout
 {

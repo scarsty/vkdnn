@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint W = 1;
@@ -31,7 +32,7 @@ shared float partSum[1280], parts[160];
 void main()
 {
     uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
-    if (OP == 41)
+    if (OP == DW_RGB_WINDOW)
     {
         uint owners = ((K + 3) / 4) * C;
         uint part = group / owners, key = group % owners, ic = key % C, oc = key / C * 4;

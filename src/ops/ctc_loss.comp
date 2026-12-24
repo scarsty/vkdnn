@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer Probabilities { float logp[]; };
 layout(binding = 1) readonly buffer Targets { int labels[]; };
@@ -105,7 +106,10 @@ void main()
     bool impossible = likelihood == -inf;
     if (lane == 0)
     {
-        costs[VKDNN_INDEX(p.offsets[4] + n)] = bad ? nanValue : (impossible && p.zeroInfinity != 0 ? 0 : -likelihood);
+        float cost = -likelihood;
+        if (impossible && p.zeroInfinity != 0) { cost = 0; }
+        if (bad) { cost = nanValue; }
+        costs[VKDNN_INDEX(p.offsets[4] + n)] = cost;
     }
     if (p.backward == 0)
     {

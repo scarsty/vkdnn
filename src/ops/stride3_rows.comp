@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -15,7 +16,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint mode = 1;
+layout(constant_id = 0) const uint mode = STRIDE3_ROWS_BASE;
 shared float samples[2880];
 shared float values[64][37];
 void store(uint idx, float sum)
@@ -35,7 +36,7 @@ void main()
     uint left = block % tiles * 16;
     uint col = left + lane % 16;
     // Partial filter gradients use partition-major storage for the common merge.
-    if (mode == 3)
+    if (mode == STRIDE3_ROWS_DX)
     {
         uint firstC = group % ((p.c + 15) / 16) * 16, firstK = group / ((p.c + 15) / 16) * 32;
         uint c = lane / 32, k = lane % 32;
@@ -92,7 +93,7 @@ void main()
         }
         return;
     }
-    if (mode == 2)
+    if (mode == STRIDE3_ROWS_REDUCE)
     {
         uint top = block / tiles * 8, n = group / ((p.c + 3) / 4), first = group % ((p.c + 3) / 4) * 4;
         uint row = top + lane / 16;
@@ -144,10 +145,10 @@ void main()
         return;
     }
     uint top = block / tiles * 4, n = group / ((p.k + 63) / 64), first = group % ((p.k + 63) / 64) * 64;
-    const uint cols = mode == 5 ? 4 : 8;
+    const uint cols = mode == STRIDE3_ROWS_VECTOR ? 4 : 8;
     uint k = lane / 16 * cols;
     vec4 old[8];
-    if ((mode == 4 || (mode == 5 && p.beta != 0)) && first + k < p.k)
+    if ((mode == STRIDE3_ROWS_PAIR || (mode == STRIDE3_ROWS_VECTOR && p.beta != 0)) && first + k < p.k)
     {
         [[unroll]] for (uint i = 0; i < cols; i++)
         {
@@ -200,7 +201,7 @@ void main()
             if (top + j < p.oh)
             {
                 precise float v = p.alpha * sums[i][j];
-                if ((mode == 4 || (mode == 5 && p.beta != 0)))
+                if ((mode == STRIDE3_ROWS_PAIR || (mode == STRIDE3_ROWS_VECTOR && p.beta != 0)))
                 {
                     v += p.beta * old[i][j];
                 }

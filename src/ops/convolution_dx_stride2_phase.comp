@@ -1,24 +1,25 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 #ifdef VKDNN_DX_WIDE
 #ifdef VKDNN_DX_LONG
 layout(local_size_x = 64) in;
-const uint panel = 16u;
 const uint depth = 2u;
 const uint spatial = 4u;
+const uint panel = 16u;
 #else
 layout(local_size_x = 128) in;
-const uint panel = 32u;
 const uint depth = 4u;
 const uint spatial = 4u;
+const uint panel = 32u;
 #endif
 #else
 layout(local_size_x = 128) in;
-const uint panel = 16u;
-const uint depth = 8u;
 const uint spatial = 1u;
+const uint depth = 8u;
+const uint panel = 16u;
 #endif
 #ifdef VKDNN_DX_LONG
 const uint span = 32u;

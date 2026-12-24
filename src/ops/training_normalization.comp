@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer A { float a[]; };
 layout(binding = 1, std430) buffer B { float b[]; };
@@ -18,11 +19,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-const uint BatchTrain = 0, BatchInference = 1, BatchBackward = 2;
-const uint GroupForward = 3;
-const uint BatchStatsPartial = 0, BatchStatsMerge = 1, BatchTrainApply = 2;
-const uint BatchGradPartial = 3, BatchGradMerge = 4, BatchGradApply = 5;
-layout(constant_id = 0) const uint batchStage = 0;
+layout(constant_id = 0) const uint batchStage = TRAIN_NORM_STATS_PARTIAL;
 const uint BatchShard = 1024;
 shared vec2 scratch[64];
 
@@ -53,7 +50,7 @@ vec2 statistics(uint owner, uint lane)
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = owner * p.inner + j;
-        if (p.op != GroupForward) { i = batchIndex(owner, j); }
+        if (p.op != TRAIN_NORM_OP_GROUP_FORWARD) { i = batchIndex(owner, j); }
         sum.x += a[VKDNN_INDEX(p.offset[0] + i)];
     }
     float mean = reducePair(sum, lane).x / float(p.inner);
@@ -61,7 +58,7 @@ vec2 statistics(uint owner, uint lane)
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = owner * p.inner + j;
-        if (p.op != GroupForward) { i = batchIndex(owner, j); }
+        if (p.op != TRAIN_NORM_OP_GROUP_FORWARD) { i = batchIndex(owner, j); }
         float delta = a[VKDNN_INDEX(p.offset[0] + i)] - mean;
         sum.x += delta * delta;
     }
@@ -235,7 +232,7 @@ void batchStatsMerge(uint k, uint lane)
         uint stats = batchChannelStats() + 2 * k;
         b[VKDNN_INDEX(stats)] = mean;
         b[VKDNN_INDEX(stats + 1)] = inv;
-        if (p.op == BatchTrain)
+        if (p.op == TRAIN_NORM_OP_BATCH_TRAIN)
         {
             batchRunning(k, vec2(mean, squares));
             if ((p.flags & 2) != 0)
@@ -303,10 +300,10 @@ void batchGradMerge(uint k, uint lane)
 
 void batchSpatial(uint shard, uint lane)
 {
-    if (batchStage == BatchStatsMerge || batchStage == BatchGradMerge)
+    if (batchStage == TRAIN_NORM_STATS_MERGE || batchStage == TRAIN_NORM_GRAD_MERGE)
     {
         if (shard >= p.owners) { return; }
-        if (batchStage == BatchStatsMerge) { batchStatsMerge(shard, lane); }
+        if (batchStage == TRAIN_NORM_STATS_MERGE) { batchStatsMerge(shard, lane); }
         else
         {
             batchGradMerge(shard, lane);
@@ -319,13 +316,13 @@ void batchSpatial(uint shard, uint lane)
     uint size = min(BatchShard, p.inner - first);
     uint base = batchIndex(k, first);
     bool contiguous = size <= p.spatial - first % p.spatial;
-    if (batchStage == BatchStatsPartial)
+    if (batchStage == TRAIN_NORM_STATS_PARTIAL)
     {
         batchStatsPartial(shard, lane, k, first, size, base, contiguous);
         return;
     }
     uint index = batchChannelStats() + 2 * k;
-    if (batchStage == BatchTrainApply)
+    if (batchStage == TRAIN_NORM_TRAIN_APPLY)
     {
         float mean = h[VKDNN_INDEX(index)], inv = h[VKDNN_INDEX(index + 1)];
         float scale = c[VKDNN_INDEX(p.offset[2] + k)], bias = d[VKDNN_INDEX(p.offset[3] + k)];
@@ -341,7 +338,7 @@ void batchSpatial(uint shard, uint lane)
     {
         stats = vec2(e[VKDNN_INDEX(index)], e[VKDNN_INDEX(index + 1)]);
     }
-    if (batchStage == BatchGradPartial)
+    if (batchStage == TRAIN_NORM_GRAD_PARTIAL)
     {
         batchGradPartial(shard, lane, k, first, size, base, contiguous, stats);
         return;
@@ -422,15 +419,15 @@ void main()
         batchSpatial(owner, lane);
         return;
     }
-    if (p.op == BatchInference)
+    if (p.op == TRAIN_NORM_OP_BATCH_INFERENCE)
     {
         batchInference(owner * 64 + lane);
         return;
     }
     if (owner >= p.owners) { return; }
-    if (p.op == BatchTrain) { batchTrain(owner, lane); }
-    else if (p.op == BatchBackward) { batchBackward(owner, lane); }
-    else if (p.op == GroupForward) { groupForward(owner, lane); }
+    if (p.op == TRAIN_NORM_OP_BATCH_TRAIN) { batchTrain(owner, lane); }
+    else if (p.op == TRAIN_NORM_OP_BATCH_BACKWARD) { batchBackward(owner, lane); }
+    else if (p.op == TRAIN_NORM_OP_GROUP_FORWARD) { groupForward(owner, lane); }
     // Parameter and data gradients read the same inputs but write disjoint ranges.
     else if (owner < p.channels) { groupBackwardParam(owner, lane); }
     else

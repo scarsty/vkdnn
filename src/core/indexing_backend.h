@@ -98,7 +98,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     {
         uint32_t groups = (p.count / 4 - 1) / 64 + 1;
         uint32_t x = std::min(groups, limit);
-        return dispatchBuffers(ctx, memory, 3, indexingSpirv, &p, sizeof(p), x, (groups - 1) / x + 1, p.op == IndexingParams::TileForward ? 1 : 2);
+        return dispatchBuffers(ctx, memory, 3, indexingSpirv, &p, sizeof(p), x, (groups - 1) / x + 1, p.op == IndexingParams::TileForward ? INDEX_VECTOR_SUM : INDEX_VECTOR_REDUCE);
     }
     if (p.op == IndexingParams::NearestForward && p.output[0] == 2 * p.input[0] && p.offset[2] % 2 == 0)
     {
@@ -125,7 +125,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     {
         auto fill = p;
         fill.count = clearElements;
-        auto result = dispatchBuffers(ctx, memory, 3, indexingSpirv, &fill, sizeof(fill), (clearElements + 255) / 256, 1, 3);
+        auto result = dispatchBuffers(ctx, memory, 3, indexingSpirv, &fill, sizeof(fill), (clearElements + 255) / 256, 1, INDEX_VECTOR_CLEAR);
         if (result != vkdnnSuccess) { return result; }
         preclear = nullptr;
     }
@@ -145,13 +145,13 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
                     const uint32_t rowsPerGroup = p.input[0] <= 64 ? 4 : 2;
                     const uint32_t groups = (tokens - 1) / rowsPerGroup + 1;
                     const uint32_t grid = std::min(groups, limit);
-                    return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), grid, (groups - 1) / grid + 1, rowsPerGroup == 4 ? 4 : 3);
+                    return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), grid, (groups - 1) / grid + 1, rowsPerGroup == 4 ? EMBEDDING_WIDE_PACKED : EMBEDDING_WIDE256);
                 }
-                uint32_t mode = 0;
+                uint32_t mode = EMBEDDING_SCALAR;
                 if (nvidia && p.input[0] > 128)
                 {
-                    if (aligned) { mode = 1; }
-                    else if (p.input[0] >= 256 && p.input[0] <= 320) { mode = 2; }
+                    if (aligned) { mode = EMBEDDING_WIDE16; }
+                    else if (p.input[0] >= 256 && p.input[0] <= 320) { mode = EMBEDDING_WIDE256; }
                 }
                 return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), x, y, mode);
             }
@@ -184,7 +184,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
         {
             return dispatchBuffers(ctx, memory, 3, routePairBackwardSpirv, &p, sizeof(p), x, y);
         }
-        // Retain exactly the ordered legacy calls when the device cannot request FP32 preservation.
+        // Retain exactly the ordered ordered calls when the device cannot request FP32 preservation.
         auto branch = p;
         branch.op = IndexingParams::RouteBackward;
         const auto status = dispatchBuffers(ctx, memory, 3, indexingSpirv, &branch, sizeof(branch), x, y);
@@ -197,6 +197,6 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     {
         return dispatchBuffers(ctx, memory, 3, embeddingBackwardAtomicSpirv, &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);
     }
-    return dispatchBuffers(ctx, memory, 3, indexingSpirv, &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, 0, preclear);
+    return dispatchBuffers(ctx, memory, 3, indexingSpirv, &p, sizeof(p), std::min(groups, limit), (groups - 1) / limit + 1, INDEX_VECTOR_SCALAR, preclear);
 }
 }    //namespace vkdnn

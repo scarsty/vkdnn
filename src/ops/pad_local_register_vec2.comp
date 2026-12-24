@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(constant_id = 0) const uint W = 1;
 layout(constant_id = 1) const uint H = 1;
 layout(constant_id = 2) const uint OW = 1;
@@ -34,7 +35,7 @@ shared uint badTiles, badChannels;
 bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float originalWeight(uint channel, uint inputChannel, uint tap)
 {
-    if (p.nan == 19) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)]; }
+    if (p.nan == CONV_ALGO_WINOGRAD) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)]; }
     return w[VKDNN_INDEX(p.bOffset + (channel * C + inputChannel) * 9 + tap)];
 }
 float product(float a, float b)

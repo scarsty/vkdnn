@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "convolution_codes.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Weights { float w[]; };
@@ -45,7 +46,7 @@ float product(float a, float b)
 float gradient(uint i)
 {
     float sum = 0.0;
-    if (p.op == VKDNN_CONV_OP_ADD)
+    if (p.op == CONV_OP_ADD)
     {
         uint xx = i % p.ow, yy = (i / p.ow) % p.oh;
         uint cc = (i / (p.ow * p.oh)) % p.k, nn = i / (p.ow * p.oh * p.k);
@@ -62,10 +63,10 @@ float gradient(uint i)
             if (nanBits(b)) { b = 0.0; }
         }
         if (nanBits(a) || nanBits(b)) { return uintBitsToFloat(0x7fc00000u); }
-        if (p.mode == 1) { return product(a, b); }
+        if (p.mode == CONV_MODE_AVERAGE_POOL) { return product(a, b); }
         return a + b;
     }
-    if (p.op == VKDNN_CONV_OP_BIAS)
+    if (p.op == CONV_OP_BIAS)
     {
         for (uint bn = 0; bn < p.n; ++bn)
         {
@@ -76,10 +77,10 @@ float gradient(uint i)
         }
         return sum;
     }
-    if (p.op == VKDNN_CONV_OP_POOL)
+    if (p.op == CONV_OP_POOL)
     {
         uint ix = i % p.w, iy = (i / p.w) % p.h, nc = i / (p.h * p.w);
-        if (p.mode != 0 && p.nan == 0 && p.pw == 0 && p.ph == 0 && p.kw == p.sw && p.kh == p.sh && p.ow * p.kw == p.w && p.oh * p.kh == p.h)
+        if (p.mode != CONV_MODE_MAX_POOL && p.nan == 0 && p.pw == 0 && p.ph == 0 && p.kw == p.sw && p.kh == p.sh && p.ow * p.kw == p.w && p.oh * p.kh == p.h)
         {
             if (nanBits(x[VKDNN_INDEX(p.aOffset + i)])) { return 0; }
             return w[VKDNN_INDEX(p.bOffset + (nc * p.oh + iy / p.kh) * p.ow + ix / p.kw)] / float(p.kw * p.kh);
@@ -92,11 +93,11 @@ float gradient(uint i)
             for (uint ox = firstX; ox < p.ow && ox <= (ix + p.pw) / p.sw; ++ox)
             {
                 int top = int(oy * p.sh) - int(p.ph), left = int(ox * p.sw) - int(p.pw);
-                if (p.mode != 0 && p.nan == 0)
+                if (p.mode != CONV_MODE_MAX_POOL && p.nan == 0)
                 {
                     uint valid = uint(max(0, min(int(p.h), top + int(p.kh)) - max(0, top)))
                         * uint(max(0, min(int(p.w), left + int(p.kw)) - max(0, left)));
-                    if (p.mode == 1) { valid = p.kh * p.kw; }
+                    if (p.mode == CONV_MODE_AVERAGE_POOL) { valid = p.kh * p.kw; }
                     if (!nanBits(x[VKDNN_INDEX(p.aOffset + i)])) { sum += w[VKDNN_INDEX(p.bOffset + (nc * p.oh + oy) * p.ow + ox)] / float(valid); }
                     continue;
                 }
@@ -114,7 +115,7 @@ float gradient(uint i)
                         float v = x[VKDNN_INDEX(p.aOffset + j)];
                         if (nanBits(v))
                         {
-                            bad = bad || p.nan == VKDNN_CONV_ROUTE_DIRECT;
+                            bad = bad || p.nan == CONV_ROUTE_DIRECT;
                             continue;
                         }
                         if (winner == 0xffffffffu || v > best)
@@ -126,21 +127,21 @@ float gradient(uint i)
                 }
                 if (bad) { return uintBitsToFloat(0x7fc00000u); }
                 float d = w[VKDNN_INDEX(p.bOffset + (nc * p.oh + oy) * p.ow + ox)];
-                if (p.mode == 0)
+                if (p.mode == CONV_MODE_MAX_POOL)
                 {
                     if (winner == i) { sum += d; }
                 }
                 else if (!nanBits(x[VKDNN_INDEX(p.aOffset + i)]))
                 {
                     uint divisor = valid;
-                    if (p.mode == 1) { divisor = p.kh * p.kw; }
+                    if (p.mode == CONV_MODE_AVERAGE_POOL) { divisor = p.kh * p.kw; }
                     sum += d / float(divisor);
                 }
             }
         }
         return sum;
     }
-    if (p.op == VKDNN_CONV_OP_DX_SPLIT)
+    if (p.op == CONV_OP_DX_SPLIT)
     {
         uint ix = i % p.w, iy = (i / p.w) % p.h;
         uint ic = (i / (p.h * p.w)) % p.c, batch = i / (p.h * p.w * p.c);
@@ -160,7 +161,7 @@ float gradient(uint i)
         }
         return sum;
     }
-    if (p.op == VKDNN_CONV_OP_DX)
+    if (p.op == CONV_OP_DX)
     {
         uint ix = i % p.w, iy = (i / p.w) % p.h;
         uint ic = (i / (p.h * p.w)) % p.c, bn = i / (p.h * p.w * p.c);
@@ -170,7 +171,7 @@ float gradient(uint i)
             uint oy = iy / p.sh, ox = ix / p.sw;
             if (oy >= p.oh || ox >= p.ow) { return sum; }
             uint fy = iy % p.sh, fx = ix % p.sw;
-            if (p.mode == 0)
+            if (p.mode == CONV_MODE_MAX_POOL)
             {
                 fy = p.kh - 1 - fy;
                 fx = p.kw - 1 - fx;
@@ -182,7 +183,7 @@ float gradient(uint i)
             for (uint j = 0; j < kg; ++j) { sum += product(x[VKDNN_INDEX(a + j * filterPlane)], w[VKDNN_INDEX(b + j * plane)]); }
             return sum;
         }
-        if (p.mode == 1 && p.dh == 1 && p.dw == 1 && p.sh == 2 && p.sw == 2 && p.kh == 3 && p.kw == 3)
+        if (p.mode == CONV_MODE_AVERAGE_POOL && p.dh == 1 && p.dw == 1 && p.sh == 2 && p.sw == 2 && p.kh == 3 && p.kw == 3)
         {
             uint py = iy + p.ph, px = ix + p.pw;
             for (uint fy = py % 2; fy < 3 && fy <= py; fy += 2)
@@ -207,7 +208,7 @@ float gradient(uint i)
                 for (uint fx = 0; fx < p.kw; ++fx)
                 {
                     uint ky = fy, kx = fx;
-                    if (p.mode == 0)
+                    if (p.mode == CONV_MODE_MAX_POOL)
                     {
                         ky = p.kh - 1 - fy;
                         kx = p.kw - 1 - fx;
@@ -226,7 +227,7 @@ float gradient(uint i)
     uint fx = i % p.kw, fy = (i / p.kw) % p.kh;
     uint ic = (i / (p.kh * p.kw)) % p.fc, oc = i / (p.kh * p.kw * p.fc);
     uint ky = fy, kx = fx;
-    if (p.mode == 0)
+    if (p.mode == CONV_MODE_MAX_POOL)
     {
         ky = p.kh - 1 - fy;
         kx = p.kw - 1 - fx;
@@ -250,7 +251,7 @@ float gradient(uint i)
 void convolutionTail();
 void main()
 {
-    if (p.op == VKDNN_CONV_OP_BATCH_SPAN)
+    if (p.op == CONV_OP_BATCH_SPAN)
     {
         uint area = p.h * p.w, base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         float scaled = 0;
@@ -265,7 +266,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_SCALAR)
+    if (p.op == CONV_OP_SCALAR)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; j++)
@@ -289,7 +290,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_BIAS_REDUCE)
+    if (p.op == CONV_OP_BIAS_REDUCE)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
@@ -312,7 +313,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DIRECT_TILE)
+    if (p.op == CONV_OP_DIRECT_TILE)
     {
         uint block = gl_GlobalInvocationID.x;
         if (block >= p.count / 4) { return; }
@@ -381,7 +382,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_POOL && (p.mode == 0 || p.nan == 0) && p.kh == 2 && p.kw == 2 && p.sh == 2 && p.sw == 2 && p.ph == 0 && p.pw == 0)
+    if (p.op == CONV_OP_POOL && (p.mode == CONV_MODE_MAX_POOL || p.nan == 0) && p.kh == 2 && p.kw == 2 && p.sh == 2 && p.sw == 2 && p.ph == 0 && p.pw == 0)
     {
         uint block = gl_GlobalInvocationID.x;
         uint columns = (p.w + 1) / 2, rows = (p.h + 1) / 2;
@@ -393,7 +394,7 @@ void main()
         float best = uintBitsToFloat(0xff800000u);
         bool bad = false;
         bool covered = row < p.oh && column < p.ow;
-        if (p.mode != 0)
+        if (p.mode != CONV_MODE_MAX_POOL)
         {
             float d = 0;
             if (covered && p.alpha != 0) { d = w[VKDNN_INDEX(p.bOffset + (nc * p.oh + row) * p.ow + column)] * 0.25; }
@@ -413,7 +414,7 @@ void main()
             for (uint tap = 0; tap < 4; ++tap)
             {
                 float value = x[VKDNN_INDEX(p.aOffset + base + (tap / 2) * p.w + tap % 2)];
-                if (nanBits(value)) { bad = bad || p.nan == VKDNN_CONV_ROUTE_DIRECT; }
+                if (nanBits(value)) { bad = bad || p.nan == CONV_ROUTE_DIRECT; }
                 else if (winner == 0xffffffffu || value > best)
                 {
                     best = value;
@@ -439,12 +440,12 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_REDUCE || p.op == VKDNN_CONV_OP_MERGE_COMPACT)
+    if (p.op == CONV_OP_REDUCE || p.op == CONV_OP_MERGE_COMPACT)
     {
         uint index = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         uint lane = gl_LocalInvocationID.x;
         float sum = 0.0;
-        if (p.op == VKDNN_CONV_OP_MERGE_COMPACT)
+        if (p.op == CONV_OP_MERGE_COMPACT)
         {
             uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
             uint slot = lane / 16, local = lane % 16;
@@ -491,11 +492,11 @@ void main()
         y[VKDNN_INDEX(p.cOffset + index)] = result;
         return;
     }
-    if ((p.op == VKDNN_CONV_OP_BIAS && p.count <= 65535) || p.op == VKDNN_CONV_OP_BIAS_ROWS)
+    if ((p.op == CONV_OP_BIAS && p.count <= 65535) || p.op == CONV_OP_BIAS_ROWS)
     {
         uint channel = gl_WorkGroupID.x;
         uint split = 0, splits = 1;
-        if (p.op == VKDNN_CONV_OP_BIAS_ROWS)
+        if (p.op == CONV_OP_BIAS_ROWS)
         {
             split = channel % p.nan;
             channel /= p.nan;
@@ -505,7 +506,7 @@ void main()
         float sum = 0.0;
         if (p.alpha != 0.0)
         {
-            if (p.op == VKDNN_CONV_OP_BIAS_ROWS && p.oh * p.ow == 512 * splits)
+            if (p.op == CONV_OP_BIAS_ROWS && p.oh * p.ow == 512 * splits)
             {
                 uint spatial = p.oh * p.ow;
                 vec4 sums = vec4(0);
@@ -516,7 +517,7 @@ void main()
                 }
                 sum = (sums.x + sums.y) + (sums.z + sums.w);
             }
-            else if (p.op == VKDNN_CONV_OP_BIAS_ROWS && p.mode != 0 && p.oh * p.ow == 128 * splits)
+            else if (p.op == CONV_OP_BIAS_ROWS && p.mode != CONV_MODE_MAX_POOL && p.oh * p.ow == 128 * splits)
             {
                 uint spatial = p.oh * p.ow;
                 uint index = p.aOffset + channel * spatial + split * 64 + lane;
@@ -546,7 +547,7 @@ void main()
         }
         if (lane == 0)
         {
-            if (p.op == VKDNN_CONV_OP_BIAS_ROWS)
+            if (p.op == CONV_OP_BIAS_ROWS)
             {
                 y[VKDNN_INDEX(channel * splits + split)] = partial[0];
                 return;
@@ -559,7 +560,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DX_SPLIT_WIDE)
+    if (p.op == CONV_OP_DX_SPLIT_WIDE)
     {
         uint index = gl_GlobalInvocationID.x;
         uint spatial = p.h * p.w;
@@ -599,7 +600,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DW_CHANNEL_TILE)
+    if (p.op == CONV_OP_DW_CHANNEL_TILE)
     {
         uint lane = gl_LocalInvocationID.x;
         uint split = gl_WorkGroupID.x % p.nan;
@@ -658,7 +659,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DW_TILED || p.op == VKDNN_CONV_OP_DW_FIVE_TAP)
+    if (p.op == CONV_OP_DW_TILED || p.op == CONV_OP_DW_FIVE_TAP)
     {
         uint lane = gl_LocalInvocationID.x;
         uint split = gl_WorkGroupID.x % p.nan;
@@ -702,11 +703,11 @@ void main()
         }
         return;
     }
-    if ((p.op == VKDNN_CONV_OP_FILTER && p.count <= 65535) || p.op == VKDNN_CONV_OP_PARTIAL_REDUCE)
+    if ((p.op == CONV_OP_FILTER && p.count <= 65535) || p.op == CONV_OP_PARTIAL_REDUCE)
     {
         uint weightIndex = gl_WorkGroupID.x;
         uint split = 0, splits = 1;
-        if (p.op == VKDNN_CONV_OP_PARTIAL_REDUCE)
+        if (p.op == CONV_OP_PARTIAL_REDUCE)
         {
             split = weightIndex % p.nan;
             weightIndex /= p.nan;
@@ -718,7 +719,7 @@ void main()
         uint ic = (weightIndex / (p.kh * p.kw)) % p.fc;
         uint oc = weightIndex / (p.kh * p.kw * p.fc);
         uint ky = fy, kx = fx;
-        if (p.mode == 0)
+        if (p.mode == CONV_MODE_MAX_POOL)
         {
             ky = p.kh - 1 - fy;
             kx = p.kw - 1 - fx;
@@ -747,7 +748,7 @@ void main()
         }
         if (lane == 0)
         {
-            if (p.op == VKDNN_CONV_OP_PARTIAL_REDUCE)
+            if (p.op == CONV_OP_PARTIAL_REDUCE)
             {
                 y[VKDNN_INDEX(weightIndex * splits + split)] = partial[0];
                 return;
@@ -760,12 +761,12 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_SPECIAL)
+    if (p.op == CONV_OP_SPECIAL)
     {
         uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
         uint spatial = p.h * p.w, length = p.c * spatial, stride = 1, groups = p.n;
         uint base = group * length;
-        if (p.mode == 1)
+        if (p.mode == CONV_MODE_AVERAGE_POOL)
         {
             length = p.c;
             stride = spatial;
@@ -835,12 +836,12 @@ void winogradInput(in float data[16], out float transformed[16])
 }
 float winogradWeight(uint channel, uint inputChannel, uint tap)
 {
-    if (p.nan == 19) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * p.k + channel) * 9 + 8 - tap)]; }
+    if (p.nan == CONV_ALGO_WINOGRAD) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * p.k + channel) * 9 + 8 - tap)]; }
     return w[VKDNN_INDEX(p.bOffset + (channel * p.fc + inputChannel) * 9 + tap)];
 }
 void main()
 {
-    if (p.op == VKDNN_CONV_OP_TRANSFORM)
+    if (p.op == CONV_OP_TRANSFORM)
     {
         uint index = gl_GlobalInvocationID.x;
         uint columns = (p.ow + 1) / 2, rows = (p.oh + 1) / 2;
@@ -864,7 +865,7 @@ void main()
         for (uint entry = 0; entry < 16; ++entry) { y[VKDNN_INDEX((16 * p.groups + entry) * (p.n * p.fc * tiles) + index)] = transformed[entry]; }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_PRODUCT)
+    if (p.op == CONV_OP_PRODUCT)
     {
         uint index = gl_GlobalInvocationID.x;
         if (index >= p.k * p.fc) { return; }
@@ -892,7 +893,7 @@ void main()
         return;
     }
 #ifdef VKDNN_WINOGRAD_TILE
-    if (p.op == VKDNN_CONV_OP_FOLD)
+    if (p.op == CONV_OP_FOLD)
     {
         uint columns = (p.ow + 1) / 2, rows = (p.oh + 1) / 2, tiles = columns * rows;
         uint lane = gl_LocalInvocationID.x;
@@ -1020,7 +1021,7 @@ void main()
         return;
     }
 #endif
-    if (p.op == VKDNN_CONV_OP_EXPANDED_PANEL)
+    if (p.op == CONV_OP_EXPANDED_PANEL)
     {
         uint index = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
         if (index >= p.count) { return; }
@@ -1032,7 +1033,7 @@ void main()
         y[VKDNN_INDEX(index)] = uintBitsToFloat(offset);
         return;
     }
-    if (p.op == VKDNN_CONV_OP_EXPANDED)
+    if (p.op == CONV_OP_EXPANDED)
     {
         uint index = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;
         if (index >= p.count) { return; }
@@ -1050,7 +1051,7 @@ void main()
         y[VKDNN_INDEX(p.cOffset + index)] = value;
         return;
     }
-    if (p.op == VKDNN_CONV_OP_WINOGRAD)
+    if (p.op == CONV_OP_WINOGRAD)
     {
         uint index = gl_GlobalInvocationID.x;
         uint tileWidth = (p.ow + 1) / 2;
@@ -1158,7 +1159,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_TILED_INPUT)
+    if (p.op == CONV_OP_TILED_INPUT)
     {
         uint lane = gl_LocalInvocationID.x, length = p.fc * p.kh * p.kw;
         uint tiles = (length + 15) / 16, col = gl_WorkGroupID.x % tiles * 16, row = gl_WorkGroupID.x / tiles * 16;
@@ -1207,7 +1208,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DW_PANEL)
+    if (p.op == CONV_OP_DW_PANEL)
     {
         uint lane = gl_LocalInvocationID.x;
         uint spatial = p.oh * p.ow;
@@ -1244,7 +1245,7 @@ void main()
 #ifdef VKDNN_PRECOMP
                         inputIndex = (batch * p.c + tap / (p.kh * p.kw)) * p.h * p.w + offset;
 #endif
-                        if (p.nan == 20) { inputIndex = (batch * length + tap) * spatial + position; }
+                        if (p.nan == CONV_ALGO_FORWARD_STRIDE2) { inputIndex = (batch * length + tap) * spatial + position; }
                         forwardInput[entry] = x[VKDNN_INDEX(p.aOffset + inputIndex)];
                     }
                     uint channel = firstChannel + entry / 16;
@@ -1278,7 +1279,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_CONV_OP_DW_COMPACT)
+    if (p.op == CONV_OP_DW_COMPACT)
     {
         uint lane = gl_LocalInvocationID.x;
         uint spatial = p.oh * p.ow;
@@ -1351,9 +1352,9 @@ void convolutionTail()
     if (i >= p.count) { return; }
     bool pair3x3 = p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.ph <= 1 && p.pw <= 1;
     bool pair5x5 = p.kh == 5 && p.kw == 5 && p.sh == 2 && p.sw == 2 && p.ph == 2 && p.pw == 2;
-    if (p.op == VKDNN_CONV_OP_DIRECT && (pair3x3 || pair5x5)
+    if (p.op == CONV_OP_DIRECT && (pair3x3 || pair5x5)
         && p.dh == 1 && p.dw == 1 && p.groups == 1
-        && p.mode == 1 && p.k % 2 == 0 && p.gamma == 1)
+        && p.mode == CONV_MODE_AVERAGE_POOL && p.k % 2 == 0 && p.gamma == 1)
     {
         uint spatial = p.oh * p.ow;
         if (i >= p.count / 2) { return; }
@@ -1409,7 +1410,7 @@ void convolutionTail()
     float result = 0.0;
     if (p.alpha != 0.0)
     {
-        if (p.op != VKDNN_CONV_OP_DIRECT)
+        if (p.op != CONV_OP_DIRECT)
         {
             float value = gradient(i);
             if (nanBits(value) || nanBits(p.alpha)) { result = uintBitsToFloat(0x7fc00000u); }
@@ -1427,7 +1428,7 @@ void convolutionTail()
             bool bad = false;
             bool direct3x3 = p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
                 && p.dh == 1 && p.dw == 1 && p.ph <= 1 && p.pw <= 1
-                && p.mode == 1 && p.h >= 3 && p.w >= 3
+                && p.mode == CONV_MODE_AVERAGE_POOL && p.h >= 3 && p.w >= 3
                 && p.oh == p.h + 2 * p.ph - 2 && p.ow == p.w + 2 * p.pw - 2;
             if (p.kh == 1 && p.kw == 1 && p.sh == 1 && p.sw == 1 && p.ph == 0 && p.pw == 0)
             {
@@ -1469,7 +1470,7 @@ void convolutionTail()
                             int ix = int(ox * p.sw + kx * p.dw) - int(p.pw);
                             if (ix < 0 || ix >= int(p.w)) { continue; }
                             uint wy = ky, wx = kx;
-                            if (p.mode == 0)
+                            if (p.mode == CONV_MODE_MAX_POOL)
                             {
                                 wy = p.kh - 1 - ky;
                                 wx = p.kw - 1 - kx;

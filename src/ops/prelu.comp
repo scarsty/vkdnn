@@ -1,8 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint mode = 0;
+layout(constant_id = 0) const uint mode = PRELU_ROUTE_SCALAR_FORWARD;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) buffer Output { float y[]; };
 layout(binding = 0, std430) readonly buffer Input4 { vec4 x4[]; };
@@ -21,26 +22,26 @@ void main()
 {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint lane = gl_LocalInvocationID.x;
-    if (mode == 5 || mode == 6)
+    if (mode == PRELU_ROUTE_VECTOR_FORWARD || mode == PRELU_ROUTE_VECTOR_BACKWARD)
     {
         uint j = group * 128 + lane;
         if (j >= p.count / 4) { return; }
         vec4 v = x4[VKDNN_INDEX(p.offsets[0] / 4 + j)];
         float a = slope[VKDNN_INDEX(p.offsets[2] + j / (p.area / 4) % p.channels)];
         vec4 r = mix(a * v, v, greaterThan(v, vec4(0)));
-        if (mode == 6) { r = dy4[VKDNN_INDEX(p.offsets[3] / 4 + j)] * mix(vec4(a), vec4(1), greaterThan(v, vec4(0))); }
+        if (mode == PRELU_ROUTE_VECTOR_BACKWARD) { r = dy4[VKDNN_INDEX(p.offsets[3] / 4 + j)] * mix(vec4(a), vec4(1), greaterThan(v, vec4(0))); }
         uint dst = p.offsets[1] / 4 + j;
         if (p.beta != 0) { r += p.beta * y4[VKDNN_INDEX(dst)]; }
         y4[VKDNN_INDEX(dst)] = r;
         return;
     }
-    if (mode >= 2)
+    if (mode >= PRELU_ROUTE_SLOPE_GRADIENT)
     {
-        if (mode == 3 && group >= p.channels * p.position) { return; }
-        if (mode != 3 && group >= p.channels) { return; }
+        if (mode == PRELU_ROUTE_SLOPE_GRADIENT_TILED && group >= p.channels * p.position) { return; }
+        if (mode != PRELU_ROUTE_SLOPE_GRADIENT_TILED && group >= p.channels) { return; }
         float sum = 0;
         uint width = p.channels == 1 ? p.count : p.area;
-        if (mode == 4)
+        if (mode == PRELU_ROUTE_SLOPE_REDUCTION)
         {
             for (uint j = lane; j < p.position; j += 128) { sum += slope[VKDNN_INDEX(group * p.position + j)]; }
         }
@@ -49,7 +50,7 @@ void main()
             uint channel = group;
             uint begin = 0;
             uint end = p.count / p.channels;
-            if (mode == 3)
+            if (mode == PRELU_ROUTE_SLOPE_GRADIENT_TILED)
             {
                 channel = group / p.position;
                 begin = (group % p.position) * 1024;
@@ -70,7 +71,7 @@ void main()
             barrier();
         }
         if (lane != 0) { return; }
-        if (mode == 3)
+        if (mode == PRELU_ROUTE_SLOPE_GRADIENT_TILED)
         {
             slope[VKDNN_INDEX(group)] = partial[0];
             return;
@@ -86,7 +87,7 @@ void main()
     float v = x[VKDNN_INDEX(p.offsets[0] + i)];
     float a = slope[VKDNN_INDEX(p.offsets[2] + i / p.area % p.channels)];
     float result = v > 0 ? v : a * v;
-    if (mode == 1) { result = dy[VKDNN_INDEX(p.offsets[3] + i)] * (v > 0 ? 1 : a); }
+    if (mode == PRELU_ROUTE_SCALAR_BACKWARD) { result = dy[VKDNN_INDEX(p.offsets[3] + i)] * (v > 0 ? 1 : a); }
     uint dst = p.offsets[1] + i;
     if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(dst)]; }
     y[VKDNN_INDEX(dst)] = result;

@@ -213,7 +213,7 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
             if (source.allocation->device != device || destination.allocation->device != device) { return vkdnnErrorInvalidDevice; }
             if (source.offset % 4 || destination.offset % 4) { return vkdnnErrorInvalidValue; }
             if ((source.offset + xBytes) / 4 > UINT32_MAX || (destination.offset + yBytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-            bool exactInPlace = (allowExactInPlace || params.op == 2 || params.op == 3 || params.op == 13) && source.offset == destination.offset && xBytes == yBytes;
+            bool exactInPlace = (allowExactInPlace || params.op == computeValue(ComputeOperation::SoftmaxForward) || params.op == computeValue(ComputeOperation::SoftmaxLogForward) || params.op == computeValue(ComputeOperation::Power)) && source.offset == destination.offset && xBytes == yBytes;
             if (xBytes && source.allocation == destination.allocation && !exactInPlace)
             {
                 if (source.offset < destination.offset + yBytes && destination.offset < source.offset + xBytes)
@@ -430,7 +430,7 @@ vkdnnError_t vkdnn::runtimeCtc(int device, const void* const* addresses, const s
 
 vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams p)
 {
-    const bool multiJoin = (p.op == 23 || p.op == 24) && p.interleaved > 3;
+    const bool multiJoin = (p.op == spatialValue(SpatialOperation::ConcatForward) || p.op == spatialValue(SpatialOperation::ConcatBackward)) && p.interleaved > 3;
     vkdnnMemory_t joinMems[maxConcatInputs + 1]{};
     size_t joinOffsets[maxConcatInputs + 1]{};
     vkdnnMemory_t buffers[5]{};
@@ -463,8 +463,8 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 exec = resolveStream(state, device, views[0].allocation->context);
                 return vkdnnSuccess;
             }
-            if (p.op == 23 || p.op == 24) { p.interleaved = p.position; }
-            const int bindings = p.op == 47 ? 5 : 4;
+            if (p.op == spatialValue(SpatialOperation::ConcatForward) || p.op == spatialValue(SpatialOperation::ConcatBackward)) { p.interleaved = p.position; }
+            const int bindings = p.op == spatialValue(SpatialOperation::WarpBackward) ? 5 : 4;
             Pointer ptr[5]{};
             for (int i = 0; i < bindings; ++i)
             {
@@ -499,7 +499,7 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 const uint32_t count = p.interleaved;
                 // A wider initial tensor followed by equal-width features can be
                 // addressed directly with one workgroup per contiguous tile.
-                bool dense = count <= 31 && (!p.beta || p.op == 23);
+                bool dense = count <= 31 && (!p.beta || p.op == spatialValue(SpatialOperation::ConcatForward));
                 for (uint32_t i = 0; i <= count; ++i)
                 {
                     if (joinOffsets[i] || elements[i] / p.n % 4 || (i > 2 && elements[i] != elements[2])) { dense = false; }
@@ -509,8 +509,8 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                     vkdnnMemory_t all[32];
                     for (uint32_t i = 0; i < 32; ++i) { all[i] = joinMems[i <= count ? i : 0]; }
                     auto fast = p;
-                    fast.op = 32;
-                    fast.c = p.op == 24 ? 1 : 0;
+                    fast.op = spatialValue(SpatialOperation::ConcatMany);
+                    fast.c = p.op == spatialValue(SpatialOperation::ConcatBackward) ? 1 : 0;
                     auto result = spatialBuffers(ctx, all, fast);
                     if (result != vkdnnErrorNotSupported) { return result; }
                 }
@@ -546,10 +546,10 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 }
                 return vkdnnSuccess;
             }
-            if (p.op == 2)
+            if (p.op == spatialValue(SpatialOperation::ApsForward))
             {
                 auto phase = p;
-                phase.op = 4;
+                phase.op = spatialValue(SpatialOperation::SpatialNormalize);
                 phase.count = p.n;
                 auto s = spatialBuffers(ctx, buffers, phase);
                 if (s != vkdnnSuccess) { return s; }
@@ -634,16 +634,8 @@ vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const 
 {
     return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, [&](auto context, auto first, auto second, auto output, GemmParams slice)
         {
-            // Independent dot products with contiguous inputs and scalar outputs.
-            if (slice.m == 1 && slice.n == 1 && slice.k >= 32 && slice.k <= 65536 && !slice.transa && !slice.transb && slice.lda == 1 && slice.ldb == slice.k && strideA == slice.k && strideB == slice.k && strideC == 1 && slice.alpha == 1 && slice.beta == 0)
-            {
-                auto dots = slice;
-                dots.strideA = strideA;
-                dots.strideB = strideB;
-                dots.strideC = 1;
-                dots.batches = batches;
-                return gemmBuffers(context, first, second, output, dots);
-            }
+            // Scalar batched products use the general offset loop so zero and
+            // nonzero operand strides follow the same address semantics.
             const bool attention = slice.m >= 32 && slice.n >= 32 && slice.k >= 32
                 && std::max({ slice.m, slice.n, slice.k }) <= 4096 && std::min({ slice.m, slice.n, slice.k }) <= 160
                 && slice.transa + slice.transb <= 1 && slice.alpha != 0 && slice.beta == 0;
@@ -719,7 +711,7 @@ vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const 
     std::vector<std::pair<uint32_t, double>>* timings, bool fastFind, bool bestOnly, bool forwardTuning)
 {
     VKDNN_PROFILE_SCOPE("api.convolution." + std::to_string(params.op));
-    bool exactAlias = params.op == 5 && params.w == params.ow && params.h == params.oh
+    bool exactAlias = params.op == convolutionOperationValue(ConvolutionOperation::Elementwise) && params.w == params.ow && params.h == params.oh
         && params.c == params.k;
     auto execute = [&](auto context, auto input, auto weights, auto output, const ConvolutionParams& parameters)
     {
@@ -1262,3 +1254,4 @@ vkdnnError_t vkMemset(void* devPtr, int value, size_t count)
 #include "roi_align_runtime.h"
 #include "routing_embedding_runtime.h"
 #include "training_runtime.h"
+

@@ -4,3 +4,4 @@
 
 // The shared implementation uses VKDNN_INDEX.
 #include "convolution_dw_merge.glsl"
+#include "shader_constants.h"

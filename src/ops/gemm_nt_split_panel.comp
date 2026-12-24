@@ -8,6 +8,7 @@ layout(constant_id = 0) const uint partitions = 5;
 const uint sharedDepth = 16;
 const uint rowVectors = 32;
 #include "gemm_nt_split.glsl"
+#include "shader_constants.h"
 
 void computePanel(uint row, uint col, uint part, uint first, uint count, uint kAlignment)
 {

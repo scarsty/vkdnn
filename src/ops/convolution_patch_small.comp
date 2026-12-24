@@ -1,9 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint mode = 1;
+layout(constant_id = 0) const uint mode = PATCH_SMALL_FORWARD;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) readonly buffer B { vec4 b[]; };
 layout(binding = 2, std430) buffer Y { vec4 y[]; };
@@ -26,10 +27,10 @@ shared vec4 tile[8][65];
 void main()
 {
     uint lane = gl_LocalInvocationID.x, area = p.ow * p.oh;
-    uint batch = gl_WorkGroupID.y / (mode == 1 ? p.k / 32 : p.c);
-    uint first = gl_WorkGroupID.y % (mode == 1 ? p.k / 32 : p.c);
+    uint batch = gl_WorkGroupID.y / (mode == PATCH_SMALL_FORWARD ? p.k / 32 : p.c);
+    uint first = gl_WorkGroupID.y % (mode == PATCH_SMALL_FORWARD ? p.k / 32 : p.c);
     uint pos = gl_WorkGroupID.x * 64 + lane;
-    if (mode == 1)
+    if (mode == PATCH_SMALL_FORWARD)
     {
         vec4 sums[8];
         [[unroll]] for (uint i = 0; i < 8; i++) { sums[i] = vec4(0); }

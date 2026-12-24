@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -25,7 +26,7 @@ void main()
     uint part = group % p.cOffset, tile = group / p.cOffset;
     uint tap = tile % 9, cTiles = (p.c + 63) / 64, ic = tile / 9 % cTiles * 64, oc = tile / 9 / cTiles * 64;
     if (oc >= p.k) { return; }
-    uint physicalTap = p.mode == 0 ? 8 - tap : tap;
+    uint physicalTap = p.mode == DW_STRIDE_MODE_REVERSE ? 8 - tap : tap;
     int jy = int(physicalTap / 3) - int(p.ph), jx = int(physicalTap % 3) - int(p.pw);
     int y0 = clamp((1 - jy) / 2, 0, int(p.oh)), x0 = clamp((1 - jx) / 2, 0, int(p.ow));
     int y1 = clamp((int(p.h) - jy + 1) / 2, y0, int(p.oh));

@@ -1,6 +1,7 @@
 #ifndef VKDNN_CONVOLUTION_DW_MERGE_GLSL
 #define VKDNN_CONVOLUTION_DW_MERGE_GLSL
 #include "indexing.glsl"
+#include "shader_constants.h"
 // Both producers write partition-major partials. Only the final weight
 // index differs when the producer groups coefficients by spatial tap.
 layout(local_size_x = 64) in;

@@ -4,3 +4,4 @@
 #define VKDNN_PANEL_ADDRESS
 #define VKDNN_PANEL_BIAS
 #include "gemm_nn_short_row_panel.glsl"
+#include "shader_constants.h"

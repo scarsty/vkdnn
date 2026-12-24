@@ -1,3 +1,4 @@
+#include "shader_constants.h"
 // Normal CDF for erf GELU. Evaluate the small tail directly to avoid cancellation.
 // Abramowitz and Stegun 26.2.17, absolute CDF error below 7.5e-8 in real arithmetic.
 float geluNormal(float x, bool gradient)

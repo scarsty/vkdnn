@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #if defined(TRAINING_LRN_FORWARD_VEC4)
 #extension GL_EXT_spirv_intrinsics : require
 // SpvCapabilitySignedZeroInfNanPreserve and SpvExecutionModeSignedZeroInfNanPreserve.
@@ -306,8 +307,6 @@ void main()
     }
 }
 #else
-const uint LrnForward = 5, LrnBackward = 6, DropoutForward = 7;
-
 float lrnBase(uint base, uint channel, uint behind, uint ahead)
 {
     uint first = channel - min(channel, behind), last = min(p.channels - 1, channel + ahead);
@@ -331,7 +330,7 @@ void lrn(uint i)
         uint behind = (p.inner - 1) / 2, ahead = p.inner - behind - 1;
         float normalizer = pow(lrnBase(base, channel, behind, ahead), -p.lrnBeta);
         float x = a[VKDNN_INDEX(p.offset[0] + i)];
-        if (p.op == LrnForward) { value = p.alpha * x * normalizer; }
+        if (p.op == TRAIN_OPERATION_LRN_FORWARD) { value = p.alpha * x * normalizer; }
         else
         {
             float sum = 0.0;
@@ -348,7 +347,7 @@ void lrn(uint i)
             value = p.alpha * (c[VKDNN_INDEX(p.offset[2] + i)] * normalizer - (2.0 * p.lrnAlpha * p.lrnBeta) * x * sum);
         }
     }
-    if (p.op == LrnForward)
+    if (p.op == TRAIN_OPERATION_LRN_FORWARD)
     {
         uint dst = p.offset[1] + i;
         if (p.beta != 0.0) { value += p.beta * b[VKDNN_INDEX(dst)]; }
@@ -385,14 +384,14 @@ void main()
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint i = group * 64 + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
-    if (p.op == LrnForward || p.op == LrnBackward)
+    if (p.op == TRAIN_OPERATION_LRN_FORWARD || p.op == TRAIN_OPERATION_LRN_BACKWARD)
     {
         lrn(i);
         return;
     }
     uint maskAt = p.offset[2] + i;
     float mask;
-    if (p.op == DropoutForward)
+    if (p.op == TRAIN_OPERATION_DROPOUT_FORWARD)
     {
         mask = p.factor;
         if (p.flags != 0 && randomBits(i) < p.flags) { mask = 0.0; }

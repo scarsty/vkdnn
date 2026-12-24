@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "convolution_codes.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer First { float firstData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Second { float secondData[]; };
@@ -69,7 +70,7 @@ void transform(uint width, uint height, bool inverse)
 float directValue(uint batch, uint channel, uint row, uint column)
 {
     float sum = 0.0;
-    if (p.op == VKDNN_CONV_OP_DIRECT)
+    if (p.op == CONV_OP_DIRECT)
     {
         for (uint inputChannel = 0; inputChannel < p.c; ++inputChannel)
         {
@@ -81,7 +82,7 @@ float directValue(uint batch, uint channel, uint row, uint column)
             }
         }
     }
-    else if (p.op == VKDNN_CONV_OP_DX)
+    else if (p.op == CONV_OP_DX)
     {
         for (uint outputChannel = 0; outputChannel < p.k; ++outputChannel)
         {
@@ -110,15 +111,15 @@ float directValue(uint batch, uint channel, uint row, uint column)
 void main()
 {
     uint lane = gl_LocalInvocationID.x, plane = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    bool tiled = p.nan == VKDNN_CONV_ROUTE_FUSED;
+    bool tiled = p.nan == CONV_ROUTE_FUSED;
     uint tileRow = 0, tileColumn = 0;
     uint fullOutputWidth = p.ow, fullOutputHeight = p.oh;
-    if (p.op == VKDNN_CONV_OP_DX)
+    if (p.op == CONV_OP_DX)
     {
         fullOutputWidth = p.w;
         fullOutputHeight = p.h;
     }
-    if (tiled && p.op != VKDNN_CONV_OP_FILTER)
+    if (tiled && p.op != CONV_OP_FILTER)
     {
         uint tileWidth = (fullOutputWidth + 7) / 8, tileHeight = (fullOutputHeight + 7) / 8;
         uint tile = plane % (tileWidth * tileHeight);
@@ -129,7 +130,7 @@ void main()
     uint channels = p.k, batch = plane / channels, channel = plane % channels;
     uint firstHeight = p.h, firstWidth = p.w, secondHeight = p.kh, secondWidth = p.kw;
     uint outputHeight = p.oh, outputWidth = p.ow, reductions = p.c, planes = p.n * p.k;
-    if (p.op == VKDNN_CONV_OP_DX)
+    if (p.op == CONV_OP_DX)
     {
         channels = p.c;
         batch = plane / channels;
@@ -141,7 +142,7 @@ void main()
         reductions = p.k;
         planes = p.n * p.c;
     }
-    if (p.op == VKDNN_CONV_OP_FILTER)
+    if (p.op == CONV_OP_FILTER)
     {
         batch = plane % p.c;
         channel = plane / p.c;
@@ -155,7 +156,7 @@ void main()
     if (plane >= planes) { return; }
     if (tiled)
     {
-        if (p.op != VKDNN_CONV_OP_FILTER)
+        if (p.op != CONV_OP_FILTER)
         {
             outputHeight = min(8, fullOutputHeight - tileRow);
             outputWidth = min(8, fullOutputWidth - tileColumn);
@@ -183,7 +184,7 @@ void main()
         for (uint reduction = 0; reduction < reductions; ++reduction)
         {
             uint image = reduction, spatialRow = tileRow, spatialColumn = tileColumn;
-            if (tiled && p.op == VKDNN_CONV_OP_FILTER)
+            if (tiled && p.op == CONV_OP_FILTER)
             {
                 uint spatialTiles = ((p.oh + 7) / 8) * ((p.ow + 7) / 8);
                 image = reduction / spatialTiles;
@@ -197,7 +198,7 @@ void main()
                 float first = 0.0, second = 0.0;
                 if (row < firstHeight && column < firstWidth)
                 {
-                    if (p.op == VKDNN_CONV_OP_DX)
+                    if (p.op == CONV_OP_DX)
                     {
                         int sourceRow = int(row), sourceColumn = int(column);
                         if (tiled)
@@ -216,14 +217,14 @@ void main()
                             sourceColumn += int(spatialColumn) - int(p.pw);
                         }
                         uint inputPlane = batch * p.c + reduction;
-                        if (p.op == VKDNN_CONV_OP_FILTER) { inputPlane = image * p.c + batch; }
+                        if (p.op == CONV_OP_FILTER) { inputPlane = image * p.c + batch; }
                         if (sourceRow >= 0 && sourceColumn >= 0 && sourceRow < int(p.h) && sourceColumn < int(p.w)) { first = firstData[VKDNN_INDEX(p.aOffset + inputPlane * p.h * p.w + uint(sourceRow) * p.w + uint(sourceColumn))]; }
                     }
                 }
                 if (row < secondHeight && column < secondWidth)
                 {
-                    if (p.op == VKDNN_CONV_OP_DIRECT) { second = secondData[VKDNN_INDEX(p.bOffset + (channel * p.c + reduction) * p.kh * p.kw + (p.kh - 1 - row) * p.kw + p.kw - 1 - column)]; }
-                    else if (p.op == VKDNN_CONV_OP_DX) { second = firstData[VKDNN_INDEX(p.aOffset + (reduction * p.c + channel) * p.kh * p.kw + row * p.kw + column)]; }
+                    if (p.op == CONV_OP_DIRECT) { second = secondData[VKDNN_INDEX(p.bOffset + (channel * p.c + reduction) * p.kh * p.kw + (p.kh - 1 - row) * p.kw + p.kw - 1 - column)]; }
+                    else if (p.op == CONV_OP_DX) { second = firstData[VKDNN_INDEX(p.aOffset + (reduction * p.c + channel) * p.kh * p.kw + row * p.kw + column)]; }
                     else
                     {
                         uint sourceRow = secondHeight - 1 - row + spatialRow, sourceColumn = secondWidth - 1 - column + spatialColumn;
@@ -249,7 +250,7 @@ void main()
             for (uint index = lane; index < outputHeight * outputWidth; index += 64)
             {
                 int row = int(index / outputWidth + secondHeight - 1) - int(p.ph), column = int(index % outputWidth + secondWidth - 1) - int(p.pw);
-                if (p.op == VKDNN_CONV_OP_DX)
+                if (p.op == CONV_OP_DX)
                 {
                     row = int(index / outputWidth + p.ph);
                     column = int(index % outputWidth + p.pw);
@@ -269,7 +270,7 @@ void main()
         float sum = sums[index / 64];
         if (p.alpha != 0.0 && (exceptional != 0 || isnan(sum) || isinf(sum))) { sum = directValue(batch, channel, tileRow + index / outputWidth, tileColumn + index % outputWidth); }
         uint address = p.cOffset + plane * outputHeight * outputWidth + index;
-        if (tiled && p.op != VKDNN_CONV_OP_FILTER) { address = p.cOffset + plane * fullOutputHeight * fullOutputWidth + (tileRow + index / outputWidth) * fullOutputWidth + tileColumn + index % outputWidth; }
+        if (tiled && p.op != CONV_OP_FILTER) { address = p.cOffset + plane * fullOutputHeight * fullOutputWidth + (tileRow + index / outputWidth) * fullOutputWidth + tileColumn + index % outputWidth; }
         float value = p.alpha * sum;
         if (p.beta != 0.0) { value += p.beta * outputData[VKDNN_INDEX(address)]; }
         if (isnan(value) || isnan(p.alpha) || isnan(p.beta)) { value = uintBitsToFloat(0x7fc00000u); }

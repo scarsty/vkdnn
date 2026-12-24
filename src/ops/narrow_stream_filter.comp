@@ -5,3 +5,4 @@
 #define VKDNN_STREAM_FILTER
 #define SLIM_TILE false
 #include "narrow_fused.glsl"
+#include "shader_constants.h"

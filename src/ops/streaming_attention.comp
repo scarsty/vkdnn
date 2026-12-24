@@ -1,19 +1,17 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint mode = 36;
-const uint variant = mode % 64;
-const bool ranged = (mode & 2048) != 0;
+layout(constant_id = 0) const uint mode = STREAM_STATS;
+const uint variant = mode & ATTENTION_ROUTE_MASK;
+const bool ranged = (mode & ATTENTION_FLAG_RANGED) != 0;
 layout(binding = 3, std430) readonly buffer Bounds { int bounds[]; };
 // Match TrainingStep specialization values. Paired variants consume a
 // second depth column per lane, sharing the dot products and normalization.
-const uint statsOp = 36, outputOp = 37, deltaOp = 38, dqOp = 39, dkvOp = 40, mergeStatsOp = 41, mergeVectorOp = 42;
-const uint onlineOp = 43, onlinePairOp = 44, dqPairOp = 45, dkvPairOp = 46;
-const uint mergeOnlineOp = 54, denseGradOp = 55, denseDQOp = 56;
-const uint op = variant == dqPairOp ? dqOp : variant;
-const bool pairDepth = variant == dqPairOp || variant == dkvPairOp;
+const uint op = variant == STREAM_DQ_PAIR ? STREAM_DQ : variant;
+const bool pairDepth = variant == STREAM_DQ_PAIR || variant == STREAM_DKV_PAIR;
 layout(std430, binding = 0) readonly buffer Q { float q[]; };
 layout(std430, binding = 1) readonly buffer K { float k[]; };
 layout(std430, binding = 2) readonly buffer V { float v[]; };
@@ -80,7 +78,7 @@ float score(uint r, uint j, uint key)
     float bias = 0;
     if (ranged)
     {
-        if (op == dkvOp || variant == dkvPairOp)
+        if (op == STREAM_DKV || variant == STREAM_DKV_PAIR)
         {
             uvec2 span = visible(r);
             if (j < span.x || j >= span.y)
@@ -155,7 +153,7 @@ float coefficient(uint r, uint j, uint key, out float weight)
     }
     float drop = keepScale(r, j);
     weight = a * drop;
-    if (op == outputOp)
+    if (op == STREAM_OUTPUT)
     {
         return weight;
     }
@@ -234,7 +232,7 @@ void onlineForward(uint block, uint lane)
             {
                 uint idx = p.vo + (base + first + j) * p.depth + lane;
                 value += cachedScores[j] * v[VKDNN_INDEX(idx)];
-                if (variant == onlinePairOp && lane + 64 < p.depth)
+                if (variant == STREAM_ONLINE_PAIR && lane + 64 < p.depth)
                 {
                     tail += cachedScores[j] * v[VKDNN_INDEX(idx + 64)];
                 }
@@ -267,7 +265,7 @@ void onlineForward(uint block, uint lane)
     {
         result[VKDNN_INDEX(p.doff + row * p.depth + lane)] = value * inv;
     }
-    if (variant == onlinePairOp && lane + 64 < p.depth)
+    if (variant == STREAM_ONLINE_PAIR && lane + 64 < p.depth)
     {
         result[VKDNN_INDEX(p.doff + row * p.depth + lane + 64)] = tail * inv;
     }
@@ -315,17 +313,17 @@ void mergeOnline(uint row, uint lane)
 void main()
 {
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
-    if (op == mergeOnlineOp)
+    if (op == STREAM_MERGE_ONLINE)
     {
         mergeOnline(block, l);
         return;
     }
-    if (op == onlineOp || op == onlinePairOp)
+    if (op == STREAM_ONLINE || op == STREAM_ONLINE_PAIR)
     {
         onlineForward(block, l);
         return;
     }
-    if (op == mergeStatsOp)
+    if (op == STREAM_MERGE_STATS)
     {
         if (block >= p.rows)
         {
@@ -355,7 +353,7 @@ void main()
         }
         return;
     }
-    if (op == mergeVectorOp)
+    if (op == STREAM_MERGE_VECTOR)
     {
         uint tiles = (p.depth - 1) / 64 + 1, r = block / tiles, col = block % tiles * 64 + l;
         if (r >= p.rows || col >= p.depth)
@@ -373,13 +371,13 @@ void main()
     uint partitions = max(1u, p.parts), part = block % partitions;
     block /= partitions;
     uint chunk = (p.keys - 1) / partitions + 1, begin = part * chunk, end = min(p.keys, begin + chunk);
-    if (op == statsOp || op == deltaOp)
+    if (op == STREAM_STATS || op == STREAM_DELTA)
     {
         if (block >= p.rows)
         {
             return;
         }
-        if (op == deltaOp)
+        if (op == STREAM_DELTA)
         {
             float delta = 0;
             for (uint i = l; i < p.depth; i += 64)
@@ -432,7 +430,7 @@ void main()
         }
         return;
     }
-    bool transpose = op == denseGradOp || op == dkvOp || variant == dkvPairOp;
+    bool transpose = op == STREAM_DENSE_GRAD || op == STREAM_DKV || variant == STREAM_DKV_PAIR;
     uint tiles = pairDepth ? 1 : (p.depth - 1) / 64 + 1, row = block / tiles, col = block % tiles * 64 + l;
     uint numRows = transpose ? p.rows / p.queries / p.groupSize * p.keys : p.rows;
     if (row >= numRows)
@@ -459,7 +457,7 @@ void main()
         {
             uint r = transpose ? base + j : row, key = transpose ? row : base + j;
             float weight;
-            if (op == denseGradOp || op == denseDQOp)
+            if (op == STREAM_DENSE_GRAD || op == STREAM_DENSE_DQ)
             {
                 tile[l] = denseGradient(r, key, weight);
             }
@@ -479,11 +477,11 @@ void main()
             {
                 uint idx = (base + start + t) * p.depth + col;
                 float x;
-                if (op == outputOp)
+                if (op == STREAM_OUTPUT)
                 {
                     x = v[VKDNN_INDEX(p.vo + idx)];
                 }
-                else if (op == dqOp || op == denseDQOp)
+                else if (op == STREAM_DQ || op == STREAM_DENSE_DQ)
                 {
                     x = k[VKDNN_INDEX(p.ko + idx)];
                 }

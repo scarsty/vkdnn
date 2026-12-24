@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer First { float a[]; };
@@ -67,7 +68,7 @@ void main()
     uint ai = p.offset[0] + i, bi = p.offset[1] + i, ci = p.offset[2] + i, di = p.offset[3] + i;
 #ifdef BASIC_TRAINING_PAIR
     uint ei = p.offset[4] + i;
-    if (p.op == 10u)
+    if (p.op == BASIC_TRAINING_OP_VECTOR)
     {
         float first = a[VKDNN_INDEX(ai)], outputValue = b[VKDNN_INDEX(bi)];
         bool pickFirst = !nanBits(first) && !nanBits(outputValue) && first == outputValue;

@@ -1,11 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-const uint VKDNN_GEMM_PATCH_PACKED_FORWARD = 0u;
-const uint VKDNN_GEMM_PATCH_DEEP_K16 = 1u;
-const uint VKDNN_GEMM_PATCH_TRANSPOSE_B = 2u;
-const uint VKDNN_GEMM_PATCH_TRANSPOSE_A = 3u;
 
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -20,7 +17,7 @@ p;
 layout(constant_id = 0) const uint mode = 1;
 // Packed forward, input gradient and weight gradient use modes 1, 2 and 3.
 // Only forward benefits from the longer reduction on RDNA 3.
-const uint stepK = mode == VKDNN_GEMM_PATCH_DEEP_K16 ? 16 : 8;
+const uint stepK = mode == GEMM_PATCH_DEEP_K16 ? 16 : 8;
 shared vec4 aa[stepK][33], bb[stepK][16];
 void main()
 {
@@ -37,12 +34,12 @@ void main()
     {
         [[unroll]] for (uint q = 0; q < stepK / 8; q++)
         {
-            if (mode == VKDNN_GEMM_PATCH_TRANSPOSE_A)
+            if (mode == GEMM_PATCH_TRANSPOSE_A)
             {
                 [[unroll]] for (uint j = 0; j < 2; j++)
                 {
                     uint r = l / 2 + j * 64;
-                    vec4 v = a[VKDNN_INDEX((p.aOffset + (mode == VKDNN_GEMM_PATCH_TRANSPOSE_A ? k0 : k0 * p.lda)) / 4 + (row * 4 + r) * (p.lda / 4) + base / 4 + l % 2 + q * 2)];
+                    vec4 v = a[VKDNN_INDEX((p.aOffset + (mode == GEMM_PATCH_TRANSPOSE_A ? k0 : k0 * p.lda)) / 4 + (row * 4 + r) * (p.lda / 4) + base / 4 + l % 2 + q * 2)];
                     [[unroll]] for (uint t = 0; t < 4; t++)
                     {
                         aa[l % 2 * 4 + t + q * 8][r / 4][r % 4] = v[t];
@@ -54,10 +51,10 @@ void main()
                 [[unroll]] for (uint j = 0; j < 2; j++)
                 {
                     uint k = l / 32 + j * 4 + q * 8;
-                    aa[k][l % 32] = a[VKDNN_INDEX((p.aOffset + (mode == VKDNN_GEMM_PATCH_TRANSPOSE_A ? k0 : k0 * p.lda)) / 4 + (base + k) * (p.lda / 4) + row + l % 32)];
+                    aa[k][l % 32] = a[VKDNN_INDEX((p.aOffset + (mode == GEMM_PATCH_TRANSPOSE_A ? k0 : k0 * p.lda)) / 4 + (base + k) * (p.lda / 4) + row + l % 32)];
                 }
             }
-            if (mode == VKDNN_GEMM_PATCH_TRANSPOSE_B)
+            if (mode == GEMM_PATCH_TRANSPOSE_B)
             {
                 bb[l / 16 + q * 8][l % 16] = b[VKDNN_INDEX((p.bOffset + k0) / 4 + (base + l / 16 + q * 8) * (p.ldb / 4) + col + l % 16)];
             }

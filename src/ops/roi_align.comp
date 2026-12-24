@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #ifdef ROI_ALIGN_NATIVE_BACKWARD
 #extension GL_EXT_shader_atomic_float : require
 #endif

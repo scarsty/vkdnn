@@ -1,12 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 // Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
-const uint VKDNN_EMBEDDING_WIDE_PACKED_BASE = 3u;
 // Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
-const uint VKDNN_EMBEDDING_SCALAR = 0u;
-const uint VKDNN_EMBEDDING_WIDE256 = 2u;
-const uint VKDNN_EMBEDDING_WIDE16 = 4u;
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { uint src[]; };
 layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
@@ -23,13 +20,13 @@ layout(binding=2,std430) writeonly buffer WideOutput { uvec4 vo[]; };
 void main()
 {
     uint token = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    const uint lanes = wide == VKDNN_EMBEDDING_WIDE16 ? 16 : 32; if (wide >= VKDNN_EMBEDDING_WIDE_PACKED_BASE) { token = token * (64 / lanes) + gl_LocalInvocationIndex / lanes; }
+    const uint lanes = wide == EMBEDDING_WIDE16 ? 16 : 32; if (wide >= EMBEDDING_WIDE_PACKED) { token = token * (64 / lanes) + gl_LocalInvocationIndex / lanes; }
     if (token >= p.tokens) { return; }
     float id = ids[VKDNN_INDEX(p.idsOffset + token)];
     uint row = p.rows;
     if (id > -1.0 && id < 2147483648.0) { row = uint(int(id)); }
     uint base = token * p.width;
-    if (wide >= VKDNN_EMBEDDING_WIDE_PACKED_BASE)
+    if (wide >= EMBEDDING_WIDE_PACKED)
     {
         uint j = gl_LocalInvocationIndex % lanes;
         if (j < p.width / 4)
@@ -38,7 +35,7 @@ void main()
         }
         return;
     }
- if(wide == VKDNN_EMBEDDING_WIDE256){
+ if(wide == EMBEDDING_WIDE256){
  uint feature=gl_LocalInvocationIndex;
  for(uint j=0;j<4;j++){
  uint index=feature+j*64;
@@ -48,7 +45,7 @@ void main()
  dst[VKDNN_INDEX(p.dstOffset+base+256+feature)]=row<p.rows?src[VKDNN_INDEX(p.srcOffset+row*p.width+256+feature)]:0u;
  return;
  }
- if(wide != VKDNN_EMBEDDING_SCALAR){
+ if(wide != EMBEDDING_SCALAR){
  for(uint j=gl_LocalInvocationIndex;j<p.width/4;j+=64)
  vo[VKDNN_INDEX((p.dstOffset+base)/4+j)]=row<p.rows?vi[VKDNN_INDEX((p.srcOffset+row*p.width)/4+j)]:uvec4(0);
  return;

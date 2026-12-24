@@ -1,14 +1,15 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint mode = 47;
-const uint segments = (mode & 256) != 0 ? 8 : 4;
-const bool scalarDepth = (mode & 128) != 0;
-const bool padded = (mode & 64) != 0;
-const uint op = mode % 64;
-const bool masked = (mode & 512) != 0;
+layout(constant_id = 0) const uint mode = TILED_SCORES;
+const uint segments = (mode & ATTENTION_FLAG_WIDE_NORMALIZE) != 0 ? 8 : 4;
+const bool scalarDepth = (mode & ATTENTION_FLAG_SCALAR_DEPTH) != 0;
+const bool padded = (mode & ATTENTION_FLAG_TAIL) != 0;
+const uint op = mode & ATTENTION_ROUTE_MASK;
+const bool masked = (mode & ATTENTION_FLAG_MASKED) != 0;
 layout(std430, binding = 0) readonly buffer Q { float q[]; };
 layout(std430, binding = 1) readonly buffer K { float k[]; };
 layout(std430, binding = 2) readonly buffer V { float v[]; };
@@ -56,8 +57,6 @@ float reduceRow(float x, bool peak)
 layout(std430, binding = 3) buffer Temporary4 { vec4 work4[]; };
 layout(std430, binding = 5) buffer GradV4 { vec4 gradV[]; };
 layout(std430, binding = 7) buffer GradK4 { vec4 gradK[]; };
-const uint scoresOp = 47, scoreGradOp = 48, normalizeOp = 49, productOp = 50, productDQOp = 51, productDKVOp = 52, mergeKVOp = 53;
-const uint splitOutputOp = 57, splitDQOp = 58, mergeProductOp = 59;
 
 vec4 load_q(uint row, uint col)
 {
@@ -108,7 +107,7 @@ vec4 load_v(uint row, uint col)
     return t;
 }
 #include "attention_options.glsl"
-const bool useDropout = (mode & 1024) != 0;
+const bool useDropout = (mode & ATTENTION_FLAG_DROPOUT) != 0;
 vec4 dropScale(uint row, uint col)
 {
     if (!useDropout)
@@ -130,8 +129,8 @@ void tiledAttention(uint block, uint lane)
     // pitch includes padding between KV groups. Only live rows have statistics.
     uint stride = p.batchRows / span * pitch * width / 4;
     uint extent = p.batchRows / span * p.keys * (p.depth / 4);
-    const bool splitProduct = op == splitOutputOp || op == splitDQOp;
-    if (op == mergeProductOp)
+    const bool splitProduct = op == TILED_SPLIT_OUTPUT || op == TILED_SPLIT_DQ;
+    if (op == TILED_MERGE_PRODUCT)
     {
         uint i = block * 64 + lane, n = p.batchRows * (p.depth / 4);
         if (i >= n)
@@ -146,7 +145,7 @@ void tiledAttention(uint block, uint lane)
         gradK[VKDNN_INDEX(p.doff / 4 + p.first * (p.depth / 4) + i)] = sum;
         return;
     }
-    if (op == mergeKVOp)
+    if (op == TILED_MERGE_KV)
     {
         uint i = block * 64 + lane;
         if (i >= extent)
@@ -170,7 +169,7 @@ void tiledAttention(uint block, uint lane)
         gradV[VKDNN_INDEX(p.yo / 4 + outIndex)] = dv;
         return;
     }
-    if (op == normalizeOp)
+    if (op == TILED_NORMALIZE)
     {
         if (block >= p.batchRows)
         {
@@ -226,9 +225,9 @@ void tiledAttention(uint block, uint lane)
         }
         return;
     }
-    bool scorePass = op == scoresOp || op == scoreGradOp;
-    bool kv = op == productDKVOp;
-    bool pair = op == scoreGradOp || kv;
+    bool scorePass = op == TILED_SCORES || op == TILED_SCORE_GRAD;
+    bool kv = op == TILED_PRODUCT_DKV;
+    bool pair = op == TILED_SCORE_GRAD || kv;
     uint depthPitch = scalarDepth ? (p.depth + 31) / 32 * 32 : p.depth;
     uint rows = kv ? width : pitch;
     uint cols = scorePass ? width : depthPitch;
@@ -437,7 +436,7 @@ void tiledAttention(uint block, uint lane)
                     rightA[j][colLane] = scalarDepth ? load_q(qStart + start + j, col + 4 * colLane) : q4[VKDNN_INDEX(p.qo / 4 + idx)];
                     rightB[j][colLane] = scalarDepth ? load_dy(qStart + start + j, col + 4 * colLane) : dy4[VKDNN_INDEX(p.go / 4 + idx)];
                 }
-                else if (op == productOp || op == splitOutputOp)
+                else if (op == TILED_PRODUCT || op == TILED_SPLIT_OUTPUT)
                 {
                     rightA[j][colLane] = scalarDepth ? load_v(kStart + start + j, col + 4 * colLane) : v4[VKDNN_INDEX(p.vo / 4 + idx)];
                 }
@@ -578,7 +577,7 @@ void tiledAttention(uint block, uint lane)
         else if (splitProduct)
         {
             uint idx = (part * p.batchRows + group * span + r) * (p.depth / 4) + c;
-            work4[VKDNN_INDEX((op == splitDQOp ? 2 : 1) * stride + idx)] = acc[i];
+            work4[VKDNN_INDEX((op == TILED_SPLIT_DQ ? 2 : 1) * stride + idx)] = acc[i];
         }
         else if (!padded || r < span)
         {

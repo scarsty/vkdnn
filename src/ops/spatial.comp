@@ -2,54 +2,7 @@
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
-// Specialization protocol values are defined by the host dispatch table.
-const uint VKDNN_SPATIAL_BLUR_POOL_FORWARD = 0u;
-const uint VKDNN_SPATIAL_BLUR_POOL_BACKWARD = 1u;
-const uint VKDNN_SPATIAL_APS_FORWARD = 2u;
-const uint VKDNN_SPATIAL_APS_BACKWARD = 3u;
-const uint VKDNN_SPATIAL_SPATIAL_NORMALIZE = 4u;
-const uint VKDNN_SPATIAL_ROPE_FORWARD = 5u;
-const uint VKDNN_SPATIAL_ROPE_BACKWARD = 6u;
-const uint VKDNN_SPATIAL_PREPEND_TOKEN_FORWARD = 7u;
-const uint VKDNN_SPATIAL_PREPEND_TOKEN_BACKWARD = 8u;
-const uint VKDNN_SPATIAL_FIRST_TOKEN_FORWARD = 9u;
-const uint VKDNN_SPATIAL_FIRST_TOKEN_BACKWARD = 10u;
-const uint VKDNN_SPATIAL_BILINEAR_FORWARD = 11u;
-const uint VKDNN_SPATIAL_BILINEAR_BACKWARD = 12u;
-const uint VKDNN_SPATIAL_RELATIVE_FOURIER_FORWARD = 13u;
-const uint VKDNN_SPATIAL_RELATIVE_FOURIER_BACKWARD = 14u;
-const uint VKDNN_SPATIAL_MASKED_LOSS_FORWARD = 15u;
-const uint VKDNN_SPATIAL_MASKED_LOSS_BACKWARD = 16u;
-const uint VKDNN_SPATIAL_OVERLAP_FUSION_FORWARD = 17u;
-const uint VKDNN_SPATIAL_OVERLAP_FUSION_BACKWARD = 18u;
-const uint VKDNN_SPATIAL_ZERO_INVALID = 19u;
-const uint VKDNN_SPATIAL_SPATIAL_NEIGHBORS_FORWARD = 20u;
-const uint VKDNN_SPATIAL_WINDOW_MERGE_FORWARD = 21u;
-const uint VKDNN_SPATIAL_WINDOW_MERGE_BACKWARD = 22u;
-const uint VKDNN_SPATIAL_CONCAT_FORWARD = 23u;
-const uint VKDNN_SPATIAL_CONCAT_BACKWARD = 24u;
-const uint VKDNN_SPATIAL_REFLECT_PAD_FORWARD = 25u;
-const uint VKDNN_SPATIAL_REFLECT_PAD_BACKWARD = 26u;
-const uint VKDNN_SPATIAL_SPATIAL_MERGE = 27u;
-const uint VKDNN_SPATIAL_L1_LOSS_MEAN = 28u;
-const uint VKDNN_SPATIAL_INDEXED_CROSS_ENTROPY_FORWARD = 29u;
-const uint VKDNN_SPATIAL_INDEXED_CROSS_ENTROPY_BACKWARD = 30u;
-const uint VKDNN_SPATIAL_LINEAR_FORWARD = 31u;
-const uint VKDNN_SPATIAL_CONCAT_MANY = 32u;
-const uint VKDNN_SPATIAL_SPATIAL_EXTENSION_33 = 33u;
-const uint VKDNN_SPATIAL_SPATIAL_EXTENSION_34 = 34u;
-const uint VKDNN_SPATIAL_SPATIAL_EXTENSION_35 = 35u;
-const uint VKDNN_SPATIAL_SPATIAL_EXTENSION_36 = 36u;
-const uint VKDNN_SPATIAL_SPATIAL_EXTENSION_37 = 37u;
-const uint VKDNN_SPATIAL_SPATIAL_EXTENSION_38 = 38u;
-const uint VKDNN_SPATIAL_SPATIAL_EXTENSION_39 = 39u;
-const uint VKDNN_SPATIAL_PRELU_FORWARD = 40u;
-const uint VKDNN_SPATIAL_PRELU_BACKWARD_DATA = 41u;
-const uint VKDNN_SPATIAL_PRELU_BACKWARD_SLOPE = 42u;
-const uint VKDNN_SPATIAL_WARP_FORWARD = 43u;
-const uint VKDNN_SPATIAL_WARP_BACKWARD_DATA = 44u;
-const uint VKDNN_SPATIAL_WARP_BACKWARD_FLOW = 45u;
-const uint VKDNN_SPATIAL_WARP_BACKWARD = 46u;
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { float src[]; };
 layout(binding = 1, std430) buffer Output { float dst[]; };
@@ -121,7 +74,7 @@ void vectorLayout(uint i)
         return;
     }
     uint a = p.offsets[0] / 4, b = p.offsets[1] / 4 + i, t = p.offsets[2] / 4, w = p.w / 4;
-    if (vectorOp == 25)
+    if (vectorOp == SPATIAL_VECTOR_REFLECT)
     {
         uint line = i / (p.c / 4), x = i * 4 - line * p.c;
         uint pw = (p.c - p.w) / 2, ph = (p.n - p.h) / 2;
@@ -136,7 +89,7 @@ void vectorLayout(uint i)
         outputVec[VKDNN_INDEX(b)] = v;
         return;
     }
-    if (vectorOp == 26)
+    if (vectorOp == SPATIAL_VECTOR_REFLECT_BACKWARD)
     {
         uint line = i / w, x0 = i % w * 4, y = line % p.h;
         uint pw = (p.c - p.w) / 2, ph = (p.n - p.h) / 2;
@@ -179,7 +132,7 @@ void vectorLayout(uint i)
         outputVec[VKDNN_INDEX(b)] = sum;
         return;
     }
-    if (vectorOp == 7)
+    if (vectorOp == SPATIAL_VECTOR_PREPEND_TOKEN)
     {
         uint n = i / ((p.h + 1) * w), j = i - n * ((p.h + 1) * w);
         if (j < w)
@@ -192,12 +145,12 @@ void vectorLayout(uint i)
         }
         return;
     }
-    if (vectorOp == 9)
+    if (vectorOp == SPATIAL_VECTOR_FIRST_TOKEN)
     {
         outputVec[VKDNN_INDEX(b)] = inputVec[VKDNN_INDEX(a + i + i / w * (p.h - 1) * w)];
         return;
     }
-    if (vectorOp == 8 && i < w && p.interleaved != 0)
+    if (vectorOp == SPATIAL_VECTOR_TOKEN && i < w && p.interleaved != 0)
     {
         vec4 sum = vec4(0);
         uint stride = (p.h + 1) * w;
@@ -217,7 +170,7 @@ void vectorLayout(uint i)
     }
     uint n = i / (w * p.h), j = i - n * w * p.h;
     vec4 v = vec4(0);
-    if (vectorOp == 8)
+    if (vectorOp == SPATIAL_VECTOR_TOKEN)
     {
         v = inputVec[VKDNN_INDEX(a + i + (n + 1) * w)];
     }
@@ -233,7 +186,7 @@ void vectorLayout(uint i)
 }
 void main()
 {
-    if (vectorOp == 48)
+    if (vectorOp == SPATIAL_VECTOR_TAIL_COPY)
     {
         uint w = p.w / 4, span = w * p.h;
         if (gl_WorkGroupID.y >= p.interleaved)
@@ -289,13 +242,13 @@ void main()
         }
         return;
     }
-    if (vectorOp != 0)
+    if (vectorOp != SPATIAL_VECTOR_DEFAULT)
     {
         vectorLayout((gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationIndex);
         return;
     }
 
-    if (p.op == VKDNN_SPATIAL_SPATIAL_MERGE)
+    if (p.op == SPATIAL_SPATIAL_MERGE)
     {
         uint line = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
         if (line >= p.count / p.c)
@@ -321,7 +274,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_SPATIAL_REFLECT_PAD_FORWARD || p.op == VKDNN_SPATIAL_REFLECT_PAD_BACKWARD)
+    if (p.op == SPATIAL_REFLECT_PAD_FORWARD || p.op == SPATIAL_REFLECT_PAD_BACKWARD)
     {
         uint idx = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (idx >= p.count)
@@ -329,7 +282,7 @@ void main()
             return;
         }
         uint a = p.offsets[0], b = p.offsets[1], pw = (p.c - p.w) / 2, ph = (p.n - p.h) / 2;
-        if (p.op == VKDNN_SPATIAL_REFLECT_PAD_FORWARD)
+        if (p.op == SPATIAL_REFLECT_PAD_FORWARD)
         {
             uint col = reflectIndex(idx % p.c, pw, p.w), row = reflectIndex(idx / p.c % p.n, ph, p.h);
             dst[VKDNN_INDEX(b + idx)] = src[VKDNN_INDEX(a + (idx / (p.c * p.n) * p.h + row) * p.w + col)];
@@ -373,7 +326,7 @@ void main()
         return;
     }
     // Fourfold half-pixel interpolation. Reuse each horizontal blend across four rows.
-    if (p.op == VKDNN_SPATIAL_BILINEAR_FORWARD && p.c == 4 * p.w && p.n == 4 * p.h)
+    if (p.op == SPATIAL_BILINEAR_FORWARD && p.c == 4 * p.w && p.n == 4 * p.h)
     {
         uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationIndex;
         if (idx >= p.count / 4) { return; }
@@ -393,12 +346,12 @@ void main()
         return;
     }
     // Eightfold half-pixel interpolation. Sixteen lanes cover the support of each input gradient.
-    if ((p.op == VKDNN_SPATIAL_BILINEAR_FORWARD || p.op == VKDNN_SPATIAL_BILINEAR_BACKWARD) && p.c == 8 * p.w && p.n == 8 * p.h)
+    if ((p.op == SPATIAL_BILINEAR_FORWARD || p.op == SPATIAL_BILINEAR_BACKWARD) && p.c == 8 * p.w && p.n == 8 * p.h)
     {
         uint lane = gl_LocalInvocationIndex;
         uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + lane;
         uint a = p.offsets[0], b = p.offsets[1];
-        if (p.op == VKDNN_SPATIAL_BILINEAR_FORWARD)
+        if (p.op == SPATIAL_BILINEAR_FORWARD)
         {
             if (idx >= p.count / 8)
             {
@@ -473,11 +426,11 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_SPATIAL_WINDOW_MERGE_FORWARD || p.op == VKDNN_SPATIAL_WINDOW_MERGE_BACKWARD)
+    if (p.op == SPATIAL_WINDOW_MERGE_FORWARD || p.op == SPATIAL_WINDOW_MERGE_BACKWARD)
     {
         uint group = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
         vec4 sum = vec4(0);
-        if (p.op == VKDNN_SPATIAL_WINDOW_MERGE_FORWARD)
+        if (p.op == SPATIAL_WINDOW_MERGE_FORWARD)
         {
             uint batch = group / p.position, tile = group % p.position, halfW = p.w / 2, halfArea = halfW * (p.h / 2);
             for (uint j = 0; j < 4; ++j)
@@ -508,7 +461,7 @@ void main()
         if (lane == 0)
         {
             vec4 total = phaseSums[0];
-            if (p.op == VKDNN_SPATIAL_WINDOW_MERGE_FORWARD)
+            if (p.op == SPATIAL_WINDOW_MERGE_FORWARD)
             {
                 for (uint j = 0; j < 4; ++j) { dst[VKDNN_INDEX(p.offsets[1] + group * 4 + j)] = total[j]; }
             }
@@ -527,14 +480,14 @@ void main()
     uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
     if (i >= p.count) { return; }
     uint a = p.offsets[0], b = p.offsets[1], t = p.offsets[2];
-    if (p.op == VKDNN_SPATIAL_WARP_BACKWARD)
+    if (p.op == SPATIAL_WARP_BACKWARD)
     {
         uint r = i / p.w;
         uint base = r - r % p.w;
         dst[VKDNN_INDEX(b + i)] = src[VKDNN_INDEX(a + r)] == src[VKDNN_INDEX(a + base + i % p.w)] ? 0 : p.beta;
         return;
     }
-    if (p.op == VKDNN_SPATIAL_SPATIAL_NEIGHBORS_FORWARD)
+    if (p.op == SPATIAL_SPATIAL_NEIGHBORS_FORWARD)
     {
         uint base = b + i * p.w;
         for (uint j = 0; j < p.w; ++j) { dst[VKDNN_INDEX(base + j)] = -1; }
@@ -579,7 +532,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_SPATIAL_ZERO_INVALID)
+    if (p.op == SPATIAL_ZERO_INVALID)
     {
         float m = tab[VKDNN_INDEX(t + i / p.w)], v = 0;
         if (m > 0) { v = src[VKDNN_INDEX(a + i)]; }
@@ -588,7 +541,7 @@ void main()
         dst[VKDNN_INDEX(b + i)] = v;
         return;
     }
-    if (p.op == VKDNN_SPATIAL_OVERLAP_FUSION_FORWARD || p.op == VKDNN_SPATIAL_OVERLAP_FUSION_BACKWARD)
+    if (p.op == SPATIAL_OVERLAP_FUSION_FORWARD || p.op == SPATIAL_OVERLAP_FUSION_BACKWARD)
     {
         uint area = p.w * p.h, n = i / (area * p.c), ch = i / area % p.c, rec = p.offsets[3] + 5 * n;
         ivec2 pixel = ivec2(i % p.w, i / p.w % p.h);
@@ -608,16 +561,16 @@ void main()
                 float wt = tent(local);
                 sum += wt;
                 float v = src[VKDNN_INDEX(a + (m * p.c + ch) * area + pos)];
-                value += p.op == VKDNN_SPATIAL_OVERLAP_FUSION_FORWARD ? wt * v : v;
+                value += p.op == SPATIAL_OVERLAP_FUSION_FORWARD ? wt * v : v;
             }
-            if (p.op == VKDNN_SPATIAL_OVERLAP_FUSION_BACKWARD) { value *= tent(pixel); }
+            if (p.op == SPATIAL_OVERLAP_FUSION_BACKWARD) { value *= tent(pixel); }
             value /= sum;
         }
-        if (p.op == VKDNN_SPATIAL_OVERLAP_FUSION_BACKWARD && p.beta != 0) { value += p.beta * dst[VKDNN_INDEX(b + i)]; }
+        if (p.op == SPATIAL_OVERLAP_FUSION_BACKWARD && p.beta != 0) { value += p.beta * dst[VKDNN_INDEX(b + i)]; }
         dst[VKDNN_INDEX(b + i)] = value;
         return;
     }
-    if (p.op == VKDNN_SPATIAL_MASKED_LOSS_FORWARD || p.op == VKDNN_SPATIAL_MASKED_LOSS_BACKWARD)
+    if (p.op == SPATIAL_MASKED_LOSS_FORWARD || p.op == SPATIAL_MASKED_LOSS_BACKWARD)
     {
         float weight = 0, total = 0, num = p.epsilon, den = p.epsilon;
         bool invalid = false;
@@ -645,7 +598,7 @@ void main()
             }
         }
         float nanVal = uintBitsToFloat(0x7fc00000u);
-        if (p.op == VKDNN_SPATIAL_MASKED_LOSS_FORWARD)
+        if (p.op == SPATIAL_MASKED_LOSS_FORWARD)
         {
             float v = 0;
             if (weight > 0) { v = p.c == 0 ? total / weight : 1 - num / den; }
@@ -670,7 +623,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_SPATIAL_RELATIVE_FOURIER_FORWARD)
+    if (p.op == SPATIAL_RELATIVE_FOURIER_FORWARD)
     {
         float id = tab[VKDNN_INDEX(t + i)];
         uint base = b + i * p.n;
@@ -695,7 +648,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_SPATIAL_RELATIVE_FOURIER_BACKWARD)
+    if (p.op == SPATIAL_RELATIVE_FOURIER_BACKWARD)
     {
         uint node = i / 2, axis = i % 2;
         float sum = 0;
@@ -725,10 +678,10 @@ void main()
         dst[VKDNN_INDEX(b + i)] = sum;
         return;
     }
-    if (p.op == VKDNN_SPATIAL_BILINEAR_FORWARD || p.op == VKDNN_SPATIAL_BILINEAR_BACKWARD)
+    if (p.op == SPATIAL_BILINEAR_FORWARD || p.op == SPATIAL_BILINEAR_BACKWARD)
     {
         uvec2 small = uvec2(p.w, p.h), large = uvec2(p.c, p.n);
-        bool back = p.op == VKDNN_SPATIAL_BILINEAR_BACKWARD;
+        bool back = p.op == SPATIAL_BILINEAR_BACKWARD;
         uvec2 dims = back ? small : large;
         uint plane = i / (dims.x * dims.y);
         uvec2 xy = uvec2(i % dims.x, i / dims.x % dims.y);
@@ -821,10 +774,10 @@ void main()
         dst[VKDNN_INDEX(b + i)] = value;
         return;
     }
-    if (p.op >= 7u)
+    if (p.op >= SPATIAL_PREPEND_TOKEN_FORWARD)
     {
         uint row = i / p.w, j = i % p.w;
-        if (p.op == VKDNN_SPATIAL_PREPEND_TOKEN_FORWARD)
+        if (p.op == SPATIAL_PREPEND_TOKEN_FORWARD)
         {
             uint pos = row % (p.h + 1);
             if (pos == 0) { dst[VKDNN_INDEX(b + i)] = tab[VKDNN_INDEX(t + j)]; }
@@ -834,12 +787,12 @@ void main()
             }
             return;
         }
-        if (p.op == VKDNN_SPATIAL_FIRST_TOKEN_FORWARD)
+        if (p.op == SPATIAL_FIRST_TOKEN_FORWARD)
         {
             dst[VKDNN_INDEX(b + i)] = src[VKDNN_INDEX(a + row * p.h * p.w + j)];
             return;
         }
-        if (p.op == VKDNN_SPATIAL_PREPEND_TOKEN_BACKWARD && i < p.w && p.interleaved != 0)
+        if (p.op == SPATIAL_PREPEND_TOKEN_BACKWARD && i < p.w && p.interleaved != 0)
         {
             float sum = 0;
             for (uint n = 0; n < p.n; ++n) { sum += src[VKDNN_INDEX(a + n * (p.h + 1) * p.w + i)]; }
@@ -849,14 +802,14 @@ void main()
         if (p.position != 0)
         {
             float v = 0;
-            if (p.op == VKDNN_SPATIAL_PREPEND_TOKEN_BACKWARD) { v = src[VKDNN_INDEX(a + (row + row / p.h + 1) * p.w + j)]; }
+            if (p.op == SPATIAL_PREPEND_TOKEN_BACKWARD) { v = src[VKDNN_INDEX(a + (row + row / p.h + 1) * p.w + j)]; }
             else if (row % p.h == 0) { v = src[VKDNN_INDEX(a + row / p.h * p.w + j)]; }
             if (p.beta != 0) { v += p.beta * dst[VKDNN_INDEX(b + i)]; }
             dst[VKDNN_INDEX(b + i)] = v;
         }
         return;
     }
-    if (p.op >= 5u)
+    if (p.op >= SPATIAL_BILINEAR_FORWARD)
     {
         uint halfWidth = p.w / 2, row = i / halfWidth, j = i % halfWidth, k = (row % p.h + p.position) * halfWidth + j, l = row * p.w + j, r = l + halfWidth;
         if (p.interleaved != 0)
@@ -865,14 +818,14 @@ void main()
             r = l + 1;
         }
         float cs = tab[VKDNN_INDEX(t + k)], s = sn[VKDNN_INDEX(p.offsets[3] + k)];
-        if (p.op == VKDNN_SPATIAL_ROPE_BACKWARD) { s = -s; }
+        if (p.op == SPATIAL_ROPE_BACKWARD) { s = -s; }
         float x = src[VKDNN_INDEX(a + l)], y = src[VKDNN_INDEX(a + r)];
         dst[VKDNN_INDEX(b + l)] = x * cs - y * s;
         dst[VKDNN_INDEX(b + r)] = y * cs + x * s;
         return;
     }
     uint ow = (p.w + 1) / 2, oh = (p.h + 1) / 2, area = p.w * p.h, small = ow * oh;
-    if (p.op == VKDNN_SPATIAL_BLUR_POOL_FORWARD && p.w % 2 == 0 && p.h % 2 == 0)
+    if (p.op == SPATIAL_BLUR_POOL_FORWARD && p.w % 2 == 0 && p.h % 2 == 0)
     {
         uint x = i % ow, y = i / ow % oh, base = a + (i / small) * area + 2 * y * p.w + 2 * x;
         float sum = 0;
@@ -888,7 +841,7 @@ void main()
         dst[VKDNN_INDEX(b + i)] = sum;
         return;
     }
-    if (p.op == VKDNN_SPATIAL_BLUR_POOL_BACKWARD && p.w % 2 == 0 && p.h % 2 == 0)
+    if (p.op == SPATIAL_BLUR_POOL_BACKWARD && p.w % 2 == 0 && p.h % 2 == 0)
     {
         if (i >= p.count / 4) { return; }
         uint x = i % ow, y = i / ow % oh, base = b + (i / small) * area + 2 * y * p.w + 2 * x;
@@ -908,7 +861,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_SPATIAL_APS_BACKWARD && p.w % 2 == 0 && p.h % 2 == 0)
+    if (p.op == SPATIAL_APS_BACKWARD && p.w % 2 == 0 && p.h % 2 == 0)
     {
         if (i >= p.count / 4) { return; }
         uint phase = uint(tab[VKDNN_INDEX(t + i / (small * p.c))]), base = b + (i / small) * area + 2 * (i % small / ow) * p.w + 2 * (i % ow);
@@ -922,7 +875,7 @@ void main()
         }
         return;
     }
-    if (p.op == VKDNN_SPATIAL_SPATIAL_NORMALIZE)
+    if (p.op == SPATIAL_SPATIAL_NORMALIZE)
     {
         float norm[4] = { 0, 0, 0, 0 };
         for (uint c = 0; c < p.c; ++c)
@@ -947,7 +900,7 @@ void main()
     bool back = (p.op % 2) != 0;
     uint w = back ? p.w : ow, h = back ? p.h : oh, xx = i % w, yy = i / w % h, plane = i / (w * h);
     float v = 0;
-    if (p.op >= 2u)
+    if (p.op >= SPATIAL_ROPE_FORWARD)
     {
         uint phase = uint(tab[VKDNN_INDEX(t + plane / p.c)]);
         if (back)

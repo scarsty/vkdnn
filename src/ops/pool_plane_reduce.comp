@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 512) in;
 layout(binding = 0, std430) readonly buffer X { vec4 x[]; };
 

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { uint src[]; };
 layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
@@ -13,10 +14,6 @@ layout(push_constant) uniform Params
     float value;
 }
 p;
-
-const uint Mask = 0, EmbedForward = 1, EmbedBackward = 2, TileForward = 3, TileBackward = 4;
-const uint RouteForward = 5, RouteBackward = 6, NearestForward = 7;
-const uint NearestBackward = 8, RoutePairForward = 9, RoutePairBackward = 10;
 
 uvec4 coord(uint i, uvec4 dims)
 {
@@ -44,7 +41,7 @@ void addGradient(uint addr, float value)
     }
 }
 
-layout(constant_id = 0) const uint tileVector = 0;
+layout(constant_id = 0) const uint tileVector = INDEX_VECTOR_SCALAR;
 layout(binding = 0, std430) readonly buffer VectorInput { uvec4 src4[]; };
 layout(binding = 2, std430) writeonly buffer VectorOutput { uvec4 dst4[]; };
 void main()
@@ -92,13 +89,13 @@ void main()
     }
     if (i >= p.count) { return; }
     uint dstIndex = p.dstOffset + i;
-    if (p.op == Mask)
+    if (p.op == INDEX_MASK)
     {
         int key = int(i % p.iw), query = int((i / p.iw) % p.ih);
         if (key - query > p.argument) { dst[VKDNN_INDEX(dstIndex)] = floatBitsToUint(p.value); }
         return;
     }
-    if (p.op == EmbedForward || p.op == EmbedBackward)
+    if (p.op == INDEX_EMBED_FORWARD || p.op == INDEX_EMBED_BACKWARD)
     {
         float id = ids[VKDNN_INDEX(p.idsOffset + i / p.iw)];
         // Truncate like CUDA, but do not convert NaN/Inf or read beyond the vocabulary.
@@ -107,20 +104,20 @@ void main()
         if (row < p.inum)
         {
             uint j = i % p.iw + row * p.iw;
-            if (p.op == EmbedForward) { dst[VKDNN_INDEX(dstIndex)] = src[VKDNN_INDEX(p.srcOffset + j)]; }
+            if (p.op == INDEX_EMBED_FORWARD) { dst[VKDNN_INDEX(dstIndex)] = src[VKDNN_INDEX(p.srcOffset + j)]; }
             else
             {
                 addGradient(p.dstOffset + j, uintBitsToFloat(src[VKDNN_INDEX(p.srcOffset + i)]));
             }
         }
-        else if (p.op == EmbedForward) { dst[VKDNN_INDEX(dstIndex)] = 0u; }
+        else if (p.op == INDEX_EMBED_FORWARD) { dst[VKDNN_INDEX(dstIndex)] = 0u; }
         return;
     }
-    if (p.op == RouteForward || p.op == RouteBackward)
+    if (p.op == INDEX_ROUTE_FORWARD || p.op == INDEX_ROUTE_BACKWARD)
     {
         float id = ids[VKDNN_INDEX(p.idsOffset + i / p.iw)];
         bool selected = id >= 0.0 && id < 2147483648.0 && float(int(id)) == id && int(id) == p.argument;
-        if (p.op == RouteForward)
+        if (p.op == INDEX_ROUTE_FORWARD)
         {
             if (selected) { dst[VKDNN_INDEX(dstIndex)] = src[VKDNN_INDEX(p.srcOffset + i)]; }
         }
@@ -131,7 +128,7 @@ void main()
         }
         return;
     }
-    if (p.op == RoutePairForward && p.ow == 2 * p.iw && p.oh == 2 * p.ih && p.value == 0)
+    if (p.op == INDEX_ROUTE_PAIR_FORWARD && p.ow == 2 * p.iw && p.oh == 2 * p.ih && p.value == 0)
     {
         uint start = p.srcOffset + 2 * i + (i / p.iw) * p.ow;
         precise float sum = 0;
@@ -145,10 +142,10 @@ void main()
     uvec4 inputDims = uvec4(p.iw, p.ih, p.ic, p.inum);
     uvec4 outputDims = uvec4(p.ow, p.oh, p.oc, p.onum);
     uvec4 repeats = outputDims / inputDims;
-    if (p.op == TileForward || p.op == NearestForward)
+    if (p.op == INDEX_TILE_FORWARD || p.op == INDEX_NEAREST_FORWARD)
     {
         uvec4 pos = coord(i, outputDims);
-        if (p.op == TileForward) { pos %= inputDims; }
+        if (p.op == INDEX_TILE_FORWARD) { pos %= inputDims; }
         else
         {
             pos /= repeats;
@@ -157,7 +154,7 @@ void main()
         return;
     }
     uvec4 pos = coord(i, inputDims);
-    if (p.op == TileBackward)
+    if (p.op == INDEX_TILE_BACKWARD)
     {
         precise float sum = p.value == 0.0 ? 0.0 : uintBitsToFloat(dst[VKDNN_INDEX(dstIndex)]);
         for (uint n = 0; n < repeats.w; ++n)

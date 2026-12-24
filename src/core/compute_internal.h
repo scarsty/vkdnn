@@ -1,5 +1,6 @@
 #pragma once
 #include "vkdnn/vkdnn.h"
+#include "../ops/shader_constants.h"
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -13,6 +14,43 @@ struct ComputeParams
     uint32_t outputC;
     float activationCoef;
 };
+
+// Compute operation identifiers are shared by the public wrappers and the compute router.
+enum class ComputeOperation : uint32_t
+{
+    ActivationForward,
+    PoolingForward,
+    SoftmaxForward,
+    SoftmaxLogForward,
+    Elementwise,
+    SetTensor,
+    SoftmaxBackward,
+    Copy,
+    ReversePoolingForward,
+    ReversePoolingBackward,
+    ReversePoolingUpsample,
+    BlockLayout,
+    Permute4D,
+    Power,
+    PoolingBackwardWide,
+    PoolingForwardPair,
+    SoftmaxChannelForward,
+    SoftmaxChannelLog,
+    PermuteVector,
+    PermuteVectorAligned,
+    PermuteRows,
+    PermuteWide,
+    PermuteSpatial,
+    ElementwiseVector,
+    PermuteGeneral,
+    PermuteTail,
+};
+
+constexpr uint32_t computeValue(ComputeOperation op)
+{
+    return static_cast<uint32_t>(op);
+}
+
 
 vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace = false);
 vkdnnStatus_t vkdnnActivationForwardInPlace(vkdnnHandle_t handle, vkdnnActivationDescriptor_t a, const void* alpha,
@@ -52,7 +90,7 @@ vkdnnError_t runtimeCtc(int device, const void* const* addresses, const size_t* 
 }    //namespace vkdnn
 enum class SpatialOperation : uint32_t
 {
-    BlurPoolForward = 0,
+    BlurPoolForward,
     BlurPoolBackward,
     ApsForward,
     ApsBackward,
@@ -86,20 +124,21 @@ enum class SpatialOperation : uint32_t
     LinearForward,
     ConcatMany,
     SpatialExtension33,
-    ReservedSpatial34,
-    ReservedSpatial35,
-    ReservedSpatial36,
-    ReservedSpatial37,
-    ReservedSpatial38,
-    ReservedSpatial39,
     PReluForward,
     PReluBackwardData,
     PReluBackwardSlope,
     WarpForward,
     WarpBackwardData,
     WarpBackwardFlow,
-    WarpBackward
+    WindowMask,
+    WarpBackward,
 };
+
+constexpr uint32_t spatialValue(SpatialOperation op)
+{
+    return static_cast<uint32_t>(op);
+}
+
 
 struct SpatialParams
 {
@@ -151,6 +190,24 @@ inline bool groupTransform(uint32_t n, uint32_t c, uint32_t k, uint32_t h, uint3
     return (padded * (c + k) + parts * (c / groups) * k) * 36 * sizeof(float) <= 256ull * 1024 * 1024;
 }
 }    //namespace vkdnn
+enum class ConvolutionOperation : uint32_t
+{
+    Forward = 0,
+    BackwardData = 1,
+    BackwardFilter = 2,
+    Bias = 3,
+    Pool = 4,
+    Elementwise = 5,
+    SoftmaxBackward = 6,
+    ElementwiseAddSpecialized = 7,
+    ElementwiseMultiplySpecialized = 8
+};
+
+constexpr uint32_t convolutionOperationValue(ConvolutionOperation op)
+{
+    return static_cast<uint32_t>(op);
+}
+
 struct ConvolutionParams
 {
     uint32_t count, c, h, w, k, fc, kh, kw, oh, ow;

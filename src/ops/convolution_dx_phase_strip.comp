@@ -1,15 +1,17 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
-// Bits 0..5 select the channel tile. Bit 6 marks transposed weights, bit 7 a
-// compact spatial panel. Register-only groups encode depth, channels, side and padding from bit 8.
-layout(constant_id = 0) const uint mode = 32;
-const uint channels = (mode & 63) == 4 ? 8 : (mode & 63);
-const uint slots = (mode & 128) != 0 ? 8 : 16;
+// The specialization route selects the channel width, packing, and tile shape.
+layout(constant_id = 0) const uint route = DX_PHASE_DEFAULT32;
+const bool narrow = route == DX_PHASE_NARROW || route == DX_PHASE_NARROW_PACKED;
+const bool packed = route >= DX_PHASE_NARROW_PACKED;
+const uint channels = 8u + 8u * uint(route != DX_PHASE_NARROW && route != DX_PHASE_NARROW_PACKED) + 16u * uint(route == DX_PHASE_DEFAULT32 || route == DX_PHASE_DEFAULT32_PACKED);
+const uint slots = 16u - 8u * uint(route == DX_PHASE_SMALL16 || route == DX_PHASE_SMALL16_PACKED);
 const uint panel = 8;
-const uint lanes = slots == 8 ? 16 : 8;
+const uint lanes = 24u - slots;
 layout(binding = 0) readonly buffer Filter { float weights[]; };
 layout(binding = 1) readonly buffer Gradient { float dy[]; };
 layout(binding = 2) buffer Output { float dx[]; };
@@ -32,10 +34,10 @@ void main()
     uint halfH = (p.h + 1) / 2, halfW = (p.w + 1) / 2;
     uint tile = gl_WorkGroupID.y / 4, phase = gl_WorkGroupID.y % 4;
     // One thread accumulates four channels at the same site without shared memory.
-    if ((mode & 63) == 4)
+    if (narrow)
     {
-        const uint depth = (mode >> 8) & 63, fc = (mode >> 14) & 31;
-        const uint side = (mode >> 19) & 7, pad = mode >> 22;
+        const uint depth = p.k / p.groups, fc = p.fc;
+        const uint side = p.kh, pad = p.ph;
         uint blocks = (fc + 3) / 4, group = tile / blocks, c0 = tile % blocks * 4;
         uint pos = gl_WorkGroupID.x * 128 + gl_LocalInvocationIndex;
         uint n = pos / (halfH * halfW), iy = pos / halfW % halfH * 2 + phase / 2, ix = pos % halfW * 2 + phase % 2;
@@ -101,7 +103,7 @@ void main()
                     {
                         uint tap = ((group * depth + k) * p.fc + c) * p.kh * p.kw + r * p.kw + s;
                         uint addr = p.aOffset + tap;
-                        if ((mode & 64) != 0) { addr = ((r * p.kw + s) * p.k + group * depth + k) * p.fc + c; }
+                        if (packed) { addr = ((r * p.kw + s) * p.k + group * depth + k) * p.fc + c; }
                         val = weights[VKDNN_INDEX(addr)];
                     }
                     filterTile[j / channels][j % channels] = val;

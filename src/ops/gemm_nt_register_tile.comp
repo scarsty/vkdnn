@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -18,25 +19,25 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
+layout(constant_id = 0) const uint betaZero = GEMM_NT_REGISTER_DEFAULT;
 layout(constant_id = 1) const uint fixed_depth = 1;
-uint depthValue() { return (betaZero == 1 || betaZero == 10) ? fixed_depth : p.k; }
+uint depthValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_depth : p.k; }
 layout(constant_id = 2) const uint fixed_lda = 1;
-uint ldaValue() { return (betaZero == 1 || betaZero == 10) ? fixed_lda : p.lda; }
+uint ldaValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_lda : p.lda; }
 layout(constant_id = 3) const uint fixed_ldb = 1;
-uint ldbValue() { return (betaZero == 1 || betaZero == 10) ? fixed_ldb : p.ldb; }
+uint ldbValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_ldb : p.ldb; }
 layout(constant_id = 4) const uint fixed_ldc = 1;
-uint ldcValue() { return (betaZero == 1 || betaZero == 10) ? fixed_ldc : p.ldc; }
-shared vec4 tileA[32][betaZero == 14 ? 8 : 16];
-shared vec4 tileB[32][betaZero == 14 ? 24 : 16];
+uint ldcValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_ldc : p.ldc; }
+shared vec4 tileA[32][betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 8 : 16];
+shared vec4 tileB[32][betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 24 : 16];
 
 void main()
 {
     // Small weight gradients use 32-row tiles with 64 or 96 columns. strideA holds the full depth.
-    if (betaZero == 13 || betaZero == 14)
+    if (betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE)
     {
-        const uint cols = betaZero == 14 ? 24 : 16;
-        const uint outputs = betaZero == 14 ? 6 : 4;
+        const uint cols = betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 24 : 16;
+        const uint outputs = betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 6 : 4;
         uint lane = gl_LocalInvocationIndex;
         uint tiles = (p.n + cols * 4 - 1) / (cols * 4), part = gl_WorkGroupID.y / tiles;
         uint col = gl_WorkGroupID.y % tiles * cols, row = gl_WorkGroupID.x * 8;
@@ -67,7 +68,7 @@ void main()
             }
             barrier();
         }
-        if (betaZero == 14 || col + lane / 8 < p.n / 4)
+        if (betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE || col + lane / 8 < p.n / 4)
         {
             uint start = (part * p.n + 4 * col + outputs * (lane / 8)) * (p.m / 4) + row + lane % 8;
             for (uint i = 0; i < outputs; ++i) { c[VKDNN_INDEX(start + i * (p.m / 4))] = acc[i]; }
@@ -76,7 +77,7 @@ void main()
     }
     // Mode 10 batches independent convolution groups in the Y grid.
     uint columnTile = gl_WorkGroupID.y, panel = 0;
-    if (betaZero == 10)
+    if (betaZero == GEMM_NT_REGISTER_BATCH_GROUP)
     {
         uint span = gl_NumWorkGroups.y / p.batches;
         panel = (columnTile / span) * (p.strideA / 4);
@@ -87,16 +88,16 @@ void main()
     // Specializations 3 and 4 use a separate spatial matrix per image. 6 and 7 also mask partial channel tiles.
     // Mode 8 advances both operands for each transform component.
     uint image = 0;
-    if ((betaZero >= 3 && betaZero != 10))
+    if ((betaZero == GEMM_NT_REGISTER_SPLIT_PANEL || betaZero == GEMM_NT_REGISTER_ACCUMULATE || betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE || betaZero == GEMM_NT_REGISTER_SAMPLED_INPUT || betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_BATCH_GROUP || betaZero == GEMM_NT_REGISTER_MASKED_PANEL || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE))
     {
         image = columnTile / ((p.n + 63) / 64);
         colGroup = columnTile % ((p.n + 63) / 64) * 16;
     }
     uint quartet = lane % 16, kLane = lane / 16;
     uint lda = ldaValue() / 4, ldb = ldbValue() / 4, ldc = ldcValue() / 4;
-    uint aStart = panel + p.aOffset / 4 + image * depthValue() * lda + ((betaZero >= 3 && betaZero != 10) ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
+    uint aStart = panel + p.aOffset / 4 + image * depthValue() * lda + ((betaZero == GEMM_NT_REGISTER_SPLIT_PANEL || betaZero == GEMM_NT_REGISTER_ACCUMULATE || betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE || betaZero == GEMM_NT_REGISTER_SAMPLED_INPUT || betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_BATCH_GROUP || betaZero == GEMM_NT_REGISTER_MASKED_PANEL || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE) ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
     uint bStart = panel + p.bOffset / 4 + colGroup + quartet;
-    if (betaZero == 8 || betaZero == 12)
+    if (betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_MASKED_PANEL)
     {
         bStart += image * depthValue() * ldb;
     }
@@ -104,7 +105,7 @@ void main()
     uint first = rowGroup * 4 + quartet;
     uvec4 pos = first + uvec4(0, 16, 32, 48);
     uvec4 address = uvec4(0);
-    if (betaZero == 9)
+    if (betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS)
     {
         uvec4 valid = min(pos, uvec4(p.m - 1));
         // The input row pitch can be odd. Accumulation stores a single scalar.
@@ -120,7 +121,7 @@ void main()
         {
             uint k = kLane + 8 * part;
             // B is physically N-by-K, so each half warp reads consecutive columns at fixed K.
-            if (betaZero == 9)
+            if (betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS)
             {
                 uint origin = p.aOffset + (image * depthValue() + base + k) * p.m;
                 uvec4 indices = origin + min(pos, uvec4(p.m - 1));
@@ -128,9 +129,9 @@ void main()
             }
             else
             {
-                tileA[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && base + k >= depthValue() ? vec4(0) : a[VKDNN_INDEX(aStart + (base + k) * lda)];
+                tileA[k][quartet] = (betaZero == GEMM_NT_REGISTER_MASKED_PANEL && (base + k >= p.k || image * p.k + base + k >= p.strideA)) || (betaZero == GEMM_NT_REGISTER_DEPTH_TAIL && base + k >= depthValue()) || (betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE) && base + k >= depthValue() ? vec4(0) : a[VKDNN_INDEX(aStart + (base + k) * lda)];
             }
-            tileB[k][quartet] = (betaZero == 12 && (base + k >= p.k || image * p.k + base + k >= p.strideA || colGroup + quartet >= p.n / 4)) || (betaZero == 2 && base + k >= depthValue()) || (betaZero == 6 || betaZero == 7) && (base + k >= depthValue() || colGroup + quartet >= p.n / 4) ? vec4(0) : b[VKDNN_INDEX(bStart + (base + k) * ldb)];
+            tileB[k][quartet] = (betaZero == GEMM_NT_REGISTER_MASKED_PANEL && (base + k >= p.k || image * p.k + base + k >= p.strideA || colGroup + quartet >= p.n / 4)) || (betaZero == GEMM_NT_REGISTER_DEPTH_TAIL && base + k >= depthValue()) || (betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE) && (base + k >= depthValue() || colGroup + quartet >= p.n / 4) ? vec4(0) : b[VKDNN_INDEX(bStart + (base + k) * ldb)];
         }
         barrier();
         [[unroll]] for (uint block = 0; block < 4; ++block)
@@ -154,7 +155,7 @@ void main()
         barrier();
     }
 
-    if (betaZero == 9)
+    if (betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS)
     {
         uint ch = 4 * colGroup + 8 * kLane;
         [[unroll]] for (uint i = 0; i < 8; i++)
@@ -188,20 +189,20 @@ void main()
         }
         return;
     }
-    if ((betaZero >= 3 && betaZero != 10) && rowGroup + quartet >= ldc)
+    if ((betaZero == GEMM_NT_REGISTER_SPLIT_PANEL || betaZero == GEMM_NT_REGISTER_ACCUMULATE || betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE || betaZero == GEMM_NT_REGISTER_SAMPLED_INPUT || betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_BATCH_GROUP || betaZero == GEMM_NT_REGISTER_MASKED_PANEL || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE) && rowGroup + quartet >= ldc)
     {
         return;
     }
     uint cStart = image * p.n * ldc + panel + p.cOffset / 4 + rowGroup + quartet + (4 * colGroup + 8 * kLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
-        if ((betaZero == 6 || betaZero == 7 || betaZero == 12) && 4 * colGroup + 8 * kLane + i >= p.n)
+        if ((betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE || betaZero == GEMM_NT_REGISTER_MASKED_PANEL) && 4 * colGroup + 8 * kLane + i >= p.n)
         {
             continue;
         }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        if (betaZero == GEMM_NT_REGISTER_DEFAULT || betaZero == GEMM_NT_REGISTER_ACCUMULATE || betaZero == GEMM_NT_REGISTER_TAIL_WIDE) { value += p.beta * c[VKDNN_INDEX(index)]; }
         c[VKDNN_INDEX(index)] = value;
     }
 }

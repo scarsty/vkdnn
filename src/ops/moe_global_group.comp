@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Input { uint x[]; };
 layout(std430, binding = 1) writeonly buffer Output { uint y[]; };
@@ -18,7 +19,6 @@ layout(push_constant) uniform Params
 }
 p;
 
-const uint Pool = 0, Seed = 1, Route = 2, Update = 3, Commit = 4;
 const float maxFloat = 3.402823466e+38;
 shared float reductions[64];
 shared uint samples[64];
@@ -174,24 +174,24 @@ void main()
 {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint lane = gl_LocalInvocationID.x;
-    if (p.op == Pool)
+    if (p.op == MOE_GLOBAL_POOL)
     {
         if (group < p.count) { pool(group, lane); }
         return;
     }
-    if (p.op == Update)
+    if (p.op == MOE_GLOBAL_UPDATE)
     {
         if (group < p.count) { updateGroup(group, lane); }
         return;
     }
     uint i = group * 64 + lane;
     if (i >= p.count) { return; }
-    if (p.op == Seed)
+    if (p.op == MOE_GLOBAL_SEED)
     {
         uint source = (i / p.featureDim) % p.n;
         centroids[VKDNN_INDEX(p.centroidOffset + i)] = features[VKDNN_INDEX(p.featureOffset + source * p.featureDim + i % p.featureDim)];
     }
-    else if (p.op == Route)
+    else if (p.op == MOE_GLOBAL_ROUTE)
     {
         float bestScore = -maxFloat;
         uint bestGroup = 0;

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #if defined(TRAINING_BATCH_INFERENCE_128)
 layout(local_size_x = 128) in;
 #else

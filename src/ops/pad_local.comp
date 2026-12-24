@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 layout(constant_id = 0) const uint W = 1;
 layout(constant_id = 1) const uint H = 1;
 layout(constant_id = 2) const uint OW = 1;
@@ -36,7 +37,7 @@ shared float kernel[16 * panelElements];
 bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float originalWeight(uint channel, uint inputChannel, uint tap)
 {
-    if (p.nan == 19) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)]; }
+    if (p.nan == CONV_ALGO_WINOGRAD) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)]; }
     return w[VKDNN_INDEX(p.bOffset + (channel * C + inputChannel) * 9 + tap)];
 }
 float product(float a, float b)
@@ -65,7 +66,7 @@ void inputTransform(in float data[16], out float transformed[16])
 }
 void main()
 {
-    bool localWeights = p.nan == 19 && (kernelFlags & 2u) != 0;
+    bool localWeights = p.nan == CONV_ALGO_WINOGRAD && (kernelFlags & 2u) != 0;
     uint lane = gl_LocalInvocationID.x;
     uint groupIndex = gl_WorkGroupID.x;
     uint cols = (OW + 1) / 2, tiles = cols * ((OH + 1) / 2), blocks = (tiles + 15) / 16, channels = (K + 15) / 16;

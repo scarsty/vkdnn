@@ -404,3 +404,4 @@ if(VKDNN_ROI_ALIGN_CUDA_LIBRARY)
     target_compile_features(vkdnn_roi_align_bench PRIVATE cxx_std_17)
     target_link_libraries(vkdnn_roi_align_bench PRIVATE vkdnn "${VKDNN_ROI_ALIGN_CUDA_LIBRARY}" CUDA::cudart)
 endif()
+

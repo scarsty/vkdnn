@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 // Specialization protocol values are defined by the host dispatch table.
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
@@ -16,11 +17,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-const uint VKDNN_POINT_MODE_OUTPUT = 0u;
-const uint VKDNN_POINT_MODE_INPUT_GRADIENT = 1u;
-const uint VKDNN_POINT_MODE_FILTER_GRADIENT = 2u;
-const uint VKDNN_POINT_MODE_SPATIAL = 3u;
-layout(constant_id = 0) const uint variant = 1;
+layout(constant_id = 0) const uint variant = POINT_VARIANT_DEFAULT;
 // Forward, input gradient and weight gradient use modes 1, 2 and 3.
 // Variants 5 to 7 split the reduction. 9 and 11 assume full channel tiles.
 // 41 samples dense stride-two patches with complete reduction tiles.
@@ -31,38 +28,38 @@ layout(constant_id = 0) const uint variant = 1;
 const uint mode = variant % 4;
 // Dense patches use the group-depth specialization for kernel and stride fields.
 // Pack small output planes across images while retaining NCHW output order.
-const bool batchForward = variant == 49u;
-const bool general = variant >= 25u && variant <= 37u || variant == 49u;
+const bool batchForward = variant == POINT_VARIANT_BATCH_FORWARD;
+const bool general = variant >= POINT_VARIANT_GENERAL_BASE && variant <= POINT_VARIANT_GENERAL_END || variant == POINT_VARIANT_BATCH_FORWARD;
 // 25/29 are direct/split forward, 27/31 are per-image/batched filter gradients, 33/37 are input gradient.
-const bool gradient = variant == 33u || variant == 37u;
-const bool spatial = general || variant == 41u || variant == 17u || variant == 19u || variant == 21u;
-const bool sampled = variant == 38u || variant == 14u || variant == 13u || variant == 15u || spatial;
+const bool gradient = variant == POINT_VARIANT_GENERAL_TAIL || variant == POINT_VARIANT_GENERAL_END;
+const bool spatial = general || variant == POINT_VARIANT_SPATIAL_POINT || variant == POINT_VARIANT_SPATIAL_A || variant == POINT_VARIANT_SPATIAL_B || variant == POINT_VARIANT_SPATIAL_C;
+const bool sampled = variant == POINT_VARIANT_BETA_MERGE || variant == POINT_VARIANT_SAMPLED_INPUT || variant == POINT_VARIANT_SAMPLED_FILTER || variant == POINT_VARIANT_SAMPLED_OUTPUT || spatial;
 // Variant 21 partitions the forward reduction across workgroups.
-const bool partial = variant == 49u || variant == 31u || variant == 29u || variant == 37u || variant == 27u || variant == 21u || variant == 5u || variant == 6u || variant == 7u || variant == 15u || variant == 19u;
-const bool interleaved = general || variant == 21u || variant == 7u || variant == 15u || variant == 41u || variant == 17u || variant == 19u || variant == 1u;
-const bool scattered = mode == VKDNN_POINT_MODE_INPUT_GRADIENT && !partial || variant == 49u;
-const bool aligned = variant == 9u;
+const bool partial = variant == POINT_VARIANT_BATCH_FORWARD || variant == POINT_VARIANT_GENERAL_BATCH || variant == POINT_VARIANT_GENERAL_COMPACT || variant == POINT_VARIANT_GENERAL_END || variant == POINT_VARIANT_GENERAL_SPLIT || variant == POINT_VARIANT_SPATIAL_C || variant == POINT_VARIANT_PARTIAL_FORWARD || variant == POINT_VARIANT_PARTIAL_FORWARD_TAIL || variant == POINT_VARIANT_PARTIAL_GRADIENT || variant == POINT_VARIANT_SAMPLED_OUTPUT || variant == POINT_VARIANT_SPATIAL_B;
+const bool interleaved = general || variant == POINT_VARIANT_SPATIAL_C || variant == POINT_VARIANT_PARTIAL_GRADIENT || variant == POINT_VARIANT_SAMPLED_OUTPUT || variant == POINT_VARIANT_SPATIAL_POINT || variant == POINT_VARIANT_SPATIAL_A || variant == POINT_VARIANT_SPATIAL_B || variant == POINT_VARIANT_DEFAULT;
+const bool scattered = mode == POINT_MODE_INPUT_GRADIENT && !partial || variant == POINT_VARIANT_BATCH_FORWARD;
+const bool aligned = variant == POINT_VARIANT_ALIGNED;
 layout(constant_id = 1) const uint fixedChannels = 1;
-uint channelsValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedChannels : p.c; }
+uint channelsValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedChannels : p.c; }
 layout(constant_id = 2) const uint fixedFilters = 1;
-uint filtersValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedFilters : p.k; }
+uint filtersValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedFilters : p.k; }
 layout(constant_id = 3) const uint fixedInputWidth = 1;
-uint inputWidthValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedInputWidth : p.w; }
+uint inputWidthValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedInputWidth : p.w; }
 layout(constant_id = 4) const uint fixedInputHeight = 1;
-uint inputHeightValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedInputHeight : p.h; }
+uint inputHeightValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedInputHeight : p.h; }
 layout(constant_id = 5) const uint fixedOutputWidth = 1;
-uint outputWidthValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedOutputWidth : p.ow; }
+uint outputWidthValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedOutputWidth : p.ow; }
 layout(constant_id = 6) const uint fixedOutputHeight = 1;
-uint outputHeightValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedOutputHeight : p.oh; }
+uint outputHeightValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedOutputHeight : p.oh; }
 layout(constant_id = 7) const uint fixedGroupDepth = 1;
-uint groupDepthValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedGroupDepth : p.fc; }
+uint groupDepthValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedGroupDepth : p.fc; }
 layout(constant_id = 8) const uint fixedStride = 1;
-uint strideValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedStride : p.sh; }
+uint strideValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedStride : p.sh; }
 layout(constant_id = 9) const uint fixedGroupCount = 1;
-uint groupCountValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedGroupCount : p.groups; }
+uint groupCountValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedGroupCount : p.groups; }
 layout(constant_id = 10) const uint fixedBatchCount = 1;
-uint batchCountValue() { return (sampled || mode == VKDNN_POINT_MODE_SPATIAL || variant == 2u) ? fixedBatchCount : p.n; }
-shared vec4 aa[32][mode == VKDNN_POINT_MODE_SPATIAL ? 16 : 17];
+uint batchCountValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedBatchCount : p.n; }
+shared vec4 aa[32][mode == POINT_MODE_SPATIAL ? 16 : 17];
 shared vec4 bb[32][16];
 // The channel and spatial index are already known before flattening.
 // Keep them separate so the row coordinates can be reused across channels.
@@ -106,7 +103,7 @@ float sampleInput(uint feature, uint pos)
             uint tap = feature % 9;
             row += tap / 3 - 1;
             col += tap % 3 - 1;
-            if ((variant == 41u || variant == 21u) && fixedStride == 2)
+            if ((variant == POINT_VARIANT_SPATIAL_POINT || variant == POINT_VARIANT_SPATIAL_C) && fixedStride == 2)
             {
                 uint at = ((feature / 9) * fixedInputHeight + min(row, fixedInputHeight - 1)) * fixedInputWidth + min(col, fixedInputWidth - 1);
                 float pixel = x[VKDNN_INDEX(p.aOffset + at)];
@@ -127,7 +124,7 @@ vec4 readPlane(uint feature, uint pos)
 layout(binding = 1, std430) readonly buffer VectorFilter { vec4 kernels[]; };
 vec4 readW(uint i)
 {
-    if (variant == 41u) { return kernels[VKDNN_INDEX(i / 4)]; }
+    if (variant == POINT_VARIANT_SPATIAL_POINT) { return kernels[VKDNN_INDEX(i / 4)]; }
     return vec4(w[VKDNN_INDEX(i)], w[VKDNN_INDEX(i + 1)], w[VKDNN_INDEX(i + 2)], w[VKDNN_INDEX(i + 3)]);
 }
 layout(binding = 0) readonly buffer VectorWeights { vec4 filterVec[]; };
@@ -190,7 +187,7 @@ void narrowRect()
 void phaseRect()
 {
     uint l = gl_LocalInvocationIndex;
-    const uint kw = ((fixedGroupDepth >> 4) & 15) + 1, kh = (fixedGroupDepth & 15) + 1, stepX = variant == 45u ? fixedGroupDepth >> 16 : 1;
+    const uint kw = ((fixedGroupDepth >> 4) & 15) + 1, kh = (fixedGroupDepth & 15) + 1, stepX = variant == POINT_VARIANT_SCALAR_TILE ? fixedGroupDepth >> 16 : 1;
     const uint groups = (fixedChannels + 31) / 32;
     uint b = gl_WorkGroupID.y / groups, ci = gl_WorkGroupID.y % groups * 32;
     uint slice = b / fixedBatchCount;
@@ -314,7 +311,7 @@ void phaseRect()
 // One lane owns a site. dX transposes the group weights and reverses taps.
 void smallGroup()
 {
-    const bool dx = variant == 51u || variant == 64u, line = variant == 59u || variant == 64u;
+    const bool dx = variant == POINT_VARIANT_DW_WIDE || variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR, line = variant == POINT_VARIANT_SCALAR_LINE || variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR;
     const uint kh = line ? (fixedGroupDepth & 15) + 1 : 3;
     const uint kw = line ? ((fixedGroupDepth >> 4) & 15) + 1 : 3;
     const uint sw = line ? fixedGroupDepth >> 16 : fixedStride;
@@ -333,7 +330,7 @@ void smallGroup()
     {
         uint row = pos / width * fixedStride + tap / kw - (line ? p.ph : 1);
         uint col = pos % width * sw + tap % kw - (line ? p.pw : 1);
-        if (variant == 64u)
+        if (variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR)
         {
             row = pos / width + p.ph - tap / kw;
             col = pos % width + p.pw - tap % kw;
@@ -370,7 +367,7 @@ void smallGroup()
 // Four lanes of output channels per spatial strip. dX reverses both filter axes.
 void spatialStrip()
 {
-    const bool dx = variant == 53u;
+    const bool dx = variant == POINT_VARIANT_DW_COMPACT;
     const uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1, sw = fixedGroupDepth >> 16;
     const uint fc = fixedChannels / fixedGroupCount, kg = fixedFilters / fixedGroupCount;
     const uint depth = dx ? kg : fc, outputs = dx ? fc : kg, tiles = (outputs + 15) / 16;
@@ -429,7 +426,7 @@ void spatialStrip()
 // A 64-site tile shares up to 64 filters, loading 16 reduction terms per step.
 uint tileWeight(uint k, uint z, uint depth, uint taps)
 {
-    if (variant == 56u || variant == 72u) { return (z / taps * fixedFilters + k) * taps + taps - 1 - z % taps; }
+    if (variant == POINT_VARIANT_SCALAR_TILE || variant == POINT_VARIANT_SCALAR_VECTOR_MERGE) { return (z / taps * fixedFilters + k) * taps + taps - 1 - z % taps; }
     return k * depth + z;
 }
 
@@ -440,7 +437,7 @@ void filterTile()
     const uint blocks = fixedFilters > 64 ? (fixedFilters + 31) / 32 : 1;
     const uint perLane = blocks > 1 ? 4 : (fixedFilters + 7) / 8;
     uint first = (gl_WorkGroupID.y % blocks) * 32;
-    const uint parts = variant >= 68u ? fixedGroupCount : 1;
+    const uint parts = variant >= POINT_VARIANT_SCALAR_VECTOR_BASE ? fixedGroupCount : 1;
     uint n = gl_WorkGroupID.y / blocks / parts, part = gl_WorkGroupID.y % parts;
     uint lane = gl_LocalInvocationIndex, pos = gl_WorkGroupID.x * 64;
     vec4 sums[8];
@@ -475,7 +472,7 @@ void filterTile()
                 {
                     uint site = pos + lane % 16 + l * 16;
                     uint image = n;
-                    if (variant == 69u)
+                    if (variant == POINT_VARIANT_SCALAR_MERGE)
                     {
                         image = min(site / area, fixedBatchCount - 1);
                         site %= area;
@@ -512,7 +509,7 @@ void filterTile()
         {
             uint site = pos + lane % 16 + l * 16;
             uint image = n;
-            if (variant == 69u)
+            if (variant == POINT_VARIANT_SCALAR_MERGE)
             {
                 image = site / area;
                 site %= area;
@@ -520,7 +517,7 @@ void filterTile()
             if (k < fixedFilters && site < area && image < fixedBatchCount)
             {
                 uint at = p.cOffset + (image * fixedFilters + k) * area + site;
-                if (variant >= 68u)
+                if (variant >= POINT_VARIANT_SCALAR_VECTOR_BASE)
                 {
                     y[VKDNN_INDEX(at + part * p.count)] = sums[j][l];
                     continue;
@@ -613,22 +610,22 @@ void shortForward()
 }
 
 // 62 skips clipping on valid convolutions. 63 stages a padded plane for short strided outputs.
-shared float paddedSamples[variant == 63u ? 1024 : 1];
+shared float paddedSamples[variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR ? 1024 : 1];
 void depthwisePatch()
 {
-    const bool dx = variant == 61u;
+    const bool dx = variant == POINT_VARIANT_SCALAR_DEPTHWISE_DX;
     const uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1, sw = fixedGroupDepth >> 16;
     const uint width = dx ? fixedInputWidth : fixedOutputWidth;
     const uint area = width * (dx ? fixedInputHeight : fixedOutputHeight);
     uint site = gl_GlobalInvocationID.x, plane = gl_WorkGroupID.y;
-    if (variant == 67u)
+    if (variant == POINT_VARIANT_SCALAR_TAIL)
     {
         plane = plane * 4 + site / 32;
         site %= 32;
         if (plane >= fixedChannels * fixedBatchCount) { return; }
     }
     const uint stride = (fixedOutputWidth - 1) * sw + kw;
-    if (variant == 63u)
+    if (variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR)
     {
         for (uint pos = site; pos < stride * ((fixedOutputHeight - 1) * fixedStride + kh); pos += 128)
         {
@@ -645,18 +642,18 @@ void depthwisePatch()
         uint row = dx ? r + p.ph - i : r * fixedStride + i - p.ph;
         if (dx && row % fixedStride != 0) { continue; }
         if (dx) { row /= fixedStride; }
-        if ((variant < 62u || variant == 67u) && row >= (dx ? fixedOutputHeight : fixedInputHeight)) { continue; }
+        if ((variant < POINT_VARIANT_SCALAR_VECTOR_TAIL_BASE || variant == POINT_VARIANT_SCALAR_TAIL) && row >= (dx ? fixedOutputHeight : fixedInputHeight)) { continue; }
         [[unroll]] for (uint j = 0; j < kw; ++j)
         {
             uint col = dx ? c + p.pw - j : c * sw + j - p.pw;
             if (dx && col % sw != 0) { continue; }
             if (dx) { col /= sw; }
-            if ((variant < 62u || variant == 67u) && col >= (dx ? fixedOutputWidth : fixedInputWidth)) { continue; }
+            if ((variant < POINT_VARIANT_SCALAR_VECTOR_TAIL_BASE || variant == POINT_VARIANT_SCALAR_TAIL) && col >= (dx ? fixedOutputWidth : fixedInputWidth)) { continue; }
             uint tap = (plane % fixedChannels * kh + i) * kw + j;
             uint at = (plane * fixedInputHeight + row) * fixedInputWidth + col;
             if (dx) { at = (plane * fixedOutputHeight + row) * fixedOutputWidth + col; }
             float value;
-            if (variant == 63u) { value = paddedSamples[(r * fixedStride + i) * stride + c * sw + j]; }
+            if (variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR) { value = paddedSamples[(r * fixedStride + i) * stride + c * sw + j]; }
             else
             {
                 value = dx ? w[VKDNN_INDEX(p.bOffset + at)] : x[VKDNN_INDEX(p.aOffset + at)];
@@ -688,7 +685,7 @@ void narrowFilterGradient()
         {
             uint f = first + l / 16 + j * 8, t = f % (kh * kw), r = y0 + t / kw * dil, c = x0 + t % kw * dil;
             float a = 0;
-            if (n < fixedBatchCount && f < depth && (variant == 71u || (r < fixedInputHeight && c < fixedInputWidth))) { a = x[VKDNN_INDEX(p.aOffset + ((n * fixedChannels + f / (kh * kw)) * fixedInputHeight + r) * fixedInputWidth + c)]; }
+            if (n < fixedBatchCount && f < depth && (variant == POINT_VARIANT_SCALAR_VECTOR_TAIL || (r < fixedInputHeight && c < fixedInputWidth))) { a = x[VKDNN_INDEX(p.aOffset + ((n * fixedChannels + f / (kh * kw)) * fixedInputHeight + r) * fixedInputWidth + c)]; }
             aa[bank + l % 16][l / 16 + (j / 4) * 8][j % 4] = a;
         }
         vec4 grad = vec4(0);
@@ -793,63 +790,63 @@ void pointGradientStrip()
 }
 void main()
 {
-    if (variant == 70u)
+    if (variant == POINT_VARIANT_SCALAR_VECTOR)
     {
         pointGradientStrip();
         return;
     }
-    if (variant == 66u)
+    if (variant == POINT_VARIANT_SCALAR_DEPTHWISE)
     {
         compactPatchForward();
         return;
     }
-    if (variant == 65u || variant == 71u)
+    if (variant == POINT_VARIANT_SCALAR_DEPTHWISE_PACKED || variant == POINT_VARIANT_SCALAR_VECTOR_TAIL)
     {
         narrowFilterGradient();
         return;
     }
-    if (variant == 60u || variant == 61u || variant == 62u || variant == 63u || variant == 67u)
+    if (variant == POINT_VARIANT_SCALAR_LINE_TAIL || variant == POINT_VARIANT_SCALAR_DEPTHWISE_DX || variant == POINT_VARIANT_SCALAR_VECTOR_TAIL_BASE || variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR || variant == POINT_VARIANT_SCALAR_TAIL)
     {
         depthwisePatch();
         return;
     }
-    if (variant == 58u)
+    if (variant == POINT_VARIANT_SCALAR_POINT)
     {
         shortForward();
         return;
     }
-    if (variant == 57u)
+    if (variant == POINT_VARIANT_SCALAR_GROUP)
     {
         expandDepthwise();
         return;
     }
-    if (variant == 55u)
+    if (variant == POINT_VARIANT_SCALAR_WIDE)
     {
         padPlane();
         return;
     }
-    if (variant == 54u || variant == 56u || variant == 68u || variant == 69u || variant == 72u)
+    if (variant == POINT_VARIANT_DW_REDUCE || variant == POINT_VARIANT_SCALAR_TILE || variant == POINT_VARIANT_SCALAR_REDUCE || variant == POINT_VARIANT_SCALAR_MERGE || variant == POINT_VARIANT_SCALAR_VECTOR_MERGE)
     {
         filterTile();
         return;
     }
-    if (variant == 52u || variant == 53u)
+    if (variant == POINT_VARIANT_DW_PACKED || variant == POINT_VARIANT_DW_COMPACT)
     {
         spatialStrip();
         return;
     }
 
-    if (variant == 50u || variant == 51u || variant == 59u || variant == 64u)
+    if (variant == POINT_VARIANT_DW_DIRECT || variant == POINT_VARIANT_DW_WIDE || variant == POINT_VARIANT_SCALAR_LINE || variant == POINT_VARIANT_SCALAR_DEPTHWISE_VECTOR)
     {
         smallGroup();
         return;
     }
-    if (variant == 46u)
+    if (variant == POINT_VARIANT_IMPLICIT_DX)
     {
         narrowRect();
         return;
     }
-    if (variant == 45u)
+    if (variant == POINT_VARIANT_SCALAR_TILE)
     {
         phaseRect();
         return;
@@ -857,7 +854,7 @@ void main()
 
     // For unaligned spatial planes, distribute adjacent pixels across lanes.
     // Reuse eight dY channels over 128 pixels and 64 dX channels.
-    if (variant == 42u)
+    if (variant == POINT_VARIANT_SCALAR_SPATIAL)
     {
         uint l = gl_LocalInvocationIndex, b = gl_WorkGroupID.y / (fixedChannels / 64), col = gl_WorkGroupID.y % (fixedChannels / 64) * 64;
         uint span = fixedInputWidth * fixedInputHeight, start = gl_WorkGroupID.x * 128;
@@ -930,19 +927,22 @@ void main()
     }
 
     uint lane = gl_LocalInvocationID.x, area = sampled ? outputHeightValue() * outputWidthValue() : inputHeightValue() * inputWidthValue();
-    uint m = mode == VKDNN_POINT_MODE_SPATIAL ? channelsValue() : area, cols = mode == VKDNN_POINT_MODE_FILTER_GRADIENT ? channelsValue() : filtersValue();
+    uint m = mode == POINT_MODE_SPATIAL ? channelsValue() : area, cols = mode == POINT_MODE_FILTER_GRADIENT ? channelsValue() : filtersValue();
     if (batchForward) { m *= fixedBatchCount; }
-    uint depth = mode == VKDNN_POINT_MODE_INPUT_GRADIENT ? channelsValue() : filtersValue();
-    if (mode == VKDNN_POINT_MODE_SPATIAL)
+    uint depth = mode == POINT_MODE_INPUT_GRADIENT ? channelsValue() : filtersValue();
+    if (mode == POINT_MODE_SPATIAL)
     {
         depth = area;
     }
-    uint groupCount = general ? p.fc : (spatial ? groupDepthValue() : 1), filters = cols / groupCount, tiles = (filters + 63) / 64;
+    uint groupCount = p.fc;
+    if (spatial) { groupCount = groupDepthValue(); }
+    if (!general && !spatial) { groupCount = 1; }
+    uint filters = cols / groupCount, tiles = (filters + 63) / 64;
     uint block = gl_WorkGroupID.y / tiles, groupIndex = block % groupCount;
     uint batch = block / groupCount;
     uint stop = (groupIndex + 1) * filters;
     uint part = 0;
-    if (variant == 31u || batchForward)
+    if (variant == POINT_VARIANT_GENERAL_BATCH || batchForward)
     {
         part = batch;
     }
@@ -954,7 +954,7 @@ void main()
     uint first = gl_WorkGroupID.x * 64, second = groupIndex * filters + gl_WorkGroupID.y % tiles * 64;
     uint r = lane % 16, c = lane / 16;
     vec4 old[8];
-    if (variant != 38u && variant != 14u && !partial && mode != VKDNN_POINT_MODE_SPATIAL && p.beta != 0)
+    if (variant != POINT_SCALAR_VARIANT_WIDE && variant != POINT_SCALAR_VARIANT_PARTIAL && !partial && mode != POINT_MODE_SPATIAL && p.beta != 0)
     {
         [[unroll]] for (uint j = 0; j < 8; j++)
         {
@@ -983,7 +983,7 @@ void main()
         sums[j] = vec4(0);
     }
     uint begin = part * 32, end = depth, step = 32 * (partial ? groupCountValue() : 1);
-    if (variant == 19u && fixedGroupCount == 2 && fixedStride == 2 && fixedGroupDepth == 1)
+    if (variant == POINT_VARIANT_SPATIAL_B && fixedGroupCount == 2 && fixedStride == 2 && fixedGroupDepth == 1)
     {
         uint mid = (depth + 63) / 64 * 32;
         begin = part * mid;
@@ -992,17 +992,17 @@ void main()
     }
     // Distribute complete 32-site tiles across partitions, padding each image separately.
     uint pitch = (depth + 31) / 32 * 32;
-    if (variant == 31u) { end = pitch * fixedBatchCount; }
+    if (variant == POINT_VARIANT_GENERAL_BATCH) { end = pitch * fixedBatchCount; }
     for (uint offset = begin; offset < end; offset += step)
     {
         uint base = offset;
-        if (variant == 31u)
+        if (variant == POINT_VARIANT_GENERAL_BATCH)
         {
             batch = offset / pitch;
             base = offset % pitch;
         }
         uint bk = lane % 8, group = lane / 8;
-        if (mode != VKDNN_POINT_MODE_SPATIAL)
+        if (mode != POINT_MODE_SPATIAL)
         {
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
@@ -1010,9 +1010,9 @@ void main()
                 uint pos = min(first + r * 4, area - 4);
                 uint idx = ((batch * groupCount + groupIndex) * depth + base + k) * area + pos;
                 vec4 v = vec4(0);
-                if (variant == 41u || aligned || base + k < depth)
+                if (variant == POINT_VARIANT_SPATIAL_POINT || aligned || base + k < depth)
                 {
-                    if (mode == VKDNN_POINT_MODE_INPUT_GRADIENT)
+                    if (mode == POINT_MODE_INPUT_GRADIENT)
                     {
                         uint plane = (batch * groupCount + groupIndex) * depth + base + k;
                         if (batchForward)
@@ -1028,7 +1028,7 @@ void main()
                         {
                             [[unroll]] for (uint l = 0; l < 4; ++l)
                             {
-                                uint idx = variant == 41u ? first + r + l * 16 : min(first + r + l * 16, area - 1);
+                                uint idx = variant == POINT_VARIANT_SPATIAL_POINT ? first + r + l * 16 : min(first + r + l * 16, area - 1);
                                 v[l] = sampled ? sampleInput(plane, idx) : x[VKDNN_INDEX(p.aOffset + plane * area + idx)];
                             }
                         }
@@ -1043,7 +1043,7 @@ void main()
                     }
                 }
                 aa[k][r] = v;
-                if (mode == VKDNN_POINT_MODE_FILTER_GRADIENT)
+                if (mode == POINT_MODE_FILTER_GRADIENT)
                 {
                     uint offset = p.aOffset + (base + k) * cols + second + r * 4;
                     vec4 weights = vec4(0);
@@ -1058,7 +1058,7 @@ void main()
                 }
             }
         }
-        if (mode == VKDNN_POINT_MODE_SPATIAL || mode == VKDNN_POINT_MODE_INPUT_GRADIENT)
+        if (mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT)
         {
             uint k = base + bk * 4;
             uint slot = group ^ bk;
@@ -1068,19 +1068,19 @@ void main()
                 uint ch = group * 4 + j;
                 uint idx = p.bOffset + (second + ch) * depth + k;
                 uint i = p.aOffset + ((batch * groupCount + groupIndex) * channelsValue() + first + ch) * area + k;
-                if (mode == VKDNN_POINT_MODE_SPATIAL)
+                if (mode == POINT_MODE_SPATIAL)
                 {
                     idx += batch * filtersValue() * area;
                 }
                 v[j] = vec4(0);
                 u[j] = vec4(0);
-                if (variant == 41u || aligned || k + 3 < depth)
+                if (variant == POINT_VARIANT_SPATIAL_POINT || aligned || k + 3 < depth)
                 {
-                    if (aligned || variant == 11u || second + ch < stop)
+                    if (aligned || variant == POINT_VARIANT_ALIGNED_TAIL || second + ch < stop)
                     {
                         v[j] = readW(idx);
                     }
-                    if (variant == 11u || (mode == VKDNN_POINT_MODE_SPATIAL && first + ch < channelsValue()))
+                    if (variant == POINT_VARIANT_ALIGNED_TAIL || (mode == POINT_MODE_SPATIAL && first + ch < channelsValue()))
                     {
                         u[j] = readPlane((batch * groupCount + groupIndex) * channelsValue() + first + ch, k);
                     }
@@ -1093,7 +1093,7 @@ void main()
                         {
                             v[j][l] = w[VKDNN_INDEX(idx + l)];
                         }
-                        if (mode == VKDNN_POINT_MODE_SPATIAL && first + ch < channelsValue() && k + l < depth)
+                        if (mode == POINT_MODE_SPATIAL && first + ch < channelsValue() && k + l < depth)
                         {
                             u[j][l] = sampled ? sampleInput((batch * groupCount + groupIndex) * channelsValue() + first + ch, k + l) : x[VKDNN_INDEX(i + l)];
                         }
@@ -1102,7 +1102,7 @@ void main()
             }
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
-                if (mode == VKDNN_POINT_MODE_SPATIAL)
+                if (mode == POINT_MODE_SPATIAL)
                 {
                     aa[bk * 4 + j][slot] = vec4(u[0][j], u[1][j], u[2][j], u[3][j]);
                 }
@@ -1111,7 +1111,7 @@ void main()
         }
         barrier();
         // Omit zero-padded products on short, unaligned output channel tails.
-        if ((variant == 2u || variant == 38u || variant == 14u) && fixedFilters % 32 != 0 && fixedFilters % 32 <= 16 && base + 32 > depth)
+        if ((mode == POINT_MODE_INPUT_GRADIENT || variant == POINT_VARIANT_BETA_MERGE || variant == POINT_VARIANT_SAMPLED_INPUT) && fixedFilters % 32 != 0 && fixedFilters % 32 <= 16 && base + 32 > depth)
         {
             [[unroll]] for (uint k = 0; k < fixedFilters % 32; k++)
             {
@@ -1125,7 +1125,7 @@ void main()
             }
         }
         // Avoid a full 32-step tile for the last few spatial positions.
-        else if (variant == 19u && fixedStride == 2 && fixedOutputHeight * fixedOutputWidth % 32 > 0 && fixedOutputHeight * fixedOutputWidth % 32 <= 4 && base + 32 > depth)
+        else if (variant == POINT_VARIANT_SPATIAL_B && fixedStride == 2 && fixedOutputHeight * fixedOutputWidth % 32 > 0 && fixedOutputHeight * fixedOutputWidth % 32 <= 4 && base + 32 > depth)
         {
             [[unroll]] for (uint k = 0; k < 4; k++)
             {
@@ -1146,7 +1146,7 @@ void main()
         {
             [[unroll]] for (uint k = 0; k < 32; ++k)
             {
-                vec4 a = aa[k][mode == VKDNN_POINT_MODE_SPATIAL ? r ^ (k / 4) : r];
+                vec4 a = aa[k][mode == POINT_MODE_SPATIAL ? r ^ (k / 4) : r];
                 vec4 lo = bb[k][c ^ (k / 4)];
                 [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = fma(a, vec4(lo[j]), sums[j]); }
             }
@@ -1155,8 +1155,8 @@ void main()
         {
             [[unroll]] for (uint k = 0; k < 32; k++)
             {
-                vec4 a = aa[k][mode == VKDNN_POINT_MODE_SPATIAL ? r ^ (k / 4) : r];
-                uint swizzle = mode == VKDNN_POINT_MODE_FILTER_GRADIENT ? 0 : k / 4;
+                vec4 a = aa[k][mode == POINT_MODE_SPATIAL ? r ^ (k / 4) : r];
+                uint swizzle = mode == POINT_MODE_FILTER_GRADIENT ? 0 : k / 4;
                 vec4 lo = bb[k][(interleaved ? c : 2 * c) ^ swizzle], hi = bb[k][(interleaved ? c + 8 : 2 * c + 1) ^ swizzle];
                 [[unroll]] for (uint j = 0; j < 4; j++)
                 {
@@ -1185,13 +1185,13 @@ void main()
             {
                 continue;
             }
-            uint idx = ((variant == 31u ? 0 : batch) * cols + col) * m + row;
+            uint idx = ((variant == POINT_VARIANT_GENERAL_BATCH ? 0 : batch) * cols + col) * m + row;
             if (batchForward)
             {
                 uint dst = (row / area * cols + col) * area + row % area;
                 y[VKDNN_INDEX(dst + part * p.count)] = sums[j][i];
             }
-            else if (variant == 38u)
+            else if (variant == POINT_VARIANT_BETA_MERGE)
             {
                 uint comp = row - min(first + r * 4, area - 4);
                 uint yy = row / outputWidthValue() * 2, xx = row % outputWidthValue() * 2;
@@ -1200,12 +1200,12 @@ void main()
                 value += y[VKDNN_INDEX(dst)];
                 y[VKDNN_INDEX(dst)] = value;
             }
-            else if (variant == 14u)
+            else if (variant == POINT_VARIANT_SAMPLED_INPUT)
             {
                 uint comp = row - min(first + r * 4, area - 4);
                 y[VKDNN_INDEX((col * batchCountValue() + batch) * area + row)] = sums[j][comp];
             }
-            else if (mode == VKDNN_POINT_MODE_SPATIAL)
+            else if (mode == POINT_MODE_SPATIAL)
             {
                 y[VKDNN_INDEX(idx + part * p.count)] = sums[j][i];
             }

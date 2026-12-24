@@ -117,15 +117,13 @@ static constexpr uint32_t dropoutBackward128Spirv64[] =
     ;
 static constexpr vkdnn::ShaderBinary dropoutBackward128Spirv[] = { dropoutBackward128Spirv32, dropoutBackward128Spirv64 };
 
-enum BatchStage : uint32_t
-{
-    BatchStatsPartial = 0,
-    BatchStatsMerge,
-    BatchTrainApply,
-    BatchGradPartial,
-    BatchGradMerge,
-    BatchGradApply
-};
+using BatchStage = uint32_t;
+static constexpr BatchStage BatchStatsPartial = TRAIN_NORM_STATS_PARTIAL;
+static constexpr BatchStage BatchStatsMerge = TRAIN_NORM_STATS_MERGE;
+static constexpr BatchStage BatchTrainApply = TRAIN_NORM_TRAIN_APPLY;
+static constexpr BatchStage BatchGradPartial = TRAIN_NORM_GRAD_PARTIAL;
+static constexpr BatchStage BatchGradMerge = TRAIN_NORM_GRAD_MERGE;
+static constexpr BatchStage BatchGradApply = TRAIN_NORM_GRAD_APPLY;
 
 static constexpr uint32_t batchShard = 1024;
 
@@ -150,11 +148,11 @@ static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t
 {
     // Select the affine stage before substituting the register reduction.
     const bool aligned = ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0;
-    uint32_t planeStats = 1;
-    if (p.spatial > 12288 && aligned) { planeStats = 12; }
-    else if (p.spatial > 4096) { planeStats = 10; }
-    else if (p.spatial > 256 && !aligned) { planeStats = p.spatial <= 512 ? 14 : 8; }
-    else if (p.spatial > 256) { planeStats = 3; }
+    uint32_t planeStats = 0;
+    if (p.spatial > 12288 && aligned) { planeStats = 11; }
+    else if (p.spatial > 4096) { planeStats = 9; }
+    else if (p.spatial > 256 && !aligned) { planeStats = p.spatial <= 512 ? 13 : 7; }
+    else if (p.spatial > 256) { planeStats = 2; }
     const uint32_t mergeApply = planeStats + 1;
     const size_t bytes = (p.count / p.spatial + uint64_t(p.channels)) * 4 * sizeof(float);
     auto status = ensureBatchScratch(context, bytes);
@@ -170,10 +168,10 @@ static vkdnnError_t dispatchBatchTrainPlane(ContextHandle context, vkdnnMemory_t
         return dispatchBuffers(context, buffers, 8, batchTrainPlaneSpirv, &p, sizeof(p), std::min(count, maxX), (count - 1) / maxX + 1, phase);
     };
     // Keep aligned planes in registers, using one subgroup up to 1024 elements and a full group of 128 lanes for four or eight vectors per lane above that.
-    if (planeStats == 3 && p.spatial <= 1024) { planeStats = 17; }
-    else if (planeStats == 3 && p.spatial <= 4096)
+    if (planeStats == 2 && p.spatial <= 1024) { planeStats = 16; }
+    else if (planeStats == 2 && p.spatial <= 4096)
     {
-        planeStats = p.spatial <= 2048 ? 16 : 33;
+        planeStats = p.spatial <= 2048 ? 15 : 29;
         partial = p.count / p.spatial;
     }
     status = stage(planeStats, partial, 7);
@@ -344,8 +342,8 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         if (batches >= 16 && batches <= 128 && (batches & (batches - 1)) == 0)
         {
             // Split the lanes across two images when a plane fits in half a workgroup.
-            uint32_t stage = p.spatial <= 64 ? 23 : 19;
-            if (p.op == BatchBackward) { stage = p.spatial <= 64 ? 30 : 27; }
+            uint32_t stage = p.spatial <= 64 ? TRAIN_STAGE_COOPERATIVE_LIMIT : TRAIN_STAGE_COOPERATIVE;
+            if (p.op == BatchBackward) { stage = p.spatial <= 64 ? TRAIN_STAGE_BATCHED_BACKWARD : TRAIN_STAGE_BATCHED; }
             for (uint32_t capacity = 16; capacity < batches; capacity *= 2) { ++stage; }
             return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &tiled, sizeof(tiled), p.channels, 1, stage);
         }
@@ -355,18 +353,18 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     {
         auto tiled = p;
         tiled.counterLow = p.inner / p.spatial;
-        return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &tiled, sizeof(tiled), p.channels, 1, 18);
+        return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &tiled, sizeof(tiled), p.channels, 1, TRAIN_STAGE_COOPERATIVE);
     }
     // One workgroup owns the full channel, including saved and running statistics.
     if (p.activation == 0 && p.spatial >= 128 && p.spatial <= 1024 && p.inner <= 8192 && p.inner > 1024 && p.alpha == 1 && p.beta == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && context->batchTrainPlaneSupported && limits.maxComputeSharedMemorySize >= 64)
     {
         if (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0)
         {
-            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, (p.spatial > 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0) ? 7 : 6);
+            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, (p.spatial > 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0) ? 6 : 5);
         }
         if (p.op == BatchTrain && p.spatial % 4 && p.spatial <= 256)
         {
-            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, 5);
+            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, TRAIN_STAGE_CHANNEL_AFFINE);
         }
     }
     // Merge up to four batch contributions per subgroup lane when the register path is available.
@@ -399,7 +397,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (p.op == BatchInference && p.activation == 0 && p.spatial >= 128 && p.spatial % 4 && p.alpha == 1 && p.beta == 0 && p.count / p.spatial <= limits.maxComputeWorkGroupCount[1] && (p.spatial - 1) / 256 < limits.maxComputeWorkGroupCount[0])
     {
-        return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, &p, sizeof(p), (p.spatial - 1) / 256 + 1, p.count / p.spatial, 1);
+        return dispatchBuffers(context, memory, 6, batchInferenceVec4Spirv, &p, sizeof(p), (p.spatial - 1) / 256 + 1, p.count / p.spatial, TRAIN_INFERENCE_UNALIGNED);
     }
     if (p.op == BatchTrain && p.activation == 0 && p.inner > batchShard
         && p.spatial >= 32 * 4 && p.spatial <= 2 * 32 * 4 && p.inner / p.spatial <= 128
@@ -544,3 +542,4 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     return dispatchBuffers(context, memory, bindings, pointwiseSpirv, &p, sizeof(p), groupsX, groupsY);
 }
 }    //namespace vkdnn
+

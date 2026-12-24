@@ -1,11 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-const uint VKDNN_GEMM_BATCH_TAIL_NORMAL = 0u;
-const uint VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_A = 1u;
-const uint VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_B = 2u;
-const uint VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_AB = 3u;
 
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint mode = 0;
@@ -39,18 +36,18 @@ void main()
     {
         [[unroll]] for (uint t = 0; t < 32u / 4; t++)
         {
-            uint i = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? lane / 16 + t * 4 : lane % 32u;
-            uint z = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? lane % 16 : lane / 32u + t * (64 / 32u);
+            uint i = (mode & GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? lane / 16 + t * 4 : lane % 32u;
+            uint z = (mode & GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? lane % 16 : lane / 32u + t * (64 / 32u);
             uint row = r + i, k = base + z;
-            uint idx = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? row * p.lda + k : k * p.lda + row;
+            uint idx = (mode & GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? row * p.lda + k : k * p.lda + row;
             left[z][i] = row < p.m && k < p.k ? a[VKDNN_INDEX(startA + idx)] : 0;
         }
         [[unroll]] for (uint t = 0; t < 32u / 4; t++)
         {
-            uint j = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? lane % 32u : lane / 16 + t * 4;
-            uint z = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? lane / 32u + t * (64 / 32u) : lane % 16;
+            uint j = (mode & GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? lane % 32u : lane / 16 + t * 4;
+            uint z = (mode & GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? lane / 32u + t * (64 / 32u) : lane % 16;
             uint col = s + j, k = base + z;
-            uint idx = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? k * p.ldb + col : col * p.ldb + k;
+            uint idx = (mode & GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? k * p.ldb + col : col * p.ldb + k;
             right[z][j] = col < p.n && k < p.k ? b[VKDNN_INDEX(startB + idx)] : 0;
         }
         barrier();
@@ -75,8 +72,8 @@ void main()
             [[unroll]] for (uint i = 0; i < 4; i++)
             {
                 uint row = r + lane % 8 + i * 8, col = s + lane / 8 + i * 8;
-                uint ia = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? row * p.lda + k : k * p.lda + row;
-                uint ib = (mode & VKDNN_GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? k * p.ldb + col : col * p.ldb + k;
+                uint ia = (mode & GEMM_BATCH_TAIL_TRANSPOSE_A) != 0u ? row * p.lda + k : k * p.lda + row;
+                uint ib = (mode & GEMM_BATCH_TAIL_TRANSPOSE_B) != 0u ? k * p.ldb + col : col * p.ldb + k;
                 aa[i] = row < p.m ? a[VKDNN_INDEX(startA + ia)] : 0;
                 bb[i] = col < p.n ? b[VKDNN_INDEX(startB + ib)] : 0;
             }

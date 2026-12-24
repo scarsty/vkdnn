@@ -1,3 +1,4 @@
+#include "shader_constants.h"
 #ifndef VKDNN_INDEXING_GLSL
 #define VKDNN_INDEXING_GLSL
 

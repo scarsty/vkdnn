@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_KHR_shader_subgroup_arithmetic : require
 layout(local_size_x = 32) in;
 layout(set = 0, binding = 0, std430) readonly buffer ChunkInput { float partials[]; };

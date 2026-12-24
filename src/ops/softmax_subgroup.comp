@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_vote : require
@@ -13,8 +14,8 @@ const bool paired = (rowSpec & 4) != 0;
 const bool logMode = (rowSpec & 2) != 0;
 const bool wide = width > 256;
 const bool accumulate = (rowSpec & 1) != 0;
-const uint lanes = 32;
 const uint rowsPerGroup = 8;
+const uint lanes = 32;
 #ifdef SOFTMAX_VECTOR
 #define Element vec4
 const uint elements = width / 4;

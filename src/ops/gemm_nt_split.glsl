@@ -1,3 +1,4 @@
+#include "shader_constants.h"
 #ifndef VKDNN_GEMM_NT_SPLIT_GLSL
 #define VKDNN_GEMM_NT_SPLIT_GLSL
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };

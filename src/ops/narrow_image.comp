@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint path = 1;
@@ -35,7 +36,7 @@ void main()
             if (ic < p.c && oc + j < p.k)
             {
                 uint addr = ((oc + j) * p.c + ic) * 9 + tap;
-                if (p.nan == 19)
+                if (p.nan == CONV_ALGO_WINOGRAD)
                 {
                     addr = (ic * p.k + oc + j) * 9 + 8 - tap;
                 }
@@ -151,7 +152,7 @@ void main()
                                     continue;
                                 }
                                 uint at = (channel * p.c + ic) * 9 + tap;
-                                if (p.nan == 19)
+                                if (p.nan == CONV_ALGO_WINOGRAD)
                                 {
                                     at = (ic * p.k + channel) * 9 + 8 - tap;
                                 }

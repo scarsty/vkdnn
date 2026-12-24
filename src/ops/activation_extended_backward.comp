@@ -3,6 +3,7 @@
 #include "gelu.glsl"
 #include "indexing.glsl"
 #include "activation_codes.glsl"
+#include "shader_constants.h"
 #ifdef ACTIVATION_BACKWARD_WIDE
 layout(local_size_x = 512) in;
 #elif defined(ACTIVATION_BACKWARD_PAIR)
@@ -10,17 +11,13 @@ layout(local_size_x = 128) in;
 #else
 layout(local_size_x = 64) in;
 #endif
-layout(constant_id = 0) const uint variant = 0;
-const uint mode = variant >> 3;
-const bool propagateNan = (variant & 1u) != 0;
-const bool accumulate = (variant & 2u) != 0;
-const bool unitAlpha = (variant & 4u) != 0;
+layout(constant_id = 0) const uint mode = ACT_SIGMOID;
 layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { vec4 dy[]; };
 layout(set = 0, binding = 2, std430) buffer Output { vec4 dst[]; };
 layout(push_constant) uniform Params
 {
-    uint count, xOffset, dyOffset, dstOffset;
+    uint count, xOffset, dyOffset, dstOffset, nan;
     float alpha, beta, coef;
 }
 p;
@@ -35,21 +32,21 @@ bvec4 either(bvec4 a, bvec4 b) { return mix(a, bvec4(true), b); }
 
 vec4 evaluate(vec4 v)
 {
-    if (mode == VKDNN_ACT_SIGMOID) { return v * (one - v); }
-    if (mode == VKDNN_ACT_TANH) { return one - v * v; }
-    if (mode == VKDNN_ACT_GELU_ERF) { return vec4(geluNormal(v.x, true), geluNormal(v.y, true), geluNormal(v.z, true), geluNormal(v.w, true)); }
+    if (mode == ACT_SIGMOID) { return v * (one - v); }
+    if (mode == ACT_TANH) { return one - v * v; }
+    if (mode == ACT_GELU_ERF) { return vec4(geluNormal(v.x, true), geluNormal(v.y, true), geluNormal(v.z, true), geluNormal(v.w, true)); }
     bvec4 bad = nanBits(v);
 #ifdef ACTIVATION_BACKWARD_PAIR
     // Compare positive FP32 encodings so subnormal inputs and clipping limits do not depend on FTZ.
     uvec4 bits = floatBitsToUint(v);
     bvec4 positiveInput = lessThan(bits - uvec4(1u), uvec4(0x7fffffffu));
 #endif
-    if (mode == VKDNN_ACT_RELU)
+    if (mode == ACT_RELU)
     {
         vec4 derivative = mix(zero, one, greaterThan(v, zero));
-        return mix(derivative, propagateNan ? qnan : zero, bad);
+        return mix(derivative, p.nan != 0u ? qnan : zero, bad);
     }
-    if (mode == VKDNN_ACT_CLIPPED_RELU)
+    if (mode == ACT_CLIPPED_RELU)
     {
 #ifdef ACTIVATION_BACKWARD_PAIR
         bvec4 belowLimit = lessThan(bits, uvec4(floatBitsToUint(p.coef) & 0x7fffffffu));
@@ -57,34 +54,34 @@ vec4 evaluate(vec4 v)
 #else
         vec4 result = mix(zero, one, mix(bvec4(false), lessThan(v, vec4(p.coef)), greaterThan(v, zero)));
 #endif
-        return mix(result, propagateNan ? qnan : zero, bad);
+        return mix(result, p.nan != 0u ? qnan : zero, bad);
     }
-    if (mode == VKDNN_ACT_LEAKY_RELU) { return mix(vec4(p.coef), one, greaterThanEqual(v, zero)); }
-    if (mode == VKDNN_ACT_ZIGZAG) { return mix(one, vec4(-100.0), greaterThan(abs(v), vec4(0.99))); }
+    if (mode == ACT_LEAKY_RELU) { return mix(vec4(p.coef), one, greaterThanEqual(v, zero)); }
+    if (mode == ACT_ZIGZAG) { return mix(one, vec4(-100.0), greaterThan(abs(v), vec4(0.99))); }
     vec4 result;
-    if (mode == VKDNN_ACT_ELU || mode == VKDNN_ACT_SELU)
+    if (mode == ACT_ELU || mode == ACT_SELU)
     {
-        float positive = mode == VKDNN_ACT_ELU ? 1.0 : seluScale;
-        float negative = mode == VKDNN_ACT_ELU ? p.coef : seluScale * seluAlpha;
+        float positive = mode == ACT_ELU ? 1.0 : seluScale;
+        float negative = mode == ACT_ELU ? p.coef : seluScale * seluAlpha;
 #ifdef ACTIVATION_BACKWARD_PAIR
         result = mix(negative * exp(min(v, zero)), vec4(positive), positiveInput);
 #else
         result = mix(negative * exp(min(v, zero)), vec4(positive), greaterThan(v, zero));
 #endif
     }
-    else if (mode == VKDNN_ACT_ABS) { result = sign(v); }
-    else if (mode == VKDNN_ACT_SILU)
+    else if (mode == ACT_ABS) { result = sign(v); }
+    else if (mode == ACT_SILU)
     {
         vec4 e = exp(-abs(v));
         vec4 s = mix(e, one, greaterThanEqual(v, zero)) / (one + e);
         result = mix(s * (one + v * (one - s)), mix(zero, one, greaterThan(v, zero)), isinf(v));
     }
-    else if (mode == VKDNN_ACT_HARDSWISH) { result = mix(zero, vec4(1.0 / 6), lessThan(abs(v), vec4(3))); }
-    else if (mode == VKDNN_ACT_HARDSIGMOID)
+    else if (mode == ACT_HARDSWISH) { result = mix(zero, v / 3 + 0.5, lessThan(abs(v), vec4(3))); }
+    else if (mode == ACT_HARDSIGMOID)
     {
-        result = mix(mix(v / 3 + 0.5, zero, lessThanEqual(v, vec4(-3))), one, greaterThanEqual(v, vec4(3)));
+        result = mix(zero, vec4(1.0 / 6), lessThan(abs(v), vec4(3)));
     }
-    else if (mode == VKDNN_ACT_SOFTPLUS)
+    else if (mode == ACT_SOFTPLUS)
     {
         vec4 e = exp(-abs(v));
         result = mix(e / (one + e), one / (one + e), greaterThanEqual(v, zero));
@@ -92,10 +89,12 @@ vec4 evaluate(vec4 v)
     }
     else
     {
-        if (mode == VKDNN_ACT_SIN) { result = cos(v); }
-        else if (mode == VKDNN_ACT_COS) { result = -sin(v); }
-        else if (mode == VKDNN_ACT_SIN_PLUS) { result = 0.5 + 0.5 * cos(v); }
-        else { result = vec4(0.0); }
+        if (mode == ACT_COS) { result = -sin(v); }
+        else if (mode == ACT_SIN_PLUS) { result = 0.5 + 0.5 * cos(v); }
+        else
+        {
+            result = cos(v);
+        }
         bad = either(bad, isinf(v));
     }
     return mix(result, qnan, bad);
@@ -104,7 +103,7 @@ vec4 evaluate(vec4 v)
 void processVector(uint i)
 {
 #ifdef ACTIVATION_BACKWARD_WIDE
-    if (mode == VKDNN_ACT_ELU && unitAlpha && !accumulate)
+    if (mode == ACT_ELU && p.alpha == 1.0 && p.beta == 0.0)
     {
         vec4 inputValue = x[VKDNN_INDEX(p.xOffset + i)];
         vec4 gradient = dy[VKDNN_INDEX(p.dyOffset + i)];
@@ -119,6 +118,8 @@ void processVector(uint i)
 #endif
     vec4 value = evaluate(x[VKDNN_INDEX(p.xOffset + i)]);
     bvec4 bad = nanBits(value);
+    const bool unitAlpha = p.alpha == 1.0;
+    const bool accumulate = p.beta != 0.0;
     if (!unitAlpha) { bad = either(bad, nanBits(vec4(p.alpha))); }
     if (accumulate) { bad = either(bad, nanBits(vec4(p.beta))); }
     vec4 gradient = dy[VKDNN_INDEX(p.dyOffset + i)];
