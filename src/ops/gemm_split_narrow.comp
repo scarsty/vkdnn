@@ -1,0 +1,111 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint variant = 0;
+const bool transposeA = (variant & 1u) != 0;
+const bool transposeB = (variant & 2u) != 0;
+const bool compact = (variant & 4u) != 0;
+const uint rows = compact ? 32 : 64;
+const uint columns = compact ? 16 : 32;
+const uint depth = 32;
+const uint rowLanes = rows / 4;
+const uint columnLanes = 128 / rowLanes;
+const uint columnsPerLane = columns / columnLanes;
+
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 1) readonly buffer VectorB { vec4 bv[]; };
+layout(binding = 2) writeonly buffer Partials { float partial[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb;
+    uint aOffset, bOffset, strideA, strideB, sliceDepth, cOffset, strideC;
+}
+p;
+
+shared float aTile[depth][rows + 1];
+shared float bTile[depth][columns + 1];
+
+void main()
+{
+    if ((variant & 8u) != 0)
+    {
+        uint index = gl_GlobalInvocationID.x;
+        uint count = p.m * p.n;
+        if (index >= count) { return; }
+        float sum = 0;
+        for (uint slice = 0; slice < p.sliceDepth; ++slice) { sum += a[VKDNN_INDEX(slice * count + index)]; }
+        partial[VKDNN_INDEX(p.strideA + index)] = sum + b[VKDNN_INDEX(p.bOffset + index % p.m)];
+        return;
+    }
+    uint tiles = (p.n - 1) / columns + 1;
+    uint slices = (p.k - 1) / p.sliceDepth + 1;
+    uint batchSlice = gl_WorkGroupID.y / tiles;
+    uint batch = batchSlice / slices, slice = batchSlice % slices;
+    uint firstRow = gl_WorkGroupID.x * rows, firstColumn = gl_WorkGroupID.y % tiles * columns;
+    uint left = p.aOffset + batch * p.strideA, right = p.bOffset + batch * p.strideB;
+    uint start = slice * p.sliceDepth, end = min(start + p.sliceDepth, p.k);
+    uint lane = gl_LocalInvocationIndex, r = lane % rowLanes, c = lane / rowLanes;
+    vec4 sums[columnsPerLane];
+    [[unroll]] for (uint j = 0; j < columnsPerLane; ++j) { sums[j] = vec4(0); }
+
+    for (uint base = start; base < end; base += depth)
+    {
+        [[unroll]] for (uint i = 0; i < depth * rows / 128; ++i)
+        {
+            uint item = lane + i * 128;
+            uint kr = transposeA ? item % depth : item / rows;
+            uint rr = transposeA ? item / depth : item % rows;
+            uint k = base + kr, row = firstRow + rr;
+            uint address = transposeA ? k + row * p.lda : row + k * p.lda;
+            aTile[kr][rr] = row < p.m && k < end ? a[VKDNN_INDEX(left + address)] : 0;
+        }
+        if ((variant & 32u) != 0)
+        {
+            [[unroll]] for (uint i = 0; i < depth * columns / (4 * 128); ++i)
+            {
+                uint item = lane + i * 128;
+                uint kr = item % (depth / 4) * 4, cc = item / (depth / 4);
+                uint k = base + kr, col = firstColumn + cc;
+                vec4 value = col < p.n && k < end ? bv[VKDNN_INDEX((right + k + col * p.ldb) / 4)] : vec4(0);
+                [[unroll]] for (uint j = 0; j < 4; ++j) { bTile[kr + j][cc] = value[j]; }
+            }
+        }
+        else
+        {
+            [[unroll]] for (uint i = 0; i < depth * columns / 128; ++i)
+            {
+                uint item = lane + i * 128;
+                uint kr = transposeB ? item / columns : item % depth;
+                uint cc = transposeB ? item % columns : item / depth;
+                uint k = base + kr, col = firstColumn + cc;
+                uint address = transposeB ? col + k * p.ldb : k + col * p.ldb;
+                bTile[kr][cc] = col < p.n && k < end ? b[VKDNN_INDEX(right + address)] : 0;
+            }
+        }
+        barrier();
+        [[unroll]] for (uint k = 0; k < depth; ++k)
+        {
+            vec4 av = vec4(aTile[k][r], aTile[k][r + rowLanes], aTile[k][r + 2 * rowLanes], aTile[k][r + 3 * rowLanes]);
+            [[unroll]] for (uint j = 0; j < columnsPerLane; ++j)
+            {
+                sums[j] = fma(av, vec4(bTile[k][c + j * columnLanes]), sums[j]);
+            }
+        }
+        barrier();
+    }
+
+    uint outputBase = (variant & 16u) != 0 ? p.cOffset + batch * p.strideC : batchSlice * p.m * p.n;
+    [[unroll]] for (uint j = 0; j < columnsPerLane; ++j)
+    {
+        uint col = firstColumn + c + j * columnLanes;
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            uint row = firstRow + r + i * rowLanes;
+            if (row < p.m && col < p.n) { partial[VKDNN_INDEX(outputBase + row + col * p.m)] = sums[j][i]; }
+        }
+    }
+}

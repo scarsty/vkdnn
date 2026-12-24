@@ -34,14 +34,14 @@ The [matrix suite](tests/matrix.csv) covers 1,000 cases, with 300 MM, 300 BMM an
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| MM | 300 | 244 | 81.3% | 223 (74.3%) | 12.36× |
-| BMM | 300 | 191 | 63.7% | 170 (56.7%) | 28.63× |
-| AddMM | 400 | 333 | 83.2% | 260 (65.0%) | 49.01× |
-| **Matrix multiplication total** | **1000** | **768** | **76.8%** | **653 (65.3%)** | **49.01×** |
+| MM | 300 | 265 | 88.3% | 251 (83.7%) | 2.26× |
+| BMM | 300 | 249 | 83.0% | 221 (73.7%) | 2.07× |
+| AddMM | 400 | 351 | 87.8% | 275 (68.8%) | 2.37× |
+| **Matrix multiplication total** | **1000** | **865** | **86.5%** | **747 (74.7%)** | **2.37×** |
 
 #### Other operators
 
-| Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio (three-round median) |
+| Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio  |
 |---|---:|---:|---:|---:|---:|
 | Pooling (cuDNN) | 102 | 102 | 100.0% | 99 (97.1%) | 1.06× |
 | Softmax (cuDNN) | 122 | 122 | 100.0% | 113 (92.6%) | 1.09× |

@@ -1,0 +1,68 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer MatrixA { float a[]; };
+layout(binding = 1) readonly buffer MatrixB { float b[]; };
+layout(binding = 2) buffer MatrixC { float c[]; };
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+}
+p;
+layout(constant_id = 0) const uint variant = 0;
+const bool transposeB = (variant & 1u) != 0;
+const bool transposeA = (variant & 2u) != 0;
+
+// Alternate K slabs so that readers need only one barrier per slab.
+shared vec4 rows[16][16];
+shared vec4 cols[16][16];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tiles = (p.n - 1) / 64 + 1, batch = gl_WorkGroupID.y / tiles;
+    uint row = gl_WorkGroupID.x * 64, col = gl_WorkGroupID.y % tiles * 64;
+    uint ax = transposeA ? lane / 8 : lane % 16, ay = transposeA ? lane % 8 : lane / 16;
+    uint bx = transposeB ? lane % 16 : lane / 8, by = transposeB ? lane / 16 : lane % 8;
+    uint r = lane % 16, s = lane / 16;
+    precise vec4 sums[8];
+    [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0); }
+    for (uint base = 0; base < p.k; base += 8)
+    {
+        uint slot = base % 16;
+        vec4 av, bv;
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            uint h = row + ax + i * 16, j = col + bx + i * 16;
+            uint ai = transposeA ? base + ay + h * p.lda : h + (base + ay) * p.lda;
+            uint bi = transposeB ? j + (base + by) * p.ldb : base + by + j * p.ldb;
+            av[i] = h < p.m && base + ay < p.k ? a[VKDNN_INDEX(p.aOffset + batch * p.strideA + ai)] : 0;
+            bv[i] = j < p.n && base + by < p.k ? b[VKDNN_INDEX(p.bOffset + batch * p.strideB + bi)] : 0;
+        }
+        rows[slot + ay][ax] = av;
+        cols[slot + by][bx] = bv;
+        barrier();
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            vec4 left = rows[slot + j][r];
+            [[unroll]] for (uint t = 0; t < 2; ++t)
+            {
+                vec4 right = cols[slot + j][s + 8 * t];
+                [[unroll]] for (uint i = 0; i < 4; ++i) { sums[4 * t + i] = fma(left, vec4(right[i]), sums[4 * t + i]); }
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 8; ++i)
+    {
+        uint y = col + s + i / 4 * 8 + i % 4 * 16;
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            uint x = row + r + j * 16;
+            if (x < p.m && y < p.n) { c[VKDNN_INDEX(p.cOffset + batch * p.strideC + x + y * p.ldc)] = sums[i][j]; }
+        }
+    }
+}

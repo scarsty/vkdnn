@@ -647,9 +647,7 @@ vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const 
             const bool attention = slice.m >= 32 && slice.n >= 32 && slice.k >= 32
                 && std::max({ slice.m, slice.n, slice.k }) <= 4096 && std::min({ slice.m, slice.n, slice.k }) <= 160
                 && slice.transa + slice.transb <= 1 && slice.alpha != 0 && slice.beta == 0;
-            const bool thinBatch = std::min({ slice.m, slice.n, slice.k }) <= 64 && std::max({ slice.m, slice.n, slice.k }) <= 4096
-                && slice.transa + slice.transb <= 1 && slice.alpha != 0 && slice.beta == 0;
-            if (attention || thinBatch || (slice.m <= 256 && slice.n <= 256 && slice.k <= 256))
+            if (attention || useThinBatchedGemm(context, slice) || (slice.m <= 256 && slice.n <= 256 && slice.k <= 256))
             {
                 slice.strideA = strideA;
                 slice.strideB = strideB;
@@ -1264,5 +1262,3 @@ vkdnnError_t vkMemset(void* devPtr, int value, size_t count)
 #include "roi_align_runtime.h"
 #include "routing_embedding_runtime.h"
 #include "training_runtime.h"
-
-

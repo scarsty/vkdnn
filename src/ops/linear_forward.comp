@@ -64,6 +64,29 @@ void main()
         }
         return;
     }
+    if (kind == 9)
+    {
+        // Each lane owns an output column and reuses its weight across eight rows.
+        if (lane >= m) { return; }
+        uint slice = gl_WorkGroupID.y % p.groups;
+        uint row = gl_WorkGroupID.y / p.groups * 8;
+        uint rows = min(8u, cols - row);
+        float sums[8];
+        [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = 0; }
+        for (uint d = slice * p.kh; d < min(depth, (slice + 1) * p.kh); ++d)
+        {
+            float weight = x[VKDNN_INDEX(p.aOffset + d * m + lane)];
+            [[unroll]] for (uint i = 0; i < 8; ++i)
+            {
+                if (i < rows) { sums[i] = fma(weight, w[VKDNN_INDEX(p.bOffset + (row + i) * depth + d)], sums[i]); }
+            }
+        }
+        [[unroll]] for (uint i = 0; i < 8; ++i)
+        {
+            if (i < rows) { y[VKDNN_INDEX((slice * cols + row + i) * m + lane)] = sums[i]; }
+        }
+        return;
+    }
     if (kind == 6)
     {
         uint idx = gl_WorkGroupID.x * 16 + lane % 16;

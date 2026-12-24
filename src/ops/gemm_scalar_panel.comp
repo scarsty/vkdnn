@@ -14,7 +14,10 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint transposeB = 0;
+layout(constant_id = 0) const uint variant = 0;
+const bool transposeB = (variant & 1u) != 0;
+const bool transposeA = (variant & 2u) != 0;
+const bool masked = (variant & 4u) != 0;
 shared vec4 rows[16][32];
 shared vec4 cols[16][32];
 
@@ -23,7 +26,11 @@ shared vec4 cols[16][32];
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
-    uint row = gl_WorkGroupID.x * 128, col = gl_WorkGroupID.y * 128;
+    uint columns = (p.n - 1) / 128 + 1;
+    uint batch = masked ? gl_WorkGroupID.y / columns : 0;
+    uint row = gl_WorkGroupID.x * 128, col = (masked ? gl_WorkGroupID.y % columns : gl_WorkGroupID.y) * 128;
+    uint aStart = p.aOffset + batch * p.strideA, bStart = p.bOffset + batch * p.strideB;
+    uint cStart = p.cOffset + batch * p.strideC;
     uint r = lane % 16, s = lane / 16;
     precise vec4 sums[16];
     [[unroll]] for (uint i = 0; i < 16; ++i) { sums[i] = vec4(0); }
@@ -31,17 +38,18 @@ void main()
     {
         uint slot = base % 16;
         uint x = lane % 32, y = lane / 32;
-        uint bx = transposeB != 0 ? x : lane / 8;
-        uint by = transposeB != 0 ? y : lane % 8;
+        uint ax = transposeA ? lane / 8 : x, ay = transposeA ? lane % 8 : y;
+        uint bx = transposeB ? x : lane / 8, by = transposeB ? y : lane % 8;
         vec4 av, bv;
         [[unroll]] for (uint i = 0; i < 4; ++i)
         {
-            av[i] = a[VKDNN_INDEX(p.aOffset + row + x + i * 32 + (base + y) * p.lda)];
-            uint j = col + bx + i * 32;
-            uint index = transposeB != 0 ? j + (base + by) * p.ldb : base + by + j * p.ldb;
-            bv[i] = b[VKDNN_INDEX(p.bOffset + index)];
+            uint h = row + ax + i * 32, j = col + bx + i * 32;
+            uint ai = transposeA ? base + ay + h * p.lda : h + (base + ay) * p.lda;
+            uint bi = transposeB ? j + (base + by) * p.ldb : base + by + j * p.ldb;
+            av[i] = !masked || (h < p.m && base + ay < p.k) ? a[VKDNN_INDEX(aStart + ai)] : 0;
+            bv[i] = !masked || (j < p.n && base + by < p.k) ? b[VKDNN_INDEX(bStart + bi)] : 0;
         }
-        rows[slot + y][x] = av;
+        rows[slot + ay][ax] = av;
         cols[slot + by][bx] = bv;
         // The other half is still available to lanes finishing the previous slab.
         barrier();
@@ -64,10 +72,13 @@ void main()
         uint x = row + r + i / 8 * 16, y = col + s + i / 4 % 2 * 16 + i % 4 * 32;
         [[unroll]] for (uint j = 0; j < 4; ++j)
         {
-            uint index = p.cOffset + x + j * 32 + y * p.ldc;
-            precise float v = p.alpha * sums[i][j];
-            if (p.beta != 0) { v += p.beta * c[VKDNN_INDEX(index)]; }
-            c[VKDNN_INDEX(index)] = v;
+            if (!masked || (x + j * 32 < p.m && y < p.n))
+            {
+                uint index = cStart + x + j * 32 + y * p.ldc;
+                precise float v = p.alpha * sums[i][j];
+                if (p.beta != 0) { v += p.beta * c[VKDNN_INDEX(index)]; }
+                c[VKDNN_INDEX(index)] = v;
+            }
         }
     }
 }
