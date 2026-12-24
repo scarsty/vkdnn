@@ -1,6 +1,14 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT_CHANNELS = 4u;
+const uint VKDNN_FLOW_WARP_MODE_JOINT_GRADIENT = 6u;
+const uint VKDNN_FLOW_WARP_MODE_FORWARD_CHANNEL = 5u;
+const uint VKDNN_FLOW_WARP_MODE_ZERO_OUTPUT = 3u;
+const uint VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT = 2u;
+const uint VKDNN_FLOW_WARP_MODE_INPUT_GRADIENT = 1u;
+const uint VKDNN_FLOW_WARP_MODE_FORWARD = 0u;
 #ifdef WARP_NATIVE_ATOMIC
 #extension GL_EXT_shader_atomic_float : require
 #endif
@@ -50,7 +58,7 @@ void accumulate(uint index, float v)
 }
 void storeGradient(uint index, float value)
 {
-    if (mode == 4 || mode == 6)
+    if (mode == VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT_CHANNELS || mode == VKDNN_FLOW_WARP_MODE_JOINT_GRADIENT)
     {
         uint address = p.position + index;
         if (p.betaCls != 0) { value += p.betaCls * dflow[VKDNN_INDEX(address)]; }
@@ -66,7 +74,7 @@ void sampleGrid(uint i)
 {
     uint area = p.w * p.h;
     uint plane = i / p.n;
-    uint batch = mode == 5 ? plane / p.c : plane;
+    uint batch = mode == VKDNN_FLOW_WARP_MODE_FORWARD_CHANNEL ? plane / p.c : plane;
     uint pixel = i % p.n;
     uint field = (batch * p.n + pixel) * 2;
     uint f = p.offsets[2] + field;
@@ -78,7 +86,7 @@ void sampleGrid(uint i)
     vec2 pos = (scaled - (align ? 0.0 : 1.0)) * 0.5;
     if (any(isnan(pos)) || any(isinf(pos)) || any(lessThan(pos, vec2(-1))) || any(greaterThanEqual(pos, dims)))
     {
-        if (mode == 5) { storeValue(i, 0); }
+        if (mode == VKDNN_FLOW_WARP_MODE_FORWARD_CHANNEL) { storeValue(i, 0); }
         else
         {
             storeGradient(field, 0);
@@ -89,11 +97,11 @@ void sampleGrid(uint i)
     ivec2 lo = ivec2(floor(pos));
     vec2 t = fract(pos);
     vec2 grad = vec2(0);
-    uint first = mode == 5 ? plane : batch * p.c;
-    uint channels = mode == 5 ? 1 : p.c;
+    uint first = mode == VKDNN_FLOW_WARP_MODE_FORWARD_CHANNEL ? plane : batch * p.c;
+    uint channels = mode == VKDNN_FLOW_WARP_MODE_FORWARD_CHANNEL ? 1 : p.c;
     for (uint channel = first; channel < first + channels; ++channel)
     {
-        float g = mode == 6 ? dy[VKDNN_INDEX(p.offsets[3] + channel * p.n + pixel)] : 0;
+        float g = mode == VKDNN_FLOW_WARP_MODE_JOINT_GRADIENT ? dy[VKDNN_INDEX(p.offsets[3] + channel * p.n + pixel)] : 0;
         vec4 v = vec4(0);
         for (uint j = 0; j < 4; ++j)
         {
@@ -101,14 +109,14 @@ void sampleGrid(uint i)
             if (uint(xy.x) >= p.w || uint(xy.y) >= p.h) { continue; }
             uint index = channel * area + uint(xy.y) * p.w + uint(xy.x);
             v[j] = x[VKDNN_INDEX(p.offsets[0] + index)];
-            if (mode == 6)
+            if (mode == VKDNN_FLOW_WARP_MODE_JOINT_GRADIENT)
             {
                 float wx = (j & 1u) == 0 ? 1 - t.x : t.x;
                 float wy = j < 2 ? 1 - t.y : t.y;
                 accumulate(index, g * wx * wy);
             }
         }
-        if (mode == 5)
+        if (mode == VKDNN_FLOW_WARP_MODE_FORWARD_CHANNEL)
         {
             storeValue(i, mix(mix(v.x, v.y, t.x), mix(v.z, v.w, t.x), t.y));
             return;
@@ -123,12 +131,12 @@ void main()
 {
     uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 128 + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
-    if (mode == 5 || mode == 6)
+    if (mode == VKDNN_FLOW_WARP_MODE_FORWARD_CHANNEL || mode == VKDNN_FLOW_WARP_MODE_JOINT_GRADIENT)
     {
         sampleGrid(i);
         return;
     }
-    if (mode == 3)
+    if (mode == VKDNN_FLOW_WARP_MODE_ZERO_OUTPUT)
     {
         storeValue(i, 0);
         return;
@@ -136,7 +144,7 @@ void main()
     uint area = p.w * p.h;
     uint pixel = i % area;
     uint batch = i / area;
-    if (mode != 2 && mode != 4) { batch /= p.c; }
+    if (mode != VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT && mode != VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT_CHANNELS) { batch /= p.c; }
     uint field = batch * 2 * area + pixel;
     uint f = p.offsets[2] + field;
     vec2 coord = vec2(pixel % p.w, pixel / p.w) + vec2(flow[VKDNN_INDEX(f)], flow[VKDNN_INDEX(f + area)]);
@@ -147,9 +155,9 @@ void main()
     uint row = lo.y + 1 < p.h ? p.w : 0;
     vec2 t = fract(pos);
     uint start = i - pixel;
-    if (mode == 2 || mode == 4) { start = batch * p.c * area; }
+    if (mode == VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT || mode == VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT_CHANNELS) { start = batch * p.c * area; }
     uint base = start + lo.y * p.w + lo.x;
-    if (mode == 1)
+    if (mode == VKDNN_FLOW_WARP_MODE_INPUT_GRADIENT)
     {
         float g = x[VKDNN_INDEX(p.offsets[0] + i)];
         accumulate(base, g * (1 - t.x) * (1 - t.y));
@@ -159,18 +167,18 @@ void main()
         return;
     }
     vec2 grad = vec2(0);
-    uint channels = mode == 2 || mode == 4 ? p.c : 1;
+    uint channels = mode == VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT || mode == VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT_CHANNELS ? p.c : 1;
     for (uint k = 0; k < channels; ++k)
     {
         uint j = p.offsets[0] + base + k * area;
         float a = x[VKDNN_INDEX(j)], b = x[VKDNN_INDEX(j + col)], c = x[VKDNN_INDEX(j + row)], d = x[VKDNN_INDEX(j + row + col)];
-        if (mode == 0)
+        if (mode == VKDNN_FLOW_WARP_MODE_FORWARD)
         {
             storeValue(i, mix(mix(a, b, t.x), mix(c, d, t.x), t.y));
             return;
         }
         float g = dy[VKDNN_INDEX(p.offsets[3] + start + k * area + pixel)];
-        if (mode == 4)
+        if (mode == VKDNN_FLOW_WARP_MODE_FLOW_GRADIENT_CHANNELS)
         {
             uint address = base + k * area;
             accumulate(address, g * (1 - t.x) * (1 - t.y));

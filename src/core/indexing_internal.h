@@ -9,7 +9,7 @@ struct IndexingParams
         Mask,
         EmbedForward,
         EmbedBackward,
-        TileForward = 4,
+        TileForward,
         TileBackward,
         RouteForward,
         RouteBackward,

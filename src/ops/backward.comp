@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "gelu.glsl"
 #include "indexing.glsl"
+#include "activation_codes.glsl"
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint vectorAdam = 0;
 layout(std430, binding = 0) readonly buffer Grad4 { vec4 grad4[]; };
@@ -23,22 +24,22 @@ p;
 bool isNanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float extendedDerivative(float v)
 {
-    if (p.mode == 3)
+    if (p.mode == VKDNN_ACT_CLIPPED_RELU)
     {
         if (isNanBits(v)) { return p.nan == 0 ? 0.0 : v; }
         return float(v > 0.0 && v < p.activationCoef);
     }
-    if (p.mode == 7) { return v >= 0.0 ? 1.0 : p.activationCoef; }
-    if (p.mode == 13) { return abs(v) > 0.99 ? -100.0 : 1.0; }
+    if (p.mode == VKDNN_ACT_LEAKY_RELU) { return v >= 0.0 ? 1.0 : p.activationCoef; }
+    if (p.mode == VKDNN_ACT_ZIGZAG) { return abs(v) > 0.99 ? -100.0 : 1.0; }
     if (isNanBits(v)) { return v; }
-    if (p.mode == 4) { return v > 0.0 ? 1.0 : p.activationCoef * exp(v); }
-    if (p.mode == 8)
+    if (p.mode == VKDNN_ACT_ELU) { return v > 0.0 ? 1.0 : p.activationCoef * exp(v); }
+    if (p.mode == VKDNN_ACT_SELU)
     {
         if (v > 0.0) { return 1.0507009873554805; }
         return (1.0507009873554805 * 1.6732632423543772) * exp(v);
     }
-    if (p.mode == 14) { return sign(v); }
-    if (p.mode == 16)
+    if (p.mode == VKDNN_ACT_ABS) { return sign(v); }
+    if (p.mode == VKDNN_ACT_SILU)
     {
         if (isinf(v))
         {
@@ -49,25 +50,27 @@ float extendedDerivative(float v)
         float s = v >= 0 ? 1 / (1 + e) : e / (1 + e);
         return s * (1 + v * (1 - s));
     }
-    if (p.mode == 19) { return geluNormal(v, true); }
-    if (p.mode == 18) { return abs(v) < 3 ? 1.0 / 6 : 0; }
-    if (p.mode == 17)
+    if (p.mode == VKDNN_ACT_GELU_ERF) { return geluNormal(v, true); }
+    if (p.mode == VKDNN_ACT_HARDSWISH) { return abs(v) < 3 ? 1.0 / 6 : 0; }
+    if (p.mode == VKDNN_ACT_HARDSIGMOID)
     {
         if (v <= -3) { return 0; }
         if (v >= 3) { return 1.0; }
         return v / 3.0 + 0.5;
     }
-    if (p.mode == 15)
+    if (p.mode == VKDNN_ACT_SOFTPLUS)
     {
         if (isinf(v)) { return float(v > 0.0); }
         float e = exp(-abs(v));
         return v >= 0.0 ? 1.0 / (1.0 + e) : e / (1.0 + e);
     }
     if (isinf(v)) { return uintBitsToFloat(0x7fc00000u); }
-    if (p.mode == 10) { return -sin(v); }
-    if (p.mode == 11) { return 0.5 + 0.5 * cos(v); }
+    if (p.mode == VKDNN_ACT_SIN) { return cos(v); }
+    if (p.mode == VKDNN_ACT_COS) { return -sin(v); }
+    if (p.mode == VKDNN_ACT_SIN_PLUS) { return 0.5 + 0.5 * cos(v); }
     // SinStep uses the cccc surrogate cos(x), not the derivative of the quantizer.
-    return cos(v);
+    if (p.mode == VKDNN_ACT_SIN_STEP) { return cos(v); }
+    return 0.0;
 }
 void scalar(uint i)
 {
@@ -79,13 +82,13 @@ void scalar(uint i)
         float gradient = dy[VKDNN_INDEX(p.dyOffset + i)];
         float derivative = 0.0;
         bad = bad || isNanBits(gradient);
-        if (p.mode == 1)
+        if (p.mode == VKDNN_ACT_RELU)
         {
             float v = x[VKDNN_INDEX(p.xOffset + i)];
             bad = bad || (isNanBits(v) && p.nan == 1);
             if (!isNanBits(v) && v > 0.0) { derivative = 1.0; }
         }
-        else if (p.mode == 6)
+        else if (p.mode == VKDNN_ACT_GELU)
         {
             float v = x[VKDNN_INDEX(p.xOffset + i)];
             float z = 0.7978845608 * (v + 0.044715 * v * v * v);
@@ -93,7 +96,7 @@ void scalar(uint i)
             bad = bad || isNanBits(v);
             derivative = 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608 * (1.0 + 3.0 * 0.044715 * v * v);
         }
-        else if (p.mode == 3 || p.mode == 4 || p.mode >= 7)
+        else if (p.mode == VKDNN_ACT_CLIPPED_RELU || p.mode == VKDNN_ACT_ELU || p.mode >= 7)
         {
             derivative = extendedDerivative(x[VKDNN_INDEX(p.xOffset + i)]);
             bad = bad || isNanBits(derivative);
@@ -102,7 +105,7 @@ void scalar(uint i)
         {
             float v = y[VKDNN_INDEX(p.yOffset + i)];
             bad = bad || isNanBits(v);
-            if (p.mode == 0) { derivative = v * (1.0 - v); }
+            if (p.mode == VKDNN_ACT_SIGMOID) { derivative = v * (1.0 - v); }
             else
             {
                 derivative = 1.0 - v * v;
@@ -152,7 +155,7 @@ void main()
         return;
     }
     if (i >= p.count) { return; }
-    if (p.count - i < 4 || p.mode == 3 || p.mode == 4 || p.mode >= 7)
+    if (p.count - i < 4 || p.mode == VKDNN_ACT_CLIPPED_RELU || p.mode == VKDNN_ACT_ELU || p.mode >= 7)
     {
         for (uint j = 0; j < min(4u, p.count - i); ++j) { scalar(i + j); }
         return;
@@ -163,15 +166,15 @@ void main()
     {
         vec4 d = vec4(dy[VKDNN_INDEX(p.dyOffset + i)], dy[VKDNN_INDEX(p.dyOffset + i + 1)], dy[VKDNN_INDEX(p.dyOffset + i + 2)], dy[VKDNN_INDEX(p.dyOffset + i + 3)]);
         vec4 v;
-        if (p.mode == 1 || p.mode == 6) { v = vec4(x[VKDNN_INDEX(p.xOffset + i)], x[VKDNN_INDEX(p.xOffset + i + 1)], x[VKDNN_INDEX(p.xOffset + i + 2)], x[VKDNN_INDEX(p.xOffset + i + 3)]); }
+        if (p.mode == VKDNN_ACT_RELU || p.mode == VKDNN_ACT_GELU) { v = vec4(x[VKDNN_INDEX(p.xOffset + i)], x[VKDNN_INDEX(p.xOffset + i + 1)], x[VKDNN_INDEX(p.xOffset + i + 2)], x[VKDNN_INDEX(p.xOffset + i + 3)]); }
         else
         {
             v = vec4(y[VKDNN_INDEX(p.yOffset + i)], y[VKDNN_INDEX(p.yOffset + i + 1)], y[VKDNN_INDEX(p.yOffset + i + 2)], y[VKDNN_INDEX(p.yOffset + i + 3)]);
         }
         vec4 derivative;
-        if (p.mode == 1) { derivative = mix(vec4(0.0), vec4(1.0), greaterThan(v, vec4(0.0))); }
-        else if (p.mode == 0) { derivative = v * (vec4(1.0) - v); }
-        else if (p.mode == 6)
+        if (p.mode == VKDNN_ACT_RELU) { derivative = mix(vec4(0.0), vec4(1.0), greaterThan(v, vec4(0.0))); }
+        else if (p.mode == VKDNN_ACT_SIGMOID) { derivative = v * (vec4(1.0) - v); }
+        else if (p.mode == VKDNN_ACT_GELU)
         {
             vec4 z = 0.7978845608 * (v + 0.044715 * v * v * v);
             vec4 t = tanh(z);
@@ -183,7 +186,7 @@ void main()
         }
         for (int j = 0; j < 4; ++j)
         {
-            bad[j] = bad[j] || isNanBits(d[j]) || (isNanBits(v[j]) && (p.mode != 1 || p.nan == 1));
+            bad[j] = bad[j] || isNanBits(d[j]) || (isNanBits(v[j]) && (p.mode != VKDNN_ACT_RELU || p.nan == 1));
         }
         result = p.alpha * (d * derivative);
     }

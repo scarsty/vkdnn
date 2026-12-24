@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_SOFTMAX_FORWARD = 0u;
 #extension GL_KHR_shader_subgroup_arithmetic : require
 layout(local_size_x = 1024) in;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
@@ -15,7 +17,7 @@ void main()
     uint lane = gl_LocalInvocationID.x, base = gl_WorkGroupID.x * p.width;
     float value[20];
     float sum = 0;
-    if (p.backward != 0)
+    if (p.backward != VKDNN_SOFTMAX_FORWARD)
     {
         for (uint j = 0; j < 20; ++j)
         {
@@ -66,7 +68,7 @@ void main()
         uint i = lane + 1024 * j;
         if (i < p.width)
         {
-            float z = p.backward == 0 ? value[j] / sum : x[VKDNN_INDEX(p.a + base + i)] * (dy[VKDNN_INDEX(p.b + base + i)] - sum);
+            float z = p.backward == VKDNN_SOFTMAX_FORWARD ? value[j] / sum : x[VKDNN_INDEX(p.a + base + i)] * (dy[VKDNN_INDEX(p.b + base + i)] - sum);
             y[VKDNN_INDEX(p.c + base + i)] = z;
         }
     }

@@ -20,8 +20,8 @@ p;
 
 const uint BatchTrain = 0, BatchInference = 1, BatchBackward = 2;
 const uint GroupForward = 3;
-const uint BatchStatsPartial = 1, BatchStatsMerge = 2, BatchTrainApply = 3;
-const uint BatchGradPartial = 4, BatchGradMerge = 5, BatchGradApply = 6;
+const uint BatchStatsPartial = 0, BatchStatsMerge = 1, BatchTrainApply = 2;
+const uint BatchGradPartial = 3, BatchGradMerge = 4, BatchGradApply = 5;
 layout(constant_id = 0) const uint batchStage = 0;
 const uint BatchShard = 1024;
 shared vec2 scratch[64];

@@ -1,9 +1,16 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "activation_codes.glsl"
 
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint mode = 7;
+const uint VKDNN_ACT_UNARY_DEFAULT = VKDNN_ACT_LEAKY_RELU;
+layout(constant_id = 0) const uint mode = VKDNN_ACT_UNARY_DEFAULT;
+const uint VKDNN_ACT_UNARY_SIN = VKDNN_ACT_SIN;
+const uint VKDNN_ACT_UNARY_SIGMOID = 32u;
+const uint VKDNN_ACT_UNARY_TANH = 34u;
+const uint VKDNN_ACT_UNARY_HARD_SWISH = 49u;
+const uint VKDNN_ACT_UNARY_HARD_SIGMOID = 50u;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) writeonly buffer Output { vec4 y[]; };
 layout(binding = 0, std430) readonly buffer PairInput { vec2 pairX[]; };
@@ -17,16 +24,16 @@ p;
 
 vec4 evaluate(vec4 v)
 {
-    if (mode == 14) { return abs(v); }
-    if (mode == 7) { return mix(v, p.coef * v, lessThan(v, vec4(0))); }
-    if (mode == 8)
+    if (mode == VKDNN_ACT_ABS) { return abs(v); }
+    if (mode == VKDNN_ACT_LEAKY_RELU) { return mix(v, p.coef * v, lessThan(v, vec4(0))); }
+    if (mode == VKDNN_ACT_SELU)
     {
         vec4 t = min(v, vec4(0));
         vec4 e = t * (1.0 + t * (0.5 + t * (1.0 / 6.0 + t * (1.0 / 24.0 + t * (1.0 / 120.0 + t / 720.0)))));
         e = mix(exp(t) - 1.0, e, greaterThan(t, vec4(-0.125)));
         return 1.0507009873554805 * mix(v, 1.6732632423543772 * e, lessThanEqual(v, vec4(0)));
     }
-    if (mode == 15)
+    if (mode == VKDNN_ACT_SOFTPLUS)
     {
         vec4 t = exp(-abs(v));
         precise vec4 sum = 1.0 + t;
@@ -35,9 +42,9 @@ vec4 evaluate(vec4 v)
         return mix(max(v, vec4(0)) + correction, v, isnan(v));
     }
     vec4 result;
-    if (mode == 9) { result = sin(v); }
-    else if (mode == 10) { result = cos(v); }
-    else if (mode == 11) { result = 0.5 * v + 0.5 * sin(v); }
+    if (mode == VKDNN_ACT_SIN) { result = sin(v); }
+    else if (mode == VKDNN_ACT_COS) { result = cos(v); }
+    else if (mode == VKDNN_ACT_SIN_PLUS) { result = 0.5 * v + 0.5 * sin(v); }
     else
     {
         // Zigzag needs the same two rounded subtractions at discontinuities as the scalar path.
@@ -57,22 +64,22 @@ void main()
     {
         vec2 v = pairX[VKDNN_INDEX(p.xOffset + i)];
         vec2 result = abs(v);
-        if (mode == 32) // Sigmoid
+        if (mode == VKDNN_ACT_UNARY_SIGMOID) // Sigmoid
         {
             vec2 e = exp(-abs(v));
             result = mix(e, vec2(1), greaterThanEqual(v, vec2(0))) / (1 + e);
         }
-        if (mode == 34) // Tanh
+        if (mode == VKDNN_ACT_UNARY_TANH) // Tanh
         {
             vec2 e = exp(-2.0 * min(abs(v), vec2(80.0)));
             result = sign(v) * (1.0 - e) / (1.0 + e);
             result = mix(result, v, mix(lessThan(abs(v), vec2(0.0001)), bvec2(true), isnan(v)));
         }
-        if (mode == 50) // HardSigmoid
+        if (mode == VKDNN_ACT_UNARY_HARD_SIGMOID) // HardSigmoid
         {
             result = mix(clamp(v + 3, 0, 6) / 6, v, isnan(v));
         }
-        if (mode == 49) // HardSwish
+        if (mode == VKDNN_ACT_UNARY_HARD_SWISH) // HardSwish
         {
             result = mix(mix(v * (v + 3) / 6, vec2(0), lessThanEqual(v, vec2(-3))), v, greaterThanEqual(v, vec2(3)));
         }

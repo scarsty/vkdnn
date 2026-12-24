@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "convolution_codes.glsl"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
@@ -73,7 +74,7 @@ void main()
     uint lane = gl_LocalInvocationID.x;
     uint split = gl_WorkGroupID.x % p.nan;
     uint tile = gl_WorkGroupID.x / p.nan;
-    if (p.op == 16)
+    if (p.op == VKDNN_CONV_OP_DW_FIVE_CHANNEL)
     {
         fiveTapRow(lane, split, tile);
         return;

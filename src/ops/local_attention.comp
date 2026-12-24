@@ -1,6 +1,16 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_LOCAL_ATTENTION_P_OP_SCORE = 0u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_SCORE_BIASED = 3u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE = 1u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE_STRIDED = 4u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_SCORE = 5u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_NORMALIZE = 8u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_VALUE = 2u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_VALUE = 6u;
+const uint VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_ACCUMULATE = 7u;
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer A { float a[]; };
 layout(std430, binding = 1) readonly buffer B { float b[]; };
@@ -33,7 +43,7 @@ void main()
     if (id >= p.count) { return; }
     uint aa = p.offset[0], bb = p.offset[1], cc = p.offset[2], oo = p.offset[3], dim = p.width / p.heads;
     float scale = inversesqrt(float(dim));
-    if (p.op == 0 || p.op == 3)
+    if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_SCORE || p.op == VKDNN_LOCAL_ATTENTION_P_OP_SCORE_BIASED)
     {
         uint edge = id / p.heads, h = id % p.heads;
         float index = c[VKDNN_INDEX(cc + edge)], value = 0;
@@ -43,15 +53,15 @@ void main()
             for (uint d = 0; d < dim; ++d)
             {
                 float x = a[VKDNN_INDEX(aa + q + d)];
-                if (p.op == 0) { x *= scale; }
+                if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_SCORE) { x *= scale; }
                 value += x * b[VKDNN_INDEX(bb + k + d)];
             }
         }
-        if (p.op == 3) { oo += p.edges; }
+        if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_SCORE_BIASED) { oo += p.edges; }
         o[VKDNN_INDEX(oo + id)] = floatBitsToUint(value);
         return;
     }
-    if (p.op == 1 || p.op == 4)
+    if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE || p.op == VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE_STRIDED)
     {
         uint row = id / p.heads, base = row * p.slots * p.heads + id % p.heads;
         float mx = -uintBitsToFloat(0x7f800000u), sum = 0;
@@ -59,7 +69,7 @@ void main()
         {
             uint j = base + s * p.heads;
             if (!validIndex(b[VKDNN_INDEX(bb + row * p.slots + s)])) { continue; }
-            if (p.op == 1)
+            if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE)
             {
                 float x = c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)];
                 mx = max(mx, x);
@@ -69,7 +79,7 @@ void main()
                 sum += c[VKDNN_INDEX(cc + j)] * c[VKDNN_INDEX(cc + p.edges + j)];
             }
         }
-        if (p.op == 1)
+        if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE)
         {
             for (uint s = 0; s < p.slots; ++s)
             {
@@ -83,25 +93,25 @@ void main()
             float x = 0;
             if (validIndex(b[VKDNN_INDEX(bb + row * p.slots + s)]))
             {
-                if (p.op == 1) { x = exp(c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)] - mx) / sum; }
+                if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE) { x = exp(c[VKDNN_INDEX(cc + j)] + a[VKDNN_INDEX(aa + j)] - mx) / sum; }
                 else
                 {
                     x = c[VKDNN_INDEX(cc + j)] * (c[VKDNN_INDEX(cc + p.edges + j)] - sum);
                 }
             }
-            if (p.op == 4) { j += p.edges; }
+            if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_NORMALIZE_STRIDED) { j += p.edges; }
             o[VKDNN_INDEX(oo + j)] = floatBitsToUint(x);
         }
         return;
     }
-    if (p.op == 5)
+    if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_SCORE)
     {
         float x = 0;
         if (p.beta != 0) { x = p.beta * a[VKDNN_INDEX(aa + id)]; }
         o[VKDNN_INDEX(oo + id)] = floatBitsToUint(x);
         return;
     }
-    if (p.op == 9)
+    if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_NORMALIZE)
     {
         o[VKDNN_INDEX(oo + id)] = floatBitsToUint(uintBitsToFloat(o[VKDNN_INDEX(oo + id)]) + a[VKDNN_INDEX(aa + p.edges + id)]);
         return;
@@ -114,14 +124,14 @@ void main()
         float index = b[VKDNN_INDEX(bb + edge)];
         if (!validIndex(index)) { continue; }
         uint j = uint(index) * p.width + d, slot = edge * p.heads + h;
-        if (p.op == 2) { sum += c[VKDNN_INDEX(cc + slot)] * a[VKDNN_INDEX(aa + j)]; }
-        else if (p.op == 6) { sum += c[VKDNN_INDEX(cc + p.edges + slot)] * scale * a[VKDNN_INDEX(aa + j)]; }
-        else if (p.op == 7) { addValue(oo + j, c[VKDNN_INDEX(cc + p.edges + slot)] * scale * a[VKDNN_INDEX(aa + id)]); }
+        if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_VALUE) { sum += c[VKDNN_INDEX(cc + slot)] * a[VKDNN_INDEX(aa + j)]; }
+        else if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_VALUE) { sum += c[VKDNN_INDEX(cc + p.edges + slot)] * scale * a[VKDNN_INDEX(aa + j)]; }
+        else if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_ACCUMULATE) { addValue(oo + j, c[VKDNN_INDEX(cc + p.edges + slot)] * scale * a[VKDNN_INDEX(aa + id)]); }
         else
         {
             addValue(oo + j, c[VKDNN_INDEX(cc + slot)] * a[VKDNN_INDEX(aa + id)]);
         }
     }
-    if (p.op == 6) { sum += uintBitsToFloat(o[VKDNN_INDEX(oo + id)]); }
-    if (p.op == 2 || p.op == 6) { o[VKDNN_INDEX(oo + id)] = floatBitsToUint(sum); }
+    if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_VALUE) { sum += uintBitsToFloat(o[VKDNN_INDEX(oo + id)]); }
+    if (p.op == VKDNN_LOCAL_ATTENTION_P_OP_VALUE || p.op == VKDNN_LOCAL_ATTENTION_P_OP_GRADIENT_VALUE) { o[VKDNN_INDEX(oo + id)] = floatBitsToUint(sum); }
 }

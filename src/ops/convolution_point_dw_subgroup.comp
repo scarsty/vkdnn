@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+#include "convolution_codes.glsl"
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
@@ -136,7 +137,7 @@ void filterStrip(uint group)
 void main()
 {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    if (p.op == 8)
+    if (p.op == VKDNN_CONV_OP_REDUCE)
     {
         writeFinal(group);
         return;

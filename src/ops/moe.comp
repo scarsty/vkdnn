@@ -1,6 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_MOE_KIND_MOE_FORWARD = 1u;
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Arena { float a[]; };
 layout(push_constant) uniform Params
@@ -502,7 +504,7 @@ void main()
         for (uint z = coop ? lane : 0; z < n * s; z += coop ? 64 : 1)
         {
             uint ex;
-            if (kind == 1)
+            if (kind == VKDNN_MOE_KIND_MOE_FORWARD)
             {
                 ex = route(z);
             }
@@ -515,7 +517,7 @@ void main()
                 continue;
             }
             float grad;
-            if (kind == 1)
+            if (kind == VKDNN_MOE_KIND_MOE_FORWARD)
             {
                 grad = a[VKDNN_INDEX(DELTA + xi(z, row % o))];
             }

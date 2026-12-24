@@ -555,6 +555,6 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     }
     // Same compute-stage subgroup arithmetic and width-32 requirement as bias reduction.
     const auto* binary = parallelPlan || (p.op == TrainingStep::blocks && context->biasChunkSupported) ? selection : code;
-    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op) + 1);
+    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op) + 1u);
 }
 }    //namespace vkdnn

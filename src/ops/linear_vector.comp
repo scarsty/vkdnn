@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Specialization protocol values are defined by the host dispatch table.
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
@@ -16,11 +17,23 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint variant = 1;
+const uint VKDNN_LINEAR_VECTOR_DEFAULT = 1u;
+layout(constant_id = 0) const uint variant = VKDNN_LINEAR_VECTOR_DEFAULT;
 // Low four bits select the layout. Bit 4 enables compact masked
 // output and the high bits optionally specify the depth per slice.
-const uint kind = variant & 15;
-const uint fixedDepth = variant >> 8;
+const uint VKDNN_LINEAR_VECTOR_KIND_ROW_REMAP = 2u;
+const uint VKDNN_LINEAR_VECTOR_KIND_SPLIT = 3u;
+const uint VKDNN_LINEAR_VECTOR_KIND_REDUCE = 4u;
+const uint VKDNN_LINEAR_VECTOR_KIND_REDUCE_WIDE = 5u;
+const uint VKDNN_LINEAR_VECTOR_KIND_SPLIT_TAIL = 6u;
+const uint VKDNN_LINEAR_VECTOR_KIND_COMPACT = 7u;
+const uint VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED = 8u;
+const uint VKDNN_LINEAR_VECTOR_KIND_FEATURE = 9u;
+const uint VKDNN_LINEAR_VECTOR_COMPACT_FLAG = 16u;
+const uint VKDNN_LINEAR_VECTOR_KIND_MASK = 15u;
+const uint VKDNN_LINEAR_VECTOR_DEPTH_SHIFT = 8u;
+const uint kind = variant & VKDNN_LINEAR_VECTOR_KIND_MASK;
+const uint fixedDepth = variant >> VKDNN_LINEAR_VECTOR_DEPTH_SHIFT;
 layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
 shared vec4 tileA[32][16];
 shared vec4 tileB[32][16];
@@ -39,20 +52,20 @@ void main()
 {
     uint lane = gl_LocalInvocationIndex;
     // Split small grids along depth. The final pass may add a per-feature bias.
-    if (kind == 4 || kind == 5)
+    if (kind == VKDNN_LINEAR_VECTOR_KIND_REDUCE || kind == VKDNN_LINEAR_VECTOR_KIND_REDUCE_WIDE)
     {
         uint id = gl_WorkGroupID.x * 128 + lane;
         if (id >= p.w / 4 * p.k) { return; }
         vec4 total = vec4(0);
         for (uint part = 0; part < p.groups; part++) { total += a[VKDNN_INDEX(part * (p.w / 4 * p.k) + id)]; }
-        if (kind == 4) { total += bias[VKDNN_INDEX(p.fc / 4 + id % (p.w / 4))]; }
+        if (kind == VKDNN_LINEAR_VECTOR_KIND_REDUCE) { total += bias[VKDNN_INDEX(p.fc / 4 + id % (p.w / 4))]; }
         c[VKDNN_INDEX(p.cOffset / 4 + id)] = total;
         return;
     }
     // Variant 6 keeps the packed split-K layout and masks the last vector tile.
     // Short batches use four output columns per lane instead of eight.
-    bool compact = kind == 7 || kind == 8 || (variant & 16) != 0;
-    bool split = kind == 3 || kind == 6 || compact;
+    bool compact = kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT || kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED || (variant & VKDNN_LINEAR_VECTOR_COMPACT_FLAG) != 0;
+    bool split = kind == VKDNN_LINEAR_VECTOR_KIND_SPLIT || kind == VKDNN_LINEAR_VECTOR_KIND_SPLIT_TAIL || compact;
     uint partIndex = 0;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 64;
     if (split)
@@ -61,7 +74,7 @@ void main()
         partIndex = gl_WorkGroupID.y / tiles;
         colGroup = gl_WorkGroupID.y % tiles * 64;
     }
-    if (kind == 2)
+    if (kind == VKDNN_LINEAR_VECTOR_KIND_ROW_REMAP)
     {
         uint id = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
         colGroup = id % gl_NumWorkGroups.y * 64;
@@ -76,7 +89,7 @@ void main()
 
     uint depth = split ? p.c / p.groups : p.c;
     if (fixedDepth != 0) { depth = fixedDepth; }
-    if (kind == 8)
+    if (kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED)
     {
         depth = ((p.c + 32 * p.groups - 1) / (32 * p.groups)) * 32;
     }
@@ -85,14 +98,14 @@ void main()
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            tileA[ak][rowLane] = ((kind == 6 && rowGroup + rowLane >= lda) || ((kind == 8 || kind == 9) && base + ak >= p.c)) ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
+            tileA[ak][rowLane] = ((kind == VKDNN_LINEAR_VECTOR_KIND_SPLIT_TAIL && rowGroup + rowLane >= lda) || ((kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED || kind == VKDNN_LINEAR_VECTOR_KIND_FEATURE) && base + ak >= p.c)) ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
         }
         uint bk = lane % 8;
         uint group = lane / 8;
         uint slot = group ^ bk;
         uint offset = bStart + base / 4;
         vec4 v0, v1, v2, v3;
-        if (kind == 9)
+        if (kind == VKDNN_LINEAR_VECTOR_KIND_FEATURE)
         {
             uint col = colGroup + 4 * group, depth = base + 4 * bk;
             v0 = loadFeature(col, depth);
@@ -102,10 +115,10 @@ void main()
         }
         else
         {
-            v0 = (colGroup + 4 * group + 0 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset)];
-            v1 = (colGroup + 4 * group + 1 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
-            v2 = (colGroup + 4 * group + 2 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
-            v3 = (colGroup + 4 * group + 3 >= p.k || (kind == 8 && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
+            v0 = (colGroup + 4 * group + 0 >= p.k || (kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset)];
+            v1 = (colGroup + 4 * group + 1 >= p.k || (kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
+            v2 = (colGroup + 4 * group + 2 >= p.k || (kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
+            v3 = (colGroup + 4 * group + 3 >= p.k || (kind == VKDNN_LINEAR_VECTOR_KIND_COMPACT_MASKED && base / 4 + bk >= ldb)) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
         }
         tileB[4 * bk][slot] = vec4(v0.x, v1.x, v2.x, v3.x);
         tileB[4 * bk + 1][slot] = vec4(v0.y, v1.y, v2.y, v3.y);
@@ -140,7 +153,7 @@ void main()
         barrier();
     }
 
-    if (kind == 6 && rowGroup + rowLane >= ldc) { return; }
+    if (kind == VKDNN_LINEAR_VECTOR_KIND_SPLIT_TAIL && rowGroup + rowLane >= ldc) { return; }
     vec4 bval = split ? vec4(0) : bias[VKDNN_INDEX(p.fc / 4 + rowGroup + rowLane)];
     [[unroll]] for (uint i = 0; i < (compact ? 4 : 8); i++)
     {

@@ -1,6 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_POOL_GRADIENT_TILE_MODE_MAX = 0u;
+const uint VKDNN_POOL_GRADIENT_TILE_MODE_AVERAGE_FIXED_WINDOW = 1u;
 
 layout(local_size_x = 256) in;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
@@ -47,7 +50,7 @@ void main()
             grad = dy[VKDNN_INDEX(p.b + (plane * p.oh + oy) * p.ow + ox)];
             uint y0 = max(oy * sh, p.ph) - p.ph, x0 = max(ox * sw, p.pw) - p.pw;
             uint y1 = min(oy * sh + kh - p.ph, p.h), x1 = min(ox * sw + kw - p.pw, p.w);
-            if (mode == 0)
+            if (mode == VKDNN_POOL_GRADIENT_TILE_MODE_MAX)
             {
                 float best = uintBitsToFloat(0xff800000u);
                 for (uint r = y0; r < y1; ++r)
@@ -66,11 +69,11 @@ void main()
             }
             else
             {
-                uint divisor = mode == 1 ? kh * kw : (y1 - y0) * (x1 - x0);
+                uint divisor = mode == VKDNN_POOL_GRADIENT_TILE_MODE_AVERAGE_FIXED_WINDOW ? kh * kw : (y1 - y0) * (x1 - x0);
                 grad /= float(divisor);
             }
         }
-        if (mode == 0) { winners[offset + j] = winner; }
+        if (mode == VKDNN_POOL_GRADIENT_TILE_MODE_MAX) { winners[offset + j] = winner; }
         gradients[offset + j] = grad;
     }
     barrier();
@@ -85,9 +88,9 @@ void main()
         for (uint ox = x0 / sw; ox <= (ix + p.pw) / sw; ++ox)
         {
             uint j = offset + (oy - firstY) * cols + ox - firstX;
-            if (mode != 0 || winners[j] == index) { sum += gradients[j]; }
+            if (mode != VKDNN_POOL_GRADIENT_TILE_MODE_MAX || winners[j] == index) { sum += gradients[j]; }
         }
     }
-    if (mode != 0 && nanBits(x[VKDNN_INDEX(p.a + index)])) { sum = 0; }
+    if (mode != VKDNN_POOL_GRADIENT_TILE_MODE_MAX && nanBits(x[VKDNN_INDEX(p.a + index)])) { sum = 0; }
     dx[VKDNN_INDEX(p.c + index)] = nanBits(sum) ? uintBitsToFloat(0x7fc00000u) : sum;
 }

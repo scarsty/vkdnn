@@ -1,5 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+const uint VKDNN_GEMM_BATCH_PANEL_ROUTE_A = 0u;
+const uint VKDNN_GEMM_BATCH_PANEL_ROUTE_B = 1u;
+const uint VKDNN_GEMM_BATCH_PANEL_ROUTE_TAIL = 2u;
+const uint VKDNN_GEMM_BATCH_PANEL_ROUTE_WIDE = 3u;
+
 #include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
@@ -15,13 +20,14 @@ layout(push_constant) uniform Parameters
 }
 p;
 
-layout(constant_id = 0) const uint variant = 0;
+layout(constant_id = 0) const uint rawVariant = 0;
+const uint variant = rawVariant == 1u ? VKDNN_GEMM_BATCH_PANEL_ROUTE_A : rawVariant == 2u ? VKDNN_GEMM_BATCH_PANEL_ROUTE_B : rawVariant == 4u ? VKDNN_GEMM_BATCH_PANEL_ROUTE_TAIL : VKDNN_GEMM_BATCH_PANEL_ROUTE_WIDE;
 shared vec4 leftPanel[32][9];
 shared vec4 rightPanel[32][9];
 void main()
 {
     uint lane = gl_LocalInvocationIndex, u = lane % 8, v = lane / 8;
-    uint tiles = variant == 4 ? (p.n + 31) / 32 : p.n / 32;
+    uint tiles = variant == VKDNN_GEMM_BATCH_PANEL_ROUTE_TAIL ? (p.n + 31) / 32 : p.n / 32;
     uint batch = gl_WorkGroupID.y / tiles;
     uint row = gl_WorkGroupID.x * 8, col = gl_WorkGroupID.y % tiles * 8;
     uint sa = (p.aOffset + batch * p.strideA) / 4;
@@ -32,7 +38,7 @@ void main()
     for (uint base = 0; base < p.k / 4; base += 8)
     {
         // Transpose each register block once, then broadcast a packed row to all consumers.
-        if (variant == 8)
+        if (variant == VKDNN_GEMM_BATCH_PANEL_ROUTE_WIDE)
         {
             vec4 strip[4];
             [[unroll]] for (uint j = 0; j < 4; ++j)
@@ -47,7 +53,7 @@ void main()
         [[unroll]] for (uint j = 0; j < 4; ++j)
         {
             uint index = 4 * v + j;
-            if (variant == 1)
+            if (variant == VKDNN_GEMM_BATCH_PANEL_ROUTE_A)
             {
                 leftPanel[index][u] = a[VKDNN_INDEX(sa + (4 * row + index) * (p.lda / 4) + base + u)];
             }
@@ -55,21 +61,21 @@ void main()
             {
                 leftPanel[index][u] = a[VKDNN_INDEX(sa + (4 * base + index) * (p.lda / 4) + row + u)];
             }
-            if (variant == 2)
+            if (variant == VKDNN_GEMM_BATCH_PANEL_ROUTE_B)
             {
                 rightPanel[index][u] = b[VKDNN_INDEX(sb + (4 * base + index) * (p.ldb / 4) + col + u)];
             }
-            else if (variant != 8)
+            else if (variant != VKDNN_GEMM_BATCH_PANEL_ROUTE_WIDE)
             {
                 uint column = 4 * col + index;
-                rightPanel[index][u] = variant != 4 || column < p.n ? b[VKDNN_INDEX(sb + column * (p.ldb / 4) + base + u)] : vec4(0);
+                rightPanel[index][u] = variant != VKDNN_GEMM_BATCH_PANEL_ROUTE_TAIL || column < p.n ? b[VKDNN_INDEX(sb + column * (p.ldb / 4) + base + u)] : vec4(0);
             }
         }
         barrier();
         [[unroll]] for (uint j = 0; j < 32; ++j)
         {
             vec4 left, right;
-            if (variant == 1)
+            if (variant == VKDNN_GEMM_BATCH_PANEL_ROUTE_A)
             {
                 [[unroll]] for (uint z = 0; z < 4; ++z) { left[z] = leftPanel[u * 4 + z][j / 4][j % 4]; }
             }
@@ -77,7 +83,7 @@ void main()
             {
                 left = leftPanel[j][u];
             }
-            if (variant == 2 || variant == 8) { right = rightPanel[j][v]; }
+            if (variant == VKDNN_GEMM_BATCH_PANEL_ROUTE_B || variant == VKDNN_GEMM_BATCH_PANEL_ROUTE_WIDE) { right = rightPanel[j][v]; }
             else
             {
                 [[unroll]] for (uint z = 0; z < 4; ++z) { right[z] = rightPanel[v * 4 + z][j / 4][j % 4]; }
@@ -89,7 +95,7 @@ void main()
     [[unroll]] for (uint j = 0; j < 4; ++j)
     {
         uint column = 4 * (col + v) + j;
-        if (variant != 4 || column < p.n)
+        if (variant != VKDNN_GEMM_BATCH_PANEL_ROUTE_TAIL || column < p.n)
         {
             c[VKDNN_INDEX(sc + column * (p.ldc / 4) + row + u)] = p.alpha * sums[j];
         }

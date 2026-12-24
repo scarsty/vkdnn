@@ -2,9 +2,16 @@
 #extension GL_GOOGLE_include_directive : require
 #include "gelu.glsl"
 #include "indexing.glsl"
+#include "activation_codes.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint variant = 0;
+const uint VKDNN_ACT_EXT_HARD_SIGMOID = 6u;
+const uint VKDNN_ACT_EXT_SOFTPLUS = 10u;
+const uint VKDNN_ACT_EXT_HARD_SWISH = 14u;
+const uint VKDNN_ACT_EXT_HARD_SIGMOID_NAN = 34u;
+const uint VKDNN_ACT_EXT_GELU_NORMAL = 38u;
+const uint VKDNN_ACT_EXT_HARD_SIGMOID_VECTOR = 70u;
 const bool elu = (variant & 1u) != 0;
 const bool propagateNan = (variant & 2u) != 0;
 layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
@@ -35,23 +42,23 @@ vec4 evaluateElu(vec4 v, uvec4 bits)
 
 vec4 evaluateVector(vec4 v)
 {
-    if (variant == 38) { return vec4(geluNormal(v.x, false), geluNormal(v.y, false), geluNormal(v.z, false), geluNormal(v.w, false)); }
+    if (variant == VKDNN_ACT_EXT_GELU_NORMAL) { return vec4(geluNormal(v.x, false), geluNormal(v.y, false), geluNormal(v.z, false), geluNormal(v.w, false)); }
     uvec4 bits = floatBitsToUint(v);
     bvec4 bad = greaterThan(bits & 0x7fffffffu, uvec4(0x7f800000u));
     vec4 result;
     if ((variant & 16u) != 0) { result = uintBitsToFloat(mix(bits, uvec4(0), greaterThanEqual(bits, uvec4(0x80000000u)))); }
-    else if (variant == 6 || variant == 34 || variant == 70)
+    else if (variant == VKDNN_ACT_EXT_HARD_SIGMOID || variant == VKDNN_ACT_EXT_HARD_SIGMOID_NAN || variant == VKDNN_ACT_EXT_HARD_SIGMOID_VECTOR)
     {
         vec4 e = exp(-abs(v));
         vec4 s = mix(e, vec4(1), greaterThanEqual(v, zero)) / (1 + e);
-        if (variant == 34)
+        if (variant == VKDNN_ACT_EXT_HARD_SIGMOID_NAN)
         {
             return mix(s, vec4(uintBitsToFloat(0x7fc00000u)), bad);
         }
         result = mix(v * s, max(v, zero), isinf(v));
     }
-    else if (variant == 14) { result = clamp(v + 3, 0, 6) / 6; }
-    else if (variant == 10)
+    else if (variant == VKDNN_ACT_EXT_HARD_SWISH) { result = clamp(v + 3, 0, 6) / 6; }
+    else if (variant == VKDNN_ACT_EXT_SOFTPLUS)
     {
         result = mix(mix(v * (v + 3) / 6, zero, lessThanEqual(v, vec4(-3))), v, greaterThanEqual(v, vec4(3)));
     }

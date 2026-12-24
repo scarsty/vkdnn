@@ -1108,7 +1108,7 @@ static vkdnnStatus_t concatChannels(vkdnnHandle_t handle, int count, const vkdnn
         {
             if (!inputs || count < 2 || count > vkdnn::maxConcatInputs || !viewCount(output)) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
-            p.op = back ? 24 : 23;
+            p.op = uint32_t(back ? SpatialOperation::ConcatBackward : SpatialOperation::ConcatForward);
             p.beta = beta;
             p.interleaved = uint32_t(count);
             p.count = viewCount(output);
@@ -1168,7 +1168,7 @@ vkdnnStatus_t vkdnnRopeEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTens
             uint64_t table = (uint64_t(position) + input.h) * (input.w / 2);
             if (table > UINT32_MAX) { return VKDNN_STATUS_NOT_SUPPORTED; }
             SpatialParams p{};
-            p.op = transpose ? 6 : 5;
+            p.op = uint32_t(transpose ? SpatialOperation::RopeBackward : SpatialOperation::RopeForward);
             p.count = count / 2;
             p.w = input.w;
             p.h = input.h;
@@ -1227,7 +1227,7 @@ vkdnnStatus_t vkdnnLinearForwardEx(vkdnnHandle_t handle, uint32_t rows, uint32_t
                 return VKDNN_STATUS_NOT_SUPPORTED;
             }
             SpatialParams p{};
-            p.op = 31;
+            p.op = uint32_t(SpatialOperation::LinearForward);
             p.count = rows * cols;
             p.h = rows;
             p.w = cols;
@@ -1246,7 +1246,7 @@ vkdnnStatus_t vkdnnL1LossMeanForwardEx(vkdnnHandle_t handle, size_t count, const
                 return VKDNN_STATUS_BAD_PARAM;
             }
             SpatialParams p{};
-            p.op = 28;
+            p.op = uint32_t(SpatialOperation::L1LossMean);
             p.count = uint32_t(count);
             const void* addr[] = { prediction, target, loss, nullptr };
             size_t sizes[] = { count, count, 1, 0 };
@@ -1263,7 +1263,7 @@ static vkdnnStatus_t indexedCrossEntropy(vkdnnHandle_t handle, vkdnnTensorView l
                 return VKDNN_STATUS_BAD_PARAM;
             }
             SpatialParams p{};
-            p.op = back ? 30 : 29;
+            p.op = uint32_t(back ? SpatialOperation::IndexedCrossEntropyBackward : SpatialOperation::IndexedCrossEntropyForward);
             p.count = size / logits.c;
             p.w = uint32_t(logits.h) * logits.w;
             p.c = logits.c;
@@ -1294,7 +1294,7 @@ static vkdnnStatus_t reflectPad(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTe
                 return VKDNN_STATUS_BAD_PARAM;
             }
             SpatialParams p{};
-            p.op = back ? 26 : 25;
+            p.op = uint32_t(back ? SpatialOperation::ReflectPadBackward : SpatialOperation::ReflectPadForward);
             p.count = back ? small : large;
             p.w = x.w;
             p.h = x.h;
@@ -1432,7 +1432,7 @@ static vkdnnStatus_t bilinear(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTens
             auto small = viewCount(x), large = viewCount(y);
             if (!small || !large || x.n != y.n || x.c != y.c || !std::isfinite(beta)) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
-            p.op = back ? 12 : 11;
+            p.op = uint32_t(back ? SpatialOperation::BilinearBackward : SpatialOperation::BilinearForward);
             p.w = x.w;
             p.h = x.h;
             p.c = y.w;
@@ -1454,7 +1454,7 @@ static vkdnnStatus_t relativeFourier(vkdnnHandle_t handle, vkdnnTensorView xy, v
             auto coords = viewCount(xy), links = viewCount(edges), values = viewCount(features);
             if (!coords || !links || !values || coords / 2 > 16777216 || xy.w != 2 || xy.c != 1 || edges.n != xy.n || edges.c != 1 || edges.h != xy.h || bands < 0 || bands > 20 || !(reference > 0 && std::isfinite(reference)) || features.n != xy.n || features.c != xy.h || features.h != edges.w || features.w != 2 + 4 * bands) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
-            p.op = back ? 14 : 13;
+            p.op = uint32_t(back ? SpatialOperation::RelativeFourierBackward : SpatialOperation::RelativeFourierForward);
             p.w = edges.w;
             p.h = coords / 2;
             p.c = bands;
@@ -1477,7 +1477,7 @@ static vkdnnStatus_t maskedLoss(vkdnnHandle_t handle, vkdnnTensorView x, const f
             auto count = viewCount(x);
             if (!count || (loss != VKDNN_MASKED_BCE_WITH_LOGITS && loss != VKDNN_MASKED_DICE) || !(std::isfinite(epsilon) && epsilon > 0)) { return VKDNN_STATUS_BAD_PARAM; }
             SpatialParams p{};
-            p.op = back ? 16 : 15;
+            p.op = uint32_t(back ? SpatialOperation::MaskedLossBackward : SpatialOperation::MaskedLossForward);
             p.w = count;
             p.count = 1;
             p.c = loss;

@@ -50,6 +50,57 @@ struct CtcParams
 };
 vkdnnError_t runtimeCtc(int device, const void* const* addresses, const size_t* elements, CtcParams params);
 }    //namespace vkdnn
+enum class SpatialOperation : uint32_t
+{
+    BlurPoolForward = 0,
+    BlurPoolBackward,
+    ApsForward,
+    ApsBackward,
+    SpatialNormalize,
+    RopeForward,
+    RopeBackward,
+    PrependTokenForward,
+    PrependTokenBackward,
+    FirstTokenForward,
+    FirstTokenBackward,
+    BilinearForward,
+    BilinearBackward,
+    RelativeFourierForward,
+    RelativeFourierBackward,
+    MaskedLossForward,
+    MaskedLossBackward,
+    OverlapFusionForward,
+    OverlapFusionBackward,
+    ZeroInvalid,
+    SpatialNeighborsForward,
+    WindowMergeForward,
+    WindowMergeBackward,
+    ConcatForward,
+    ConcatBackward,
+    ReflectPadForward,
+    ReflectPadBackward,
+    SpatialMerge,
+    L1LossMean,
+    IndexedCrossEntropyForward,
+    IndexedCrossEntropyBackward,
+    LinearForward,
+    ConcatMany,
+    SpatialExtension33,
+    ReservedSpatial34,
+    ReservedSpatial35,
+    ReservedSpatial36,
+    ReservedSpatial37,
+    ReservedSpatial38,
+    ReservedSpatial39,
+    PReluForward,
+    PReluBackwardData,
+    PReluBackwardSlope,
+    WarpForward,
+    WarpBackwardData,
+    WarpBackwardFlow,
+    WarpBackward
+};
+
 struct SpatialParams
 {
     uint32_t op, count, w, h, c, n, position, interleaved, offset[4];

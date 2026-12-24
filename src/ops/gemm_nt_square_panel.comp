@@ -1,5 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+const uint VKDNN_GEMM_NT_SQUARE_DIRECT_WRITE = 0u;
+const uint VKDNN_GEMM_NT_SQUARE_BETA_WRITE = 1u;
+const uint VKDNN_GEMM_NT_SQUARE_BETA_WRITE_WIDE = 2u;
+const uint VKDNN_GEMM_NT_SQUARE_WIDE_WRITE = 3u;
+
 #include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 256) in;
@@ -31,12 +36,12 @@ void main()
     uint colGroup = gl_WorkGroupID.y * 128;
     uint split = 0;
     uint depth = specK, firstK = 0;
-    if (writeMode == 2 || writeMode == 3)
+    if (writeMode == VKDNN_GEMM_NT_SQUARE_BETA_WRITE || writeMode == VKDNN_GEMM_NT_SQUARE_BETA_WRITE_WIDE)
     {
         split = colGroup / p.n;
         colGroup %= p.n;
         firstK = split * specK;
-        if (writeMode == 3)
+        if (writeMode == VKDNN_GEMM_NT_SQUARE_BETA_WRITE_WIDE)
         {
             // Distribute complete 16-element slabs. Only the first slices get an extra slab.
             uint extra = (p.strideA - specK * p.strideB) / 16;
@@ -46,7 +51,7 @@ void main()
     }
     // Four lanes share the same two groups of columns across both halves of the row panel.
     uint rowLane = lane % 4 + lane / 64 * 4, colLane = lane / 4 % 16;
-    if (writeMode == 4)
+    if (writeMode == VKDNN_GEMM_NT_SQUARE_WIDE_WRITE)
     {
         rowLane = lane % 16;
         colLane = lane / 16;
@@ -113,10 +118,10 @@ void main()
     {
         uint index = cStart + (i % 4 + i / 4 * 64) * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (writeMode == 0) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        if (writeMode == VKDNN_GEMM_NT_SQUARE_DIRECT_WRITE) { value += p.beta * c[VKDNN_INDEX(index)]; }
         c[VKDNN_INDEX(index)] = value;
         precise vec4 top = p.alpha * upper[i];
-        if (writeMode == 0) { top += p.beta * c[VKDNN_INDEX(index + 16)]; }
+        if (writeMode == VKDNN_GEMM_NT_SQUARE_DIRECT_WRITE) { top += p.beta * c[VKDNN_INDEX(index + 16)]; }
         c[VKDNN_INDEX(index + 16)] = top;
     }
 }

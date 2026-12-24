@@ -1,6 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_POOL_WINDOW_MODE_MAX = 0u;
+const uint VKDNN_POOL_WINDOW_MODE_AVERAGE_FIXED_WINDOW = 1u;
+const uint VKDNN_POOL_WINDOW_MODE_AVERAGE_VALID_WINDOW = 2u;
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
@@ -23,7 +27,7 @@ void main()
         if (pixel >= p.oh * p.ow) { return; }
         uint base = plane * p.oh * p.ow + pixel;
         uint top = pixel / stride - 1, left = pixel % stride - 1;
-        float empty = mode == 0 ? uintBitsToFloat(0xff800000u) : 0;
+        float empty = mode == VKDNN_POOL_WINDOW_MODE_MAX ? uintBitsToFloat(0xff800000u) : 0;
         precise vec2 result = vec2(empty);
         vec2 count = vec2(0);
         [[unroll]] for (uint r = 0; r < 3; ++r)
@@ -36,18 +40,18 @@ void main()
                 if (!valid || isnan(v)) { v = empty; }
                 if (j < 3)
                 {
-                    result.x = mode == 0 ? max(result.x, v) : result.x + v;
+                    result.x = mode == VKDNN_POOL_WINDOW_MODE_MAX ? max(result.x, v) : result.x + v;
                     count.x += float(valid);
                 }
                 if (j > 0)
                 {
-                    result.y = mode == 0 ? max(result.y, v) : result.y + v;
+                    result.y = mode == VKDNN_POOL_WINDOW_MODE_MAX ? max(result.y, v) : result.y + v;
                     count.y += float(valid);
                 }
             }
         }
-        if (mode == 1) { result /= 9; }
-        if (mode == 2) { result /= count; }
+        if (mode == VKDNN_POOL_WINDOW_MODE_AVERAGE_FIXED_WINDOW) { result /= 9; }
+        if (mode == VKDNN_POOL_WINDOW_MODE_AVERAGE_VALID_WINDOW) { result /= count; }
         result = mix(result, vec2(uintBitsToFloat(0x7fc00000u)), isnan(result));
         y[VKDNN_INDEX(p.b + base)] = result.x;
         y[VKDNN_INDEX(p.b + base + 1)] = result.y;
@@ -55,7 +59,7 @@ void main()
     }
     uint width = p.ow;
     uint top = pixel / width * sh - p.ph, left = pixel % width * sw - p.pw;
-    float empty = mode == 0 ? uintBitsToFloat(0xff800000u) : 0;
+    float empty = mode == VKDNN_POOL_WINDOW_MODE_MAX ? uintBitsToFloat(0xff800000u) : 0;
     precise float value = empty;
     uint valid = 0;
     [[unroll]] for (uint j = 0; j < kh; ++j)
@@ -68,11 +72,11 @@ void main()
                 ++valid;
                 float v = x[VKDNN_INDEX(p.a + (plane * p.h + r) * p.w + c)];
                 if ((floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u) { v = empty; }
-                value = mode == 0 ? max(value, v) : value + v;
+                value = mode == VKDNN_POOL_WINDOW_MODE_MAX ? max(value, v) : value + v;
             }
         }
     }
-    if (mode == 1) { value /= float(kh * kw); }
-    if (mode == 2) { value /= float(valid); }
+    if (mode == VKDNN_POOL_WINDOW_MODE_AVERAGE_FIXED_WINDOW) { value /= float(kh * kw); }
+    if (mode == VKDNN_POOL_WINDOW_MODE_AVERAGE_VALID_WINDOW) { value /= float(valid); }
     y[VKDNN_INDEX(p.b + plane * p.oh * p.ow + pixel)] = isnan(value) ? uintBitsToFloat(0x7fc00000u) : value;
 }

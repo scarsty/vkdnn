@@ -1,6 +1,21 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE = 1u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_PACKED = 6u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_SCALE = 10u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_SUM = 11u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_BROADCAST_ROWS = 12u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_ADD = 13u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_MULTIPLY = 14u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_AXPY = 15u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD = 16u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_MULTIPLY = 17u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_BROADCAST = 18u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_COLUMN_REDUCE = 19u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_16 = 20u;
+const uint VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_32 = 21u;
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 // 1: strided dot products. 2-9: scalar add/multiply with
@@ -22,9 +37,9 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     // Four or eight short, packed dots share a workgroup. Preserve the original reduction tree.
-    if (mode == 20 || mode == 21)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_16 || mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_32)
     {
-        uint span = mode == 20 ? 16 : 32, dots = 128 / span;
+        uint span = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_16 ? 16 : 32, dots = 128 / span;
         if (block > (p.count - 1) / dots) { return; }
         uint row = block * dots + lane / span, col = lane % span;
         float sum = 0;
@@ -59,7 +74,7 @@ void main()
         if (col == 0 && row < p.count) { c[VKDNN_INDEX(p.co + row)] = partial[lane]; }
         return;
     }
-    if (mode == 1)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE)
     {
         if (block >= p.count) { return; }
         uint start = block * p.width;
@@ -83,7 +98,7 @@ void main()
         if (lane == 0) { c[VKDNN_INDEX(p.co + block)] = partial[0]; }
         return;
     }
-    if (mode == 18)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_BROADCAST)
     {
         // Full 64-row blocks with contiguous groups of 32 channels.
         uint col = gl_WorkGroupID.x * 32 + lane % 32;
@@ -102,15 +117,15 @@ void main()
         }
         return;
     }
-    if (mode == 16 || mode == 17)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD || mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_MULTIPLY)
     {
-        uint cols = mode == 16 ? 32 : 8;
+        uint cols = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD ? 32 : 8;
         uint col = gl_WorkGroupID.x * cols + lane % cols;
         uint first = gl_WorkGroupID.y * 64;
         float sum = 0;
         if (col < p.count)
         {
-            uint end = mode == 16 ? min(p.width, first + 64) : p.width;
+            uint end = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_VECTOR_ADD ? min(p.width, first + 64) : p.width;
             for (uint row = first + lane / cols; row < end; row += 128 / cols) { sum += a[VKDNN_INDEX(p.ao + row * p.count + col)]; }
         }
         partial[lane] = sum;
@@ -122,7 +137,7 @@ void main()
         if (lane < cols && col < p.count) { c[VKDNN_INDEX(p.co + gl_WorkGroupID.y * p.count + col)] = partial[lane]; }
         return;
     }
-    if (mode == 11)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ROW_SUM)
     {
         uint col = block * 128 + lane;
         if (col >= p.count) { return; }
@@ -133,7 +148,7 @@ void main()
     }
     // Single-sample average with NaNs ignored. Start the sum at positive zero.
     // Mode 18 reduces rows for bias gradients. Mode 19 copies single-sample averages.
-    if (mode == 19)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_COLUMN_REDUCE)
     {
         uint i = block * 128 + lane;
         if (i < p.count / 4)
@@ -146,7 +161,7 @@ void main()
         }
         return;
     }
-    if (mode == 13 || mode == 14)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ADD || mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_MULTIPLY)
     {
         if (p.extra != 0) { block = gl_NumWorkGroups.x * gl_NumWorkGroups.y - 1 - block; }
         uint i = block * 128 + lane;
@@ -157,11 +172,11 @@ void main()
             u = mix(u, vec4(0), greaterThan(floatBitsToUint(u) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
             v = mix(v, vec4(0), greaterThan(floatBitsToUint(v) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
         }
-        vec4 result = mode == 13 ? u + v : u * v;
+        vec4 result = mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_ADD ? u + v : u * v;
         cv[VKDNN_INDEX(p.co / 4 + i)] = mix(result, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(result) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
         return;
     }
-    if (mode == 15)
+    if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_AXPY)
     {
         uint i = block * 128 + lane;
         if (i < p.count / 4) { cv[VKDNN_INDEX(p.co / 4 + i)] = uintBitsToFloat(p.extra) * av[VKDNN_INDEX(p.ao / 4 + i)]; }
@@ -172,14 +187,14 @@ void main()
     {
         uint i = block * 512 + lane + j * 128;
         if (i >= p.count) { return; }
-        if (mode == 10)
+        if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_SCALE)
         {
             c[VKDNN_INDEX(p.co + i)] = uintBitsToFloat(p.extra) * a[VKDNN_INDEX(p.ao + i)];
             continue;
         }
         uint idx = ((mode - 2) & 2) != 0 ? i / p.width : i;
-        if (mode == 12) { idx = (i / p.width / p.extra % p.cycle) * p.width + i % p.width; }
-        if (mode < 6) { idx %= p.cycle; }
+        if (mode == VKDNN_CHANNEL_ELEMENTWISE_MODE_BROADCAST_ROWS) { idx = (i / p.width / p.extra % p.cycle) * p.width + i % p.width; }
+        if (mode < VKDNN_CHANNEL_ELEMENTWISE_MODE_DOT_REDUCE_PACKED) { idx %= p.cycle; }
         float v = a[VKDNN_INDEX(p.ao + i)], w = b[VKDNN_INDEX(p.bo + idx)];
         if (p.nan == 0)
         {

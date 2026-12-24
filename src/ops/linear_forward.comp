@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Specialization protocol values are defined by the host dispatch table.
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -17,6 +18,13 @@ layout(push_constant) uniform Params
 p;
 
 layout(constant_id = 0) const uint kind = 1;
+const uint VKDNN_LINEAR_KIND_BASE = 1u;
+const uint VKDNN_LINEAR_KIND_REDUCE = 4u;
+const uint VKDNN_LINEAR_KIND_PANEL = 5u;
+const uint VKDNN_LINEAR_KIND_GROUP_REDUCE = 6u;
+const uint VKDNN_LINEAR_KIND_WIDE = 7u;
+const uint VKDNN_LINEAR_KIND_BIAS_VECTOR = 8u;
+const uint VKDNN_LINEAR_KIND_ROW_PANEL = 9u;
 const uint M = 64, K = 24;
 layout(binding = 1, std430) readonly buffer Features { vec4 feature[]; };
 shared vec4 aa[K][M / 4];
@@ -28,7 +36,7 @@ void main()
     uint first = gl_WorkGroupID.x * M, second = gl_WorkGroupID.y * 64;
     uint depth = p.c, m = p.w, cols = p.k;
 
-    if(kind==8){
+    if(kind == VKDNN_LINEAR_KIND_BIAS_VECTOR){
  uint i=gl_GlobalInvocationID.x;
  if(i>=cols*(m/4))return;
  uint row=i/(m/4),col=i%(m/4)*4;
@@ -43,7 +51,7 @@ void main()
  for(uint t=0;t<4;t++)y[VKDNN_INDEX(p.cOffset+i*4+t)]=z[t]+bias[VKDNN_INDEX(p.fc+col+t)];
  return;
  }
-    if (kind == 4 || kind == 5 || kind == 7)
+    if (kind == VKDNN_LINEAR_KIND_REDUCE || kind == VKDNN_LINEAR_KIND_PANEL || kind == VKDNN_LINEAR_KIND_WIDE)
     {
         uint outIndex = gl_GlobalInvocationID.x;
         if (outIndex >= m) { return; }
@@ -55,16 +63,16 @@ void main()
             float weight = x[VKDNN_INDEX(p.aOffset + d * m + outIndex)];
             [[unroll]] for (uint i = 0; i < 8; i++)
             {
-                if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { acc[i] += weight * w[VKDNN_INDEX(p.bOffset + i * depth + d)]; }
+                if (kind == VKDNN_LINEAR_KIND_WIDE || i == 0 || (kind == VKDNN_LINEAR_KIND_PANEL && i < cols)) { acc[i] += weight * w[VKDNN_INDEX(p.bOffset + i * depth + d)]; }
             }
         }
         [[unroll]] for (uint i = 0; i < 8; i++)
         {
-            if (kind == 7 || i == 0 || (kind == 5 && i < cols)) { y[VKDNN_INDEX((slice * cols + i) * m + outIndex)] = acc[i]; }
+            if (kind == VKDNN_LINEAR_KIND_WIDE || i == 0 || (kind == VKDNN_LINEAR_KIND_PANEL && i < cols)) { y[VKDNN_INDEX((slice * cols + i) * m + outIndex)] = acc[i]; }
         }
         return;
     }
-    if (kind == 9)
+    if (kind == VKDNN_LINEAR_KIND_ROW_PANEL)
     {
         // Each lane owns an output column and reuses its weight across eight rows.
         if (lane >= m) { return; }
@@ -87,7 +95,7 @@ void main()
         }
         return;
     }
-    if (kind == 6)
+    if (kind == VKDNN_LINEAR_KIND_GROUP_REDUCE)
     {
         uint idx = gl_WorkGroupID.x * 16 + lane % 16;
         uint stride = m * cols;
@@ -120,7 +128,7 @@ void main()
             {
                 [[unroll]] for (uint z = 0; z < 4; z++)
                 {
-                    if (kind != 1 || base + k < depth)
+                    if (kind != 1u || base + k < depth)
                     {
                         u[z] = first + r + z * (M / 4) < m ? x[VKDNN_INDEX(start + z * (M / 4))] : 0;
                     }
@@ -135,9 +143,9 @@ void main()
             {
                 uint k = tid % (K / 4), col = tid / (K / 4);
                 vec4 v = vec4(0);
-                if (kind == 3 || second + col < cols)
+                if (kind == 3u || second + col < cols)
                 {
-                    if (kind == 1)
+                    if (kind == 1u)
                     {
                         [[unroll]] for (uint j = 0; j < 4; j++)
                         {
@@ -182,7 +190,7 @@ void main()
         [[unroll]] for (uint i = 0; i < 8; i++)
         {
             uint col = second + c * 8 + i;
-            if (kind == 3 || col < cols)
+            if (kind == 3u || col < cols)
             {
                 y[VKDNN_INDEX(p.cOffset + col * m + row)] = sums[i][z] + b;
             }

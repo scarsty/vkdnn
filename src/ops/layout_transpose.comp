@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Specialization protocol values are defined by the host dispatch table.
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
@@ -20,10 +21,14 @@ layout(binding = 1) writeonly buffer WideOutput { vec4 yv[]; };
 shared float transposeTile[32][33];
 vec4 cleanVector(vec4 a) { return mix(a, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(a) & uvec4(0x7fffffffu), uvec4(0x7f800000u))); }
 layout(constant_id = 0) const uint route = 0;
+const uint VKDNN_LAYOUT_ROUTE_BLOCK = 25u;
+const uint VKDNN_LAYOUT_ROUTE_CHANNEL_BASE = 32u;
+const uint VKDNN_LAYOUT_ROUTE_CHANNEL_END = 64u;
+const uint VKDNN_LAYOUT_ROUTE_PAIR_BASE = 64u;
 layout(binding = 0) readonly buffer PairInput { vec2 pairInput[]; };
 void main()
 {
-    if (route >= 32 && route < 64)
+    if (route >= VKDNN_LAYOUT_ROUTE_CHANNEL_BASE && route < VKDNN_LAYOUT_ROUTE_CHANNEL_END)
     {
         const uint channels = route % 16;
         const bool pack = route < 48;
@@ -42,7 +47,7 @@ void main()
         return;
     }
     // Route 64 + width transposes channel pairs, including odd plane sizes.
-    if (route >= 64)
+    if (route >= VKDNN_LAYOUT_ROUTE_PAIR_BASE)
     {
         const uint width = route - 64;
         uint span = p.sh / 2;
@@ -62,7 +67,7 @@ void main()
         }
         return;
     }
-    if (route == 25)
+    if (route == VKDNN_LAYOUT_ROUTE_BLOCK)
     {
         uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count / 4) { return; }
@@ -74,14 +79,14 @@ void main()
         yv[VKDNN_INDEX(p.yOffset / 4 + i)] = cleanVector(vec4(u.x, v.x, u.y, v.y));
         return;
     }
-    if (p.op == 24)
+    if (p.op == 24u)
     {
         uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-        uint id = (block * 64 + gl_LocalInvocationIndex) * (p.mode != 0 ? 4 : 1);
+        uint id = (block * 64 + gl_LocalInvocationIndex) * (p.mode != 0u ? 4 : 1);
         if (id >= p.count) { return; }
         uint t = id / p.w, u = t / p.h, v = u / p.c, z = v / p.n;
         uint src = id % p.w * p.kw + t % p.h * p.kh + u % p.c * p.sw + v % p.n * p.sh + z % p.ow * p.pw + z / p.ow * p.ph;
-        if (p.mode != 0)
+        if (p.mode != 0u)
         {
             vec4 a = xv[VKDNN_INDEX((p.xOffset + src) / 4)];
             yv[VKDNN_INDEX((p.yOffset + id) / 4)] = cleanVector(a);
@@ -94,7 +99,7 @@ void main()
         }
         return;
     }
-    if (p.op == 26)
+    if (p.op == 26u)
     {
         uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
         if (row >= p.count / p.w) { return; }
@@ -107,7 +112,7 @@ void main()
         }
         return;
     }
-    if (p.op == 23)
+    if (p.op == 23u)
     {
         uint id = gl_GlobalInvocationID.x * 4;
         if (id >= p.count) { return; }
@@ -117,7 +122,7 @@ void main()
         yv[VKDNN_INDEX((p.yOffset + id) / 4)] = cleanVector(a);
         return;
     }
-    if (p.op == 22)
+    if (p.op == 22u)
     {
         uint lane = gl_LocalInvocationIndex, block = gl_WorkGroupID.x;
         uint base = block / (p.ow * p.oh) * p.w * p.h;
@@ -141,7 +146,7 @@ void main()
         return;
     }
     // Read packed channels in contiguous strips and emit complete image rows.
-    if (p.op == 21)
+    if (p.op == 21u)
     {
         uint plane = p.ow * p.oh;
         uint tile = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -161,7 +166,7 @@ void main()
         }
         return;
     }
-    if (p.op == 18)
+    if (p.op == 18u)
     {
         uint idx = gl_GlobalInvocationID.x;
         if (idx >= p.count / 8)
@@ -179,7 +184,7 @@ void main()
         }
         return;
     }
-    if (p.op == 19)
+    if (p.op == 19u)
     {
         uint idx = gl_GlobalInvocationID.x * 4;
         if (idx >= p.count)
@@ -195,7 +200,7 @@ void main()
         return;
     }
     // Transpose full 32 by 32 tiles in each sample.
-    if (p.op == 20)
+    if (p.op == 20u)
     {
         uint block = gl_WorkGroupID.x;
         uint base = block / (p.sh / 1024) * p.sh;

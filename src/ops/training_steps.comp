@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Specialization protocol values are defined by the host dispatch table.
 #extension GL_EXT_control_flow_attributes : require
 #ifdef SELECT_SUBGROUP
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -8,12 +9,48 @@ layout(local_size_x = 32) in;
 #else
 layout(local_size_x = 64) in;
 #endif
-layout(constant_id = 0) const uint variant = 1;
-// Specialization id 0 is supplied as TrainingStep + 1 (zero means no specialization).
-const uint op = variant - 1;
-const uint maximumOp = 3, averageOp = 5, normOp = 7, clipOp = 8, adamWOp = 9;
-const uint scoresOp = 10, outputOp = 11, scoreGradOp = 12, queryGradOp = 13, keyGradOp = 14, valueGradOp = 15;
-const uint blocksOp = 16, normalizeOp = 17, sharedScoresOp = 18, sharedOutputOp = 19, partialValueOp = 20, mergeValueOp = 21;
+const uint TRAIN_SPECIALIZATION_OPERATION_BASE = 1u;
+layout(constant_id = 0) const uint variant = TRAIN_SPECIALIZATION_OPERATION_BASE;
+// Zero is reserved for an unspecialized pipeline. TrainingStep operations use a named base offset.
+// Specialization routes are grouped by operation family. Keep the route value
+// separate from TrainingStep::op so layout-specific variants do not leak into
+// the operation enum.
+const uint TRAIN_ROUTE_WIDE_ADD = 256u;
+const uint TRAIN_ROUTE_REDUCTION_BASE = 260u;
+const uint TRAIN_ROUTE_REDUCTION_END = 267u;
+const uint TRAIN_ROUTE_REDUCTION_TAIL = 268u;
+const uint TRAIN_ROUTE_REDUCTION_AVERAGE = 265u;
+const uint TRAIN_ROUTE_REDUCTION_STATS = 279u;
+const uint TRAIN_ROUTE_REDUCTION_WIDE = 263u;
+const uint TRAIN_ROUTE_PLAN_BASE = 280u;
+const uint TRAIN_ROUTE_PLAN_END = 283u;
+const uint TRAIN_ROUTE_PLAN_PREFIX = 281u;
+const uint TRAIN_ROUTE_PLAN_FILL = 282u;
+const uint TRAIN_ROUTE_MERGE = 278u;
+const uint TRAIN_ROUTE_ATTENTION_BASE = 270u;
+const uint TRAIN_ROUTE_ATTENTION_EXT_BASE = 422u;
+const uint TRAIN_ROUTE_ATTENTION_EXT_END = 425u;
+const uint TRAIN_ROUTE_ATTENTION_EXT_TRANSPOSED = 424u;
+const uint TRAIN_ROUTE_ATTENTION_VALUE = 272u;
+const uint TRAIN_ROUTE_ATTENTION_TRANSPOSED = 274u;
+const uint TRAIN_ROUTE_ATTENTION_TRANSPOSED_PAIR = 275u;
+const uint TRAIN_ROUTE_ATTENTION_TRANSPOSED_END = 277u;
+const uint TRAIN_ROUTE_SELECTION = 372u;
+const uint TRAIN_ROUTE_SELECTION_WIDE = 373u;
+const uint TRAIN_ROUTE_BROADCAST = 400u;
+const uint TRAIN_ROUTE_BROADCAST_PACKED = 402u;
+const uint TRAIN_ROUTE_BROADCAST_MERGE = 401u;
+const uint TRAIN_ROUTE_TILE_BASE = 308u;
+const uint TRAIN_ROUTE_TILE_END = 371u;
+const uint TRAIN_ROUTE_EXPERT = 427u;
+const uint TRAIN_ROUTE_EXPERT_MERGE = 295u;
+const uint TRAIN_ROUTE_SPECIAL_MERGE = 276u;
+const uint TRAIN_ROUTE_DYNAMIC_REDUCTION_BASE = 300u;
+const uint op = variant - TRAIN_SPECIALIZATION_OPERATION_BASE;
+// TrainingStep is a contiguous host/shader operation enum.
+const uint addOp = 0, maximumOp = 1, averageOp = 2, normOp = 3, clipOp = 4, adamWOp = 5;
+const uint scoresOp = 6, outputOp = 7, scoreGradOp = 8, queryGradOp = 9, keyGradOp = 10, valueGradOp = 11;
+const uint blocksOp = 12, normalizeOp = 13, sharedScoresOp = 14, sharedOutputOp = 15, partialValueOp = 16, mergeValueOp = 17;
 layout(std430, binding = 0) buffer A { float a[]; };
 layout(std430, binding = 1) buffer B { float b[]; };
 layout(std430, binding = 1) buffer Indices { int ids[]; };
@@ -315,7 +352,7 @@ void attention(uint block, uint l)
     }
 }
 
-const uint gateOp = 22, gateGradOp = 23, combineOp = 24, expertGradOp = 25, weightGradOp = 26, sharedGradOp = 27;
+const uint gateOp = 18, gateGradOp = 19, combineOp = 20, expertGradOp = 21, weightGradOp = 22, sharedGradOp = 23;
 void gradient(uint i, float v)
 {
     if (p.scale != 0)
@@ -442,7 +479,7 @@ void moeStep(uint row, uint lane)
 layout(std430, binding = 0) readonly buffer Routes { int routes[]; };
 layout(std430, binding = 2) buffer Packed { int packedIds[]; };
 layout(std430, binding = 3) buffer Slots { int slotIds[]; };
-const uint planCountOp = 28, planPrefixOp = 29, planFillOp = 30, reorderOp = 31, dispatchGradOp = 32, balanceOp = 33, unscaleOp = 34, accumulateOp = 35;
+const uint planCountOp = 24, planPrefixOp = 25, planFillOp = 26, reorderOp = 27, dispatchGradOp = 28, balanceOp = 29, unscaleOp = 30, accumulateOp = 31;
 
 #ifdef SELECT_SUBGROUP
 // One subgroup owns an expert. Prefix sums order matching lanes without atomics.
@@ -668,7 +705,7 @@ void columnReduce(uint row)
     }
     uint base = (row / p.inner) * p.width * p.inner + row % p.inner;
     float scale = 0.0;
-    if (variant == 267u)
+    if (variant == TRAIN_ROUTE_REDUCTION_END)
     {
         for (uint j = 0; j < p.width; ++j)
         {
@@ -681,18 +718,18 @@ void columnReduce(uint row)
         }
     }
     float value = 0.0;
-    if (variant == 263u)
+    if (variant == TRAIN_ROUTE_REDUCTION_WIDE)
     {
         value = -uintBitsToFloat(0x7f800000u);
     }
     for (uint j = 0; j < p.width; ++j)
     {
         float x = X(base + j * p.inner);
-        if (variant == 263u)
+        if (variant == TRAIN_ROUTE_REDUCTION_WIDE)
         {
             value = larger(value, x);
         }
-        else if (variant == 267u)
+        else if (variant == TRAIN_ROUTE_REDUCTION_END)
         {
             float z = x / scale;
             value += z * z;
@@ -702,11 +739,11 @@ void columnReduce(uint row)
             value += x;
         }
     }
-    if (variant == 265u)
+    if (variant == TRAIN_ROUTE_REDUCTION_AVERAGE)
     {
         value /= float(p.width);
     }
-    if (variant == 267u)
+    if (variant == TRAIN_ROUTE_REDUCTION_END)
     {
         value = scale * sqrt(value);
     }
@@ -728,8 +765,8 @@ void contiguousReduce(uint row, uint lane)
     vec4 values[8];
     float peak = -uintBitsToFloat(0x7f800000u);
     vec4 accum = vec4(0);
-    const uint count = (variant - 300u) / 8u;
-    const uint reductionOp = (variant - 300u) % 8u;
+    const uint count = (variant - TRAIN_ROUTE_DYNAMIC_REDUCTION_BASE) / 8u;
+    const uint reductionOp = (variant - TRAIN_ROUTE_DYNAMIC_REDUCTION_BASE) % 8u;
     [[unroll]] for (uint i = 0; i < 8; i++)
     {
         if (i < count)
@@ -800,7 +837,7 @@ void vectorStep(uint i)
         return;
     }
     vec4 x = va[VKDNN_INDEX(p.ao / 4 + i)];
-    if (variant == 268u)
+    if (variant == TRAIN_ROUTE_REDUCTION_TAIL)
     {
         float norm = Y(0);
         if (norm >= 0 && !isinf(norm))
@@ -827,8 +864,8 @@ shared vec4 lhs[32][8];
 shared vec4 rhs[32][8];
 void attentionTile(uint block, uint lane)
 {
-    const bool score = variant == 270u || variant == 272u;
-    const bool transposed = variant == 274u || variant == 275u || variant == 277u;
+    const bool score = variant == TRAIN_ROUTE_ATTENTION_BASE || variant == TRAIN_ROUTE_ATTENTION_VALUE;
+    const bool transposed = variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_PAIR || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END;
     uint queries = p.queries * p.groupSize;
     uint rows = transposed ? p.width : queries;
     uint cols = score ? p.width : p.inner;
@@ -843,7 +880,7 @@ void attentionTile(uint block, uint lane)
     }
     uint tiles = rows / 32 * (cols / 32);
     uint part = 0, beginDepth = 0, endDepth = depth;
-    if (variant == 277u)
+    if (variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END)
     {
         uint blocks = tiles * (p.rows / queries);
         part = block / blocks;
@@ -923,7 +960,7 @@ void attentionTile(uint block, uint lane)
         uint r = (part * (p.rows / queries) + batch) * rows + row + ty * 4 + i;
         uint target = col + tx * 4;
         vec4 value = sums[i];
-        if (variant == 270u)
+        if (variant == TRAIN_ROUTE_ATTENTION_BASE)
         {
             value *= p.scale;
             if (p.causal != 0)
@@ -938,7 +975,7 @@ void attentionTile(uint block, uint lane)
 // Mask output stores and reuse an in-range load when a 2x2 fragment crosses a tile boundary.
 void attentionPartialTile(uint block, uint lane)
 {
-    const bool score = variant == 422u, transposed = variant >= 424u;
+    const bool score = variant == TRAIN_ROUTE_ATTENTION_EXT_BASE, transposed = variant >= TRAIN_ROUTE_ATTENTION_EXT_TRANSPOSED;
     uint queries = p.groupSize * p.queries;
     uint rows = transposed ? p.width : queries, cols = score ? p.width : p.inner;
     uint depth = score ? p.inner : (transposed ? queries : p.width);
@@ -1004,7 +1041,7 @@ void softmaxGrad(uint row, uint lane)
 void chunkPlan(uint block, uint lane)
 {
     uint chunks = (p.rows + 255) / 256;
-    if (variant == 281u)
+    if (variant == TRAIN_ROUTE_PLAN_PREFIX)
     {
         if (block >= p.width)
         {
@@ -1032,7 +1069,7 @@ void chunkPlan(uint block, uint lane)
         }
         return;
     }
-    if (variant == 283u)
+    if (variant == TRAIN_ROUTE_PLAN_END)
     {
         uint pos = block * 32 + lane;
         if (pos >= p.rows)
@@ -1050,7 +1087,7 @@ void chunkPlan(uint block, uint lane)
         }
         return;
     }
-    if (variant == 280u && block * 32 + lane < p.rows)
+    if (variant == TRAIN_ROUTE_PLAN_BASE && block * 32 + lane < p.rows)
     {
         packedIds[VKDNN_INDEX(p.co + block * 32 + lane)] = -1;
     }
@@ -1061,7 +1098,7 @@ void chunkPlan(uint block, uint lane)
     uint expert = block / chunks;
     uint start = block % chunks * 256;
     uint cursor = 0;
-    if (variant == 282u)
+    if (variant == TRAIN_ROUTE_PLAN_FILL)
     {
         cursor = uint(ids[VKDNN_INDEX(p.bo + expert)] + slotIds[VKDNN_INDEX(p.od + block)]);
     }
@@ -1074,7 +1111,7 @@ void chunkPlan(uint block, uint lane)
         {
             match = uint(routes[VKDNN_INDEX(p.ao + slot)] == int(expert));
         }
-        if (variant == 280u)
+        if (variant == TRAIN_ROUTE_PLAN_BASE)
         {
             count += match;
         }
@@ -1088,7 +1125,7 @@ void chunkPlan(uint block, uint lane)
             }
         }
     }
-    if (variant == 280u)
+    if (variant == TRAIN_ROUTE_PLAN_BASE)
     {
         count = subgroupAdd(count);
         if (lane == 0)
@@ -1102,7 +1139,7 @@ void main()
 {
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
 #ifdef SELECT_SUBGROUP
-    if (variant == 373u)
+    if (variant == TRAIN_ROUTE_SELECTION_WIDE)
     {
         if (block >= p.rows) { return; }
         uint key = 0, rank = 0;
@@ -1119,7 +1156,7 @@ void main()
         if (chosen) { ids[VKDNN_INDEX(p.bo + block * p.inner + rank)] = int(l); }
         return;
     }
-    if (variant == 372u)
+    if (variant == TRAIN_ROUTE_SELECTION)
     {
         if (block >= p.rows) { return; }
         // One subgroup per short row. Mask the final lanes before reading.
@@ -1161,20 +1198,20 @@ void main()
         }
         return;
     }
-    if (variant >= 308u && variant <= 371u)
+    if (variant >= TRAIN_ROUTE_TILE_BASE && variant <= TRAIN_ROUTE_TILE_END)
     {
         contiguousReduce(block, gl_SubgroupInvocationID);
         return;
     }
-    if (variant >= 280u && variant <= 283u)
+    if (variant >= TRAIN_ROUTE_PLAN_BASE && variant <= TRAIN_ROUTE_PLAN_END)
     {
         chunkPlan(block, subgroupExclusiveAdd(1u));
         return;
     }
 #else
-    if (variant == 400u || variant == 402u)
+    if (variant == TRAIN_ROUTE_BROADCAST || variant == TRAIN_ROUTE_BROADCAST_PACKED)
     {
-        const uint lanes = variant == 402u ? 4 : 1;
+        const uint lanes = variant == TRAIN_ROUTE_BROADCAST_PACKED ? 4 : 1;
         uint i = block * 64 + l, stride = p.groupSize * p.width * p.inner / lanes;
         if (i >= stride * p.queries)
         {
@@ -1187,7 +1224,7 @@ void main()
         for (uint n = begin; n < end; n++)
         {
             uint index = n * stride + col;
-            if (variant == 402u)
+            if (variant == TRAIN_ROUTE_BROADCAST_PACKED)
             {
                 vec4 value = va[VKDNN_INDEX(p.ao / 4 + index)];
                 vb[VKDNN_INDEX(p.bo / 4 + index)] = value;
@@ -1200,7 +1237,7 @@ void main()
                 sum.x += value;
             }
         }
-        if (variant == 402u)
+        if (variant == TRAIN_ROUTE_BROADCAST_PACKED)
         {
             vd[VKDNN_INDEX(i)] = sum;
         }
@@ -1210,7 +1247,7 @@ void main()
         }
         return;
     }
-    if (variant == 401u)
+    if (variant == TRAIN_ROUTE_BROADCAST_MERGE)
     {
         uint i = block * 64 + l;
         if (i >= p.groupSize * p.inner)
@@ -1229,7 +1266,7 @@ void main()
         Z(i) = sum;
         return;
     }
-    if (variant == 279u)
+    if (variant == TRAIN_ROUTE_REDUCTION_STATS)
     {
         uint row = block * 16 + l % 16, part = l / 16;
         if (block >= p.rows / 16)
@@ -1269,17 +1306,17 @@ void main()
         }
         return;
     }
-    if (variant >= 260u && variant <= 267u)
+    if (variant >= TRAIN_ROUTE_REDUCTION_BASE && variant <= TRAIN_ROUTE_REDUCTION_END)
     {
         columnReduce(block * 64 + l);
         return;
     }
-    if (variant == 268u || variant == 295u)
+    if (variant == TRAIN_ROUTE_REDUCTION_TAIL || variant == TRAIN_ROUTE_EXPERT_MERGE)
     {
         vectorStep(block * 64 + l);
         return;
     }
-    if (variant == 278u)
+    if (variant == TRAIN_ROUTE_MERGE)
     {
         uint i = block * 64 + l;
         vec4 sum = vec4(0);
@@ -1290,12 +1327,12 @@ void main()
         vd[VKDNN_INDEX(p.od / 4 + i)] = sum;
         return;
     }
-    if ((variant >= 270u && variant <= 275u) || variant == 277u)
+    if ((variant >= TRAIN_ROUTE_ATTENTION_BASE && variant <= TRAIN_ROUTE_ATTENTION_TRANSPOSED_PAIR) || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END)
     {
         attentionTile(block, l);
         return;
     }
-    if (variant == 427u)
+    if (variant == TRAIN_ROUTE_EXPERT)
     {
         uint i = block * 64 + l;
         if (i >= p.rows / 4) { return; }
@@ -1308,18 +1345,18 @@ void main()
             - p.scale * (m * p.invFirst) / (sqrt(v * p.invSecond) + p.eps);
         return;
     }
-    if (variant >= 422u && variant < 426u)
+    if (variant >= TRAIN_ROUTE_ATTENTION_EXT_BASE && variant < TRAIN_ROUTE_ATTENTION_EXT_END)
     {
         attentionPartialTile(block, l);
         return;
     }
-    if (variant == 276u)
+    if (variant == TRAIN_ROUTE_SPECIAL_MERGE)
     {
         softmaxGrad(block, l);
         return;
     }
 #endif
-    if (variant == 256u)
+    if (variant == TRAIN_ROUTE_WIDE_ADD)
     {
         // Adjacent lanes own adjacent columns. Match the 64-lane tree's even/odd sums.
         uint row = block * 64 + l;

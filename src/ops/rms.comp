@@ -1,6 +1,16 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
+// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
+const uint VKDNN_RMS_MODE_STANDARD_FORWARD = 0u;
+const uint VKDNN_RMS_MODE_SCALED_FORWARD = 1u;
+const uint VKDNN_RMS_MODE_STANDARD_BACKWARD = 2u;
+const uint VKDNN_RMS_MODE_STANDARD_BACKWARD_NORMALIZED = 3u;
+const uint VKDNN_RMS_MODE_RESIDUAL_FORWARD = 4u;
+const uint VKDNN_RMS_MODE_RESIDUAL_BACKWARD = 5u;
+const uint VKDNN_RMS_MODE_ROW_REDUCE = 6u;
+const uint VKDNN_RMS_MODE_STATS = 7u;
+const uint VKDNN_RMS_MODE_FUSED_STATS = 8u;
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer A { float a[]; };
 layout(binding = 1, std430) readonly buffer B { float b[]; };
@@ -44,42 +54,42 @@ void main()
  return;
  }
 
-    if (p.mode >= 8)
+    if (p.mode >= VKDNN_RMS_MODE_FUSED_STATS)
     {
         uint mode = p.mode - 8, lane = gl_LocalInvocationID.x, row = gl_WorkGroupID.x;
         uint base = row * p.width;
         vec2 sum = vec2(0);
-        if (mode == 1 || mode == 6)
+        if (mode == VKDNN_RMS_MODE_SCALED_FORWARD || mode == VKDNN_RMS_MODE_ROW_REDUCE)
         {
             for (uint r = lane; r < p.rows; r += 64)
             {
                 uint i = r * p.width + row;
                 float dy = b[VKDNN_INDEX(p.offsets[1] + i)], v = a[VKDNN_INDEX(p.offsets[0] + i)];
-                if (mode == 1) { v *= d[VKDNN_INDEX(p.offsets[3] + r)]; }
+                if (mode == VKDNN_RMS_MODE_SCALED_FORWARD) { v *= d[VKDNN_INDEX(p.offsets[3] + r)]; }
                 sum += vec2(v * dy, dy);
             }
             sum = reducePair(sum, lane);
             if (lane == 0)
             {
                 c[VKDNN_INDEX(p.offsets[2] + row)] = sum.x;
-                if (mode == 6) { d[VKDNN_INDEX(p.offsets[3] + row)] = sum.y; }
+                if (mode == VKDNN_RMS_MODE_ROW_REDUCE) { d[VKDNN_INDEX(p.offsets[3] + row)] = sum.y; }
             }
             return;
         }
-        if (mode == 2 || mode == 5)
+        if (mode == VKDNN_RMS_MODE_STANDARD_BACKWARD || mode == VKDNN_RMS_MODE_RESIDUAL_BACKWARD)
         {
             for (uint j = lane; j < p.width; j += 64)
             {
                 float v = a[VKDNN_INDEX(p.offsets[0] + base + j)] * b[VKDNN_INDEX(p.offsets[1] + j)];
-                if (mode == 5) { v += d[VKDNN_INDEX(p.offsets[3] + j)]; }
+                if (mode == VKDNN_RMS_MODE_RESIDUAL_BACKWARD) { v += d[VKDNN_INDEX(p.offsets[3] + j)]; }
                 c[VKDNN_INDEX(p.offsets[2] + base + j)] = v;
             }
             return;
         }
-        if (mode == 0 || mode == 4)
+        if (mode == VKDNN_RMS_MODE_STANDARD_FORWARD || mode == VKDNN_RMS_MODE_RESIDUAL_FORWARD)
         {
             float mean = 0;
-            if (mode == 4)
+            if (mode == VKDNN_RMS_MODE_RESIDUAL_FORWARD)
             {
                 for (uint j = lane; j < p.width; j += 64) { sum.x += a[VKDNN_INDEX(p.offsets[0] + base + j)]; }
                 // Correct the division residual before scaling small centered values.
@@ -98,7 +108,7 @@ void main()
             for (uint j = lane; j < p.width; j += 64)
             {
                 float v = (a[VKDNN_INDEX(p.offsets[0] + base + j)] - mean) * inv;
-                if (mode == 0) { v *= b[VKDNN_INDEX(p.offsets[1] + j)]; }
+                if (mode == VKDNN_RMS_MODE_STANDARD_FORWARD) { v *= b[VKDNN_INDEX(p.offsets[1] + j)]; }
                 c[VKDNN_INDEX(p.offsets[2] + base + j)] = v;
             }
             return;
@@ -108,7 +118,7 @@ void main()
         {
             uint i = base + j;
             float v = c[VKDNN_INDEX(p.offsets[2] + i)], norm = a[VKDNN_INDEX(p.offsets[0] + i)];
-            if (mode == 3) { norm *= inv; }
+            if (mode == VKDNN_RMS_MODE_STANDARD_BACKWARD_NORMALIZED) { norm *= inv; }
             sum += vec2(v, v * norm);
         }
         sum = reducePair(sum, lane) / p.width;
@@ -116,7 +126,7 @@ void main()
         {
             uint i = base + j;
             float norm = a[VKDNN_INDEX(p.offsets[0] + i)], v = c[VKDNN_INDEX(p.offsets[2] + i)];
-            if (mode == 3) { norm *= inv; }
+            if (mode == VKDNN_RMS_MODE_STANDARD_BACKWARD_NORMALIZED) { norm *= inv; }
             else
             {
                 v -= sum.x;
@@ -126,7 +136,7 @@ void main()
         return;
     }
     uint g = gl_GlobalInvocationID.x;
-    if (p.mode == 6)
+    if (p.mode == VKDNN_RMS_MODE_ROW_REDUCE)
     {
         if (g >= p.width) { return; }
         float ds = 0, db = 0;
@@ -141,7 +151,7 @@ void main()
         d[VKDNN_INDEX(p.offsets[3] + g)] = db;
         return;
     }
-    if (p.mode == 1)
+    if (p.mode == VKDNN_RMS_MODE_SCALED_FORWARD)
     {
         if (g >= p.width) { return; }
         float sum = 0;
@@ -156,7 +166,7 @@ void main()
     if (g >= p.rows) { return; }
     uint base = g * p.width;
     float sum = 0;
-    if (p.mode == 0)
+    if (p.mode == VKDNN_RMS_MODE_STANDARD_FORWARD)
     {
         for (uint j = 0; j < p.width; ++j)
         {
@@ -168,7 +178,7 @@ void main()
         for (uint j = 0; j < p.width; ++j) { c[VKDNN_INDEX(p.offsets[2] + base + j)] = a[VKDNN_INDEX(p.offsets[0] + base + j)] * inv * b[VKDNN_INDEX(p.offsets[1] + j)]; }
         return;
     }
-    if (p.mode == 4)
+    if (p.mode == VKDNN_RMS_MODE_RESIDUAL_FORWARD)
     {
         float mean = 0;
         for (uint j = 0; j < p.width; ++j) { mean += a[VKDNN_INDEX(p.offsets[0] + base + j)]; }
@@ -183,12 +193,12 @@ void main()
         for (uint j = 0; j < p.width; ++j) { c[VKDNN_INDEX(p.offsets[2] + base + j)] = (a[VKDNN_INDEX(p.offsets[0] + base + j)] - mean) * inv; }
         return;
     }
-    if (p.mode == 5)
+    if (p.mode == VKDNN_RMS_MODE_RESIDUAL_BACKWARD)
     {
         for (uint j = 0; j < p.width; ++j) { c[VKDNN_INDEX(p.offsets[2] + base + j)] = a[VKDNN_INDEX(p.offsets[0] + base + j)] * b[VKDNN_INDEX(p.offsets[1] + j)] + d[VKDNN_INDEX(p.offsets[3] + j)]; }
         return;
     }
-    if (p.mode == 7)
+    if (p.mode == VKDNN_RMS_MODE_STATS)
     {
         float dot = 0;
         for (uint j = 0; j < p.width; ++j)
@@ -205,7 +215,7 @@ void main()
         }
         return;
     }
-    if (p.mode == 2)
+    if (p.mode == VKDNN_RMS_MODE_STANDARD_BACKWARD)
     {
         for (uint j = 0; j < p.width; ++j) { c[VKDNN_INDEX(p.offsets[2] + base + j)] = a[VKDNN_INDEX(p.offsets[0] + base + j)] * b[VKDNN_INDEX(p.offsets[1] + j)]; }
         return;

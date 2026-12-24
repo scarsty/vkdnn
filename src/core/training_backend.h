@@ -119,7 +119,7 @@ static constexpr vkdnn::ShaderBinary dropoutBackward128Spirv[] = { dropoutBackwa
 
 enum BatchStage : uint32_t
 {
-    BatchStatsPartial = 1,
+    BatchStatsPartial = 0,
     BatchStatsMerge,
     BatchTrainApply,
     BatchGradPartial,

@@ -1,5 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+const uint VKDNN_GEMM_BATCH_STRIP_WIDE_TILE = 1u;
+
 #include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
@@ -120,7 +122,7 @@ void wideTile()
 }
 void main()
 {
-    if (mode == 1) { wideTile(); }
+    if (mode == VKDNN_GEMM_BATCH_STRIP_WIDE_TILE) { wideTile(); }
     else
     {
         squareTile();
