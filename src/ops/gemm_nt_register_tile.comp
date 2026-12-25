@@ -20,13 +20,13 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint betaZero = GEMM_NT_REGISTER_DEFAULT;
-layout(constant_id = 1) const uint fixed_depth = 1;
+layout(constant_id = 1) const uint fixed_depth = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_DEPTH_DEFAULT;
 uint depthValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_depth : p.k; }
-layout(constant_id = 2) const uint fixed_lda = 1;
+layout(constant_id = 2) const uint fixed_lda = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_LDA_DEFAULT;
 uint ldaValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_lda : p.lda; }
-layout(constant_id = 3) const uint fixed_ldb = 1;
+layout(constant_id = 3) const uint fixed_ldb = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_LDB_DEFAULT;
 uint ldbValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_ldb : p.ldb; }
-layout(constant_id = 4) const uint fixed_ldc = 1;
+layout(constant_id = 4) const uint fixed_ldc = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_LDC_DEFAULT;
 uint ldcValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_ldc : p.ldc; }
 shared vec4 tileA[32][betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 8 : 16];
 shared vec4 tileB[32][betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 24 : 16];

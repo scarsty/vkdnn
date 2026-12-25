@@ -3,7 +3,7 @@
 #include "indexing.glsl"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint partitions = 5;
+layout(constant_id = 0) const uint partitions = SPECIALIZATION_GEMM_NT_SPLIT_PANEL_PARTITIONS_DEFAULT;
 
 const uint sharedDepth = 16;
 const uint rowVectors = 32;

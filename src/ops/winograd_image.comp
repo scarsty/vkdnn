@@ -4,8 +4,9 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint stage = WINOGRAD_IMAGE_BASE;
-const uint path = stage >= WINOGRAD_IMAGE_FILTER ? stage - 3u : stage;
+layout(constant_id = 0) const uint stage = WINOGRAD_IMAGE_INPUT;
+const bool groupedRoute = stage >= WINOGRAD_IMAGE_GROUP_INPUT;
+const uint path = groupedRoute ? stage - WINOGRAD_IMAGE_GROUP_INPUT + WINOGRAD_IMAGE_INPUT : stage;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
 layout(binding = 2, std430) buffer Output { float y[]; };
@@ -59,18 +60,14 @@ void main()
 {
     uint id = (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y) * 64 + gl_LocalInvocationID.x;
     uint pitch = p.groups, inputs = p.fc, outputs = p.mode, tw = extent(p.ow, p.dw), tiles = tw * extent(p.oh, p.dh);
-    uint groups = stage >= WINOGRAD_IMAGE_FILTER ? p.sh : 1;
+    uint groups = groupedRoute ? p.sh : 1;
     uint plane = pitch * inputs;
-    if (path == 2)
+    if (path == WINOGRAD_IMAGE_FILTER)
     {
         plane = inputs * outputs;
     }
-    if (path == 3)
-    {
-        plane = pitch * p.k;
-    }
     uint group = 0;
-    if (stage >= WINOGRAD_IMAGE_FILTER)
+    if (groupedRoute)
     {
         // Group is the inner batch index in all 36 matrix products.
         group = id / plane;
@@ -83,7 +80,7 @@ void main()
     uint index = id % pitch, ch = id / pitch, batch = index / tiles, local = index % tiles;
     uint row = origin(local / tw, p.dh), col = origin(local % tw, p.dw);
     uint offset = pitch * inputs * 36 * groups, outStart = offset + inputs * outputs * 36 * groups;
-    if (path == 1)
+    if (path == WINOGRAD_IMAGE_INPUT)
     {
         if (id >= pitch * inputs)
         {
@@ -119,7 +116,7 @@ void main()
         }
         return;
     }
-    if (path == 2)
+    if (path == WINOGRAD_IMAGE_FILTER)
     {
         if (id >= inputs * outputs)
         {

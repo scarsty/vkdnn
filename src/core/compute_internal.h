@@ -221,7 +221,7 @@ namespace vkdnn
 {
 inline bool phaseWinogradGeometry(const ConvolutionParams& p)
 {
-    return p.c >= 1 && p.c <= 3 && p.fc == p.c && p.groups == 1 && p.mode == 1
+    return p.c >= 1 && p.c <= 3 && p.fc == p.c && p.groups == 1 && p.mode == VKDNN_CROSS_CORRELATION
         && p.kh == 5 && p.kw == 5 && p.ph == 2 && p.pw == 2 && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1
         && p.oh % 8 == 0 && p.ow % 16 == 0 && p.h == 2ull * p.oh && p.w == 2ull * p.ow;
 }

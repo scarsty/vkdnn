@@ -82,7 +82,7 @@ void main()
 // fc is the padded tile count. Zero-fill the last block before reduction.
 uint extent(uint n, uint d) { return n / (4 * d) * d + min(n % (4 * d), d); }
 uint origin(uint a, uint d) { return a / d * (4 * d) + a % d; }
-layout(constant_id = 0) const uint unit = 0;
+layout(constant_id = 0) const uint unit = WINOGRAD_IMAGE_INPUT;
 void main()
 {
     uint linear = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64 + gl_LocalInvocationID.x;

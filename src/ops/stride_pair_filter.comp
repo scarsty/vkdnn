@@ -15,7 +15,7 @@ layout(push_constant) uniform Params
 }
 p;
 // One quartet holds a complete 2 by 2 filter or one row of a 4 by 4 filter.
-layout(constant_id = 0) const uint path = 1;
+layout(constant_id = 0) const uint path = STRIDE_PAIR_FILTER_BASE;
 layout(binding = 3) readonly buffer Partial { vec4 partial[]; };
 shared vec4 tileA[32][16];
 shared vec4 tileB[32][16];
@@ -23,7 +23,7 @@ shared vec4 tileB[32][16];
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
-    if (path == 3)
+    if (path == STRIDE_PAIR_FILTER_TAIL)
     {
         uint idx = gl_WorkGroupID.x * 128 + lane;
         if (idx >= p.count / 4)
@@ -85,7 +85,7 @@ void main()
     for (uint base = split * span; base < stop; base++)
     {
         uint pos = base * 32 + loadK * 4, batch = pos / area, linear = pos % area;
-        if (path == 1)
+        if (path == STRIDE_PAIR_FILTER_BASE)
         {
             uint row = linear / p.ow * 2, col = linear % p.ow * 2;
             uint ic = feature + loadCoordinate;
@@ -164,7 +164,8 @@ void main()
         uint outChannel = colGroup + 8 * kLane + i;
         if (outChannel < p.k)
         {
-            c[VKDNN_INDEX((split * p.k + outChannel) * (path == 1 ? p.c : p.c * 4) + feature + quartet)] = sums[i];
+            const uint outputStride = path == STRIDE_PAIR_FILTER_BASE ? p.c : p.c * 4;
+            c[VKDNN_INDEX((split * p.k + outChannel) * outputStride + feature + quartet)] = sums[i];
         }
     }
 }

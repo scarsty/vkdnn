@@ -32,7 +32,7 @@ struct ConvolutionRoutes
     // nan carries the internal algorithm selector for convolution.
     bool panel() const
     {
-        if (!preserveFloat32 || p.alpha == 0 || p.mode != 1) { return false; }
+        if (!preserveFloat32 || p.alpha == 0 || p.mode != VKDNN_CROSS_CORRELATION) { return false; }
         if (p.op == uint32_t(ConvolutionOperation::Forward)) { return p.nan <= uint32_t(CONV_ALGO_FORWARD_LOCAL); }
         return (p.op == uint32_t(ConvolutionOperation::BackwardData) || p.op == uint32_t(ConvolutionOperation::BackwardFilter))
             && (p.nan == uint32_t(CONV_ALGO_DIRECT) || p.nan == uint32_t(CONV_ALGO_GATHER));

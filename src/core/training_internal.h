@@ -7,11 +7,11 @@ namespace vkdnn
 {
 enum Operation : uint32_t
 {
-    BatchTrain = TRAIN_NORM_OP_BATCH_TRAIN,
-    BatchInference = TRAIN_NORM_OP_BATCH_INFERENCE,
-    BatchBackward = TRAIN_NORM_OP_BATCH_BACKWARD,
-    GroupForward = TRAIN_NORM_OP_GROUP_FORWARD,
-    GroupBackward = TRAIN_NORM_OP_GROUP_BACKWARD,
+    BatchTrain = TRAIN_OPERATION_BATCH_TRAIN,
+    BatchInference = TRAIN_OPERATION_BATCH_INFERENCE,
+    BatchBackward = TRAIN_OPERATION_BATCH_BACKWARD,
+    GroupForward = TRAIN_OPERATION_GROUP_FORWARD,
+    GroupBackward = TRAIN_OPERATION_GROUP_BACKWARD,
     LrnForward = TRAIN_OPERATION_LRN_FORWARD,
     LrnBackward = TRAIN_OPERATION_LRN_BACKWARD,
     DropoutForward = TRAIN_OPERATION_DROPOUT_FORWARD,

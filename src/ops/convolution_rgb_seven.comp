@@ -18,13 +18,13 @@ p;
 
 shared float patchValues[1760];
 shared float filterValues[64][49];
-layout(constant_id = 0) const uint direction = 1;
+layout(constant_id = 0) const uint direction = RGB_SEVEN_FORWARD;
 shared float gradValues[16][64];
 // 1 forward, 2 input gradient (one 2x2 cell per lane), 3 partial filter gradients,
 // 4 reduction. Only the final store applies alpha and beta.
 void main()
 {
-    if (direction == 4)
+    if (direction == RGB_SEVEN_REDUCE)
     {
         uint lane = gl_LocalInvocationIndex;
         uint i = gl_WorkGroupID.x * 16 + lane % 16;
@@ -50,7 +50,7 @@ void main()
         }
         return;
     }
-    if (direction == 3)
+    if (direction == RGB_SEVEN_PARTIAL)
     {
         uint lane = gl_LocalInvocationIndex;
         uint ch = gl_WorkGroupID.y % 3, firstK = gl_WorkGroupID.y / 3 * 64, part = gl_WorkGroupID.x;
@@ -98,7 +98,7 @@ void main()
         }
         return;
     }
-    if (direction == 2)
+    if (direction == RGB_SEVEN_DX)
     {
         uint lane = gl_LocalInvocationIndex;
         uint cols = (p.ow + 15) / 16;

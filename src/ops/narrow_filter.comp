@@ -16,14 +16,14 @@ layout(push_constant) uniform Params
 p;
 // Each feature represents three horizontal taps of one filter row.
 layout(binding = 3) readonly buffer Partial { float partial[]; };
-layout(constant_id = 0) const uint path = 1;
+layout(constant_id = 0) const uint path = NARROW_PATH_FILTER;
 shared vec4 tileA[16][32];
 shared vec4 tileB[16][8];
 
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
-    if (path == 2)
+    if (path == NARROW_PATH_MERGE)
     {
         uint idx = gl_WorkGroupID.x * 128 + lane;
         if (idx >= p.count)

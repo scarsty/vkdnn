@@ -14,7 +14,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint geometry = 0x03311;
+layout(constant_id = 0) const uint geometry = SPECIALIZATION_POOL_GRADIENT_TILE_GEOMETRY_DEFAULT;
 const uint sh = geometry & 15, sw = (geometry >> 4) & 15;
 const uint kh = (geometry >> 8) & 15, kw = (geometry >> 12) & 15;
 const uint mode = (geometry >> 16) & 3;

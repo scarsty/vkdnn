@@ -17,7 +17,7 @@ layout(push_constant) uniform Parameters
 }
 p;
 
-layout(constant_id = 0) const uint rawVariant = 0;
+layout(constant_id = 0) const uint rawVariant = GEMM_BATCH_PANEL_ROUTE_A;
 const uint variant = rawVariant;
 shared vec4 leftPanel[32][9];
 shared vec4 rightPanel[32][9];

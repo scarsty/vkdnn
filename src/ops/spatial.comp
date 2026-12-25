@@ -63,7 +63,7 @@ uint reflectIndex(uint i, uint pad, uint width)
     }
     return i;
 }
-layout(constant_id = 0) const uint vectorOp = 0;
+layout(constant_id = 0) const uint vectorOp = SPATIAL_VECTOR_DEFAULT;
 layout(binding = 0, std430) readonly buffer VecInput { vec4 inputVec[]; };
 layout(binding = 1, std430) buffer VecOutput { vec4 outputVec[]; };
 layout(binding = 2, std430) buffer VecTable { vec4 tableVec[]; };

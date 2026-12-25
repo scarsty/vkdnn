@@ -15,7 +15,7 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
+layout(constant_id = 0) const uint betaZero = GEMM_BETA_DEFAULT;
 
 shared vec4 tileA[32][32];
 shared vec4 tileB[32][32];
@@ -93,7 +93,7 @@ void main()
                         sum[z] = j == 0 ? sums[4 * v + z][i] : upper[4 * v + z][i];
                     }
                     precise vec4 val = p.alpha * sum;
-                    if (betaZero == 0)
+                    if (betaZero == GEMM_BETA_DEFAULT)
                     {
                         val += p.beta * c[VKDNN_INDEX(idx)];
                     }
@@ -106,7 +106,7 @@ void main()
                 {
                     uint idx = p.cOffset / 4 + x + y * ldc;
                     precise float val = p.alpha * (j == 0 ? sums[16][i] : upper[16][i]);
-                    if (betaZero == 0)
+                    if (betaZero == GEMM_BETA_DEFAULT)
                     {
                         val += p.beta * c[VKDNN_INDEX(idx)][rowLane % 4];
                     }

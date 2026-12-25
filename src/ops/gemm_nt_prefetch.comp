@@ -15,7 +15,7 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint panel = 128;
+layout(constant_id = 0) const uint panel = SPECIALIZATION_GEMM_NT_PREFETCH_PANEL_DEFAULT;
 const uint N = panel & 255u;
 // Each lane keeps two groups of four rows in registers. Stage the next
 // reduction slab while the current slab is consumed from shared memory.

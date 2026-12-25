@@ -3,15 +3,15 @@
 #include "indexing.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint sourceWidth = 1;
-layout(constant_id = 1) const uint sourceHeight = 1;
-layout(constant_id = 2) const uint gradientWidth = 1;
-layout(constant_id = 3) const uint gradientHeight = 1;
-layout(constant_id = 4) const uint inputs = 1;
-layout(constant_id = 5) const uint outputs = 1;
-layout(constant_id = 6) const uint padH = 1;
-layout(constant_id = 7) const uint padW = 1;
-layout(constant_id = 8) const uint batches = 1;
+layout(constant_id = 0) const uint sourceWidth = SPECIALIZATION_CONVOLUTION_DW_PAIRED_SOURCEWIDTH_DEFAULT;
+layout(constant_id = 1) const uint sourceHeight = SPECIALIZATION_CONVOLUTION_DW_PAIRED_SOURCEHEIGHT_DEFAULT;
+layout(constant_id = 2) const uint gradientWidth = SPECIALIZATION_CONVOLUTION_DW_PAIRED_GRADIENTWIDTH_DEFAULT;
+layout(constant_id = 3) const uint gradientHeight = SPECIALIZATION_CONVOLUTION_DW_PAIRED_GRADIENTHEIGHT_DEFAULT;
+layout(constant_id = 4) const uint inputs = SPECIALIZATION_CONVOLUTION_DW_PAIRED_INPUTS_DEFAULT;
+layout(constant_id = 5) const uint outputs = SPECIALIZATION_CONVOLUTION_DW_PAIRED_OUTPUTS_DEFAULT;
+layout(constant_id = 6) const uint padH = SPECIALIZATION_CONVOLUTION_DW_PAIRED_PADH_DEFAULT;
+layout(constant_id = 7) const uint padW = SPECIALIZATION_CONVOLUTION_DW_PAIRED_PADW_DEFAULT;
+layout(constant_id = 8) const uint batches = SPECIALIZATION_CONVOLUTION_DW_PAIRED_BATCHES_DEFAULT;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
 layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };

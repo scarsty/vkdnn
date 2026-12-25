@@ -28,7 +28,7 @@ float thresholdSign(float value, float magnitude, float threshold)
     return 0.0;
 }
 
-layout(constant_id = 0) const uint vectorOp = 0;
+layout(constant_id = 0) const uint vectorOp = BASIC_TRAINING_VECTOR_SCALAR;
 layout(std430, binding = 0) readonly buffer A4 { vec4 a4[]; };
 layout(std430, binding = 1) buffer B4 { vec4 b4[]; };
 layout(std430, binding = 2) buffer C4 { vec4 c4[]; };
@@ -45,7 +45,7 @@ void main()
         }
         vec4 x = a4[VKDNN_INDEX(p.offset[0] / 4 + i)];
         uint index = p.offset[1] / 4 + i;
-        if (vectorOp == 2u)
+        if (vectorOp == BASIC_TRAINING_VECTOR_ADD_NUMBER)
         {
             b4[VKDNN_INDEX(index)] = p.alpha + x * p.beta;
         }

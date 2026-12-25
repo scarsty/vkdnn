@@ -16,15 +16,14 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint spec = 16;
-// 128 and 129 are unit-stride tiles. 133 expands dY and 138 reduces paired filters.
-// 141 and 145 handle up to eight input gradients per group at strides two and one.
-// 144, 148 and 152 compute 24, 16 and 8 forward filters.
-const uint width = spec / 4;
-const uint direction = spec % 4;
-shared float tile[spec >= 128 ? 1 : 4 * 324];
-shared float filterTile[spec >= 128 ? 1 : 144];
-shared vec3 tmp[(spec == 138 || spec == 142) ? 512 : 128];
+layout(constant_id = 0) const uint route = GROUP_PLANE_BASE;
+const bool tiledRoute = route == GROUP_PLANE_TILED || route == GROUP_PLANE_DX_STRIDE2
+    || route == GROUP_PLANE_DX_STRIDE2_EXPANDED || route == GROUP_PLANE_DX_STRIDE1 || route == GROUP_PLANE_FORWARD_8
+    || route == GROUP_PLANE_FORWARD_16 || route == GROUP_PLANE_FORWARD_24 || route == GROUP_PLANE_DX_PAIR;
+const bool pairRoute = route == GROUP_PLANE_FILTER_PAIR || route == GROUP_PLANE_FILTER_PAIR_WIDE;
+shared float tile[tiledRoute ? 1 : 4 * 324];
+shared float filterTile[tiledRoute ? 1 : 144];
+shared vec3 tmp[pairRoute ? 512 : 128];
 void store(uint i, float v)
 {
     precise float val = p.alpha * v;
@@ -35,23 +34,25 @@ void store(uint i, float v)
     y[VKDNN_INDEX(p.cOffset + i)] = val;
 }
 // Two-channel input gradients cover a taller spatial tile.
-const uint laneChannels = spec == 153 ? 2 : 8;
+const uint laneChannels = route == GROUP_PLANE_DX_PAIR ? 2 : 8;
 const uint lanePositions = 128 / laneChannels;
 const uint tileWidth = 16, tileHeight = lanePositions / 4;
-const uint forwardSpan = 32u - 16u * uint(spec == 148) - 8u * uint(spec == 144);
-const uint outputChannels = (spec == 141 || spec == 145 || spec == 152 || spec == 153) ? laneChannels : forwardSpan;
+const uint forwardSpan = 32u - 16u * uint(route == GROUP_PLANE_FORWARD_16) - 8u * uint(route == GROUP_PLANE_FORWARD_24);
+const uint outputChannels = (route == GROUP_PLANE_DX_STRIDE2 || route == GROUP_PLANE_DX_STRIDE1
+    || route == GROUP_PLANE_FORWARD_8 || route == GROUP_PLANE_DX_PAIR) ? laneChannels : forwardSpan;
 // Each spatial block shares a one-pixel halo and up to 32 output filters.
 const uint rowPitch = tileWidth + 2;
 const uint plane = rowPitch * (tileHeight + 2);
-shared float pixels[spec >= 128 && spec != 138 && spec != 142 ? 4 * plane : 1];
-shared float coeff[spec >= 128 && spec != 138 && spec != 142 ? 36 * (outputChannels + 1) : 1];
+shared float pixels[tiledRoute ? 4 * plane : 1];
+shared float coeff[tiledRoute ? 36 * (outputChannels + 1) : 1];
 void tiled()
 {
     uint lane = gl_LocalInvocationID.x;
+    const uint direction = p.op;
     uint nx = (p.w + tileWidth - 1) / tileWidth;
     uint left = gl_WorkGroupID.x % nx * tileWidth, top = gl_WorkGroupID.x / nx * tileHeight;
-    uint depth = direction == 0 ? p.fc : p.k / p.groups;
-    uint outputs = direction == 0 ? p.k / p.groups : p.fc;
+    uint depth = direction == CONVOLUTION_FORWARD ? p.fc : p.k / p.groups;
+    uint outputs = direction == CONVOLUTION_FORWARD ? p.k / p.groups : p.fc;
     uint blocks = (outputs + outputChannels - 1) / outputChannels;
     uint imageGroup = gl_WorkGroupID.y / blocks;
     uint channel = gl_WorkGroupID.y % blocks * outputChannels;
@@ -69,14 +70,14 @@ void tiled()
             float val = 0;
             if (ic < depth && y0 < p.h && x0 < p.w)
             {
-                if (spec == 133 || spec == 141)
+                if (route == GROUP_PLANE_DX_STRIDE2_EXPANDED || route == GROUP_PLANE_DX_STRIDE2)
                 {
                     if (((y0 | x0) & 1) == 0) { val = w[VKDNN_INDEX(p.bOffset + ((imageGroup * depth + ic) * p.oh + y0 / 2) * p.ow + x0 / 2)]; }
                 }
                 else
                 {
                     uint index = ((imageGroup * depth + ic) * p.h + y0) * p.w + x0;
-                    val = direction == 0 ? x[VKDNN_INDEX(p.aOffset + index)] : w[VKDNN_INDEX(p.bOffset + index)];
+                    val = direction == CONVOLUTION_FORWARD ? x[VKDNN_INDEX(p.aOffset + index)] : w[VKDNN_INDEX(p.bOffset + index)];
                 }
             }
             pixels[idx] = val;
@@ -88,7 +89,7 @@ void tiled()
             if (channel + local < outputs && ic < depth)
             {
                 uint dst = channel + local;
-                if (direction == 0) { val = w[VKDNN_INDEX(p.bOffset + ((group * outputs + dst) * depth + ic) * 9 + tap)]; }
+                if (direction == CONVOLUTION_FORWARD) { val = w[VKDNN_INDEX(p.bOffset + ((group * outputs + dst) * depth + ic) * 9 + tap)]; }
                 else
                 {
                     val = x[VKDNN_INDEX(p.aOffset + ((group * depth + ic) * outputs + dst) * 9 + 8 - tap)];
@@ -130,7 +131,7 @@ void filterPair()
     uint channel = ch / (p.k / p.groups) * p.fc + ci;
     vec3 sums[4];
     [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = vec3(0); }
-    if (spec == 142)
+    if (route == GROUP_PLANE_FILTER_PAIR_WIDE)
     {
         // Each lane covers four adjacent sites. Load the halo once for all three taps.
         for (uint i = lane * 4; i < p.n * area; i += 512)
@@ -191,18 +192,20 @@ void filterPair()
 }
 void main()
 {
-    if ((spec == 138 || spec == 142))
+    if (pairRoute)
     {
         filterPair();
         return;
     }
-    if (spec >= 128)
+    if (tiledRoute)
     {
         tiled();
         return;
     }
     uint lane = gl_LocalInvocationIndex, area = p.w * p.h;
-    if (direction == 2)
+    const uint width = p.fc;
+    const uint direction = p.op;
+    if (direction == CONVOLUTION_BACKWARD_FILTER)
     {
         uint ch = gl_WorkGroupID.y;
         uint ky = gl_WorkGroupID.x % 3, ci = gl_WorkGroupID.x / 3;
@@ -258,7 +261,7 @@ void main()
             if (col < p.w && row < p.h)
             {
                 uint idx = (origin / width * width + base + i / 324) * area + row * p.w + col;
-                val = direction == 0 ? x[VKDNN_INDEX(p.aOffset + idx)] : w[VKDNN_INDEX(p.bOffset + idx)];
+                val = direction == CONVOLUTION_FORWARD ? x[VKDNN_INDEX(p.aOffset + idx)] : w[VKDNN_INDEX(p.bOffset + idx)];
             }
             tile[i] = val;
         }
@@ -267,7 +270,7 @@ void main()
             uint ch = i / 36, k = i / 9 % 4, tap = i % 9;
             uint fi = ((firstK + k) * width + base + ch) * 9 + tap;
             uint bi = ((firstK / width * width + base + ch) * width + firstK % width + k) * 9 + 8 - tap;
-            filterTile[i] = direction == 0 ? w[VKDNN_INDEX(p.bOffset + fi)] : x[VKDNN_INDEX(p.aOffset + bi)];
+            filterTile[i] = direction == CONVOLUTION_FORWARD ? w[VKDNN_INDEX(p.bOffset + fi)] : x[VKDNN_INDEX(p.aOffset + bi)];
         }
         barrier();
         [[unroll]] for (uint i = 0; i < 36; ++i)

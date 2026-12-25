@@ -294,12 +294,12 @@ float realPower(float base, float e)
     return negative && odd ? -result : result;
 }
 layout(binding=1,std430) buffer BlockOutput { vec2 py2[]; };
-layout(constant_id=0) const uint vectorMode=0;
+layout(constant_id=0) const uint vectorMode=POWER_VECTOR_SCALAR;
 layout(binding=0,std430) readonly buffer PowerInput { vec4 px[]; };
 layout(binding=1,std430) buffer PowerOutput { vec4 py[]; };
 void main()
 {
- if(vectorMode==2){
+ if(vectorMode==POWER_VECTOR_PAIR){
  uint i=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64+gl_LocalInvocationIndex;
  if(i>=p.count/8)return;
  uint tiles=p.oh*p.ow,plane=i/(tiles/2),pair=i-plane*(tiles/2);
@@ -313,7 +313,7 @@ void main()
  py2[VKDNN_INDEX(base+tiles+tiles/2)]=hi.yw;
  return;
  }
- if(vectorMode!=0){
+ if(vectorMode!=POWER_VECTOR_SCALAR){
  uint j=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64+gl_LocalInvocationIndex;
  if(j>=p.count/4)return;
  vec4 value=px[VKDNN_INDEX(p.xOffset/4+j)]+p.beta;

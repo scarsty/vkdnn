@@ -18,12 +18,12 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint inputWidth = 64;
-layout(constant_id = 1) const uint inputHeight = 64;
-layout(constant_id = 2) const uint outputWidth = 64;
-layout(constant_id = 3) const uint outputHeight = 64;
-layout(constant_id = 4) const uint inputChannels = 64;
-layout(constant_id = 5) const uint outputChannels = 64;
+layout(constant_id = 0) const uint inputWidth = SPECIALIZATION_CONVOLUTION_DX_STRIDE_PACKED_PHASE_INPUTWIDTH_DEFAULT;
+layout(constant_id = 1) const uint inputHeight = SPECIALIZATION_CONVOLUTION_DX_STRIDE_PACKED_PHASE_INPUTHEIGHT_DEFAULT;
+layout(constant_id = 2) const uint outputWidth = SPECIALIZATION_CONVOLUTION_DX_STRIDE_PACKED_PHASE_OUTPUTWIDTH_DEFAULT;
+layout(constant_id = 3) const uint outputHeight = SPECIALIZATION_CONVOLUTION_DX_STRIDE_PACKED_PHASE_OUTPUTHEIGHT_DEFAULT;
+layout(constant_id = 4) const uint inputChannels = SPECIALIZATION_CONVOLUTION_DX_STRIDE_PACKED_PHASE_INPUTCHANNELS_DEFAULT;
+layout(constant_id = 5) const uint outputChannels = SPECIALIZATION_CONVOLUTION_DX_STRIDE_PACKED_PHASE_OUTPUTCHANNELS_DEFAULT;
 const uint channels = 32, sites = 32, panel = 32;
 shared vec2 coefficients[2 * panel * channels / 2];
 shared vec4 gradients[2 * panel * (sites / 4)];

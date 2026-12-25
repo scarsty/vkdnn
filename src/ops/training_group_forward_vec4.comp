@@ -18,7 +18,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint retain = 0;
+layout(constant_id = 0) const uint retain = TRAIN_INFERENCE_ALIGNED;
 shared float sums[128];
 
 float reduceSum(vec4 sum, uint lane)

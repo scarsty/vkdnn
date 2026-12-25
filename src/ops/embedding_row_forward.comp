@@ -14,7 +14,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id=0) const uint wide=0;
+layout(constant_id=0) const uint wide=EMBEDDING_ROW_SCALAR;
 layout(binding=0,std430) readonly buffer WideInput { uvec4 vi[]; };
 layout(binding=2,std430) writeonly buffer WideOutput { uvec4 vo[]; };
 void main()

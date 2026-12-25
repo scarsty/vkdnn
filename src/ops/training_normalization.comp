@@ -50,7 +50,7 @@ vec2 statistics(uint owner, uint lane)
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = owner * p.inner + j;
-        if (p.op != TRAIN_NORM_OP_GROUP_FORWARD) { i = batchIndex(owner, j); }
+        if (p.op != TRAIN_OPERATION_GROUP_FORWARD) { i = batchIndex(owner, j); }
         sum.x += a[VKDNN_INDEX(p.offset[0] + i)];
     }
     float mean = reducePair(sum, lane).x / float(p.inner);
@@ -58,7 +58,7 @@ vec2 statistics(uint owner, uint lane)
     for (uint j = lane; j < p.inner; j += 64)
     {
         uint i = owner * p.inner + j;
-        if (p.op != TRAIN_NORM_OP_GROUP_FORWARD) { i = batchIndex(owner, j); }
+        if (p.op != TRAIN_OPERATION_GROUP_FORWARD) { i = batchIndex(owner, j); }
         float delta = a[VKDNN_INDEX(p.offset[0] + i)] - mean;
         sum.x += delta * delta;
     }
@@ -232,7 +232,7 @@ void batchStatsMerge(uint k, uint lane)
         uint stats = batchChannelStats() + 2 * k;
         b[VKDNN_INDEX(stats)] = mean;
         b[VKDNN_INDEX(stats + 1)] = inv;
-        if (p.op == TRAIN_NORM_OP_BATCH_TRAIN)
+        if (p.op == TRAIN_OPERATION_BATCH_TRAIN)
         {
             batchRunning(k, vec2(mean, squares));
             if ((p.flags & 2) != 0)
@@ -419,15 +419,15 @@ void main()
         batchSpatial(owner, lane);
         return;
     }
-    if (p.op == TRAIN_NORM_OP_BATCH_INFERENCE)
+    if (p.op == TRAIN_OPERATION_BATCH_INFERENCE)
     {
         batchInference(owner * 64 + lane);
         return;
     }
     if (owner >= p.owners) { return; }
-    if (p.op == TRAIN_NORM_OP_BATCH_TRAIN) { batchTrain(owner, lane); }
-    else if (p.op == TRAIN_NORM_OP_BATCH_BACKWARD) { batchBackward(owner, lane); }
-    else if (p.op == TRAIN_NORM_OP_GROUP_FORWARD) { groupForward(owner, lane); }
+    if (p.op == TRAIN_OPERATION_BATCH_TRAIN) { batchTrain(owner, lane); }
+    else if (p.op == TRAIN_OPERATION_BATCH_BACKWARD) { batchBackward(owner, lane); }
+    else if (p.op == TRAIN_OPERATION_GROUP_FORWARD) { groupForward(owner, lane); }
     // Parameter and data gradients read the same inputs but write disjoint ranges.
     else if (owner < p.channels) { groupBackwardParam(owner, lane); }
     else

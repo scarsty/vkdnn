@@ -14,7 +14,7 @@ layout(push_constant) uniform Params
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint config = 64 | (64 << 11);
+layout(constant_id = 0) const uint config = SOFTMAX_STRIPS_DEFAULT_CONFIG;
 const uint width = config & 2047, parts = (config >> 11) & 127;
 const bool logMode = (config & (1 << 18)) != 0;
 const bool forward = (config & (1 << 19)) != 0;

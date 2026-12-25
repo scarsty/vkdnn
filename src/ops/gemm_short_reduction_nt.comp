@@ -4,7 +4,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint reduction = 1;
+layout(constant_id = 0) const uint reduction = SPECIALIZATION_GEMM_SHORT_REDUCTION_NT_REDUCTION_DEFAULT;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) readonly buffer B { float b[]; };
 layout(binding = 2, std430) buffer C { vec4 c[]; };

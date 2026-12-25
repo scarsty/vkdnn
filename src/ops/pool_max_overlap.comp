@@ -14,7 +14,7 @@ p;
 shared float values[784];
 shared uint winners[784];
 shared float grads[784];
-layout(constant_id = 0) const uint geometry = 0x01010101;
+layout(constant_id = 0) const uint geometry = SPECIALIZATION_POOL_MAX_OVERLAP_GEOMETRY_DEFAULT;
 const uint sh = geometry & 255, sw = (geometry >> 8) & 255, kh = (geometry >> 16) & 255, kw = geometry >> 24;
 void scanWindow(uint plane, uint ox, uint oy, uint part, uint parts, inout float best, inout uint bestIndex)
 {

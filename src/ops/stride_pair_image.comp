@@ -14,14 +14,13 @@ layout(push_constant) uniform Params
     uint op, n, nan;
 }
 p;
-layout(constant_id = 0) const uint path = 1;
+layout(constant_id = 0) const uint path = STRIDE_PAIR_IMAGE_BASE;
 shared vec4 tileA[32][17], tileB[32][16];
 void main()
 {
     uint lane = gl_LocalInvocationID.x, rowLane = lane % 16, colLane = lane / 16;
-    // Paths 1 and 2 pack or scatter disjoint 2 by 2 blocks. Path 3 includes a one-pixel halo.
-    const bool back = path == 2;
-    const bool halo = path == 3;
+    const bool back = path == STRIDE_PAIR_IMAGE_BACKWARD;
+    const bool halo = path == STRIDE_PAIR_IMAGE_HALO;
     uint features = p.c * p.kh * p.kw;
     uint cols = back ? features : p.k, depth = back ? p.k : features;
     uint span = (cols + 63) / 64;

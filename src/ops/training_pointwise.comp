@@ -66,7 +66,7 @@ void main()
     bv[VKDNN_INDEX(dst)] = value;
 }
 #elif defined(TRAINING_LRN_BACKWARD_TILE)
-layout(constant_id = 0) const uint lrnBackwardVariant = 0;
+layout(constant_id = 0) const uint lrnBackwardVariant = TRAIN_POINTWISE_LRN_FORWARD;
 layout(binding = 0, std430) readonly buffer LrnInput { vec4 lrnX[]; };
 layout(binding = 1, std430) readonly buffer LrnOutput { vec4 lrnY[]; };
 layout(binding = 2, std430) readonly buffer LrnOutputGradient { vec4 lrnDy[]; };
@@ -270,7 +270,7 @@ uint dropoutMask(uint word)
 }
 #endif
 #ifdef TRAINING_DROPOUT_BACKWARD_128
-layout(constant_id = 0) const uint alignedVectors = 0;
+layout(constant_id = 0) const uint alignedVectors = TRAIN_INFERENCE_ALIGNED;
 #else
 const uint alignedVectors = 0;
 #endif

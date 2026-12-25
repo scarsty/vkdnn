@@ -16,12 +16,13 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint spec = 51;
-const bool semanticFilterGradient = spec == DEPTHWISE_PLANE_FILTER_GRADIENT;
-const uint taps = semanticFilterGradient ? 3u : (spec % 128) / 16;
-const uint stepSize = 1u + uint(!semanticFilterGradient && spec >= 128);
-const uint dilation = semanticFilterGradient ? 1u : spec % 16 / 3;
-const uint direction = semanticFilterGradient ? 2u : spec % 16 % 3;
+layout(constant_id = 0) const uint route = DEPTHWISE_PLANE_BASE;
+layout(constant_id = 1) const uint taps = SPECIALIZATION_DEPTHWISE_PLANE_TAPS_DEFAULT;
+layout(constant_id = 2) const uint dilation = SPECIALIZATION_DEPTHWISE_PLANE_DILATION_DEFAULT;
+layout(constant_id = 3) const uint direction = CONVOLUTION_FORWARD;
+layout(constant_id = 4) const uint stepRoute = DEPTHWISE_STEP_UNIT;
+const uint stepSize = stepRoute + 1u;
+const bool semanticFilterGradient = direction == CONVOLUTION_BACKWARD_FILTER;
 const uint pad = (taps / 2) * dilation;
 const uint pitch = 16 + 2 * pad;
 shared float tile[pitch * pitch];
@@ -41,13 +42,13 @@ void main()
     uint area = p.w * p.h;
     uint plane = gl_WorkGroupID.y;
     uint ch = plane % p.c;
-    if (stepSize == 2 && direction != 2)
+    if (stepRoute == DEPTHWISE_STEP_STRIDE && direction != CONVOLUTION_BACKWARD_FILTER)
     {
         uint token = gl_GlobalInvocationID.x;
         uint outputs = p.oh * p.ow;
         if (token >= outputs) { return; }
         uint row = token / p.ow * 2, col = token % p.ow * 2;
-        if (direction == 1)
+        if (direction == CONVOLUTION_BACKWARD_DATA)
         {
             // A sampled output owns a clipped 2x2 input cell. Its odd row
             // and column also receive gradients from adjacent output sites.
@@ -95,7 +96,7 @@ void main()
         return;
     }
     // One group accumulates a filter row over all images of a channel.
-    if (direction == 2)
+    if (direction == CONVOLUTION_BACKWARD_FILTER)
     {
         uint outputs = p.oh * p.ow;
         uint parts = gl_NumWorkGroups.x / taps;
@@ -163,7 +164,7 @@ void main()
         if (xx < p.w && yy < p.h)
         {
             uint idx = plane * area + yy * p.w + xx;
-            val = direction == 0 ? x[VKDNN_INDEX(p.aOffset + idx)] : w[VKDNN_INDEX(p.bOffset + idx)];
+            val = direction == CONVOLUTION_FORWARD ? x[VKDNN_INDEX(p.aOffset + idx)] : w[VKDNN_INDEX(p.bOffset + idx)];
         }
         tile[i] = val;
     }
@@ -181,7 +182,7 @@ void main()
         {
             uint idx = (top + a * dilation) * pitch + left + b * dilation;
             uint f = a * taps + b;
-            float wt = direction == 0 ? w[VKDNN_INDEX(p.bOffset + ch * taps * taps + f)] : x[VKDNN_INDEX(p.aOffset + (ch + 1) * taps * taps - 1 - f)];
+            float wt = direction == CONVOLUTION_FORWARD ? w[VKDNN_INDEX(p.bOffset + ch * taps * taps + f)] : x[VKDNN_INDEX(p.aOffset + (ch + 1) * taps * taps - 1 - f)];
             sum = fma(vec2(tile[idx], tile[idx + 8 * pitch]), vec2(wt), sum);
         }
     }

@@ -5,10 +5,12 @@
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint variant = 0;
-const bool transposeA = (variant & 1u) != 0;
-const bool transposeB = (variant & 2u) != 0;
-const bool compact = (variant & 4u) != 0;
+layout(constant_id = 0) const uint variant = SPLIT_NARROW_NORMAL;
+const bool transposeA = variant == SPLIT_NARROW_TRANSPOSE_A || variant == SPLIT_NARROW_TRANSPOSE_AB
+    || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_A || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB;
+const bool transposeB = variant == SPLIT_NARROW_TRANSPOSE_B || variant == SPLIT_NARROW_TRANSPOSE_AB
+    || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_B || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB;
+const bool compact = variant >= SPLIT_NARROW_COMPACT && variant <= SPLIT_NARROW_COMPACT_TRANSPOSE_AB;
 const uint rows = compact ? 32 : 64;
 const uint columns = compact ? 16 : 32;
 const uint depth = 32;
@@ -32,7 +34,7 @@ shared float bTile[depth][columns + 1];
 
 void main()
 {
-    if ((variant & 8u) != 0)
+    if (variant == SPLIT_NARROW_MERGE)
     {
         uint index = gl_GlobalInvocationID.x;
         uint count = p.m * p.n;

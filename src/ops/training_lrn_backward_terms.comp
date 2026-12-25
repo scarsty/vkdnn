@@ -6,7 +6,7 @@
 
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint overwrite = 0;
+layout(constant_id = 0) const uint overwrite = TRAIN_INFERENCE_ALIGNED;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) readonly buffer Output { vec4 y[]; };
 layout(binding = 2, std430) readonly buffer OutputGradient { vec4 dy[]; };

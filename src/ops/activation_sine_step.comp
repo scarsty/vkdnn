@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "shader_constants.h"
-layout(constant_id = 0) const uint quadrantReduction = 0;
+layout(constant_id = 0) const uint quadrantReduction = SINE_REDUCTION_POLYNOMIAL;
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) buffer Output { float y[]; };
@@ -21,7 +21,7 @@ void main()
     float wave;
     // Bin boundaries are sensitive to one ulp. Reduce the rounded angle
     // to [-pi/4, pi/4] and evaluate the FP32 sine or cosine for its quadrant.
-    if (quadrantReduction != 0 && abs(angle) < 32768.0)
+    if (quadrantReduction == SINE_REDUCTION_QUADRANT && abs(angle) < 32768.0)
     {
         float q = roundEven(angle * 0.63661977236758134);
         precise float r = fma(-q, 1.570796251296997, angle);

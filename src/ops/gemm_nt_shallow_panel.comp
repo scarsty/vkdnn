@@ -18,11 +18,11 @@ layout(push_constant) uniform Parameters
 p;
 
 // Packed NT product with complete tiles, alpha one and beta zero.
-layout(constant_id = 0) const uint overwrite = 1;
-layout(constant_id = 1) const uint depth = 16;
-layout(constant_id = 2) const uint lda = 64;
-layout(constant_id = 3) const uint ldb = 64;
-layout(constant_id = 4) const uint ldc = 64;
+layout(constant_id = 0) const uint overwrite = GEMM_NT_SHALLOW_OVERWRITE;
+layout(constant_id = 1) const uint depth = SPECIALIZATION_GEMM_NT_SHALLOW_PANEL_DEPTH_DEFAULT;
+layout(constant_id = 2) const uint lda = SPECIALIZATION_GEMM_NT_SHALLOW_PANEL_LDA_DEFAULT;
+layout(constant_id = 3) const uint ldb = SPECIALIZATION_GEMM_NT_SHALLOW_PANEL_LDB_DEFAULT;
+layout(constant_id = 4) const uint ldc = SPECIALIZATION_GEMM_NT_SHALLOW_PANEL_LDC_DEFAULT;
 shared vec4 tileA[16][16];
 shared vec4 tileB[16][16];
 

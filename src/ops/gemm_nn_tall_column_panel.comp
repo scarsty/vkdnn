@@ -15,7 +15,7 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
+layout(constant_id = 0) const uint betaZero = GEMM_BETA_DEFAULT;
 
 shared vec4 tileA[32][64];
 shared vec4 tileB[32][24];
@@ -110,7 +110,7 @@ void main()
         }
         uint index = p.cOffset / 4 + rowGroup + row + y * ldc;
         precise vec4 val = p.alpha * sums[i], top = p.alpha * upper[i];
-        if (betaZero == 0)
+        if (betaZero == GEMM_BETA_DEFAULT)
         {
             val += p.beta * c[VKDNN_INDEX(index)];
             top += p.beta * c[VKDNN_INDEX(index + 32)];

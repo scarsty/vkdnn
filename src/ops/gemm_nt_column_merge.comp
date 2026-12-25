@@ -12,7 +12,7 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint fullPlanes = 5;
+layout(constant_id = 0) const uint fullPlanes = SPECIALIZATION_GEMM_NT_COLUMN_MERGE_FULLPLANES_DEFAULT;
 // The caller supplies whole 128 x 128 tiles, contiguous C and aligned offsets.
 void main()
 {

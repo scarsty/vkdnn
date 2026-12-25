@@ -186,7 +186,7 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
     }
     size_t xBytes = size_t(xd->count) * 4;
     if (p.op == computeValue(ComputeOperation::SetTensor)) { xBytes = 0; }
-    if ((p.op == 0 || p.op == computeValue(ComputeOperation::Elementwise)) && p.alpha == 0) { xBytes = 0; }
+    if ((p.op == computeValue(ComputeOperation::ActivationForward) || p.op == computeValue(ComputeOperation::Elementwise)) && p.alpha == 0) { xBytes = 0; }
     return mapStatus(runtimeCompute(handle->device, x, xBytes, y, size_t(yd->count) * 4, p, allowExactInPlace));
 }
 vkdnnStatus_t convolutionShape(vkdnnConvolutionDescriptor_t p, vkdnnTensorDescriptor_t x,
@@ -472,23 +472,23 @@ namespace
 template <class Perf>
 vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f,
     vkdnnConvolutionDescriptor_t p, vkdnnTensorDescriptor_t y, const void* first, const void* second,
-    void* destination, uint32_t operation, int requested, int* returned, Perf* results)
+    void* destination, ConvolutionOperation operation, int requested, int* returned, Perf* results)
 {
     return guarded(handle, [&]
         {
             if (requested <= 0 || !returned || !results) { return VKDNN_STATUS_BAD_PARAM; }
             auto status = convolutionOutput(p, x, f, y);
             if (status != VKDNN_STATUS_SUCCESS) { return status; }
-            auto parameters = backwardParams(x, f, p, y, operation);
+            auto parameters = backwardParams(x, f, p, y, uint32_t(operation));
             parameters.count = f->count;
             size_t firstBytes = size_t(x->count) * sizeof(float);
             size_t secondBytes = size_t(y->count) * sizeof(float);
-            if (operation == 0)
+            if (operation == ConvolutionOperation::Forward)
             {
                 parameters.count = y->count;
                 secondBytes = size_t(f->count) * sizeof(float);
             }
-            if (operation == 1)
+            if (operation == ConvolutionOperation::BackwardData)
             {
                 parameters.count = x->count;
                 firstBytes = size_t(f->count) * sizeof(float);
@@ -496,14 +496,15 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
             const float alpha = 1, beta = 0;
             std::vector<std::pair<uint32_t, double>> timings;
             status = backwardExecute(handle, &alpha, &beta, first, firstBytes, second, secondBytes,
-                destination, size_t(parameters.count) * sizeof(float), parameters, nullptr, 0, &timings, operation == 0 && requested == 1);
+                destination, size_t(parameters.count) * sizeof(float), parameters, nullptr, 0, &timings,
+                operation == ConvolutionOperation::Forward && requested == 1);
             if (status != VKDNN_STATUS_SUCCESS) { return status; }
             if (timings.empty()) { return VKDNN_STATUS_NOT_SUPPORTED; }
             // AMD's stride-two 3x3 panel is correct for the tested dense
             // channel range when both channel tiles are at least 16. Keep
             // the precomputed route for smaller tiles because the panel has
             // a known tail error there.
-            if (handle->vendorId == 0x1002 && operation == 0 && parameters.kh == 3 && parameters.kw == 3
+            if (handle->vendorId == 0x1002 && operation == ConvolutionOperation::Forward && parameters.kh == 3 && parameters.kw == 3
                 && parameters.sh == 2 && parameters.sw == 2)
             {
                 const uint32_t preferred = parameters.k >= 16 ? 15 : 23;
@@ -519,7 +520,7 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
                 if (count == requested) { break; }
                 Perf result{};
                 uint32_t algorithm = timing.first;
-                if (operation == 0)
+                if (operation == ConvolutionOperation::Forward)
                 {
                     switch (algorithm)
                     {
@@ -535,30 +536,30 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
                     case CONV_ALGO_POINT_BATCH: algorithm = VKDNN_CONVOLUTION_FWD_ALGO_POINT_BATCH; break;
                     }
                 }
-                else if (algorithm == CONV_ALGO_DIRECT) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER; }
+                else if (algorithm == CONV_ALGO_DIRECT) { algorithm = operation == ConvolutionOperation::BackwardData ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER; }
                 else if (algorithm == CONV_ALGO_DX_GATHER) { algorithm = VKDNN_CONVOLUTION_BWD_DATA_ALGO_0; }
                 else if (algorithm == CONV_ALGO_DW_DIRECT) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0; }
                 else if (algorithm == CONV_ALGO_DX_PACKED) { algorithm = VKDNN_CONVOLUTION_BWD_DATA_ALGO_1; }
                 else if (algorithm == CONV_ALGO_DW_WIDE) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1; }
                 else if (algorithm == CONV_ALGO_DW_SLIM) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3; }
-                else if (algorithm == CONV_ALGO_WINOGRAD) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED; }
-                else if (algorithm == CONV_ALGO_DIRECT_FALLBACK) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER; }
-                else if (algorithm == CONV_ALGO_FFT) { algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT; }
+                else if (algorithm == CONV_ALGO_WINOGRAD) { algorithm = operation == ConvolutionOperation::BackwardData ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_DIRECT_3X3 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED; }
+                else if (algorithm == CONV_ALGO_DIRECT_FALLBACK) { algorithm = operation == ConvolutionOperation::BackwardData ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER; }
+                else if (algorithm == CONV_ALGO_FFT) { algorithm = operation == ConvolutionOperation::BackwardData ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT; }
                 else if (algorithm == CONV_ALGO_FUSED_TRANSFORM)
                 {
-                    algorithm = operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD;
+                    algorithm = operation == ConvolutionOperation::BackwardData ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD;
                 }
-                else if (operation == 2 && algorithm == CONV_ALGO_DW_THREE_TAP8) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8; }
-                else if (operation == 2 && algorithm == CONV_ALGO_DW_THREE_TAP32) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32; }
-                else if (operation == 2 && algorithm == CONV_ALGO_DW_THREE_TAP64) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64; }
-                if (operation == 1 && !dataAlgorithm(static_cast<vkdnnConvolutionBwdDataAlgo_t>(algorithm), x, f, p)) { continue; }
-                if (operation == 2 && !filterAlgorithm(static_cast<vkdnnConvolutionBwdFilterAlgo_t>(algorithm), x, f, p)) { continue; }
+                else if (operation == ConvolutionOperation::BackwardFilter && algorithm == CONV_ALGO_DW_THREE_TAP8) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8; }
+                else if (operation == ConvolutionOperation::BackwardFilter && algorithm == CONV_ALGO_DW_THREE_TAP32) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32; }
+                else if (operation == ConvolutionOperation::BackwardFilter && algorithm == CONV_ALGO_DW_THREE_TAP64) { algorithm = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64; }
+                if (operation == ConvolutionOperation::BackwardData && !dataAlgorithm(static_cast<vkdnnConvolutionBwdDataAlgo_t>(algorithm), x, f, p)) { continue; }
+                if (operation == ConvolutionOperation::BackwardFilter && !filterAlgorithm(static_cast<vkdnnConvolutionBwdFilterAlgo_t>(algorithm), x, f, p)) { continue; }
                 result.algo = static_cast<decltype(result.algo)>(algorithm);
                 result.status = VKDNN_STATUS_SUCCESS;
                 result.time = float(timing.second / 1000);
                 result.determinism = VKDNN_DETERMINISTIC;
-                if (operation != 0 && (algorithm == (operation == 1 ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0)
-                    || (operation == 2 && algorithm == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3))) { result.determinism = VKDNN_NON_DETERMINISTIC; }
+                if (operation != ConvolutionOperation::Forward && (algorithm == (operation == ConvolutionOperation::BackwardData ? VKDNN_CONVOLUTION_BWD_DATA_ALGO_0 : VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0)
+                    || (operation == ConvolutionOperation::BackwardFilter && algorithm == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3))) { result.determinism = VKDNN_NON_DETERMINISTIC; }
                 result.mathType = VKDNN_DEFAULT_MATH;
                 results[count++] = result;
             }
@@ -574,7 +575,7 @@ vkdnnStatus_t vkdnnFindConvolutionForwardAlgorithmEx(vkdnnHandle_t handle,
 {
     (void)workspace;
     (void)workspaceBytes;
-    return findConvolution(handle, x, f, p, y, input, weights, output, 0, requested, returned, results);
+    return findConvolution(handle, x, f, p, y, input, weights, output, ConvolutionOperation::Forward, requested, returned, results);
 }
 vkdnnStatus_t vkdnnFindConvolutionBackwardDataAlgorithmEx(vkdnnHandle_t handle,
     vkdnnFilterDescriptor_t f, const void* weights, vkdnnTensorDescriptor_t y, const void* dy,
@@ -583,7 +584,7 @@ vkdnnStatus_t vkdnnFindConvolutionBackwardDataAlgorithmEx(vkdnnHandle_t handle,
 {
     (void)workspace;
     (void)workspaceBytes;
-    return findConvolution(handle, x, f, p, y, weights, dy, dx, 1, requested, returned, results);
+    return findConvolution(handle, x, f, p, y, weights, dy, dx, ConvolutionOperation::BackwardData, requested, returned, results);
 }
 vkdnnStatus_t vkdnnFindConvolutionBackwardFilterAlgorithmEx(vkdnnHandle_t handle,
     vkdnnTensorDescriptor_t x, const void* input, vkdnnTensorDescriptor_t y, const void* dy,
@@ -592,7 +593,7 @@ vkdnnStatus_t vkdnnFindConvolutionBackwardFilterAlgorithmEx(vkdnnHandle_t handle
 {
     (void)workspace;
     (void)workspaceBytes;
-    return findConvolution(handle, x, f, p, y, input, dy, dw, 2, requested, returned, results);
+    return findConvolution(handle, x, f, p, y, input, dy, dw, ConvolutionOperation::BackwardFilter, requested, returned, results);
 }
 vkdnnStatus_t vkdnnConvolutionBackwardBias(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescriptor_t y,
     const void* dy, const void* beta, vkdnnTensorDescriptor_t b, void* db)
@@ -966,7 +967,7 @@ vkdnnStatus_t vkdnnGetConvolutionForwardWorkspaceSize(vkdnnHandle_t handle, vkdn
                 while (height < uint64_t(x->h) + f->h - 1) { height *= 2; }
                 if (p->sh != 1 || p->sw != 1 || width * height > 1024 || y->count / y->n / y->c > 1024) { return VKDNN_STATUS_NOT_SUPPORTED; }
             }
-            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != VKDNN_CROSS_CORRELATION || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)
                 && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && vkdnn::phaseWinogradGeometry(backwardParams(x, f, p, y, 0)))) { return VKDNN_STATUS_NOT_SUPPORTED; }
             int device;
@@ -1003,7 +1004,7 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
                 while (height < uint64_t(x->h) + f->h - 1) { height *= 2; }
                 if (p->sh != 1 || p->sw != 1 || width * height > 1024 || y->count / y->n / y->c > 1024) { return VKDNN_STATUS_NOT_SUPPORTED; }
             }
-            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != 1 || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if (algo != VKDNN_CONVOLUTION_FWD_ALGO_DIRECT && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED && groupedImage(x, f, p)) && (p->groups != 1 || p->mode != VKDNN_CROSS_CORRELATION || p->dh != 1 || p->dw != 1)) { return VKDNN_STATUS_NOT_SUPPORTED; }
             if ((algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD || algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) && (f->h != 3 || f->w != 3 || p->sh != 1 || p->sw != 1)
                 && !(algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && vkdnn::phaseWinogradGeometry(backwardParams(x, f, p, y, 0)))) { return VKDNN_STATUS_NOT_SUPPORTED; }
             // DIRECT requires no workspace; the optional pointer/size are intentionally unused.

@@ -99,10 +99,10 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint spatialSize = 128;
-layout(constant_id = 1) const uint outputChannels = 1;
-layout(constant_id = 2) const uint reduction = 1;
-layout(constant_id = 3) const uint transposed = 0;
+layout(constant_id = 0) const uint spatialSize = SPECIALIZATION_CONVOLUTION_POINT_BATCH_SPATIALSIZE_DEFAULT;
+layout(constant_id = 1) const uint outputChannels = SPECIALIZATION_CONVOLUTION_POINT_BATCH_OUTPUTCHANNELS_DEFAULT;
+layout(constant_id = 2) const uint reduction = SPECIALIZATION_CONVOLUTION_POINT_BATCH_REDUCTION_DEFAULT;
+layout(constant_id = 3) const uint transposed = SPECIALIZATION_CONVOLUTION_POINT_BATCH_TRANSPOSED_DEFAULT;
 shared float aPanel[32][33];
 shared float bPanel[32][32];
 

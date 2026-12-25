@@ -7,7 +7,7 @@
 #extension GL_KHR_shader_subgroup_vote : require
 
 layout(local_size_x = 256) in;
-layout(constant_id = 0) const uint rowSpec = 2048;
+layout(constant_id = 0) const uint rowSpec = SPECIALIZATION_SOFTMAX_SUBGROUP_ROWSPEC_DEFAULT;
 const uint width = (rowSpec & 0xffffu) >> 3;
 const bool quad = (rowSpec & 65536) != 0;
 const bool paired = (rowSpec & 4) != 0;

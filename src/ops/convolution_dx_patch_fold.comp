@@ -4,18 +4,18 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint geometry = 0x303;
+layout(constant_id = 0) const uint geometry = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_GEOMETRY_DEFAULT;
 const uint rows = geometry & 255, cols = (geometry >> 8) & 255;
 const uint top = (geometry >> 16) & 1, left = (geometry >> 17) & 1;
 // The original stride-two layout has both unit-stride flags clear.
 const uint sy = 2 - ((geometry >> 18) & 1), sx = 2 - ((geometry >> 19) & 1);
-layout(constant_id = 1) const uint spec_c = 1;
-layout(constant_id = 3) const uint spec_w = 1;
-layout(constant_id = 4) const uint spec_h = 1;
-layout(constant_id = 5) const uint spec_ow = 1;
-layout(constant_id = 6) const uint spec_oh = 1;
-layout(constant_id = 9) const uint spec_pitch = 1;
-layout(constant_id = 10) const uint spec_n = 1;
+layout(constant_id = 1) const uint spec_c = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_SPEC_C_DEFAULT;
+layout(constant_id = 2) const uint spec_w = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_SPEC_W_DEFAULT;
+layout(constant_id = 3) const uint spec_h = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_SPEC_H_DEFAULT;
+layout(constant_id = 4) const uint spec_ow = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_SPEC_OW_DEFAULT;
+layout(constant_id = 5) const uint spec_oh = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_SPEC_OH_DEFAULT;
+layout(constant_id = 6) const uint spec_pitch = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_SPEC_PITCH_DEFAULT;
+layout(constant_id = 7) const uint spec_n = SPECIALIZATION_CONVOLUTION_DX_PATCH_FOLD_SPEC_N_DEFAULT;
 layout(binding = 0) readonly buffer Patches { float patches[]; };
 layout(binding = 1) buffer Output { float dx[]; };
 layout(push_constant) uniform Params

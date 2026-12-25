@@ -19,7 +19,7 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint splitK = 0;
+layout(constant_id = 0) const uint splitK = GEMM_NN_BLOCK_SPLIT_DISABLED;
 // Both layouts compute full 64 by 64 output tiles with beta zero.
 // A split dispatch stacks the partial outputs along the Y axis.
 void selectTile(out uint col, out uint firstK, out uint lengthK, out uint outputBase)

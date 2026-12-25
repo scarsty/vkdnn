@@ -21,21 +21,21 @@ layout(push_constant) uniform Params
     uint op, n, nan;
 }
 p;
-layout(constant_id = 1) const uint fixed_channels = 1;
+layout(constant_id = 1) const uint fixed_channels = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_CHANNELS_DEFAULT;
 uint channelsValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_channels : p.c; }
-layout(constant_id = 2) const uint fixed_depth = 1;
+layout(constant_id = 2) const uint fixed_depth = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_DEPTH_DEFAULT;
 uint depthValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_depth : p.k; }
-layout(constant_id = 3) const uint fixed_width = 1;
+layout(constant_id = 3) const uint fixed_width = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_WIDTH_DEFAULT;
 uint widthValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_width : p.w; }
-layout(constant_id = 4) const uint fixed_height = 1;
+layout(constant_id = 4) const uint fixed_height = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_HEIGHT_DEFAULT;
 uint heightValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_height : p.h; }
-layout(constant_id = 5) const uint fixed_outputWidth = 1;
+layout(constant_id = 5) const uint fixed_outputWidth = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_OUTPUTWIDTH_DEFAULT;
 uint outputWidthValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_outputWidth : p.ow; }
-layout(constant_id = 6) const uint fixed_outputHeight = 1;
+layout(constant_id = 6) const uint fixed_outputHeight = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_OUTPUTHEIGHT_DEFAULT;
 uint outputHeightValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_outputHeight : p.oh; }
-layout(constant_id = 9) const uint fixed_pitch = 1;
+layout(constant_id = 7) const uint fixed_pitch = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_PITCH_DEFAULT;
 uint pitchValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_pitch : p.pitch; }
-layout(constant_id = 10) const uint fixed_batchSize = 1;
+layout(constant_id = 8) const uint fixed_batchSize = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_BATCHSIZE_DEFAULT;
 uint batchSizeValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_batchSize : p.n; }
 
 uint pixel(uint token, uint feature)

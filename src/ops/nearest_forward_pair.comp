@@ -19,7 +19,7 @@ uint quotient(uint doubled, uvec2 divisor)
     return high >> divisor.y;
 }
 
-layout(constant_id = 0) const uint duplicateRows = 0;
+layout(constant_id = 0) const uint duplicateRows = SPECIALIZATION_NEAREST_FORWARD_PAIR_DUPLICATEROWS_DEFAULT;
 layout(binding=0,std430) readonly buffer PairInput { uvec2 pairInput[]; };
 layout(binding=1,std430) writeonly buffer VectorDest { uvec4 outputVector[]; };
 void main()

@@ -13,7 +13,7 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint splitNT = 0;
+layout(constant_id = 0) const uint splitNT = GEMM_SPLIT_NN_STANDARD;
 shared float largeA[32][33];
 shared float largeB[32][32];
 void main()
@@ -22,7 +22,7 @@ void main()
     uint split = gl_WorkGroupID.y / tilesN;
     uint tileN = gl_WorkGroupID.y % tilesN;
     // The NT path reads both operands contiguously at each depth.
-    uint parts = splitNT == 32 ? 32 : 4;
+    uint parts = splitNT == GEMM_SPLIT_NN_WIDE ? 32u : 4u;
     uint begin = (p.k * split) / parts;
     uint end = (p.k * (split + 1)) / parts;
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
@@ -39,7 +39,7 @@ void main()
             float av = 0.0;
             if (rr < p.m && base + major < end) { av = a[VKDNN_INDEX(p.aOffset + rr + (base + major) * p.lda)]; }
             largeA[major][contiguous] = av;
-            if (splitNT == 32)
+            if (splitNT == GEMM_SPLIT_NN_WIDE)
             {
                 uint cc = tileN * 32 + contiguous;
                 largeB[major][contiguous] = base + major < end ? b[VKDNN_INDEX(p.bOffset + cc + (base + major) * p.ldb)] : 0;

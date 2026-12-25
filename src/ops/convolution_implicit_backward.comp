@@ -5,7 +5,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint residentChannels = 8;
+layout(constant_id = 0) const uint residentChannels = SPECIALIZATION_CONVOLUTION_IMPLICIT_BACKWARD_RESIDENTCHANNELS_DEFAULT;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
 layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };

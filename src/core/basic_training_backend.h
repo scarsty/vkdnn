@@ -104,7 +104,8 @@ vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory,
     {
         uint32_t groups = (p.count / 4 - 1) / lanes + 1;
         uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, memory, 4, basicTrainingSpirv, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op));
+        const uint32_t vectorOp = p.op == BasicTrainingOp::addNumber ? BASIC_TRAINING_VECTOR_ADD_NUMBER : BASIC_TRAINING_VECTOR_MAXIMUM;
+        return dispatchBuffers(context, memory, 4, basicTrainingSpirv, &p, sizeof(p), x, (groups - 1) / x + 1, vectorOp);
     }
     const auto groups = (p.count - 1) / lanes + 1;
     const auto x = std::min(groups, limits.maxComputeWorkGroupCount[0]);

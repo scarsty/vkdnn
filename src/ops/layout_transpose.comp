@@ -21,7 +21,7 @@ layout(binding = 0) readonly buffer WideInput { vec4 xv[]; };
 layout(binding = 1) writeonly buffer WideOutput { vec4 yv[]; };
 shared float transposeTile[32][33];
 vec4 cleanVector(vec4 a) { return mix(a, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(a) & uvec4(0x7fffffffu), uvec4(0x7f800000u))); }
-layout(constant_id = 0) const uint route = 0;
+layout(constant_id = 0) const uint route = LAYOUT_ROUTE_NONE;
 layout(binding = 0) readonly buffer PairInput { vec2 pairInput[]; };
 void main()
 {

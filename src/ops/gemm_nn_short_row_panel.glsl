@@ -31,8 +31,7 @@ layout(push_constant) uniform Parameters
 #endif
 }
 p;
-layout(constant_id = 0) const uint panelMode = 0;
-// Mode zero reads C. With beta zero, mode one advances K by one and mode two by two on 128-row panels.
+layout(constant_id = 0) const uint panelMode = GEMM_SHORT_PANEL_BETA;
 
 // Each K step uses 32 vectors of B followed by 32 vectors of A.
 const int panelB = 0, panelA = 32;
@@ -66,7 +65,7 @@ void loadInputs(uint rowGroup, uint colGroup, uint coordinate, uint bStart, uint
         left[i] = PANEL_INPUT_A[VKDNN_INDEX(p.aOffset / 4 + rowGroup + lane % 32 + (start + k) * lda)];
     }
 #ifdef VKDNN_PANEL_BIAS
-    if (panelMode == 2 && 4 * (colGroup + coordinate) >= p.n)
+    if (panelMode == GEMM_SHORT_PANEL_TAIL && 4 * (colGroup + coordinate) >= p.n)
     {
         [[unroll]] for (uint i = 0; i < 4; ++i) { right[i] = vec4(0.0); }
         return;
@@ -102,11 +101,11 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
         nextTail = PANEL_INPUT_A[VKDNN_INDEX(p.aOffset / 4 + rowGroup + 32 + lane % 8 / 4 + (lane / 8) * lda)][lane % 4];
     }
     vec4 left[4], right[4];
-    if (panelMode == 3) { loadInputs(rowGroup, colGroup, coordinate, bStart, 0, left, right); }
+    if (panelMode == GEMM_SHORT_PANEL_PREFETCH) { loadInputs(rowGroup, colGroup, coordinate, bStart, 0, left, right); }
     for (uint start = 0; start < p.k; start += 16)
     {
         uint ping = start % 32;
-        if (panelMode != 3) { loadInputs(rowGroup, colGroup, coordinate, bStart, start, left, right); }
+        if (panelMode != GEMM_SHORT_PANEL_PREFETCH) { loadInputs(rowGroup, colGroup, coordinate, bStart, start, left, right); }
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint q = lane % 32, k = lane / 32 + i * 4;
@@ -159,7 +158,7 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
             }
         }
         // Repeat a valid fragment on the final iteration.
-        if (panelMode == 3) { loadInputs(rowGroup, colGroup, coordinate, bStart, min(start + 16, p.k - 16), left, right); }
+        if (panelMode == GEMM_SHORT_PANEL_PREFETCH) { loadInputs(rowGroup, colGroup, coordinate, bStart, min(start + 16, p.k - 16), left, right); }
     }
 
 #ifdef VKDNN_PANEL_BIAS
@@ -176,7 +175,7 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
         {
             uint y = 4 * (colGroup + columnVector + 16 * j) + i;
 #ifdef VKDNN_PANEL_BIAS
-            if (panelMode == 2 && y >= p.n) { continue; }
+            if (panelMode == GEMM_SHORT_PANEL_TAIL && y >= p.n) { continue; }
 #endif
             [[unroll]] for (uint v = 0; v < 4; v++)
             {
@@ -191,7 +190,7 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
 #ifdef VKDNN_PANEL_BIAS
                 val += biasVec[v];
 #else
-                if (panelMode == 0)
+                if (panelMode == GEMM_SHORT_PANEL_BETA)
                 {
                     val += p.beta * c[VKDNN_INDEX(idx)];
                 }
@@ -206,7 +205,7 @@ void computePanel(uint rowGroup, uint colGroup, bool extended, uint steps)
 #ifdef VKDNN_PANEL_BIAS
                 val += bias[VKDNN_INDEX(p.strideA / 4 + x)][rowLane % 4];
 #else
-                if (panelMode == 0)
+                if (panelMode == GEMM_SHORT_PANEL_BETA)
                 {
                     val += p.beta * c[VKDNN_INDEX(idx)][rowLane % 4];
                 }
@@ -228,13 +227,13 @@ void main()
     computePanel(row * 32, colGroup, false, 1);
 #else
     uint strips = (p.m - gl_NumWorkGroups.x * 128) / 8;
-    if (panelMode != 3 && row < strips)
+    if (panelMode != GEMM_SHORT_PANEL_PREFETCH && row < strips)
     {
         computePanel(row * 34, colGroup, true, 1);
     }
     else
     {
-        if (panelMode == 1 || panelMode == 3) { computePanel(row * 32 + strips * 2, colGroup, false, 1); }
+        if (panelMode == GEMM_SHORT_PANEL_FULL || panelMode == GEMM_SHORT_PANEL_PREFETCH) { computePanel(row * 32 + strips * 2, colGroup, false, 1); }
         else
         {
             computePanel(row * 32 + strips * 2, colGroup, false, 2);

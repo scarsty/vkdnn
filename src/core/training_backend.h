@@ -360,7 +360,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     {
         if (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0)
         {
-            return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, (p.spatial > 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0) ? 6 : 5);
+        return dispatchBuffers(context, memory, 8, batchTrainPlaneSpirv, &p, sizeof(p), p.channels, 1, (p.spatial > 512 && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0) ? TRAIN_STAGE_CHANNEL_REDUCE : TRAIN_STAGE_CHANNEL_AFFINE_GRADIENT);
         }
         if (p.op == BatchTrain && p.spatial % 4 && p.spatial <= 256)
         {

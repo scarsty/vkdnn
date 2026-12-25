@@ -41,11 +41,11 @@ void writeFinal(uint group)
     dst[VKDNN_INDEX(p.cOffset + weight)] = value;
 }
 
-layout(constant_id = 0) const uint strip = 0;
-layout(constant_id = 3) const uint iw = 1;
-layout(constant_id = 4) const uint ih = 1;
-layout(constant_id = 5) const uint ow = 1;
-layout(constant_id = 6) const uint oh = 1;
+layout(constant_id = 0) const uint strip = POINT_DW_SUBGROUP_STRIP_DEFAULT;
+layout(constant_id = 1) const uint iw = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_IW_DEFAULT;
+layout(constant_id = 2) const uint ih = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_IH_DEFAULT;
+layout(constant_id = 3) const uint ow = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_OW_DEFAULT;
+layout(constant_id = 4) const uint oh = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_OH_DEFAULT;
 
 // Each subgroup owns one input channel, up to four outputs and one slice of NHW.
 void filterPatch(uint group)

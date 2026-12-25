@@ -5,7 +5,7 @@
 #include "activation_codes.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint vectorAdam = 0;
+layout(constant_id = 0) const uint vectorAdam = BACKWARD_VECTOR_STANDARD;
 layout(std430, binding = 0) readonly buffer Grad4 { vec4 grad4[]; };
 layout(std430, binding = 1) buffer Mean4 { vec4 mean4[]; };
 layout(std430, binding = 2) buffer Variance4 { vec4 variance4[]; };

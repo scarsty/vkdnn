@@ -19,7 +19,7 @@ layout(push_constant) uniform Params
 p;
 
 // Zero preserves the full-tile path. Other variants specify the kernel width.
-layout(constant_id = 0) const uint kernel = 0;
+layout(constant_id = 0) const uint kernel = SPECIALIZATION_CONVOLUTION_DX_STRIDE_ORDERED_PHASE_KERNEL_DEFAULT;
 const uint channels = 32, sites = 64, panel = 32;
 shared float coefficients[panel * channels];
 shared vec4 gradients[panel * (sites / 4)];

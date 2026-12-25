@@ -5,7 +5,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint mode = 1;
+layout(constant_id = 0) const uint mode = GEMM_BATCH_STRIP_BASE;
 layout(binding = 0) readonly buffer A { float a[]; };
 layout(binding = 0) readonly buffer AV { vec4 av[]; };
 layout(binding = 1) readonly buffer B { float b[]; };

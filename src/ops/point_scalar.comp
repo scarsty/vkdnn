@@ -39,25 +39,25 @@ const bool partial = variant == POINT_VARIANT_BATCH_FORWARD || variant == POINT_
 const bool interleaved = general || variant == POINT_VARIANT_SPATIAL_C || variant == POINT_VARIANT_PARTIAL_GRADIENT || variant == POINT_VARIANT_SAMPLED_OUTPUT || variant == POINT_VARIANT_SPATIAL_POINT || variant == POINT_VARIANT_SPATIAL_A || variant == POINT_VARIANT_SPATIAL_B || variant == POINT_VARIANT_DEFAULT;
 const bool scattered = mode == POINT_MODE_INPUT_GRADIENT && !partial || variant == POINT_VARIANT_BATCH_FORWARD;
 const bool aligned = variant == POINT_VARIANT_ALIGNED;
-layout(constant_id = 1) const uint fixedChannels = 1;
+layout(constant_id = 1) const uint fixedChannels = SPECIALIZATION_POINT_SCALAR_FIXEDCHANNELS_DEFAULT;
 uint channelsValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedChannels : p.c; }
-layout(constant_id = 2) const uint fixedFilters = 1;
+layout(constant_id = 2) const uint fixedFilters = SPECIALIZATION_POINT_SCALAR_FIXEDFILTERS_DEFAULT;
 uint filtersValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedFilters : p.k; }
-layout(constant_id = 3) const uint fixedInputWidth = 1;
+layout(constant_id = 3) const uint fixedInputWidth = SPECIALIZATION_POINT_SCALAR_FIXEDINPUTWIDTH_DEFAULT;
 uint inputWidthValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedInputWidth : p.w; }
-layout(constant_id = 4) const uint fixedInputHeight = 1;
+layout(constant_id = 4) const uint fixedInputHeight = SPECIALIZATION_POINT_SCALAR_FIXEDINPUTHEIGHT_DEFAULT;
 uint inputHeightValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedInputHeight : p.h; }
-layout(constant_id = 5) const uint fixedOutputWidth = 1;
+layout(constant_id = 5) const uint fixedOutputWidth = SPECIALIZATION_POINT_SCALAR_FIXEDOUTPUTWIDTH_DEFAULT;
 uint outputWidthValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedOutputWidth : p.ow; }
-layout(constant_id = 6) const uint fixedOutputHeight = 1;
+layout(constant_id = 6) const uint fixedOutputHeight = SPECIALIZATION_POINT_SCALAR_FIXEDOUTPUTHEIGHT_DEFAULT;
 uint outputHeightValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedOutputHeight : p.oh; }
-layout(constant_id = 7) const uint fixedGroupDepth = 1;
+layout(constant_id = 7) const uint fixedGroupDepth = SPECIALIZATION_POINT_SCALAR_FIXEDGROUPDEPTH_DEFAULT;
 uint groupDepthValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedGroupDepth : p.fc; }
-layout(constant_id = 8) const uint fixedStride = 1;
+layout(constant_id = 8) const uint fixedStride = SPECIALIZATION_POINT_SCALAR_FIXEDSTRIDE_DEFAULT;
 uint strideValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedStride : p.sh; }
-layout(constant_id = 9) const uint fixedGroupCount = 1;
+layout(constant_id = 9) const uint fixedGroupCount = SPECIALIZATION_POINT_SCALAR_FIXEDGROUPCOUNT_DEFAULT;
 uint groupCountValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedGroupCount : p.groups; }
-layout(constant_id = 10) const uint fixedBatchCount = 1;
+layout(constant_id = 10) const uint fixedBatchCount = SPECIALIZATION_POINT_SCALAR_FIXEDBATCHCOUNT_DEFAULT;
 uint batchCountValue() { return (sampled || mode == POINT_MODE_SPATIAL || mode == POINT_MODE_INPUT_GRADIENT) ? fixedBatchCount : p.n; }
 shared vec4 aa[32][mode == POINT_MODE_SPATIAL ? 16 : 17];
 shared vec4 bb[32][16];

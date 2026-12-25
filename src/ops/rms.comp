@@ -28,7 +28,7 @@ vec2 reducePair(vec2 local, uint lane)
     barrier();
     return result;
 }
-layout(constant_id=0) const uint strip=0;
+layout(constant_id=0) const uint strip=RMS_STRIP_STANDARD;
 void main()
 {
  if(strip!=0){

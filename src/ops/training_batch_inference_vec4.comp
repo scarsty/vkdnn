@@ -21,7 +21,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint unaligned = 0;
+layout(constant_id = 0) const uint unaligned = TRAIN_INFERENCE_ALIGNED;
 layout(binding = 0, std430) readonly buffer Scalars { float src[]; };
 layout(binding = 1, std430) buffer Result { float dst[]; };
 void main()

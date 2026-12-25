@@ -44,12 +44,12 @@ p;
 #endif
 
 #ifdef VKDNN_BF16_SINGLE_NN
-layout(constant_id = 0) const uint rows = 64;
-layout(constant_id = 1) const uint columns = 64;
-layout(constant_id = 2) const uint reduction = 64;
-layout(constant_id = 3) const uint leadingA = 64;
-layout(constant_id = 4) const uint leadingB = 64;
-layout(constant_id = 5) const uint leadingC = 64;
+layout(constant_id = 0) const uint rows = SPECIALIZATION_GEMM_BF16_WORKGROUP_ROWS_DEFAULT;
+layout(constant_id = 1) const uint columns = SPECIALIZATION_GEMM_BF16_WORKGROUP_COLUMNS_DEFAULT;
+layout(constant_id = 2) const uint reduction = SPECIALIZATION_GEMM_BF16_WORKGROUP_REDUCTION_DEFAULT;
+layout(constant_id = 3) const uint leadingA = SPECIALIZATION_GEMM_BF16_WORKGROUP_LEADINGA_DEFAULT;
+layout(constant_id = 4) const uint leadingB = SPECIALIZATION_GEMM_BF16_WORKGROUP_LEADINGB_DEFAULT;
+layout(constant_id = 5) const uint leadingC = SPECIALIZATION_GEMM_BF16_WORKGROUP_LEADINGC_DEFAULT;
 #else
 #define rows p.m
 #define columns p.n

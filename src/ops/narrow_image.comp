@@ -4,7 +4,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint path = 1;
+layout(constant_id = 0) const uint path = NARROW_PATH_FILTER;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
 layout(binding = 2, std430) buffer Output { vec4 y[]; };
@@ -22,7 +22,7 @@ void main()
 {
     uint l = gl_LocalInvocationID.x;
     uint blocks = (p.k + 31) / 32;
-    if (path == 1)
+    if (path == NARROW_PATH_FILTER)
     {
         uint i = gl_WorkGroupID.x * 128 + l;
         if (i >= blocks * ((p.c + 3) / 4) * 288)

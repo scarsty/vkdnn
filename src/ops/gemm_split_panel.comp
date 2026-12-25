@@ -21,7 +21,7 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint transposeA = 0;
+layout(constant_id = 0) const uint transposeA = GEMM_BATCH_PANEL_ROUTE_A;
 // Each workgroup accumulates a panel of 4 by 4 register tiles in 32-element K steps.
 shared vec4 leftTile[32][TILE_ROWS / 4 + 1], rightTile[32][TILE_COLS / 4 + 1];
 void main()

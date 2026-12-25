@@ -1,6 +1,6 @@
 #include "shader_constants.h"
 layout(local_size_x = 256) in;
-layout(constant_id = 0) const uint path = 1;
+layout(constant_id = 0) const uint path = NARROW_PATH_FILTER;
 layout(binding = 0, std430) readonly buffer Input { float src[]; };
 layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
 layout(binding = 2, std430) buffer Output { float dst[]; };
@@ -34,7 +34,7 @@ float directValue(uint b, uint outCh, uint row, uint column)
             if (yy < p.h && xx < p.w)
             {
                 uint at = p.nan == CONV_ALGO_WINOGRAD ? (ic * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + ic) * 9 + tap;
-                t += src[VKDNN_INDEX(p.aOffset + ((b * p.c + ic) * p.h + yy) * p.w + xx)] * w[VKDNN_INDEX(p.bOffset + (path == 6 ? b % p.groups * p.c * p.k * 9 : 0) + at)];
+                t += src[VKDNN_INDEX(p.aOffset + ((b * p.c + ic) * p.h + yy) * p.w + xx)] * w[VKDNN_INDEX(p.bOffset + (path == NARROW_PATH_GROUP_FORWARD ? b % p.groups * p.c * p.k * 9 : 0) + at)];
             }
         }
     }
@@ -53,7 +53,7 @@ layout(binding = 3) buffer Parts { float partial[]; };
 void main()
 {
     uint l = gl_LocalInvocationID.x, blocks = (p.k + width - 1) / width;
-    if (path == 7)
+    if (path == NARROW_PATH_MERGE)
     {
         uint pos = gl_WorkGroupID.x * 256 + l;
         if (pos >= p.count)
@@ -77,12 +77,12 @@ void main()
         dst[VKDNN_INDEX(p.cOffset + pos)] = val;
         return;
     }
-    if (path == 1 || path == 3 || path == 5)
+    if (path == NARROW_PATH_FILTER || path == NARROW_PATH_FILTER_SLIM || path == NARROW_PATH_GROUP_FILTER)
     {
         uint id = gl_WorkGroupID.x * 256 + l;
         uint inputCh = id / (blocks * width), outCh = id % (blocks * width);
         uint stride = ((p.c + 7) / 8) * 8, group = 0;
-        if (path == 5)
+        if (path == NARROW_PATH_GROUP_FILTER)
         {
             group = inputCh / stride;
             inputCh %= stride;
@@ -135,7 +135,7 @@ void main()
     uint stepX = slim ? p.dw : 1, stepY = slim ? p.dh : 1;
     uint b = gl_WorkGroupID.y / blocks, oc = gl_WorkGroupID.y % blocks;
     uint slice = 0, step = 8;
-    if (path == 8)
+    if (path == NARROW_PATH_SLICED)
     {
         slice = b / p.n;
         b %= p.n;
@@ -143,14 +143,14 @@ void main()
     }
     uint tile = gl_WorkGroupID.x * 32 + l % 32;
     uint tx = 0, ty = 0;
-    if (!slim && path != 6)
+    if (!slim && path != NARROW_PATH_GROUP_FORWARD)
     {
         tx = gl_WorkGroupID.x % (p.w / 16) * 16;
         ty = gl_WorkGroupID.x / (p.w / 16) * 8;
     }
     uint s = l % 32, dx = tx + s % 8 * 2, dy = ty + s / 8 * 2;
     // Each group of 16 lanes multiplies one transform component.
-    if (path == 6)
+    if (path == NARROW_PATH_GROUP_FORWARD)
     {
         dx = tile % ((p.ow + 1) / 2) * 2;
         dy = tile / ((p.ow + 1) / 2) * 2;
@@ -208,7 +208,7 @@ void main()
             else
             {
 #ifndef VKDNN_STREAM_FILTER
-                vec4 fil = weight[VKDNN_INDEX(((ic + (path == 6 ? b % p.groups * ((p.c + 7) / 8) * 8 : 0)) * blocks + oc) * 128 + j * 32 + s)];
+                vec4 fil = weight[VKDNN_INDEX(((ic + (path == NARROW_PATH_GROUP_FORWARD ? b % p.groups * ((p.c + 7) / 8) * 8 : 0)) * blocks + oc) * 128 + j * 32 + s)];
 #endif
                 [[unroll]] for (uint i = 0; i < 4; i++)
                 {
@@ -372,9 +372,9 @@ void main()
                 [[unroll]] for (uint i = 0; i < 2; i++)
                 {
                     uint addr = p.cOffset + ((b * p.k + outCh) * p.oh + dy + j * stepY) * p.ow + dx + i * stepX;
-                    if (outCh < p.k && ((!slim && path != 6) || (dx + i * stepX < p.ow && dy + j * stepY < p.oh)))
+                    if (outCh < p.k && ((!slim && path != NARROW_PATH_GROUP_FORWARD) || (dx + i * stepX < p.ow && dy + j * stepY < p.oh)))
                     {
-                        if (path == 8)
+                        if (path == NARROW_PATH_SLICED)
                         {
                             partial[VKDNN_INDEX(p.sw + slice * p.count + addr - p.cOffset)] = z[i];
                             continue;

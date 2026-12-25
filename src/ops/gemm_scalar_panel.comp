@@ -15,10 +15,12 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint variant = 0;
-const bool transposeB = (variant & 1u) != 0;
-const bool transposeA = (variant & 2u) != 0;
-const bool masked = (variant & 4u) != 0;
+layout(constant_id = 0) const uint variant = GEMM_PANEL_NORMAL;
+const bool transposeB = variant == GEMM_PANEL_TRANSPOSE_B || variant == GEMM_PANEL_TRANSPOSE_AB
+    || variant == GEMM_PANEL_SCALAR_ROWS_TRANSPOSE_B || variant == GEMM_PANEL_SCALAR_ROWS_TRANSPOSE_AB;
+const bool transposeA = variant == GEMM_PANEL_TRANSPOSE_A || variant == GEMM_PANEL_TRANSPOSE_AB
+    || variant == GEMM_PANEL_SCALAR_ROWS_TRANSPOSE_A || variant == GEMM_PANEL_SCALAR_ROWS_TRANSPOSE_AB;
+const bool masked = variant >= GEMM_PANEL_SCALAR_ROWS;
 shared vec4 rows[16][32];
 shared vec4 cols[16][32];
 

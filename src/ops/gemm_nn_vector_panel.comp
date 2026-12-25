@@ -18,7 +18,7 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
+layout(constant_id = 0) const uint betaZero = GEMM_BETA_DEFAULT;
 shared vec4 tileA[32][17];
 shared vec4 tileB[32][16];
 
@@ -26,7 +26,7 @@ void main()
 {
     // Mode 10 batches independent convolution groups in the Y grid.
     uint columnTile = gl_WorkGroupID.y, panel = 0;
-    if (betaZero == 10)
+    if (betaZero == GEMM_BETA_SPECIAL)
     {
         uint span = gl_NumWorkGroups.y / p.batches;
         panel = (columnTile / span) * (p.strideA / 4);
@@ -37,27 +37,27 @@ void main()
     uint colGroup = columnTile * 64;
     // Specializations 3 and 4 use a separate spatial matrix per image. 6 and 7 also mask partial channel tiles.
     uint image = 0;
-    if ((betaZero >= 3 && betaZero != 10))
+    if ((betaZero >= GEMM_BETA_WIDE && betaZero != GEMM_BETA_SPECIAL))
     {
         image = columnTile / ((p.n + 63) / 64);
         colGroup = columnTile % ((p.n + 63) / 64) * 64;
     }
     // Specialization 2 stores independent channel reductions for the convolution epilogue.
     uint part = 0;
-    if (betaZero == 2)
+    if (betaZero == GEMM_BETA_MASKED)
     {
         part = colGroup / p.n;
         colGroup %= p.n;
     }
     uint rowLane = lane % 16, colLane = lane / 16;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
-    uint aStart = part * p.k * lda + panel + p.aOffset / 4 + image * p.k * lda + ((betaZero >= 3 && betaZero != 10) ? min(rowGroup + rowLane, lda - 1) : rowGroup + rowLane);
+    uint aStart = part * p.k * lda + panel + p.aOffset / 4 + image * p.k * lda + ((betaZero >= GEMM_BETA_WIDE && betaZero != GEMM_BETA_SPECIAL) ? min(rowGroup + rowLane, lda - 1) : rowGroup + rowLane);
     uint bStart = part * (p.k / 4) + panel + p.bOffset / 4 + (colGroup + 4 * (lane / 8)) * ldb + lane % 8;
     // Each lane handles the same column in four groups of 16 positions.
     uint first = rowGroup * 4 + rowLane;
     uvec4 pos = first + uvec4(0, 16, 32, 48);
     uvec4 address = uvec4(0);
-    if (betaZero == 9)
+    if (betaZero == GEMM_BETA_BIAS_PANEL)
     {
         uvec4 valid = min(pos, uvec4(p.m - 1));
         address = valid + (valid / p.strideA) * p.strideA;
@@ -70,7 +70,7 @@ void main()
         [[unroll]] for (uint part = 0; part < 4; ++part)
         {
             uint ak = colLane + 8 * part;
-            if (betaZero == 9)
+            if (betaZero == GEMM_BETA_BIAS_PANEL)
             {
                 uint origin = p.aOffset + (image * p.k + base + ak) * p.m * 4;
                 uvec4 indices = origin + address * 2;
@@ -78,17 +78,17 @@ void main()
             }
             else
             {
-                tileA[ak][rowLane] = (betaZero >= 6 && betaZero != 10) && base + ak >= p.k ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
+                tileA[ak][rowLane] = (betaZero >= GEMM_BETA_TAIL && betaZero != GEMM_BETA_SPECIAL) && base + ak >= p.k ? vec4(0) : a[VKDNN_INDEX(aStart + (base + ak) * lda)];
             }
         }
         uint bk = lane % 8;
         uint group = lane / 8;
         uint slot = group ^ bk;
         uint offset = bStart + base / 4;
-        vec4 v0 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset)];
-        vec4 v1 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
-        vec4 v2 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
-        vec4 v3 = (betaZero >= 6 && betaZero != 10) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
+        vec4 v0 = (betaZero >= GEMM_BETA_TAIL && betaZero != GEMM_BETA_SPECIAL) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset)];
+        vec4 v1 = (betaZero >= GEMM_BETA_TAIL && betaZero != GEMM_BETA_SPECIAL) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + ldb)];
+        vec4 v2 = (betaZero >= GEMM_BETA_TAIL && betaZero != GEMM_BETA_SPECIAL) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + 2 * ldb)];
+        vec4 v3 = (betaZero >= GEMM_BETA_TAIL && betaZero != GEMM_BETA_SPECIAL) && (base + 4 * bk >= p.k || colGroup + 4 * group >= p.n) ? vec4(0) : b[VKDNN_INDEX(offset + 3 * ldb)];
         tileB[4 * bk][slot] = vec4(v0.x, v1.x, v2.x, v3.x);
         tileB[4 * bk + 1][slot] = vec4(v0.y, v1.y, v2.y, v3.y);
         tileB[4 * bk + 2][slot] = vec4(v0.z, v1.z, v2.z, v3.z);
@@ -115,7 +115,7 @@ void main()
         barrier();
     }
 
-    if (betaZero == 9)
+    if (betaZero == GEMM_BETA_BIAS_PANEL)
     {
         uint ch = colGroup + 8 * colLane;
         [[unroll]] for (uint i = 0; i < 8; i++)
@@ -134,20 +134,20 @@ void main()
         }
         return;
     }
-    if ((betaZero >= 3 && betaZero != 10) && rowGroup + rowLane >= ldc)
+    if ((betaZero >= GEMM_BETA_WIDE && betaZero != GEMM_BETA_SPECIAL) && rowGroup + rowLane >= ldc)
     {
         return;
     }
     uint cStart = image * p.n * ldc + part * p.n * ldc + panel + p.cOffset / 4 + rowGroup + rowLane + (colGroup + 8 * colLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
-        if ((betaZero >= 6 && betaZero != 10) && colGroup + 8 * colLane + i >= p.n)
+        if ((betaZero >= GEMM_BETA_TAIL && betaZero != GEMM_BETA_SPECIAL) && colGroup + 8 * colLane + i >= p.n)
         {
             continue;
         }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == 0 || betaZero == 4 || betaZero == 7) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        if (betaZero == GEMM_BETA_DEFAULT || betaZero == GEMM_BETA_ACCUMULATE || betaZero == GEMM_BETA_TAIL_ACCUMULATE) { value += p.beta * c[VKDNN_INDEX(index)]; }
         c[VKDNN_INDEX(index)] = value;
     }
 }

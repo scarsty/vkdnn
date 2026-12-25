@@ -361,18 +361,18 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                 }
                 if (!backward)
                 {
-                    auto result = dispatch(4, p.rows, 0, 0, 3, 4);
+                    auto result = dispatch(RMS_MODE_RESIDUAL_FORWARD, p.rows, 0, 0, 3, 4);
                     if (result != vkdnnSuccess) { return result; }
-                    return dispatch(5, p.rows, 3, 1, 2, 6);
+                    return dispatch(RMS_MODE_RESIDUAL_BACKWARD, p.rows, 3, 1, 2, 6);
                 }
-                auto result = dispatch(6, p.width, 0, 5, 3, 6);
+                auto result = dispatch(RMS_MODE_ROW_REDUCE, p.width, 0, 5, 3, 6);
                 if (result != vkdnnSuccess) { return result; }
-                result = dispatch(2, p.rows, 5, 1, 2, 4);
+                result = dispatch(RMS_MODE_STANDARD_BACKWARD, p.rows, 5, 1, 2, 4);
                 if (result != vkdnnSuccess) { return result; }
-                return dispatch(7, p.rows, 0, 4, 2, 2);
+                return dispatch(RMS_MODE_STATS, p.rows, 0, 4, 2, 2);
             }
-            if (!backward) { return dispatch(0, p.rows, 0, 1, 2, 3); }
-            auto result = dispatch(1, p.width, 0, 5, 3, 4);
+            if (!backward) { return dispatch(RMS_MODE_STANDARD_FORWARD, p.rows, 0, 1, 2, 3); }
+            auto result = dispatch(RMS_MODE_SCALED_FORWARD, p.width, 0, 5, 3, 4);
             if (result != vkdnnSuccess) { return result; }
             if (useRmsBackwardDx(ctx, p.rows, p.width))
             {
@@ -386,9 +386,9 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                 }
                 return rmsBackwardDxBuffers(ctx, buffers, params, p.rows);
             }
-            result = dispatch(2, p.rows, 5, 1, 2, 4);
+            result = dispatch(RMS_MODE_STANDARD_BACKWARD, p.rows, 5, 1, 2, 4);
             if (result != vkdnnSuccess) { return result; }
-            return dispatch(3, p.rows, 0, 4, 2, 2);
+            return dispatch(RMS_MODE_STANDARD_BACKWARD_NORMALIZED, p.rows, 0, 4, 2, 2);
         });
 }
 

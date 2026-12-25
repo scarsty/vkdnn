@@ -5,7 +5,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint rawMode = 0;
+layout(constant_id = 0) const uint rawMode = GEMM_NT_TAIL_BASE;
 const uint mode = rawMode;
 const bool wideA = mode != GEMM_NT_TAIL_BASE;
 layout(binding = 1) readonly buffer A { float a[]; };

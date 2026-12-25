@@ -4,11 +4,11 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint W = 32;
-layout(constant_id = 1) const uint H = 32;
-layout(constant_id = 2) const uint OW = 16;
-layout(constant_id = 3) const uint OH = 16;
-layout(constant_id = 5) const uint K = 64;
+layout(constant_id = 0) const uint W = SPECIALIZATION_CONVOLUTION_DX_SPLIT_CHANNELS_W_DEFAULT;
+layout(constant_id = 1) const uint H = SPECIALIZATION_CONVOLUTION_DX_SPLIT_CHANNELS_H_DEFAULT;
+layout(constant_id = 2) const uint OW = SPECIALIZATION_CONVOLUTION_DX_SPLIT_CHANNELS_OW_DEFAULT;
+layout(constant_id = 3) const uint OH = SPECIALIZATION_CONVOLUTION_DX_SPLIT_CHANNELS_OH_DEFAULT;
+layout(constant_id = 4) const uint K = SPECIALIZATION_CONVOLUTION_DX_SPLIT_CHANNELS_K_DEFAULT;
 layout(set = 0, binding = 0, std430) readonly buffer Weight { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float w[]; };
 layout(set = 0, binding = 2, std430) buffer Output { float y[]; };

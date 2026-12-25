@@ -15,14 +15,14 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
+layout(constant_id = 0) const uint betaZero = GEMM_BETA_DEFAULT;
 shared vec4 tileA[32][32];
 shared vec4 tileB[32][32];
 
-layout(constant_id = 1) const uint specK = 64;
-layout(constant_id = 2) const uint specLda = 64;
-layout(constant_id = 3) const uint specLdb = 64;
-layout(constant_id = 4) const uint specLdc = 64;
+layout(constant_id = 1) const uint specK = SPECIALIZATION_GEMM_NT_COMPACT_PANEL_SPECK_DEFAULT;
+layout(constant_id = 2) const uint specLda = SPECIALIZATION_GEMM_NT_COMPACT_PANEL_SPECLDA_DEFAULT;
+layout(constant_id = 3) const uint specLdb = SPECIALIZATION_GEMM_NT_COMPACT_PANEL_SPECLDB_DEFAULT;
+layout(constant_id = 4) const uint specLdc = SPECIALIZATION_GEMM_NT_COMPACT_PANEL_SPECLDC_DEFAULT;
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
@@ -110,7 +110,7 @@ void main()
             }
         }
         precise vec4 val = p.alpha * column;
-        if (betaZero == 0)
+        if (betaZero == GEMM_BETA_DEFAULT)
         {
             val += p.beta * c[VKDNN_INDEX(idx)];
         }

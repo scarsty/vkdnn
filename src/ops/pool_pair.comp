@@ -9,7 +9,7 @@ layout(binding = 2, std430) buffer Y { vec2 y[]; };
 layout(push_constant) uniform Params { uint pairs, width, a, b, c, back, maximum; }
 p;
 bool bad(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
-layout(constant_id = 0) const uint window = 0;
+layout(constant_id = 0) const uint window = POOL_PAIR_WINDOW_DEFAULT;
 layout(binding = 0) readonly buffer Input { float src[]; };
 layout(binding = 0) readonly buffer Pairs { vec2 pairX[]; };
 layout(binding = 2) writeonly buffer Output { float dst[]; };

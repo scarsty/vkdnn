@@ -4,17 +4,17 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint W = 1;
-layout(constant_id = 1) const uint H = 1;
-layout(constant_id = 2) const uint OW = 1;
-layout(constant_id = 3) const uint OH = 1;
-layout(constant_id = 4) const uint C = 1;
-layout(constant_id = 5) const uint K = 1;
-layout(constant_id = 6) const uint PH = 0;
-layout(constant_id = 7) const uint SPLIT_CHANNELS = 0;
-layout(constant_id = 8) const uint N = 1;
-layout(constant_id = 9) const uint OP = 0;
-layout(constant_id = 10) const uint STRIDE = 1;
+layout(constant_id = 0) const uint W = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_W_DEFAULT;
+layout(constant_id = 1) const uint H = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_H_DEFAULT;
+layout(constant_id = 2) const uint OW = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_OW_DEFAULT;
+layout(constant_id = 3) const uint OH = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_OH_DEFAULT;
+layout(constant_id = 4) const uint C = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_C_DEFAULT;
+layout(constant_id = 5) const uint K = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_K_DEFAULT;
+layout(constant_id = 6) const uint PH = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_PH_DEFAULT;
+layout(constant_id = 7) const uint SPLIT_CHANNELS = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_SPLIT_CHANNELS_DEFAULT;
+layout(constant_id = 8) const uint N = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_N_DEFAULT;
+layout(constant_id = 9) const uint OP = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_OP_DEFAULT;
+layout(constant_id = 10) const uint STRIDE = SPECIALIZATION_CONVOLUTION_DW_ROW_REDUCE_STRIDE_DEFAULT;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
 layout(set = 0, binding = 2, std430) buffer Output { float y[]; };

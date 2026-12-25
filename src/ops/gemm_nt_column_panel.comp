@@ -15,15 +15,15 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint betaZero = 0;
-layout(constant_id = 5) const uint panelDepth = 16;
+layout(constant_id = 0) const uint betaZero = GEMM_BETA_DEFAULT;
+
+layout(constant_id = 1) const uint specK = SPECIALIZATION_GEMM_NT_COLUMN_PANEL_SPECK_DEFAULT;
+layout(constant_id = 2) const uint specLda = SPECIALIZATION_GEMM_NT_COLUMN_PANEL_SPECLDA_DEFAULT;
+layout(constant_id = 3) const uint specLdb = SPECIALIZATION_GEMM_NT_COLUMN_PANEL_SPECLDB_DEFAULT;
+layout(constant_id = 4) const uint specLdc = SPECIALIZATION_GEMM_NT_COLUMN_PANEL_SPECLDC_DEFAULT;
+layout(constant_id = 5) const uint panelDepth = SPECIALIZATION_GEMM_NT_COLUMN_PANEL_PANELDEPTH_DEFAULT;
 shared vec4 tileA[2 * panelDepth][32];
 shared vec4 tileB[2 * panelDepth][32];
-
-layout(constant_id = 1) const uint specK = 64;
-layout(constant_id = 2) const uint specLda = 64;
-layout(constant_id = 3) const uint specLdb = 64;
-layout(constant_id = 4) const uint specLdc = 64;
 void accumulate(uint k, uint rowLane, uint colLane, inout vec4 sums[13])
 {
     vec4 av = tileA[k][rowLane];
@@ -159,7 +159,7 @@ void main()
             }
         }
         precise vec4 val = p.alpha * column;
-        if (betaZero == 0)
+        if (betaZero == GEMM_BETA_DEFAULT)
         {
             val += p.beta * c[VKDNN_INDEX(idx)];
         }

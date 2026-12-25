@@ -18,7 +18,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint variant = 5;
+layout(constant_id = 0) const uint variant = RGB_DX_KERNEL_5X5;
 const uint kernel = variant == RGB_DX_SINGLE_PLANE ? 3 : variant;
 const uint planes = variant == RGB_DX_SINGLE_PLANE ? 1 : 3;
 const uint lanes = 16, span = 4;

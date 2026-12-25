@@ -14,7 +14,7 @@ layout(push_constant) uniform Params
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint mode = 1;
+layout(constant_id = 0) const uint mode = GEMM_PATCH_DEEP_K16;
 // Packed forward, input gradient and weight gradient use modes 1, 2 and 3.
 // Only forward benefits from the longer reduction on RDNA 3.
 const uint stepK = mode == GEMM_PATCH_DEEP_K16 ? 16 : 8;
