@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "indexing.glsl"
 #include "convolution_codes.glsl"
+#include "indexing.glsl"
 #include "shader_constants.h"
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
@@ -42,10 +42,10 @@ void writeFinal(uint group)
 }
 
 layout(constant_id = 0) const uint strip = POINT_DW_SUBGROUP_STRIP_DEFAULT;
-layout(constant_id = 1) const uint iw = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_IW_DEFAULT;
-layout(constant_id = 2) const uint ih = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_IH_DEFAULT;
-layout(constant_id = 3) const uint ow = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_OW_DEFAULT;
-layout(constant_id = 4) const uint oh = SPECIALIZATION_CONVOLUTION_POINT_DW_SUBGROUP_OH_DEFAULT;
+layout(constant_id = 1) const uint iw = 1;
+layout(constant_id = 2) const uint ih = 1;
+layout(constant_id = 3) const uint ow = 1;
+layout(constant_id = 4) const uint oh = 1;
 
 // Each subgroup owns one input channel, up to four outputs and one slice of NHW.
 void filterPatch(uint group)

@@ -4,7 +4,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint reduction = SPECIALIZATION_CONVOLUTION_POINT_PANEL_REDUCTION_DEFAULT;
+layout(constant_id = 0) const uint reduction = 1;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float src[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Weights { float weights[]; };
 layout(set = 0, binding = 2, std430) buffer Output { float dst[]; };

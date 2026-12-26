@@ -1,21 +1,22 @@
 #pragma once
 
+#include "../ops/shader_constants.h"
 #include "vkdnn/vkdnn.h"
 
 enum class BasicTrainingOp : uint32_t
 {
-    sign,
-    divide,
-    addNumber,
-    maximum,
-    zeroLimit,
-    l1Backward,
-    klBackward,
-    adaDelta,
-    rmsProp,
-    reparamForward,
-    maximumBackward,
-    reparamBackward
+    sign = BASIC_TRAINING_SIGN,
+    divide = BASIC_TRAINING_DIVIDE,
+    addNumber = BASIC_TRAINING_ADD_NUMBER,
+    maximum = BASIC_TRAINING_MAXIMUM,
+    zeroLimit = BASIC_TRAINING_ZERO_LIMIT,
+    l1Backward = BASIC_TRAINING_L1_BACKWARD,
+    klBackward = BASIC_TRAINING_KL_BACKWARD,
+    adaDelta = BASIC_TRAINING_ADA_DELTA,
+    rmsProp = BASIC_TRAINING_RMS_PROP,
+    reparamForward = BASIC_TRAINING_REPARAM_FORWARD,
+    maximumBackward = BASIC_TRAINING_MAXIMUM_BACKWARD,
+    reparamBackward = BASIC_TRAINING_REPARAM_BACKWARD
 };
 
 struct BasicTrainingParams

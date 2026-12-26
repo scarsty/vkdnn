@@ -2,7 +2,6 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "shader_constants.h"
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
 #ifdef WARP_NATIVE_ATOMIC
 #extension GL_EXT_shader_atomic_float : require
 #endif

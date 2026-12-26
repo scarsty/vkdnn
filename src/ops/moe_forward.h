@@ -1,7 +1,9 @@
 #pragma once
+#include "shader_constants.h"
+#include "vkdnn/vkdnn.h"
+static_assert(VKDNN_MOE_TOKEN == MOE_KIND_TOKEN && VKDNN_MOE_GLOBAL == MOE_KIND_GLOBAL && VKDNN_MOE_FC == MOE_KIND_FC);
 
 #include "../core/moe_internal.h"
-#include "vkdnn/vkdnn.h"
 vkdnnStatus_t vkdnnGetMoeLayout(vkdnnMoeKind kind, const vkdnnMoeShape* d, vkdnnMoeLayout* out)
 {
     if (!out || !d || kind < VKDNN_MOE_GLOBAL || kind > VKDNN_MOE_FC || d->n <= 0 || d->c <= 0 || d->groups <= 0)
@@ -119,25 +121,25 @@ static vkdnnStatus_t moeExecute(vkdnnHandle_t handle, vkdnnMoeKind kind, const v
             {
                 if (backward)
                 {
-                    slot(6, MOE_DX);
+                    slot(MOE_STAGE_GLOBAL_GRADIENT, MOE_DX);
                 }
                 else
                 {
-                    slot(0, MOE_X);
-                    if (p.grid == 1 && p.c <= 64 && p.n <= UINT32_MAX / 64) { add(20, p.n * 64); }
+                    slot(MOE_STAGE_GLOBAL_INPUT, MOE_X);
+                    if (p.grid == 1 && p.c <= 64 && p.n <= UINT32_MAX / 64) { add(MOE_STAGE_GLOBAL_FEATURE_REDUCE, p.n * 64); }
                     else
                     {
-                        add(1, p.n);
+                        add(MOE_STAGE_GLOBAL_FEATURE, p.n);
                     }
                     if (v->initialize)
                     {
-                        slot(2, MOE_CENTER);
+                        slot(MOE_STAGE_GLOBAL_CENTER, MOE_CENTER);
                     }
-                    add(3, p.n);
-                    add(4, p.g);
+                    add(MOE_STAGE_GLOBAL_COUNT, p.n);
+                    add(MOE_STAGE_GLOBAL_GROUP, p.g);
                     if (v->update)
                     {
-                        add(5, 1);
+                        add(MOE_STAGE_GLOBAL_UPDATE, 1);
                     }
                 }
             }
@@ -145,59 +147,59 @@ static vkdnnStatus_t moeExecute(vkdnnHandle_t handle, vkdnnMoeKind kind, const v
             {
                 if (backward)
                 {
-                    slot(11, MOE_X);
+                    slot(MOE_STAGE_TOKEN_ACTIVATION_GRADIENT, MOE_X);
                     if (p.c >= 16 && p.c <= 64 && l.elements[MOE_PROB] <= UINT32_MAX / 64)
                     {
-                        add(22, l.elements[MOE_PROB] * 64);
-                        slot(23, MOE_ROUTE);
+                        add(MOE_STAGE_TOKEN_PROBABILITY_GRADIENT, l.elements[MOE_PROB] * 64);
+                        slot(MOE_STAGE_TOKEN_ROUTE_GRADIENT_WIDE, MOE_ROUTE);
                     }
                     else
                     {
-                        slot(12, MOE_ROUTE);
+                        slot(MOE_STAGE_TOKEN_ROUTE_GRADIENT, MOE_ROUTE);
                     }
-                    slot(13, MOE_X);
+                    slot(MOE_STAGE_TOKEN_FEATURE_GRADIENT, MOE_X);
                     if (l.elements[MOE_ROUTE] >= 512 && l.elements[MOE_DRW] <= UINT32_MAX / 64)
                     {
-                        add(26, l.elements[MOE_DRW] * 64);
-                        add(27, l.elements[MOE_DRB] * 64);
+                        add(MOE_STAGE_TOKEN_WEIGHT_GRADIENT_WIDE, l.elements[MOE_DRW] * 64);
+                        add(MOE_STAGE_TOKEN_BIAS_GRADIENT_WIDE, l.elements[MOE_DRB] * 64);
                     }
                     else
                     {
-                        slot(14, MOE_DRW);
-                        slot(15, MOE_DRB);
+                        slot(MOE_STAGE_TOKEN_WEIGHT_GRADIENT, MOE_DRW);
+                        slot(MOE_STAGE_TOKEN_BIAS_GRADIENT, MOE_DRB);
                     }
                     if (l.elements[MOE_ROUTE] >= 512 && l.elements[MOE_DEW] <= UINT32_MAX / 64)
                     {
-                        add(24, l.elements[MOE_DEW] * 64);
-                        add(25, l.elements[MOE_DEB] * 64);
+                        add(MOE_STAGE_EXPERT_WEIGHT_GRADIENT_WIDE, l.elements[MOE_DEW] * 64);
+                        add(MOE_STAGE_EXPERT_BIAS_GRADIENT_WIDE, l.elements[MOE_DEB] * 64);
                     }
                     else
                     {
-                        slot(16, MOE_DEW);
-                        slot(17, MOE_DEB);
+                        slot(MOE_STAGE_EXPERT_WEIGHT_GRADIENT, MOE_DEW);
+                        slot(MOE_STAGE_EXPERT_BIAS_GRADIENT, MOE_DEB);
                     }
                 }
                 else
                 {
-                    slot(7, MOE_ROUTE);
-                    if (l.elements[MOE_ROUTE] >= 64 && l.elements[MOE_HARD_COUNT] <= UINT32_MAX / 64) { add(21, l.elements[MOE_HARD_COUNT] * 64); }
+                    slot(MOE_STAGE_TOKEN_ROUTE, MOE_ROUTE);
+                    if (l.elements[MOE_ROUTE] >= 64 && l.elements[MOE_HARD_COUNT] <= UINT32_MAX / 64) { add(MOE_STAGE_TOKEN_COUNT_REDUCED, l.elements[MOE_HARD_COUNT] * 64); }
                     else
                     {
-                        slot(8, MOE_HARD_COUNT);
+                        slot(MOE_STAGE_TOKEN_COUNT, MOE_HARD_COUNT);
                     }
-                    add(9, p.n);
-                    slot(10, MOE_Y);
+                    add(MOE_STAGE_TOKEN_ROWS, p.n);
+                    slot(MOE_STAGE_TOKEN_OUTPUT, MOE_Y);
                 }
             }
             else if (backward)
             {
-                slot(19, MOE_DX);
-                slot(16, MOE_DEW);
-                slot(17, MOE_DEB);
+                slot(MOE_STAGE_FC_INPUT_GRADIENT, MOE_DX);
+                slot(MOE_STAGE_EXPERT_WEIGHT_GRADIENT, MOE_DEW);
+                slot(MOE_STAGE_EXPERT_BIAS_GRADIENT, MOE_DEB);
             }
             else
             {
-                slot(18, MOE_Y);
+                slot(MOE_STAGE_FC_OUTPUT, MOE_Y);
             }
             return mapStatus(moeRun(handle->device, arena, l.bytes, p, stages, counts, len));
         });

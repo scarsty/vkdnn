@@ -1,8 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "activation_codes.glsl"
 #include "gelu.glsl"
 #include "indexing.glsl"
-#include "activation_codes.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint vectorAdam = BACKWARD_VECTOR_STANDARD;
@@ -27,7 +27,7 @@ float extendedDerivative(float v)
 {
     if (p.mode == ACT_CLIPPED_RELU)
     {
-        if (isNanBits(v)) { return p.nan == 0 ? 0.0 : v; }
+        if (isNanBits(v)) { return p.nan == NAN_SUPPRESS ? 0.0 : v; }
         return float(v > 0.0 && v < p.activationCoef);
     }
     if (p.mode == ACT_LEAKY_RELU) { return v >= 0.0 ? 1.0 : p.activationCoef; }
@@ -52,8 +52,8 @@ float extendedDerivative(float v)
         return s * (1 + v * (1 - s));
     }
     if (p.mode == ACT_GELU_ERF) { return geluNormal(v, true); }
-    if (p.mode == ACT_HARDSWISH) { return abs(v) < 3 ? 1.0 / 6 : 0; }
-    if (p.mode == ACT_HARDSIGMOID)
+    if (p.mode == ACT_HARDSIGMOID) { return abs(v) < 3 ? 1.0 / 6 : 0; }
+    if (p.mode == ACT_HARDSWISH)
     {
         if (v <= -3) { return 0; }
         if (v >= 3) { return 1.0; }
@@ -86,7 +86,7 @@ void scalar(uint i)
         if (p.mode == ACT_RELU)
         {
             float v = x[VKDNN_INDEX(p.xOffset + i)];
-            bad = bad || (isNanBits(v) && p.nan == 1);
+            bad = bad || (isNanBits(v) && p.nan == NAN_PROPAGATE);
             if (!isNanBits(v) && v > 0.0) { derivative = 1.0; }
         }
         else if (p.mode == ACT_GELU)
@@ -140,7 +140,7 @@ void main()
         update4[VKDNN_INDEX(p.dxOffset / 4 + j)] = (m / p.correction1) / (sqrt(v / p.correction2) + p.epsilon);
         return;
     }
-    if (p.mode == BACKWARD_MODE_ALL)
+    if (p.mode == ACT_BACKWARD_ADAM)
     {
         for (uint part = 0; part < 4; ++part)
         {
@@ -187,7 +187,7 @@ void main()
         }
         for (int j = 0; j < 4; ++j)
         {
-            bad[j] = bad[j] || isNanBits(d[j]) || (isNanBits(v[j]) && (p.mode != ACT_RELU || p.nan == 1));
+            bad[j] = bad[j] || isNanBits(d[j]) || (isNanBits(v[j]) && (p.mode != ACT_RELU || p.nan == NAN_PROPAGATE));
         }
         result = p.alpha * (d * derivative);
     }

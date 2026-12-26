@@ -2,7 +2,6 @@
 #extension GL_GOOGLE_include_directive : require
 #include "gelu.glsl"
 #include "indexing.glsl"
-#include "activation_codes.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
@@ -68,7 +67,7 @@ void channelSoftmax()
     {
         uint idx = base + j * stride;
         float z = loadX(idx) - m;
-        float result = p.op == FORWARD_OP_SOFTMAX_LOG ? z - logSum : exp(z) / sum;
+        float result = p.op == COMPUTE_SOFTMAX_CHANNEL_LOG ? z - logSum : exp(z) / sum;
         y[VKDNN_INDEX(p.yOffset + idx)] = bad || isNanBits(result) ? uintBitsToFloat(0x7fc00000u) : result;
     }
 }
@@ -130,7 +129,7 @@ void softmax()
     {
         float z = loadX(base + j * stride) - m;
         float v = exp(z) / sum;
-        if (p.op == FORWARD_OP_SOFTMAX_LOG) { v = z - log(sum); }
+        if (p.op == COMPUTE_SOFTMAX_LOG_FORWARD) { v = z - log(sum); }
         if (bad != 0) { v = uintBitsToFloat(0x7fc00000u); }
         storeY(base + j * stride, v);
     }
@@ -139,7 +138,7 @@ float extendedActivation(float v)
 {
     if (p.mode == ACT_CLIPPED_RELU)
     {
-        if (isNanBits(v)) { return p.nan == 0 ? 0.0 : v; }
+        if (isNanBits(v)) { return p.nan == NAN_SUPPRESS ? 0.0 : v; }
         return min(max(v, 0.0), p.activationCoef);
     }
     if (isNanBits(v)) { return v; }
@@ -174,8 +173,8 @@ float extendedActivation(float v)
         return v * s;
     }
     if (p.mode == ACT_GELU_ERF) { return geluNormal(v, false); }
-    if (p.mode == ACT_HARDSWISH) { return clamp(v + 3, 0, 6) / 6; }
-    if (p.mode == ACT_HARDSIGMOID)
+    if (p.mode == ACT_HARDSIGMOID) { return clamp(v + 3, 0, 6) / 6; }
+    if (p.mode == ACT_HARDSWISH)
     {
         if (v <= -3) { return 0; }
         if (v >= 3) { return v; }
@@ -261,7 +260,7 @@ void activation(uint i)
         storeY(i, 0.5 * v * (1.0 + tanh(z)));
         return;
     }
-    bool bad = isNanBits(v) && p.nan == 1;
+    bool bad = isNanBits(v) && p.nan == NAN_PROPAGATE;
     if (isNanBits(v)) { v = 0.0; }
     v = max(v, 0.0);
     if (bad) { v = uintBitsToFloat(0x7fc00000u); }
@@ -293,36 +292,47 @@ float realPower(float base, float e)
     }
     return negative && odd ? -result : result;
 }
-layout(binding=1,std430) buffer BlockOutput { vec2 py2[]; };
-layout(constant_id=0) const uint vectorMode=POWER_VECTOR_SCALAR;
-layout(binding=0,std430) readonly buffer PowerInput { vec4 px[]; };
-layout(binding=1,std430) buffer PowerOutput { vec4 py[]; };
+layout(binding = 1, std430) buffer BlockOutput { vec2 py2[]; };
+layout(constant_id = 0) const uint vectorMode = POWER_VECTOR_SCALAR;
+layout(binding = 0, std430) readonly buffer PowerInput { vec4 px[]; };
+layout(binding = 1, std430) buffer PowerOutput { vec4 py[]; };
 void main()
 {
- if(vectorMode==POWER_VECTOR_PAIR){
- uint i=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64+gl_LocalInvocationIndex;
- if(i>=p.count/8)return;
- uint tiles=p.oh*p.ow,plane=i/(tiles/2),pair=i-plane*(tiles/2);
- uint line=pair/(p.ow/2),col=pair%(p.ow/2);
- uint first=p.xOffset/4+plane*tiles+line*(p.w/2)+col;
- vec4 lo=px[VKDNN_INDEX(first)],hi=px[VKDNN_INDEX(first+p.w/4)];
- uint base=p.yOffset/2+plane*2*tiles+pair;
- py2[VKDNN_INDEX(base)]=lo.xz;
- py2[VKDNN_INDEX(base+tiles/2)]=lo.yw;
- py2[VKDNN_INDEX(base+tiles)]=hi.xz;
- py2[VKDNN_INDEX(base+tiles+tiles/2)]=hi.yw;
- return;
- }
- if(vectorMode!=POWER_VECTOR_SCALAR){
- uint j=(gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x)*64+gl_LocalInvocationIndex;
- if(j>=p.count/4)return;
- vec4 value=px[VKDNN_INDEX(p.xOffset/4+j)]+p.beta;
- for(uint k=0;k<4;k++)value[k]=realPower(value[k],p.alpha);
- py[VKDNN_INDEX(p.yOffset/4+j)]=value;
- return;
- }
+    if (vectorMode == POWER_VECTOR_PAIR)
+    {
+        uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationIndex;
+        if (i >= p.count / 8)
+        {
+            return;
+        }
+        uint tiles = p.oh * p.ow, plane = i / (tiles / 2), pair = i - plane * (tiles / 2);
+        uint line = pair / (p.ow / 2), col = pair % (p.ow / 2);
+        uint first = p.xOffset / 4 + plane * tiles + line * (p.w / 2) + col;
+        vec4 lo = px[VKDNN_INDEX(first)], hi = px[VKDNN_INDEX(first + p.w / 4)];
+        uint base = p.yOffset / 2 + plane * 2 * tiles + pair;
+        py2[VKDNN_INDEX(base)] = lo.xz;
+        py2[VKDNN_INDEX(base + tiles / 2)] = lo.yw;
+        py2[VKDNN_INDEX(base + tiles)] = hi.xz;
+        py2[VKDNN_INDEX(base + tiles + tiles / 2)] = hi.yw;
+        return;
+    }
+    if (vectorMode != POWER_VECTOR_SCALAR)
+    {
+        uint j = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationIndex;
+        if (j >= p.count / 4)
+        {
+            return;
+        }
+        vec4 value = px[VKDNN_INDEX(p.xOffset / 4 + j)] + p.beta;
+        for (uint k = 0; k < 4; k++)
+        {
+            value[k] = realPower(value[k], p.alpha);
+        }
+        py[VKDNN_INDEX(p.yOffset / 4 + j)] = value;
+        return;
+    }
 
-    if (p.op == FORWARD_OP_POOL_BACKWARD)
+    if (p.op == COMPUTE_POOLING_BACKWARD_WIDE)
     {
         uint plane = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x, area = p.h * p.w;
         if (p.alpha == 0)
@@ -376,24 +386,24 @@ void main()
         if (lane == 0) { storeY(plane, invalid[0] != 0 ? uintBitsToFloat(0x7fc00000u) : reduction[0] / float(area)); }
         return;
     }
-    if (p.op == FORWARD_OP_SOFTMAX_CHANNEL || p.op == SOFTMAX_LOG)
+    if (p.op == COMPUTE_SOFTMAX_CHANNEL_FORWARD || p.op == COMPUTE_SOFTMAX_CHANNEL_LOG)
     {
         channelSoftmax();
         return;
     }
-    if (p.op == FORWARD_OP_SOFTMAX || p.op == FORWARD_OP_SOFTMAX_LOG)
+    if (p.op == COMPUTE_SOFTMAX_FORWARD || p.op == COMPUTE_SOFTMAX_LOG_FORWARD)
     {
         softmax();
         return;
     }
     uint i = gl_GlobalInvocationID.x;
-    if (p.op == FORWARD_OP_POWER)
+    if (p.op == COMPUTE_POWER)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i < p.count) { y[VKDNN_INDEX(p.yOffset + i)] = realPower(loadX(i) + p.beta, p.alpha); }
         return;
     }
-    if (p.op == FORWARD_OP_POOL_PAIR)
+    if (p.op == COMPUTE_POOLING_FORWARD_PAIR)
     {
         uint tiles = p.ow * p.oh;
         uint tile = i % tiles, plane = i / tiles;
@@ -411,19 +421,19 @@ void main()
         }
         return;
     }
-    if (p.op == FORWARD_OP_LAYOUT || p.op == FORWARD_OP_PERMUTE)
+    if (p.op == COMPUTE_BLOCK_LAYOUT || p.op == COMPUTE_PERMUTE_4D)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count) { return; }
         uint xx = i % p.w, yy = i / p.w % p.h, ch = i / (p.w * p.h) % p.c, batch = i / (p.w * p.h * p.c);
-        if (p.op == FORWARD_OP_PERMUTE)
+        if (p.op == COMPUTE_PERMUTE_4D)
         {
             storeY(i, loadX(xx * p.kw + yy * p.kh + ch * p.sw + batch * p.sh));
             return;
         }
         uint feature = (ch * p.kw + yy % p.kw) * p.kw + xx % p.kw, token = yy / p.kw * p.ow + xx / p.kw, tiles = p.oh * p.ow, features = p.c * p.kw * p.kw;
         uint target = batch * tiles * features;
-        if (p.mode == ACT_SIGMOID) { target += feature * tiles + token; }
+        if (p.mode == BLOCK_SPACE_TO_DEPTH) { target += feature * tiles + token; }
         else
         {
             target += token * features + feature;
@@ -435,7 +445,7 @@ void main()
         }
         return;
     }
-    if (p.op == FORWARD_OP_REVERSE_POOL_UPSAMPLE)
+    if (p.op == COMPUTE_REVERSE_POOLING_UPSAMPLE)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count / 4) { return; }
@@ -452,14 +462,14 @@ void main()
         }
         return;
     }
-    if ((p.op == FORWARD_OP_REVERSE_POOL || p.op == FORWARD_OP_REVERSE_POOL_BACKWARD) && p.kw == 2 && p.kh == 2 && p.sw == 2 && p.sh == 2 && p.ph == 0 && p.pw == 0 && p.oh == 2 * p.h && p.ow == 2 * p.w)
+    if ((p.op == COMPUTE_REVERSE_POOLING_FORWARD || p.op == COMPUTE_REVERSE_POOLING_BACKWARD) && p.kw == 2 && p.kh == 2 && p.sw == 2 && p.sh == 2 && p.ph == 0 && p.pw == 0 && p.oh == 2 * p.h && p.ow == 2 * p.w)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count) { return; }
         precise float v = 0;
         if (p.alpha != 0)
         {
-            if (p.op == FORWARD_OP_REVERSE_POOL)
+            if (p.op == COMPUTE_REVERSE_POOLING_FORWARD)
             {
                 uint source = (i / (p.oh * p.ow) * p.h + (i / p.ow % p.oh) / 2) * p.w + (i % p.ow) / 2;
                 v = loadX(source) * 0.25;
@@ -477,10 +487,10 @@ void main()
         }
         v *= p.alpha;
         if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(p.yOffset + i)]; }
-        y[VKDNN_INDEX(p.yOffset + i)] = v * (p.op == FORWARD_OP_REVERSE_POOL ? 4.0 : 0.25);
+        y[VKDNN_INDEX(p.yOffset + i)] = v * (p.op == COMPUTE_REVERSE_POOLING_FORWARD ? 4.0 : 0.25);
         return;
     }
-    if (p.op == FORWARD_OP_REVERSE_POOL || p.op == FORWARD_OP_REVERSE_POOL_BACKWARD)
+    if (p.op == COMPUTE_REVERSE_POOLING_FORWARD || p.op == COMPUTE_REVERSE_POOLING_BACKWARD)
     {
         i += gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
         if (i >= p.count) { return; }
@@ -488,7 +498,7 @@ void main()
         float area = float(p.kh * p.kw);
         if (p.alpha != 0)
         {
-            if (p.op == FORWARD_OP_REVERSE_POOL)
+            if (p.op == COMPUTE_REVERSE_POOLING_FORWARD)
             {
                 uint xx = i % p.ow, yy = i / p.ow % p.oh, plane = i / (p.ow * p.oh);
                 int px = int(xx + p.pw), py = int(yy + p.ph);
@@ -522,7 +532,7 @@ void main()
         }
         precise float result = p.alpha * sum;
         if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(p.yOffset + i)]; }
-        if (p.op == FORWARD_OP_REVERSE_POOL) { result *= area; }
+        if (p.op == COMPUTE_REVERSE_POOLING_FORWARD) { result *= area; }
         else
         {
             result /= area;
@@ -530,7 +540,7 @@ void main()
         y[VKDNN_INDEX(p.yOffset + i)] = result;
         return;
     }
-    if (p.op == FORWARD_OP_ELEMENTWISE_VECTOR)
+    if (p.op == COMPUTE_ELEMENTWISE_VECTOR)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
@@ -540,7 +550,7 @@ void main()
         }
         return;
     }
-    if (p.op == FORWARD_OP_PERMUTE_VECTOR)
+    if (p.op == COMPUTE_PERMUTE_VECTOR)
     {
         uint base = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
@@ -551,7 +561,7 @@ void main()
         }
         return;
     }
-    if (p.op == FORWARD_OP_COPY)
+    if (p.op == COMPUTE_COPY)
     {
         i = gl_WorkGroupID.x * 512 + gl_LocalInvocationID.x;
         for (uint j = 0; j < 8; ++j)
@@ -564,7 +574,7 @@ void main()
         }
         return;
     }
-    if (p.op == FORWARD_OP_SOFTMAX_BACKWARD)
+    if (p.op == COMPUTE_SOFTMAX_BACKWARD)
     {
         i = gl_WorkGroupID.x * 256 + gl_LocalInvocationID.x;
         float bias = 0.0;
@@ -572,7 +582,7 @@ void main()
         for (uint j = 0; j < 4; ++j) { storeY(i + 64 * j, bias); }
         return;
     }
-    if (p.op == FORWARD_OP_ACTIVATION)
+    if (p.op == COMPUTE_ACTIVATION_FORWARD)
     {
         uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
         if (group > (p.count - 1) / 256) { return; }
@@ -610,18 +620,18 @@ void main()
             if (isNanBits(v[k]))
             {
                 r[k] = uintBitsToFloat(0x7fc00000u);
-                if (p.mode == ACT_RELU && p.nan == 0) { r[k] = 0.0; }
+                if (p.mode == ACT_RELU && p.nan == NAN_SUPPRESS) { r[k] = 0.0; }
             }
             storeY(i + k * 64, r[k]);
         }
         return;
     }
     if (i >= p.count) { return; }
-    if (p.op == FORWARD_OP_SET)
+    if (p.op == COMPUTE_SET_TENSOR)
     {
         y[VKDNN_INDEX(p.yOffset + i)] = p.alpha;
     }
-    else if (p.op == FORWARD_OP_ELEMENTWISE)
+    else if (p.op == COMPUTE_ELEMENTWISE)
     {
         if (p.alpha == 0.0)
         {
@@ -637,9 +647,9 @@ void main()
         if (p.n == 1) { nn = 0; }
         storeY(i, loadX(((nn * p.c + cc) * p.h + yy) * p.w + xx));
     }
-    else if (p.op == FORWARD_OP_POOL)
+    else if (p.op == COMPUTE_POOLING_FORWARD)
     {
-        if (p.mode != ACT_SIGMOID && p.kh == p.h && p.kw == 1 && p.ph == 0 && p.pw == 0 && p.sw == 1 && p.oh == 1 && p.ow == p.w)
+        if (p.mode != POOL_MAXIMUM && p.kh == p.h && p.kw == 1 && p.ph == 0 && p.pw == 0 && p.sw == 1 && p.oh == 1 && p.ow == p.w)
         {
             uint base = (i / p.w) * p.w * p.h + i % p.w;
             float sum = 0;
@@ -649,7 +659,7 @@ void main()
                 for (uint j = 0; j < p.h; ++j)
                 {
                     float v = loadX(base + j * p.w);
-                    if (isNanBits(v)) { bad = bad || p.nan == 1; }
+                    if (isNanBits(v)) { bad = bad || p.nan == NAN_PROPAGATE; }
                     else
                     {
                         sum += v;
@@ -662,7 +672,7 @@ void main()
         uint ox = i % p.ow, oy = (i / p.ow) % p.oh, nc = i / (p.ow * p.oh);
         int top = int(oy * p.sh) - int(p.ph), left = int(ox * p.sw) - int(p.pw);
         float v = 0.0;
-        if (p.mode == ACT_SIGMOID)
+        if (p.mode == POOL_MAXIMUM)
         {
             v = uintBitsToFloat(0xff800000u);
         }
@@ -681,13 +691,13 @@ void main()
                 float t = loadX(nc * p.h * p.w + uint(yy) * p.w + uint(xx));
                 if (isNanBits(t))
                 {
-                    if (p.nan == 1)
+                    if (p.nan == NAN_PROPAGATE)
                     {
                         bad = true;
                     }
                     continue;
                 }
-                if (p.mode == ACT_SIGMOID)
+                if (p.mode == POOL_MAXIMUM)
                 {
                     v = max(v, t);
                 }
@@ -697,11 +707,11 @@ void main()
                 }
             }
         }
-        if (p.mode == ACT_RELU)
+        if (p.mode == POOL_AVERAGE_INCLUDE_PADDING)
         {
             v /= float(p.kh * p.kw);
         }
-        if (p.mode == ACT_TANH)
+        if (p.mode == POOL_AVERAGE_EXCLUDE_PADDING)
         {
             v /= float(valid);
         }
@@ -712,6 +722,3 @@ void main()
         storeY(i, v);
     }
 }
-
-
-

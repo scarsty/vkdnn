@@ -51,12 +51,12 @@ vkdnnError_t runtimeLocalAttention(int device, LocalAttentionParams p, const voi
                 return localAttentionDispatch(ctx, mem, p);
             };
             // All passes mask invalid neighbors on the device.
-            auto status = run(uint32_t(LocalAttentionOp::Score), e, 0, 1, 3, 6);
-            if (status == vkdnnSuccess) { status = run(uint32_t(LocalAttentionOp::Normalize), p.tokens * p.heads, 4, 3, 6, 6); }
+            auto status = run(LOCAL_ATTENTION_SCORES, e, 0, 1, 3, 6);
+            if (status == vkdnnSuccess) { status = run(LOCAL_ATTENTION_NORMALIZE, p.tokens * p.heads, 4, 3, 6, 6); }
             if (status != vkdnnSuccess) { return status; }
-            if (!back) { return run(uint32_t(LocalAttentionOp::Value), n, 2, 3, 6, 5); }
-            status = run(uint32_t(LocalAttentionOp::ScoreBiased), e, 5, 2, 3, 6);
-            if (status == vkdnnSuccess) { status = run(uint32_t(LocalAttentionOp::NormalizeStrided), p.tokens * p.heads, 6, 3, 6, 6); }
+            if (!back) { return run(LOCAL_ATTENTION_OUTPUT, n, 2, 3, 6, 5); }
+            status = run(LOCAL_ATTENTION_VALUE_DOT_GRADIENT, e, 5, 2, 3, 6);
+            if (status == vkdnnSuccess) { status = run(LOCAL_ATTENTION_SOFTMAX_BACKWARD, p.tokens * p.heads, 6, 3, 6, 6); }
             for (int i = 7; i < 11 && status == vkdnnSuccess; ++i)
             {
                 if (!addr[i]) { continue; }
@@ -68,15 +68,15 @@ vkdnnError_t runtimeLocalAttention(int device, LocalAttentionParams p, const voi
                 if (first)
                 {
                     p.beta = beta[i - 7];
-                    status = run(uint32_t(LocalAttentionOp::GradientScore), uint32_t(sizes[i]), i, i, i, i);
+                    status = run(LOCAL_ATTENTION_SCALE_GRADIENT, uint32_t(sizes[i]), i, i, i, i);
                 }
                 if (status != vkdnnSuccess) { break; }
-                if (i == 7) { status = run(uint32_t(LocalAttentionOp::GradientValue), n, 1, 3, 6, i); }
-                else if (i == 8) { status = run(uint32_t(LocalAttentionOp::GradientAccumulate), n, 0, 3, 6, i); }
-                else if (i == 9) { status = run(uint32_t(LocalAttentionOp::GradientNormalize), n, 5, 3, 6, i); }
+                if (i == 7) { status = run(LOCAL_ATTENTION_QUERY_GRADIENT, n, 1, 3, 6, i); }
+                else if (i == 8) { status = run(LOCAL_ATTENTION_KEY_GRADIENT, n, 0, 3, 6, i); }
+                else if (i == 9) { status = run(LOCAL_ATTENTION_VALUE_GRADIENT, n, 5, 3, 6, i); }
                 else
                 {
-                    status = run(uint32_t(LocalAttentionOp::GradientNormalize), e, 6, 3, 6, i);
+                    status = run(LOCAL_ATTENTION_BIAS_GRADIENT, e, 6, 3, 6, i);
                 }
             }
             return status;

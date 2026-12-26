@@ -2,14 +2,13 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "shader_constants.h"
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) writeonly buffer Output { float y[]; };
 layout(push_constant) uniform Params { uint h, w, oh, ow, ph, pw, a, b; }
 p;
-layout(constant_id = 0) const uint geometry = SPECIALIZATION_POOL_WINDOW_GEOMETRY_DEFAULT;
+layout(constant_id = 0) const uint geometry = 0x03311;
 const uint sh = geometry & 15, sw = (geometry >> 4) & 15;
 const uint kh = (geometry >> 8) & 15, kw = (geometry >> 12) & 15;
 const uint mode = (geometry >> 16) & 15;

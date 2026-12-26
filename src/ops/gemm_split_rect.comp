@@ -14,7 +14,7 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint transposeA = GEMM_BATCH_PANEL_ROUTE_A;
+layout(constant_id = 0) const uint transposeA = GEMM_OP_NORMAL;
 // Each workgroup accumulates a 64 by 32 output tile from 16-element K slabs.
 shared vec4 leftTile[16][17], rightTile[16][9];
 void main()

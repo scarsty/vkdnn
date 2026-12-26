@@ -13,7 +13,7 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
-layout(constant_id = 0) const uint transposeA = GEMM_BATCH_PANEL_ROUTE_A;
+layout(constant_id = 0) const uint transposeA = GEMM_OP_NORMAL;
 shared float largeA[32][17];
 shared float largeB[16][32];
 void main()

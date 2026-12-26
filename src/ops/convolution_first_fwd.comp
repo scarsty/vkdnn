@@ -23,7 +23,7 @@ float product(float a, float b)
     return a * b;
 }
 // Values 1..3 specify stride-two Winograd input channels. Modes 4 and 5 use direct RGB tiles.
-layout(constant_id = 0) const uint phaseChannels = SPECIALIZATION_CONVOLUTION_FIRST_FWD_PHASECHANNELS_DEFAULT;
+layout(constant_id = 0) const uint phaseChannels = 0;
 shared vec4 kernelTile[phaseChannels >= 4 ? 1 : 48][8];
 vec4 transformInput(vec4 a) { return vec4(a.x - a.z, a.y + a.z, a.z - a.y, a.y - a.w); }
 vec4 transformWeight(vec3 a) { return vec4(a.x, 0.5 * (a.x + a.z + a.y), 0.5 * (a.x + a.z - a.y), a.z); }

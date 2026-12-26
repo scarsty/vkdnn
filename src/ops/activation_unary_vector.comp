@@ -1,11 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "indexing.glsl"
 #include "activation_codes.glsl"
+#include "indexing.glsl"
 #include "shader_constants.h"
 
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint mode = ACT_LEAKY_RELU;
+layout(constant_id = 0) const uint mode = ACT_SIGMOID;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) writeonly buffer Output { vec4 y[]; };
 layout(binding = 0, std430) readonly buffer PairInput { vec2 pairX[]; };
@@ -59,22 +59,22 @@ void main()
     {
         vec2 v = pairX[VKDNN_INDEX(p.xOffset + i)];
         vec2 result = abs(v);
-        if (mode == ACT_SIGMOID) // Sigmoid
+        if (mode == ACT_SIGMOID)    // Sigmoid
         {
             vec2 e = exp(-abs(v));
             result = mix(e, vec2(1), greaterThanEqual(v, vec2(0))) / (1 + e);
         }
-        if (mode == ACT_TANH) // Tanh
+        if (mode == ACT_TANH)    // Tanh
         {
             vec2 e = exp(-2.0 * min(abs(v), vec2(80.0)));
             result = sign(v) * (1.0 - e) / (1.0 + e);
             result = mix(result, v, mix(lessThan(abs(v), vec2(0.0001)), bvec2(true), isnan(v)));
         }
-        if (mode == ACT_HARDSIGMOID) // HardSigmoid
+        if (mode == ACT_HARDSIGMOID)    // HardSigmoid
         {
             result = mix(clamp(v + 3, 0, 6) / 6, v, isnan(v));
         }
-        if (mode == ACT_HARDSWISH) // HardSwish
+        if (mode == ACT_HARDSWISH)    // HardSwish
         {
             result = mix(mix(v * (v + 3) / 6, vec2(0), lessThanEqual(v, vec2(-3))), v, greaterThanEqual(v, vec2(3)));
         }

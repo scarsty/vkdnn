@@ -84,12 +84,12 @@ void writeRow(uint n, uint oc, uint start, vec4 lo)
 // input channel is padded so the reduction can read both halves safely.
 #ifdef VKDNN_PACK_FILTER
 layout(binding = 3, std430) buffer Coefficients { vec4 packedData[]; };
-layout(constant_id = 0) const uint stage = STRIDE2_STAGE_BASE;
+layout(constant_id = 0) const uint stage = STRIDE2_STAGE_PRODUCT;
 #endif
 void main()
 {
 #ifdef VKDNN_PACK_FILTER
-    if (stage == STRIDE2_STAGE_SPECIAL)
+    if (stage == STRIDE2_STAGE_PACK_FILTER)
     {
         uint group = gl_WorkGroupID.y;
         uint row = gl_WorkGroupID.x * 8 + gl_LocalInvocationID.x / 8;

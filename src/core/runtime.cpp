@@ -213,7 +213,7 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
             if (source.allocation->device != device || destination.allocation->device != device) { return vkdnnErrorInvalidDevice; }
             if (source.offset % 4 || destination.offset % 4) { return vkdnnErrorInvalidValue; }
             if ((source.offset + xBytes) / 4 > UINT32_MAX || (destination.offset + yBytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-            bool exactInPlace = (allowExactInPlace || params.op == computeValue(ComputeOperation::SoftmaxForward) || params.op == computeValue(ComputeOperation::SoftmaxLogForward) || params.op == computeValue(ComputeOperation::Power)) && source.offset == destination.offset && xBytes == yBytes;
+            bool exactInPlace = (allowExactInPlace || params.op == COMPUTE_SOFTMAX_FORWARD || params.op == COMPUTE_SOFTMAX_LOG_FORWARD || params.op == COMPUTE_POWER) && source.offset == destination.offset && xBytes == yBytes;
             if (xBytes && source.allocation == destination.allocation && !exactInPlace)
             {
                 if (source.offset < destination.offset + yBytes && destination.offset < source.offset + xBytes)
@@ -249,7 +249,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
             if ((output.offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
             const void* addresses[] = { x, y, dy };
             Pointer inputs[] = { output, output, output };
-            const bool adam = params.mode == activationBackwardAdamMode;
+            const bool adam = params.mode == ACT_BACKWARD_ADAM;
             if (params.alpha != 0 || adam)
             {
                 for (int i = 0; i < 3; ++i)
@@ -361,18 +361,18 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                 }
                 if (!backward)
                 {
-                    auto result = dispatch(RMS_MODE_RESIDUAL_FORWARD, p.rows, 0, 0, 3, 4);
+                    auto result = dispatch(RMS_MODE_LAYER_NORMALIZE, p.rows, 0, 0, 3, 4);
                     if (result != vkdnnSuccess) { return result; }
-                    return dispatch(RMS_MODE_RESIDUAL_BACKWARD, p.rows, 3, 1, 2, 6);
+                    return dispatch(RMS_MODE_LAYER_AFFINE, p.rows, 3, 1, 2, 6);
                 }
-                auto result = dispatch(RMS_MODE_ROW_REDUCE, p.width, 0, 5, 3, 6);
+                auto result = dispatch(RMS_MODE_LAYER_PARAMETER_GRADIENTS, p.width, 0, 5, 3, 6);
                 if (result != vkdnnSuccess) { return result; }
-                result = dispatch(RMS_MODE_STANDARD_BACKWARD, p.rows, 5, 1, 2, 4);
+                result = dispatch(RMS_MODE_SCALE_UPSTREAM, p.rows, 5, 1, 2, 4);
                 if (result != vkdnnSuccess) { return result; }
-                return dispatch(RMS_MODE_STATS, p.rows, 0, 4, 2, 2);
+                return dispatch(RMS_MODE_LAYER_INPUT_GRADIENT, p.rows, 0, 4, 2, 2);
             }
             if (!backward) { return dispatch(RMS_MODE_STANDARD_FORWARD, p.rows, 0, 1, 2, 3); }
-            auto result = dispatch(RMS_MODE_SCALED_FORWARD, p.width, 0, 5, 3, 4);
+            auto result = dispatch(RMS_MODE_SCALE_GRADIENT, p.width, 0, 5, 3, 4);
             if (result != vkdnnSuccess) { return result; }
             if (useRmsBackwardDx(ctx, p.rows, p.width))
             {
@@ -386,9 +386,9 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                 }
                 return rmsBackwardDxBuffers(ctx, buffers, params, p.rows);
             }
-            result = dispatch(RMS_MODE_STANDARD_BACKWARD, p.rows, 5, 1, 2, 4);
+            result = dispatch(RMS_MODE_SCALE_UPSTREAM, p.rows, 5, 1, 2, 4);
             if (result != vkdnnSuccess) { return result; }
-            return dispatch(RMS_MODE_STANDARD_BACKWARD_NORMALIZED, p.rows, 0, 4, 2, 2);
+            return dispatch(RMS_MODE_INPUT_GRADIENT, p.rows, 0, 4, 2, 2);
         });
 }
 
@@ -711,7 +711,7 @@ vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const 
     std::vector<std::pair<uint32_t, double>>* timings, bool fastFind, bool bestOnly, bool forwardTuning)
 {
     VKDNN_PROFILE_SCOPE("api.convolution." + std::to_string(params.op));
-    bool exactAlias = params.op == convolutionOperationValue(ConvolutionOperation::Elementwise) && params.w == params.ow && params.h == params.oh
+    bool exactAlias = params.op == CONV_OP_ELEMENTWISE && params.w == params.ow && params.h == params.oh
         && params.c == params.k;
     auto execute = [&](auto context, auto input, auto weights, auto output, const ConvolutionParams& parameters)
     {
@@ -1142,7 +1142,7 @@ static vkdnnError_t copy2D(void* dst, size_t dpitch, const void* src, size_t spi
             {
                 if ((destination.offset + dstBytes) / 4 > UINT32_MAX || (source.offset + srcBytes) / 4 > UINT32_MAX
                     || dpitch / 4 > UINT32_MAX || spitch / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
-                params.transa = 5;
+                params.transa = GEMM_OP_COPY;
                 params.m = static_cast<uint32_t>(width / 4);
                 params.n = static_cast<uint32_t>(height);
                 params.lda = static_cast<uint32_t>(spitch / 4);
@@ -1254,4 +1254,3 @@ vkdnnError_t vkMemset(void* devPtr, int value, size_t count)
 #include "roi_align_runtime.h"
 #include "routing_embedding_runtime.h"
 #include "training_runtime.h"
-

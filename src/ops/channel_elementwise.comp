@@ -4,9 +4,6 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
-// 1: strided dot products. 2-9: scalar add/multiply with
-// optional channel and batch broadcasting. 10 and 15: scale.
-// 11: row sum. 12: broadcast over rows. 13-14: dense vectors.
 layout(constant_id = 0) const uint mode = CHANNEL_DOT_REDUCE;
 layout(binding = 0, std430) readonly buffer A { float a[]; };
 layout(binding = 1, std430) readonly buffer B { float b[]; };
@@ -84,7 +81,7 @@ void main()
         if (lane == 0) { c[VKDNN_INDEX(p.co + block)] = partial[0]; }
         return;
     }
-    if (mode == CHANNEL_ROW_BROADCAST)
+    if (mode == CHANNEL_ROW_SUM_ALIGNED)
     {
         // Full 64-row blocks with contiguous groups of 32 channels.
         uint col = gl_WorkGroupID.x * 32 + lane % 32;
@@ -103,15 +100,15 @@ void main()
         }
         return;
     }
-    if (mode == CHANNEL_VECTOR_ADD || mode == CHANNEL_VECTOR_MULTIPLY)
+    if (mode == CHANNEL_ROW_SUM_TILE || mode == CHANNEL_ROW_SUM_FINAL)
     {
-        uint cols = mode == CHANNEL_VECTOR_ADD ? 32 : 8;
+        uint cols = mode == CHANNEL_ROW_SUM_TILE ? 32 : 8;
         uint col = gl_WorkGroupID.x * cols + lane % cols;
         uint first = gl_WorkGroupID.y * 64;
         float sum = 0;
         if (col < p.count)
         {
-            uint end = mode == CHANNEL_VECTOR_ADD ? min(p.width, first + 64) : p.width;
+            uint end = mode == CHANNEL_ROW_SUM_TILE ? min(p.width, first + 64) : p.width;
             for (uint row = first + lane / cols; row < end; row += 128 / cols) { sum += a[VKDNN_INDEX(p.ao + row * p.count + col)]; }
         }
         partial[lane] = sum;
@@ -133,8 +130,7 @@ void main()
         return;
     }
     // Single-sample average with NaNs ignored. Start the sum at positive zero.
-    // Mode 18 reduces rows for bias gradients. Mode 19 copies single-sample averages.
-    if (mode == CHANNEL_COLUMN_REDUCE)
+    if (mode == CHANNEL_AVERAGE_SINGLE)
     {
         uint i = block * 128 + lane;
         if (i < p.count / 4)
@@ -147,22 +143,22 @@ void main()
         }
         return;
     }
-    if (mode == CHANNEL_ADD || mode == CHANNEL_MULTIPLY)
+    if (mode == CHANNEL_ADD_VECTOR || mode == CHANNEL_MULTIPLY_VECTOR)
     {
         if (p.extra != 0) { block = gl_NumWorkGroups.x * gl_NumWorkGroups.y - 1 - block; }
         uint i = block * 128 + lane;
         if (i >= p.count / 4) { return; }
         vec4 u = av[VKDNN_INDEX(p.ao / 4 + i)], v = bv[VKDNN_INDEX(p.bo / 4 + i)];
-        if (p.nan == 0)
+        if (p.nan == NAN_SUPPRESS)
         {
             u = mix(u, vec4(0), greaterThan(floatBitsToUint(u) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
             v = mix(v, vec4(0), greaterThan(floatBitsToUint(v) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
         }
-        vec4 result = mode == CHANNEL_ADD ? u + v : u * v;
+        vec4 result = mode == CHANNEL_ADD_VECTOR ? u + v : u * v;
         cv[VKDNN_INDEX(p.co / 4 + i)] = mix(result, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(result) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
         return;
     }
-    if (mode == CHANNEL_AXPY)
+    if (mode == CHANNEL_SCALE_VECTOR)
     {
         uint i = block * 128 + lane;
         if (i < p.count / 4) { cv[VKDNN_INDEX(p.co / 4 + i)] = uintBitsToFloat(p.extra) * av[VKDNN_INDEX(p.ao / 4 + i)]; }
@@ -178,17 +174,15 @@ void main()
             c[VKDNN_INDEX(p.co + i)] = uintBitsToFloat(p.extra) * a[VKDNN_INDEX(p.ao + i)];
             continue;
         }
-        uint idx = ((mode - 2) & 2) != 0 ? i / p.width : i;
-        if (mode == CHANNEL_BROADCAST_ROWS) { idx = (i / p.width / p.extra % p.cycle) * p.width + i % p.width; }
-        if (mode < CHANNEL_DOT_REDUCE_PACKED) { idx %= p.cycle; }
+        uint idx = (i / p.width) % p.cycle;
+        if (mode == CHANNEL_ADD_ROWS) { idx = (i / p.width / p.extra % p.cycle) * p.width + i % p.width; }
         float v = a[VKDNN_INDEX(p.ao + i)], w = b[VKDNN_INDEX(p.bo + idx)];
-        if (p.nan == 0)
+        if (p.nan == NAN_SUPPRESS)
         {
             if (bad(v)) { v = 0; }
             if (bad(w)) { w = 0; }
         }
-        float z = (mode & 1) != 0 ? v * w : v + w;
+        float z = mode == CHANNEL_MULTIPLY ? v * w : v + w;
         c[VKDNN_INDEX(p.co + i)] = bad(z) ? uintBitsToFloat(0x7fc00000u) : z;
     }
 }
-

@@ -36,7 +36,7 @@ void main()
             if (ic < p.c && oc + j < p.k)
             {
                 uint addr = ((oc + j) * p.c + ic) * 9 + tap;
-                if (p.nan == CONV_ALGO_WINOGRAD)
+                if (p.nan == WINOGRAD_WEIGHTS_DX)
                 {
                     addr = (ic * p.k + oc + j) * 9 + 8 - tap;
                 }
@@ -152,7 +152,7 @@ void main()
                                     continue;
                                 }
                                 uint at = (channel * p.c + ic) * 9 + tap;
-                                if (p.nan == CONV_ALGO_WINOGRAD)
+                                if (p.nan == WINOGRAD_WEIGHTS_DX)
                                 {
                                     at = (ic * p.k + channel) * 9 + 8 - tap;
                                 }

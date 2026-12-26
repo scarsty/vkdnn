@@ -5,9 +5,8 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint rawMode = GEMM_NT_TAIL_BASE;
-const uint mode = rawMode;
-const bool wideA = mode != GEMM_NT_TAIL_BASE;
+layout(constant_id = 0) const uint mode = GEMM_NT_TAIL_WIDE_B;
+const bool wideA = mode != GEMM_NT_TAIL_WIDE_B;
 layout(binding = 1) readonly buffer A { float a[]; };
 layout(binding = 0) readonly buffer B { vec4 b[]; };
 layout(binding = 2) buffer C { float c[]; };
@@ -22,8 +21,8 @@ layout(push_constant) uniform Parameters
 p;
 const uint packedWidth = mode == GEMM_NT_TAIL_PACKED_TAIL ? 10 : 8;
 const uint depth = mode >= GEMM_NT_TAIL_WIDE_DEPTH ? 8 : 16;
-shared vec4 wide[depth][mode >= GEMM_NT_TAIL_PACKED_PANEL && mode <= GEMM_NT_TAIL_PACKED_TAIL ? packedWidth : 16];
-shared float narrow[depth][mode >= GEMM_NT_TAIL_PACKED_PANEL ? 65 : 32];
+shared vec4 wide[depth][mode >= GEMM_NT_TAIL_PACKED_NT && mode <= GEMM_NT_TAIL_PACKED_TAIL ? packedWidth : 16];
+shared float narrow[depth][mode >= GEMM_NT_TAIL_PACKED_NT ? 65 : 32];
 layout(binding = 1) readonly buffer PackedB { vec4 pb[]; };
 void main()
 {
@@ -82,7 +81,7 @@ void main()
     // output order when storing each 40-column strip.
     if (mode >= GEMM_NT_TAIL_COLUMN_MAJOR)
     {
-        const bool swapInputs = mode == GEMM_NT_TAIL_SWAP_INPUTS;
+        const bool swapInputs = mode == GEMM_NT_TAIL_SWAP_INPUTS || mode == GEMM_NT_TAIL_HALF_PANEL_SWAP;
         const uint vectors = mode >= GEMM_NT_TAIL_HALF_PANEL ? 8 : 16;
         const uint outputs = mode >= GEMM_NT_TAIL_HALF_PANEL ? 5 : 10;
         uint cols = swapInputs ? p.m : p.n;
@@ -153,7 +152,7 @@ void main()
         return;
     }
     // A packed 32-row slab paired with a masked panel of up to 64 columns.
-    if (mode >= GEMM_NT_TAIL_PACKED_PANEL)
+    if (mode >= GEMM_NT_TAIL_PACKED_NT)
     {
         uint tilesN = (p.n + 63) / 64;
         uint image = gl_WorkGroupID.y / tilesN;
@@ -171,7 +170,7 @@ void main()
             }
             [[unroll]] for (uint j = 0; j < 16; j++)
             {
-                if (mode == GEMM_NT_TAIL_REDUCE)
+                if (mode == GEMM_NT_TAIL_PACKED_NN)
                 {
                     uint k = lane % 16, offset = lane / 16 + j * 4;
                     narrow[k][offset] = base + k < p.k && col + offset < p.n ? a[VKDNN_INDEX(startB + (col + offset) * p.ldb + base + k)] : 0;

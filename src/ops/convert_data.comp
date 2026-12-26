@@ -30,9 +30,9 @@ uint widenFp16(uint bits)
 
 uint readFloatBits(uint index)
 {
-    if (p.srcType == 0u) { return src[VKDNN_INDEX(index)]; }
+    if (p.srcType == DATA_FLOAT) { return src[VKDNN_INDEX(index)]; }
     uint bits = (src[VKDNN_INDEX(index / 2u)] >> ((index % 2u) * 16u)) & 0xffffu;
-    if (p.srcType == 9u) { return bits << 16u; }
+    if (p.srcType == DATA_BFLOAT16) { return bits << 16u; }
     return widenFp16(bits);
 }
 
@@ -45,7 +45,7 @@ uint toNarrow(uint bits)
 {
     uint absolute = bits & 0x7fffffffu;
     if (absolute > 0x7f800000u) { return 0x7fffu; }
-    if (p.dstType == 9u) { return roundEven(bits, 16u); }
+    if (p.dstType == DATA_BFLOAT16) { return roundEven(bits, 16u); }
     uint sign = (bits >> 16u) & 0x8000u;
     if (absolute >= 0x47800000u) { return sign | 0x7c00u; }
     if (absolute >= 0x38800000u) { return sign | roundEven(absolute - 0x38000000u, 13u); }
@@ -57,7 +57,7 @@ uint toNarrow(uint bits)
 void main()
 {
     uint last = p.count - 1u;
-    bool widening = p.dstType == 0u;
+    bool widening = p.dstType == DATA_FLOAT;
     uint packedOffset = widening ? p.srcOffset : p.dstOffset;
     uint jobs = (last + (packedOffset & 1u)) / 2u + 1u;
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -75,7 +75,7 @@ void main()
     {
         uint packed = src[VKDNN_INDEX(word)];
         uvec2 bits;
-        if (p.srcType == 9u) { bits = uvec2(packed << 16u, packed & 0xffff0000u); }
+        if (p.srcType == DATA_BFLOAT16) { bits = uvec2(packed << 16u, packed & 0xffff0000u); }
         else
         {
             bits = uvec2(widenFp16(packed & 0xffffu), widenFp16(packed >> 16u));

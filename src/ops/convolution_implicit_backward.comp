@@ -1,11 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "indexing.glsl"
 #include "convolution_codes.glsl"
+#include "indexing.glsl"
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint residentChannels = SPECIALIZATION_CONVOLUTION_IMPLICIT_BACKWARD_RESIDENTCHANNELS_DEFAULT;
+layout(constant_id = 0) const uint residentChannels = 8;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float inputData[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradientData[]; };
 layout(set = 0, binding = 2, std430) buffer Output { uint outputData[]; };
@@ -33,7 +33,7 @@ float multiply(float first, float second)
 }
 uint inputOffset(uint tap, uint position)
 {
-    if (p.nan == CONV_ROUTE_DW_WIDE) { return lookupData[VKDNN_INDEX(p.count + tap * p.oh * p.ow + position)]; }
+    if (p.nan == CONV_ALGO_DW_SLIM) { return lookupData[VKDNN_INDEX(p.count + tap * p.oh * p.ow + position)]; }
     uint rowTap = tap / p.kw, columnTap = tap % p.kw;
     if (p.mode == IMPLICIT_MODE_FORWARD)
     {
@@ -589,7 +589,7 @@ void main()
         }
         return;
     }
-    if (p.op == CONV_OP_BIAS_REDUCE)
+    if (p.op == CONV_OP_CLEAR_GRADIENT)
     {
         if (linear < p.count) { outputData[VKDNN_INDEX(linear)] = 0; }
         return;
@@ -948,7 +948,7 @@ void main()
         return;
     }
     bool dataGradient = p.op == CONV_OP_DW_ROWS;
-    bool deterministic = p.nan == CONV_ROUTE_DX_PACKED || p.nan == CONV_ROUTE_DW_SLIM;
+    bool deterministic = p.nan == CONV_ALGO_DX_PACKED || p.nan == CONV_ALGO_DW_WIDE;
     uint partitions = p.cOffset;
     if (dataGradient) { partitions = 8; }
     uint lane = gl_LocalInvocationID.x;

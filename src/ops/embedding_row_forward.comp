@@ -2,8 +2,6 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "shader_constants.h"
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Input { uint src[]; };
 layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
@@ -14,13 +12,14 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id=0) const uint wide=EMBEDDING_ROW_SCALAR;
-layout(binding=0,std430) readonly buffer WideInput { uvec4 vi[]; };
-layout(binding=2,std430) writeonly buffer WideOutput { uvec4 vo[]; };
+layout(constant_id = 0) const uint wide = EMBEDDING_ROW_SCALAR;
+layout(binding = 0, std430) readonly buffer WideInput { uvec4 vi[]; };
+layout(binding = 2, std430) writeonly buffer WideOutput { uvec4 vo[]; };
 void main()
 {
     uint token = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    const uint lanes = wide == EMBEDDING_WIDE16 ? 16 : 32; if (wide >= EMBEDDING_WIDE_PACKED) { token = token * (64 / lanes) + gl_LocalInvocationIndex / lanes; }
+    const uint lanes = wide == EMBEDDING_WIDE16 ? 16 : 32;
+    if (wide >= EMBEDDING_WIDE_PACKED) { token = token * (64 / lanes) + gl_LocalInvocationIndex / lanes; }
     if (token >= p.tokens) { return; }
     float id = ids[VKDNN_INDEX(p.idsOffset + token)];
     uint row = p.rows;
@@ -35,21 +34,28 @@ void main()
         }
         return;
     }
- if(wide == EMBEDDING_WIDE256){
- uint feature=gl_LocalInvocationIndex;
- for(uint j=0;j<4;j++){
- uint index=feature+j*64;
- dst[VKDNN_INDEX(p.dstOffset+base+index)]=row<p.rows?src[VKDNN_INDEX(p.srcOffset+row*p.width+index)]:0u;
- }
- if(feature<p.width-256)
- dst[VKDNN_INDEX(p.dstOffset+base+256+feature)]=row<p.rows?src[VKDNN_INDEX(p.srcOffset+row*p.width+256+feature)]:0u;
- return;
- }
- if(wide != EMBEDDING_SCALAR){
- for(uint j=gl_LocalInvocationIndex;j<p.width/4;j+=64)
- vo[VKDNN_INDEX((p.dstOffset+base)/4+j)]=row<p.rows?vi[VKDNN_INDEX((p.srcOffset+row*p.width)/4+j)]:uvec4(0);
- return;
- }
+    if (wide == EMBEDDING_WIDE256)
+    {
+        uint feature = gl_LocalInvocationIndex;
+        for (uint j = 0; j < 4; j++)
+        {
+            uint index = feature + j * 64;
+            dst[VKDNN_INDEX(p.dstOffset + base + index)] = row < p.rows ? src[VKDNN_INDEX(p.srcOffset + row * p.width + index)] : 0u;
+        }
+        if (feature < p.width - 256)
+        {
+            dst[VKDNN_INDEX(p.dstOffset + base + 256 + feature)] = row < p.rows ? src[VKDNN_INDEX(p.srcOffset + row * p.width + 256 + feature)] : 0u;
+        }
+        return;
+    }
+    if (wide != EMBEDDING_SCALAR)
+    {
+        for (uint j = gl_LocalInvocationIndex; j < p.width / 4; j += 64)
+        {
+            vo[VKDNN_INDEX((p.dstOffset + base) / 4 + j)] = row < p.rows ? vi[VKDNN_INDEX((p.srcOffset + row * p.width) / 4 + j)] : uvec4(0);
+        }
+        return;
+    }
     for (uint feature = gl_LocalInvocationID.x; feature < p.width; feature += gl_WorkGroupSize.x)
     {
         dst[VKDNN_INDEX(p.dstOffset + base + feature)] = row < p.rows ? src[VKDNN_INDEX(p.srcOffset + row * p.width + feature)] : 0u;

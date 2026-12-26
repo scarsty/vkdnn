@@ -9,13 +9,8 @@
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 
 layout(local_size_x = 128) in;
-
-// Stage 33 retains up to eight vec4 values per lane and uses affine stage 4.
-// Statistics / affine pairs: 1-2 small aligned planes, 3-4 medium aligned,
-// 8-9 scalar, 10-11 large, 12-13 large aligned, 14-15 short scalar.
-// Stage 16 keeps a medium plane in registers and reuses affine stage 4.
-// Stages 5-7 own a full channel and do not use scratch.
 layout(constant_id = 0) const uint stage = TRAIN_STAGE_SMALL_ALIGNED;
+layout(constant_id = 1) const uint slots = 8u;
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) buffer Output { vec4 y[]; };
 layout(binding = 2, std430) readonly buffer Scale { float scale[]; };
@@ -191,15 +186,12 @@ vec2 combine(vec2 v)
 void registerChannel(uint k)
 {
     uint lane = gl_LocalInvocationIndex;
-    const uint samples = stage >= TRAIN_STAGE_COOPERATIVE_LIMIT ? 2 : 1;
-    // Stages 19-22 handle full batches with one plane per group of lanes.
-    // Stages 23-26 process two planes at once. Stage 18 retains its partial-batch guard.
-    const uint slots = stage == TRAIN_STAGE_COOPERATIVE ? 8 : (16u << (stage - TRAIN_STAGE_COOPERATIVE_WIDE)) / samples;
+    const uint samples = stage == TRAIN_STAGE_FORWARD_PAIR ? 2u : 1u;
     uint spatial = lane % (128 / samples);
     uint batch = lane / (128 / samples);
     uint start = k * p.spatial + spatial;
     uint stride = p.channels * p.spatial;
-    const bool guarded = stage == TRAIN_STAGE_COOPERATIVE;
+    const bool guarded = stage == TRAIN_STAGE_GUARDED_FORWARD;
     float values[slots];
     float total = 0;
     [[unroll]] for (uint n = 0; n < slots; n++)
@@ -226,11 +218,9 @@ void registerChannel(uint k)
         }
     }
 }
-// Stages 27-29 process one image per tile, 30-32 process two.
 void backwardChannel(uint k)
 {
-    const uint samples = stage >= TRAIN_STAGE_BATCHED_BACKWARD ? 2 : 1;
-    const uint slots = (16u << (stage - TRAIN_STAGE_BATCHED)) / samples;
+    const uint samples = stage == TRAIN_STAGE_BACKWARD_PAIR ? 2u : 1u;
     uint lane = gl_LocalInvocationIndex;
     uint j = lane % (128 / samples);
     uint batch = lane / (128 / samples);
@@ -455,7 +445,8 @@ void registerPlane(uint plane, uint batches)
     uint lane = gl_LocalInvocationIndex;
     uint k = plane % p.channels, n = plane / p.channels;
     uint base = p.offset[0] / 4 + plane * (p.spatial / 4);
-    const uint steps = 40u - 36u * uint(stage == TRAIN_STAGE_MEDIUM_REGISTER) - 32u * uint(stage == TRAIN_STAGE_BATCHED_LIMIT);
+    const uint registerSteps = stage == TRAIN_STAGE_MEDIUM_REGISTER ? 4u : 8u;
+    const uint steps = stage == TRAIN_STAGE_LARGE_ALIGNED ? 40u : registerSteps;
     vec4 vals[steps];
     vec4 sum = vec4(0);
     [[unroll]] for (uint j = 0; j < steps; j++)
@@ -508,12 +499,12 @@ void shortPlane(uint plane, uint lane, uint batches)
 }
 void main()
 {
-    if (stage >= TRAIN_STAGE_BATCHED && stage < TRAIN_STAGE_BATCHED_LIMIT)
+    if (stage == TRAIN_STAGE_BACKWARD || stage == TRAIN_STAGE_BACKWARD_PAIR)
     {
         backwardChannel(gl_WorkGroupID.x);
         return;
     }
-    if (stage >= TRAIN_STAGE_COOPERATIVE && stage < TRAIN_STAGE_BATCHED)
+    if (stage == TRAIN_STAGE_GUARDED_FORWARD || stage == TRAIN_STAGE_FORWARD || stage == TRAIN_STAGE_FORWARD_PAIR)
     {
         registerChannel(gl_WorkGroupID.x);
         return;
@@ -532,7 +523,7 @@ void main()
     uint lane = gl_SubgroupInvocationID;
     uint batches = p.inner / p.spatial, width = p.spatial / 4;
     if (group >= p.counterHigh) { return; }
-    if (stage == TRAIN_STAGE_LARGE_ALIGNED || stage == TRAIN_STAGE_MEDIUM_REGISTER || stage == TRAIN_STAGE_BATCHED_LIMIT)
+    if (stage == TRAIN_STAGE_LARGE_ALIGNED || stage == TRAIN_STAGE_MEDIUM_REGISTER || stage == TRAIN_STAGE_LARGE_REGISTER)
     {
         registerPlane(group, batches);
         return;

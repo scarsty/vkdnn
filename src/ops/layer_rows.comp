@@ -48,7 +48,7 @@ void main()
 {
     uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
     // Reduce consecutive rows of dScale and dBias with coalesced loads.
-    if (p.backward == 2)
+    if (p.backward == LAYER_STAGE_PARTIAL_PARAMETERS)
     {
         uint col = gl_WorkGroupID.y * 32 + lane % 32;
         uint first = row * 256;
@@ -71,7 +71,7 @@ void main()
         }
         return;
     }
-    if (p.backward == 3)
+    if (p.backward == LAYER_STAGE_MERGE_PARAMETERS)
     {
         vec2 value = vec2(0);
         for (uint part = lane; part < (p.rows + 255) / 256; part += gl_WorkGroupSize.x)
@@ -88,7 +88,7 @@ void main()
         return;
     }
     // Start the longer column reductions first to overlap them with row gradients.
-    if (p.backward == 1) { row = (row + p.rows) % (p.rows + (p.width + 1) / 2); }
+    if (p.backward == LAYER_STAGE_BACKWARD) { row = (row + p.rows) % (p.rows + (p.width + 1) / 2); }
     vec2 sum = vec2(0);
     // Extra groups reduce two adjacent parameter gradients across rows.
     if (row >= p.rows)
@@ -131,7 +131,7 @@ void main()
     }
     uint base = row * p.width;
     // Keep full-width fragments in registers across both reductions.
-    if (p.backward == 0 && p.width == 6 * gl_WorkGroupSize.x)
+    if (p.backward == LAYER_STAGE_FORWARD && p.width == 6 * gl_WorkGroupSize.x)
     {
         float vals[6];
         [[unroll]] for (uint i = 0; i < 6; i++)
@@ -172,7 +172,7 @@ void main()
             uint j = lane + i * gl_WorkGroupSize.x;
             if (j < p.width)
             {
-                if (p.backward == 0)
+                if (p.backward == LAYER_STAGE_FORWARD)
                 {
                     vals[i] = x[VKDNN_INDEX(p.off[0] + base + j)];
                     sum.x += vals[i];
@@ -187,7 +187,7 @@ void main()
             }
         }
         vec2 total = reduceRows(sum, lane, 1);
-        if (p.backward != 0)
+        if (p.backward != LAYER_STAGE_FORWARD)
         {
             vec2 avg = total / p.width;
             float inv = iv[VKDNN_INDEX(p.off[4] + row)];
@@ -235,7 +235,7 @@ void main()
             uint j = lane + i * gl_WorkGroupSize.x;
             if (j < p.width)
             {
-                if (p.backward == 0)
+                if (p.backward == LAYER_STAGE_FORWARD)
                 {
                     vals[i] = x[VKDNN_INDEX(p.off[0] + base + j)];
                     sum.x += vals[i];
@@ -250,7 +250,7 @@ void main()
             }
         }
         vec2 total = reduceRows(sum, lane, 1);
-        if (p.backward != 0)
+        if (p.backward != LAYER_STAGE_FORWARD)
         {
             vec2 avg = total / p.width;
             float inv = iv[VKDNN_INDEX(p.off[4] + row)];
@@ -289,7 +289,7 @@ void main()
         }
         return;
     }
-    if (p.backward == 0)
+    if (p.backward == LAYER_STAGE_FORWARD)
     {
         for (uint j = lane; j < p.width; j += gl_WorkGroupSize.x)
         {

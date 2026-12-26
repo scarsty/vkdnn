@@ -480,7 +480,7 @@ void main()
     uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x * 64;
     if (i >= p.count) { return; }
     uint a = p.offsets[0], b = p.offsets[1], t = p.offsets[2];
-    if (p.op == SPATIAL_WARP_BACKWARD)
+    if (p.op == SPATIAL_WINDOW_MASK)
     {
         uint r = i / p.w;
         uint base = r - r % p.w;
@@ -774,7 +774,7 @@ void main()
         dst[VKDNN_INDEX(b + i)] = value;
         return;
     }
-    if (p.op >= SPATIAL_PREPEND_TOKEN_FORWARD)
+    if (p.op >= SPATIAL_PREPEND_TOKEN_FORWARD && p.op <= SPATIAL_FIRST_TOKEN_BACKWARD)
     {
         uint row = i / p.w, j = i % p.w;
         if (p.op == SPATIAL_PREPEND_TOKEN_FORWARD)
@@ -809,7 +809,7 @@ void main()
         }
         return;
     }
-    if (p.op >= SPATIAL_BILINEAR_FORWARD)
+    if (p.op == SPATIAL_ROPE_FORWARD || p.op == SPATIAL_ROPE_BACKWARD)
     {
         uint halfWidth = p.w / 2, row = i / halfWidth, j = i % halfWidth, k = (row % p.h + p.position) * halfWidth + j, l = row * p.w + j, r = l + halfWidth;
         if (p.interleaved != 0)
@@ -897,10 +897,10 @@ void main()
         tab[VKDNN_INDEX(t + i)] = float(best);
         return;
     }
-    bool back = (p.op % 2) != 0;
+    bool back = p.op == SPATIAL_APS_BACKWARD || p.op == SPATIAL_BLUR_POOL_BACKWARD;
     uint w = back ? p.w : ow, h = back ? p.h : oh, xx = i % w, yy = i / w % h, plane = i / (w * h);
     float v = 0;
-    if (p.op >= SPATIAL_ROPE_FORWARD)
+    if (p.op == SPATIAL_APS_FORWARD || p.op == SPATIAL_APS_BACKWARD)
     {
         uint phase = uint(tab[VKDNN_INDEX(t + plane / p.c)]);
         if (back)

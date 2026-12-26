@@ -448,15 +448,15 @@ int registerTileTest(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTens
     }
     return 0;
 }
-template <int width>
+template <int width, int planes = 3>
 void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTensorDescriptor_t yd, vkdnnFilterDescriptor_t fd, vkdnnConvolutionDescriptor_t cd)
 {
     constexpr int n = 2, h = 16, w = 32, k = 35, area = h * w;
-    set(xd, n, 3, h, w);
+    set(xd, n, planes, h, w);
     set(yd, n, k, h, w);
-    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, 3, width, width));
+    OK(vkdnnSetFilter4dDescriptor(fd, VKDNN_DATA_FLOAT, VKDNN_TENSOR_NCHW, k, planes, width, width));
     OK(vkdnnSetConvolution2dDescriptor(cd, width / 2, width / 2, 1, 1, 1, 1, VKDNN_CROSS_CORRELATION, VKDNN_DATA_FLOAT));
-    Buffer f(k * 3 * width * width, 3), grad(n * k * area, 5), dx(n * 3 * area, 7);
+    Buffer f(k * planes * width * width, 3), grad(n * k * area, 5), dx(n * planes * area, 7);
     std::vector<float> weights(f.size), dy(grad.size);
     for (int i = 0; i < f.size; i++)
     {
@@ -476,7 +476,7 @@ void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTenso
         auto result = dx.get();
         for (int i = 0; i < dx.size; i++)
         {
-            int b = i / (3 * area), c = i / area % 3;
+            int b = i / (planes * area), c = i / area % planes;
             double sum = 0;
             for (int channel = 0; channel < k; channel++)
             {
@@ -487,7 +487,7 @@ void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTenso
                         int row = i / w % h + width / 2 - y, col = i % w + width / 2 - x;
                         if (row >= 0 && row < h && col >= 0 && col < w)
                         {
-                            sum += weights[(channel * 3 + c) * width * width + y * width + x] * dy[(b * k + channel) * area + row * w + col];
+                            sum += weights[(channel * planes + c) * width * width + y * width + x] * dy[(b * k + channel) * area + row * w + col];
                         }
                     }
                 }
@@ -495,7 +495,7 @@ void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTenso
             REQUIRE(result[i] == alpha * sum + 2 * beta);
         }
     }
-    Buffer input(n * 3 * area, 9);
+    Buffer input(n * planes * area, 9);
     std::vector<float> image(input.size);
     for (int i = 0; i < input.size; i++) { image[i] = float(i % 9 - 4) / 4; }
     input.put(image);
@@ -506,14 +506,14 @@ void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTenso
         auto filter = f.get();
         for (int i = 0; i < f.size; i++)
         {
-            int channel = i / (3 * width * width), c = i / (width * width) % 3, fy = i / width % width, fx = i % width;
+            int channel = i / (planes * width * width), c = i / (width * width) % planes, fy = i / width % width, fx = i % width;
             double sum = 0;
             for (int j = 0; j < n * area; j++)
             {
                 int row = j / w % h + fy - width / 2, col = j % w + fx - width / 2, b = j / area;
                 if (row >= 0 && row < h && col >= 0 && col < w)
                 {
-                    sum += image[(b * 3 + c) * area + row * w + col] * dy[(b * k + channel) * area + j % area];
+                    sum += image[(b * planes + c) * area + row * w + col] * dy[(b * k + channel) * area + j % area];
                 }
             }
             REQUIRE(filter[i] == alpha * sum + 2 * beta);
@@ -528,7 +528,7 @@ void checkRgbWindow(vkdnnHandle_t handle, vkdnnTensorDescriptor_t xd, vkdnnTenso
     auto result = dx.get();
     for (int i = 0; i < dx.size; i++)
     {
-        bool affected = i / area % 3 == 0 && i / w % h + width / 2 < h && i % w + width / 2 < w;
+        bool affected = i / area % planes == 0 && i / w % h + width / 2 < h && i % w + width / 2 < w;
         REQUIRE(std::isnan(result[i]) == affected);
     }
 }
@@ -1036,6 +1036,7 @@ int main(int argc, char** argv)
     checkGroupedPointFilter<65, 67, 11>(handle, xd, yd, fd, cd);
     checkGroupedPointFilter<9, 11, 159>(handle, xd, yd, fd, cd);
     checkGroupedPointFilter<7, 11, 32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP>(handle, xd, yd, fd, cd);
+    checkRgbWindow<3, 1>(handle, xd, yd, fd, cd);
     checkRgbWindow<3>(handle, xd, yd, fd, cd);
     checkRgbWindow<5>(handle, xd, yd, fd, cd);
     checkAlignedRgbFilter(handle, xd, yd, fd, cd);
@@ -1346,7 +1347,7 @@ int main(int argc, char** argv)
                     }
                 }
             }
-            std::puts("PASS: first dw132 exact target sparse double, both padding edges, C3/K50 tail");
+            std::puts("PASS: first 5x5 tiled filter gradient sparse double, both padding edges, C3/K50 tail");
         }
         if (shape >= 2 && shape <= 4)
         {
@@ -1966,11 +1967,11 @@ int main(int argc, char** argv)
         OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
             VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr, 0, &beta, fd, baseline.p));
         auto expected = baseline.get();
-        for (int algorithm : { 128, 256, 257, 258 })
+        for (auto algorithm : { VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_3X3, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_32, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_8, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_3X3_64 })
         {
             specialized.put(initial);
             OK(vkdnnConvolutionBackwardFilter(handle, &alpha, xd, input.p, yd, gradient.p, cd,
-                static_cast<vkdnnConvolutionBwdFilterAlgo_t>(algorithm), nullptr, 0, &beta, fd, specialized.p));
+                algorithm, nullptr, 0, &beta, fd, specialized.p));
             auto actual = specialized.get();
             for (size_t index = 0; index < actual.size(); ++index) { REQUIRE(std::abs(actual[index] - expected[index]) < 0.00001f); }
         }
@@ -2021,7 +2022,7 @@ int main(int argc, char** argv)
         }
         size_t workspaceBytes = 123;
         REQUIRE(vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, xd, yd, cd, fd,
-                    static_cast<vkdnnConvolutionBwdFilterAlgo_t>(128), &workspaceBytes)
+                    VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_3X3, &workspaceBytes)
             == VKDNN_STATUS_NOT_SUPPORTED);
         REQUIRE(workspaceBytes == 123);
     }

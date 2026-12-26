@@ -19,7 +19,7 @@ layout(push_constant) uniform Params
 }
 p;
 
-layout(constant_id = 0) const uint batchStage = TRAIN_NORM_STATS_PARTIAL;
+layout(constant_id = 0) const uint batchStage = TRAIN_NORM_STANDARD;
 const uint BatchShard = 1024;
 shared vec2 scratch[64];
 
@@ -414,7 +414,7 @@ void main()
 {
     uint owner = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint lane = gl_LocalInvocationID.x;
-    if (batchStage != 0)
+    if (batchStage != TRAIN_NORM_STANDARD)
     {
         batchSpatial(owner, lane);
         return;

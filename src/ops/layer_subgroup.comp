@@ -7,7 +7,7 @@
 #extension GL_EXT_control_flow_attributes : require
 
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint elements = SPECIALIZATION_LAYER_SUBGROUP_ELEMENTS_DEFAULT;
+layout(constant_id = 0) const uint elements = 8;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
 layout(binding = 2, std430) writeonly buffer Output { float y[]; };

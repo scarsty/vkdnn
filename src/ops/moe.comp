@@ -1,7 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) buffer Arena { float a[]; };
 layout(push_constant) uniform Params
@@ -87,7 +86,7 @@ void main()
     uint ch = i / s % c;
     switch (p.stage)
     {
-    case 20:
+    case MOE_STAGE_GLOBAL_FEATURE_REDUCE:
     {
         uint crop = i / 64, lane = i % 64;
         float v = 0;
@@ -109,7 +108,7 @@ void main()
         if (lane < c) { a[VKDNN_INDEX(FEATURE + crop * c + lane)] = v * part[0]; }
         break;
     }
-    case 21:
+    case MOE_STAGE_TOKEN_COUNT_REDUCED:
     {
         uint ex = i / 64, lane = i % 64;
         float sum = 0;
@@ -143,12 +142,12 @@ void main()
         }
         break;
     }
-    case 0:
+    case MOE_STAGE_GLOBAL_INPUT:
     {
         a[VKDNN_INDEX(Y + i)] = a[VKDNN_INDEX(X + i)];
         break;
     }
-    case 1:
+    case MOE_STAGE_GLOBAL_FEATURE:
     {
         float norm = 0;
         for (uint k = 0; k < f; k++)
@@ -184,8 +183,8 @@ void main()
         }
         break;
     }
-    case 2: a[VKDNN_INDEX(CENTER + i)] = a[VKDNN_INDEX(FEATURE + (i / f % n) * f + i % f)]; break;
-    case 3:
+    case MOE_STAGE_GLOBAL_CENTER: a[VKDNN_INDEX(CENTER + i)] = a[VKDNN_INDEX(FEATURE + (i / f % n) * f + i % f)]; break;
+    case MOE_STAGE_GLOBAL_COUNT:
     {
         uint best = 0;
         float v = similarity(i, 0);
@@ -201,7 +200,7 @@ void main()
         a[VKDNN_INDEX(GROUP + i)] = float(best);
         break;
     }
-    case 4:
+    case MOE_STAGE_GLOBAL_GROUP:
     {
         for (uint k = 0; k < f; k++)
         {
@@ -222,7 +221,7 @@ void main()
         a[VKDNN_INDEX(COUNT + i)] = float(count);
         break;
     }
-    case 5:
+    case MOE_STAGE_GLOBAL_UPDATE:
     {    // Group order matters when replacing an empty centroid.
         for (uint j = 0; j < g; j++)
         {
@@ -271,8 +270,8 @@ void main()
         }
         break;
     }
-    case 6: storeGrad(DX + i, p.bx, a[VKDNN_INDEX(DY + i)]); break;
-    case 7:
+    case MOE_STAGE_GLOBAL_GRADIENT: storeGrad(DX + i, p.bx, a[VKDNN_INDEX(DY + i)]); break;
+    case MOE_STAGE_TOKEN_ROUTE:
     {
         uint base = groupOf(i) * e, best = 0;
         float high = -3.402823e38;
@@ -304,7 +303,7 @@ void main()
         a[VKDNN_INDEX(ROUTE + i)] = float(base + best);
         break;
     }
-    case 8:
+    case MOE_STAGE_TOKEN_COUNT:
     {
         float sum = 0;
         uint hard = 0, count = 0;
@@ -328,7 +327,7 @@ void main()
         }
         break;
     }
-    case 9:
+    case MOE_STAGE_TOKEN_ROWS:
     {
         uint best = 0, high = 0;
         for (uint j = 0; j < e; j++)
@@ -350,9 +349,9 @@ void main()
         a[VKDNN_INDEX(CROP + i)] = float(best);
         break;
     }
-    case 10: a[VKDNN_INDEX(Y + i)] = p.identity * a[VKDNN_INDEX(X + i)] + p.residual * act(proj(t, route(t), ch), false); break;
-    case 11: a[VKDNN_INDEX(DELTA + i)] = p.residual * a[VKDNN_INDEX(DY + i)] * act(proj(t, route(t), ch), true); break;
-    case 22:
+    case MOE_STAGE_TOKEN_OUTPUT: a[VKDNN_INDEX(Y + i)] = p.identity * a[VKDNN_INDEX(X + i)] + p.residual * act(proj(t, route(t), ch), false); break;
+    case MOE_STAGE_TOKEN_ACTIVATION_GRADIENT: a[VKDNN_INDEX(DELTA + i)] = p.residual * a[VKDNN_INDEX(DY + i)] * act(proj(t, route(t), ch), true); break;
+    case MOE_STAGE_TOKEN_PROBABILITY_GRADIENT:
     {
         uint q = i / 64, lane = i % 64, z = q / e, ex = groupOf(z) * e + q % e;
         float v = 0;
@@ -367,8 +366,8 @@ void main()
         if (lane == 0) { a[VKDNN_INDEX(LOGIT_GRAD + q)] = part[0]; }
         break;
     }
-    case 12:
-    case 23:
+    case MOE_STAGE_TOKEN_ROUTE_GRADIENT:
+    case MOE_STAGE_TOKEN_ROUTE_GRADIENT_WIDE:
     {
         uint group = groupOf(i);
         float edges = float(n) * (float(p.w - 1) * p.h + float(p.h - 1) * p.w), count = max(1., a[VKDNN_INDEX(COUNT + group)]), dotval = 0;
@@ -376,7 +375,7 @@ void main()
         {
             uint ex = group * e + j;
             float task = 0;
-            if (p.stage == MOE_STAGE_LOGIT_GRADIENT) { task = a[VKDNN_INDEX(LOGIT_GRAD + i * e + j)]; }
+            if (p.stage == MOE_STAGE_TOKEN_ROUTE_GRADIENT_WIDE) { task = a[VKDNN_INDEX(LOGIT_GRAD + i * e + j)]; }
             else
             {
                 for (uint k = 0; k < c; k++)
@@ -417,7 +416,7 @@ void main()
         }
         break;
     }
-    case 13:
+    case MOE_STAGE_TOKEN_FEATURE_GRADIENT:
     {
         float dx = p.identity * a[VKDNN_INDEX(DY + i)], dc = 0;
         for (uint j = 0; j < c; j++)
@@ -432,11 +431,11 @@ void main()
         storeGrad(DCONTEXT + i, p.bc, p.ctxScale * dc);
         break;
     }
-    case 26:
-    case 27:
+    case MOE_STAGE_TOKEN_WEIGHT_GRADIENT_WIDE:
+    case MOE_STAGE_TOKEN_BIAS_GRADIENT_WIDE:
     {
         uint lane = i % 64, idx = i / 64;
-        bool weight = p.stage == MOE_STAGE_WEIGHT;
+        bool weight = p.stage == MOE_STAGE_TOKEN_WEIGHT_GRADIENT_WIDE;
         uint ex = weight ? idx / (e * c) * e + idx % e : idx;
         float v = 0;
         for (uint z = lane; z < n * s; z += 64)
@@ -465,7 +464,7 @@ void main()
         }
         break;
     }
-    case 14:
+    case MOE_STAGE_TOKEN_WEIGHT_GRADIENT:
     {
         float sum = 0;
         for (uint z = 0; z < n * s; z++)
@@ -478,7 +477,7 @@ void main()
         storeGrad(DRW + i, p.brw, sum);
         break;
     }
-    case 15:
+    case MOE_STAGE_TOKEN_BIAS_GRADIENT:
     {
         float sum = 0;
         for (uint z = 0; z < n * s; z++)
@@ -491,12 +490,12 @@ void main()
         storeGrad(DRB + i, p.brb, sum);
         break;
     }
-    case 16:
-    case 24:
-    case 25:
-    case 17:
+    case MOE_STAGE_EXPERT_WEIGHT_GRADIENT:
+    case MOE_STAGE_EXPERT_WEIGHT_GRADIENT_WIDE:
+    case MOE_STAGE_EXPERT_BIAS_GRADIENT_WIDE:
+    case MOE_STAGE_EXPERT_BIAS_GRADIENT:
     {
-        bool coop = p.stage >= MOE_STAGE_COOPERATIVE, weight = p.stage == MOE_STAGE_WEIGHT_COOPERATIVE || p.stage == MOE_STAGE_WEIGHT_PAIR;
+        bool coop = p.stage >= MOE_STAGE_EXPERT_WEIGHT_GRADIENT_WIDE, weight = p.stage == MOE_STAGE_EXPERT_WEIGHT_GRADIENT || p.stage == MOE_STAGE_EXPERT_WEIGHT_GRADIENT_WIDE;
         uint lane = i % 64;
         if (coop) { i /= 64; }
         uint row = weight ? i / c : i;
@@ -504,7 +503,7 @@ void main()
         for (uint z = coop ? lane : 0; z < n * s; z += coop ? 64 : 1)
         {
             uint ex;
-            if (kind == MOE_FORWARD)
+            if (kind == MOE_KIND_TOKEN)
             {
                 ex = route(z);
             }
@@ -517,7 +516,7 @@ void main()
                 continue;
             }
             float grad;
-            if (kind == MOE_FORWARD)
+            if (kind == MOE_KIND_TOKEN)
             {
                 grad = a[VKDNN_INDEX(DELTA + xi(z, row % o))];
             }
@@ -553,8 +552,8 @@ void main()
         }
         break;
     }
-    case 18: a[VKDNN_INDEX(Y + i)] = proj(i / o, groupOf(i / o), i % o); break;
-    case 19:
+    case MOE_STAGE_FC_OUTPUT: a[VKDNN_INDEX(Y + i)] = proj(i / o, groupOf(i / o), i % o); break;
+    case MOE_STAGE_FC_INPUT_GRADIENT:
     {
         float sum = 0;
         for (uint j = 0; j < o; j++)

@@ -18,15 +18,15 @@ layout(push_constant) uniform Params
 p;
 
 // Use the same specialization layout as the patch-panel overlap sum.
-layout(constant_id = 0) const uint geometry = SPECIALIZATION_CONVOLUTION_DX_STRIDE2_PACKED_GEOMETRY_DEFAULT;
+layout(constant_id = 0) const uint geometry = 9u;
 const uint taps = geometry & 16383u, groups = (geometry >> 16) + 1u;
-layout(constant_id = 1) const uint inputCount = SPECIALIZATION_CONVOLUTION_DX_STRIDE2_PACKED_INPUTCOUNT_DEFAULT;
-layout(constant_id = 2) const uint outputCount = SPECIALIZATION_CONVOLUTION_DX_STRIDE2_PACKED_OUTPUTCOUNT_DEFAULT;
+layout(constant_id = 1) const uint inputCount = 1u;
+layout(constant_id = 2) const uint outputCount = 1u;
 const uint channels = inputCount / groups, depth = outputCount / groups;
-layout(constant_id = 3) const uint outWidth = SPECIALIZATION_CONVOLUTION_DX_STRIDE2_PACKED_OUTWIDTH_DEFAULT;
-layout(constant_id = 4) const uint outHeight = SPECIALIZATION_CONVOLUTION_DX_STRIDE2_PACKED_OUTHEIGHT_DEFAULT;
-layout(constant_id = 5) const uint pitch = SPECIALIZATION_CONVOLUTION_DX_STRIDE2_PACKED_PITCH_DEFAULT;
-layout(constant_id = 6) const uint batch = SPECIALIZATION_CONVOLUTION_DX_STRIDE2_PACKED_BATCH_DEFAULT;
+layout(constant_id = 3) const uint outWidth = 1u;
+layout(constant_id = 4) const uint outHeight = 1u;
+layout(constant_id = 5) const uint pitch = 1u;
+layout(constant_id = 6) const uint batch = 1u;
 
 shared vec4 gradients[(geometry & 16384u) != 0 ? 32 : 16][16];
 shared vec4 filters[(geometry & 16384u) != 0 ? 32 : 16][16];

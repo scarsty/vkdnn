@@ -82,6 +82,7 @@ vkdnnError_t dispatchMatrixDataLoss(ContextHandle context, vkdnnMemory_t* memory
 
 vkdnnError_t convertDataBuffers(ContextHandle context, vkdnnMemory_t* memory, const ConvertDataParams& p)
 {
+    static_assert(VKDNN_DATA_FLOAT == DATA_FLOAT && VKDNN_DATA_DOUBLE == DATA_DOUBLE && VKDNN_DATA_HALF == DATA_HALF && VKDNN_DATA_BFLOAT16 == DATA_BFLOAT16);
     const auto packedOffset = p.dstType == VKDNN_DATA_FLOAT ? p.srcOffset : p.dstOffset;
     const auto jobs = (p.count - 1 + (packedOffset & 1u)) / 2 + 1;
     constexpr uint32_t fastPathMaxBytes = 4u * 1024u * 1024u;

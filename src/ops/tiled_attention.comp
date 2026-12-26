@@ -257,7 +257,7 @@ void tiledAttention(uint block, uint lane)
     uint begin = (kv || splitProduct) ? part * reduction : 0;
     uint end = begin + reduction;
     // A whole score tile may be skipped only if no row intersects its key span.
-    if ((mode & 2048) != 0 && scorePass && p.keys >= 512)
+    if ((mode & ATTENTION_FLAG_RANGED) != 0 && scorePass && p.keys >= 512)
     {
         // Reuse the first 32 floats before the score pass loads its input tile.
         bool hit = false;
@@ -482,7 +482,7 @@ void tiledAttention(uint block, uint lane)
                 continue;
             }
             vec4 z = acc[i] * p.scale;
-            if ((mode & 2048) != 0)
+            if ((mode & ATTENTION_FLAG_RANGED) != 0)
             {
                 uint qr = qStart + r;
                 uint id = p.mo + 2 * ((qr / p.queries / p.heads) * p.queries + qr % p.queries);

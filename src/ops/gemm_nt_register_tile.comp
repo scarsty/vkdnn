@@ -20,16 +20,18 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint betaZero = GEMM_NT_REGISTER_DEFAULT;
-layout(constant_id = 1) const uint fixed_depth = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_DEPTH_DEFAULT;
+layout(constant_id = 1) const uint fixed_depth = 1;
 uint depthValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_depth : p.k; }
-layout(constant_id = 2) const uint fixed_lda = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_LDA_DEFAULT;
+layout(constant_id = 2) const uint fixed_lda = 1;
 uint ldaValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_lda : p.lda; }
-layout(constant_id = 3) const uint fixed_ldb = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_LDB_DEFAULT;
+layout(constant_id = 3) const uint fixed_ldb = 1;
 uint ldbValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_ldb : p.ldb; }
-layout(constant_id = 4) const uint fixed_ldc = SPECIALIZATION_GEMM_NT_REGISTER_TILE_FIXED_LDC_DEFAULT;
+layout(constant_id = 4) const uint fixed_ldc = 1;
 uint ldcValue() { return (betaZero == GEMM_NT_REGISTER_FIXED_PANEL || betaZero == GEMM_NT_REGISTER_BATCH_GROUP) ? fixed_ldc : p.ldc; }
 shared vec4 tileA[32][betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 8 : 16];
 shared vec4 tileB[32][betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE ? 24 : 16];
+
+const bool maskedRows = betaZero >= GEMM_NT_REGISTER_SPLIT_PANEL && betaZero != GEMM_NT_REGISTER_BATCH_GROUP;
 
 void main()
 {
@@ -88,16 +90,16 @@ void main()
     // Specializations 3 and 4 use a separate spatial matrix per image. 6 and 7 also mask partial channel tiles.
     // Mode 8 advances both operands for each transform component.
     uint image = 0;
-    if ((betaZero == GEMM_NT_REGISTER_SPLIT_PANEL || betaZero == GEMM_NT_REGISTER_ACCUMULATE || betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE || betaZero == GEMM_NT_REGISTER_SAMPLED_INPUT || betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_BATCH_GROUP || betaZero == GEMM_NT_REGISTER_MASKED_PANEL || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE))
+    if (maskedRows)
     {
         image = columnTile / ((p.n + 63) / 64);
         colGroup = columnTile % ((p.n + 63) / 64) * 16;
     }
     uint quartet = lane % 16, kLane = lane / 16;
     uint lda = ldaValue() / 4, ldb = ldbValue() / 4, ldc = ldcValue() / 4;
-    uint aStart = panel + p.aOffset / 4 + image * depthValue() * lda + ((betaZero == GEMM_NT_REGISTER_SPLIT_PANEL || betaZero == GEMM_NT_REGISTER_ACCUMULATE || betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE || betaZero == GEMM_NT_REGISTER_SAMPLED_INPUT || betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_BATCH_GROUP || betaZero == GEMM_NT_REGISTER_MASKED_PANEL || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE) ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
+    uint aStart = panel + p.aOffset / 4 + image * depthValue() * lda + (maskedRows ? min(rowGroup + quartet, lda - 1) : rowGroup + quartet);
     uint bStart = panel + p.bOffset / 4 + colGroup + quartet;
-    if (betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_MASKED_PANEL)
+    if (betaZero == GEMM_NT_REGISTER_SAMPLED_INPUT || betaZero == GEMM_NT_REGISTER_MASKED_PANEL)
     {
         bStart += image * depthValue() * ldb;
     }
@@ -189,7 +191,7 @@ void main()
         }
         return;
     }
-    if ((betaZero == GEMM_NT_REGISTER_SPLIT_PANEL || betaZero == GEMM_NT_REGISTER_ACCUMULATE || betaZero == GEMM_NT_REGISTER_TAIL_NARROW || betaZero == GEMM_NT_REGISTER_TAIL_WIDE || betaZero == GEMM_NT_REGISTER_SAMPLED_INPUT || betaZero == GEMM_NT_REGISTER_SCALAR_ADDRESS || betaZero == GEMM_NT_REGISTER_BATCH_GROUP || betaZero == GEMM_NT_REGISTER_MASKED_PANEL || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT || betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE) && rowGroup + quartet >= ldc)
+    if (maskedRows && rowGroup + quartet >= ldc)
     {
         return;
     }

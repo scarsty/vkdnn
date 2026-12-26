@@ -6,7 +6,7 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint span = SPECIALIZATION_LAYER_GRADIENT_STRIP_SPAN_DEFAULT;
+layout(constant_id = 0) const uint span = 3;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
 layout(binding = 1, std430) readonly buffer Scale { float scale[]; };
 layout(binding = 2, std430) writeonly buffer Y { float y[]; };
@@ -29,7 +29,7 @@ void main()
     uint lane = gl_SubgroupInvocationID;
     uint rows = p.stripRows;
     uint parts = (p.rows + rows - 1) / rows;
-    if (p.backward == 3)
+    if (p.backward == LAYER_STAGE_MERGE_PARAMETERS)
     {
         uint tid = gl_LocalInvocationIndex;
         uint col = gl_WorkGroupID.x * 4 + tid % 4;

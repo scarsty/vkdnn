@@ -1073,6 +1073,23 @@ static void tensorAndSoftmax(vkdnnHandle_t handle)
         vkdnnNanPropagation_t nan;
         OK(vkdnnGetOpTensorDescriptor(op, &got, &type, &nan));
         REQUIRE(got == mode && type == VKDNN_DATA_FLOAT && nan == VKDNN_PROPAGATE_NAN);
+        // Unit coefficients exercise the channel broadcast and dense vector kernels.
+        OK(vkdnnOpTensor(handle, op, &one, t, a, &one, b, bp, &zero, t, c));
+        for (int i = 0; i < count; ++i)
+        {
+            const float rhs = bias[(i / 4) % 3];
+            expected[i] = got == VKDNN_OP_TENSOR_ADD ? input[i] + rhs : input[i] * rhs;
+        }
+        RT(vkMemcpy(actual.data(), c, count * 4, vkdnnMemcpyDeviceToHost));
+        compare(actual, expected);
+        RT(vkMemcpy(grad, dy.data(), count * 4, vkdnnMemcpyHostToDevice));
+        OK(vkdnnOpTensor(handle, op, &one, t, a, &one, t, grad, &zero, t, c));
+        for (int i = 0; i < count; ++i)
+        {
+            expected[i] = got == VKDNN_OP_TENSOR_ADD ? input[i] + dy[i] : input[i] * dy[i];
+        }
+        RT(vkMemcpy(actual.data(), c, count * 4, vkdnnMemcpyDeviceToHost));
+        compare(actual, expected);
         fill = 2;
         OK(vkdnnSetTensor(handle, t, c, &fill));
         OK(vkdnnOpTensor(handle, op, &alpha, t, a, &second, b, bp, &beta, t, c));

@@ -92,7 +92,7 @@ vkblasStatus_t vkblasSscal(vkblasHandle_t handle, int n, const float* alpha, flo
     uint64_t elements = uint64_t(n - 1) * uint64_t(incx) + 1;
     if (elements > UINT32_MAX) { return VKBLAS_STATUS_NOT_SUPPORTED; }
     // Reuse the GEMM registry, descriptors and dispatch without input buffers.
-    p.transa = 2;
+    p.transa = GEMM_OP_SCALE;
     p.transb = uint32_t(n);
     p.lda = uint32_t(incx);
     p.m = uint32_t(std::min(n, 65520));
@@ -123,7 +123,7 @@ static vkblasStatus_t reduceVector(vkblasHandle_t handle, int n, const float* x,
     params.k = uint32_t(n);
     params.lda = uint32_t(incx);
     params.ldb = uint32_t(incy);
-    params.transa = absolute ? 3 : 4;
+    params.transa = absolute ? GEMM_OP_ABS_SUM : GEMM_OP_DOT;
     return status(runtimeReduce(device, x, size_t(xElements * sizeof(float)), y, size_t(yElements * sizeof(float)), result, params));
 }
 

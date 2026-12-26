@@ -23,7 +23,7 @@ void main()
 {
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
     uint row = gl_GlobalInvocationID.x, col = gl_GlobalInvocationID.y;
-    if (p.transa == 6)
+    if (p.transa == GEMM_OP_SHORT_DEPTH)
     {
         row = gl_WorkGroupID.x * 64 + gl_LocalInvocationIndex % 64;
         col = gl_WorkGroupID.y * 16 + (gl_LocalInvocationIndex / 64) * 4;
@@ -43,19 +43,19 @@ void main()
         }
         return;
     }
-    if (p.transa == 5)
+    if (p.transa == GEMM_OP_COPY)
     {
         if (row < p.m && col < p.n) { c[VKDNN_INDEX(p.cOffset + row + col * p.ldc)] = a[VKDNN_INDEX(p.aOffset + row + col * p.lda)]; }
         return;
     }
-    if (p.transa == 3 || p.transa == 4)
+    if (p.transa == GEMM_OP_ABS_SUM || p.transa == GEMM_OP_DOT)
     {
         uint lane = gl_LocalInvocationIndex;
         float value = 0.0;
         for (uint element = lane; element < p.k; element += 256)
         {
             float first = a[VKDNN_INDEX(p.aOffset + element * p.lda)];
-            if (p.transa == 3) { value += abs(first); }
+            if (p.transa == GEMM_OP_ABS_SUM) { value += abs(first); }
             else
             {
                 value += first * b[VKDNN_INDEX(p.bOffset + element * p.ldb)];
@@ -71,7 +71,7 @@ void main()
         if (lane == 0) { c[VKDNN_INDEX(p.cOffset)] = reduction[0]; }
         return;
     }
-    if (p.transa == 2)
+    if (p.transa == GEMM_OP_SCALE)
     {
         uint element = row + col * p.m;
         if (row < p.m && col < p.n && element < p.transb)
@@ -93,7 +93,7 @@ void main()
             {
                 uint firstIndex = outputRow + inner * p.lda;
                 uint secondIndex = inner + outputCol * p.ldb;
-                if (p.transa != 0) { firstIndex = inner + outputRow * p.lda; }
+                if (p.transa != GEMM_OP_NORMAL) { firstIndex = inner + outputRow * p.lda; }
                 if (p.transb != 0) { secondIndex = outputCol + inner * p.ldb; }
                 value += a[VKDNN_INDEX(p.aOffset + firstIndex)] * b[VKDNN_INDEX(p.bOffset + secondIndex)];
             }
@@ -130,7 +130,7 @@ void main()
                 if (ar < p.m && ak < p.k)
                 {
                     uint ai = ar + ak * p.lda;
-                    if (p.transa != 0) { ai = ak + ar * p.lda; }
+                    if (p.transa != GEMM_OP_NORMAL) { ai = ak + ar * p.lda; }
                     av = a[VKDNN_INDEX(p.aOffset + ai)];
                 }
                 if (bc < p.n && bk < p.k)
@@ -179,7 +179,7 @@ void main()
         if (row < p.m && ak < p.k)
         {
             uint index = row + ak * p.lda;
-            if (p.transa != 0) { index = ak + row * p.lda; }
+            if (p.transa != GEMM_OP_NORMAL) { index = ak + row * p.lda; }
             av = a[VKDNN_INDEX(p.aOffset + batch * p.strideA + index)];
         }
         if (bk < p.k && col < p.n)

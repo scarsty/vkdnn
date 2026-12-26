@@ -3,7 +3,7 @@
 #include "indexing.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint columns = SPECIALIZATION_GEMM_NARROW_OUTPUT_TN_COLUMNS_DEFAULT;
+layout(constant_id = 0) const uint columns = 1;
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) readonly buffer B { vec4 b[]; };
 layout(binding = 2, std430) buffer C { float c[]; };

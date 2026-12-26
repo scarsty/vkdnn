@@ -1,7 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "indexing.glsl"
 #include "convolution_codes.glsl"
+#include "indexing.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 0, std430) readonly buffer First { float firstData[]; };
@@ -111,7 +111,7 @@ float directValue(uint batch, uint channel, uint row, uint column)
 void main()
 {
     uint lane = gl_LocalInvocationID.x, plane = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    bool tiled = p.nan == CONV_ROUTE_FUSED;
+    bool tiled = p.nan == CONV_ALGO_FUSED_TRANSFORM;
     uint tileRow = 0, tileColumn = 0;
     uint fullOutputWidth = p.ow, fullOutputHeight = p.oh;
     if (p.op == CONV_OP_DX)

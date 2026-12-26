@@ -2,19 +2,17 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "shader_constants.h"
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
-// Semantic protocol constants. Numeric values are ABI-stable host/shader codes.
 layout(local_size_x = 256) in;
 layout(binding = 0, std430) readonly buffer X { float x[]; };
 layout(binding = 1, std430) readonly buffer D { float dy[]; };
 layout(binding = 2, std430) buffer Y { float dx[]; };
-layout(push_constant) uniform Params { uint width, height, xOffset, dOffset, yOffset, accumulate, backward, oh, ow, ph, pw; }
+layout(push_constant) uniform Params { uint width, height, xOffset, dOffset, yOffset, accumulate, route, oh, ow, ph, pw; }
 p;
 // A two-pixel halo on all sides avoids bounds checks inside both scans.
 shared float values[784];
 shared uint winners[784];
 shared float grads[784];
-layout(constant_id = 0) const uint geometry = SPECIALIZATION_POOL_MAX_OVERLAP_GEOMETRY_DEFAULT;
+layout(constant_id = 0) const uint geometry = 0x01010101;
 const uint sh = geometry & 255, sw = (geometry >> 8) & 255, kh = (geometry >> 16) & 255, kw = geometry >> 24;
 void scanWindow(uint plane, uint ox, uint oy, uint part, uint parts, inout float best, inout uint bestIndex)
 {
@@ -36,7 +34,7 @@ void scanWindow(uint plane, uint ox, uint oy, uint part, uint parts, inout float
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
-    if (p.backward == POOL_OVERLAP_MAX_FORWARD)
+    if (p.route == POOL_OVERLAP_AVERAGE_TILE_BACKWARD)
     {
         // Average including padding. Only windows containing this pixel contribute.
         uint tiles = (p.width + 15) / 16;
@@ -62,14 +60,14 @@ void main()
         return;
     }
     // Tile coordinates include padding. Unsigned underflow excludes the preceding window on the first row or column.
-    if (p.backward == POOL_OVERLAP_WIDE_BACKWARD || p.backward == POOL_OVERLAP_FORWARD_WIDE)
+    if (p.route == POOL_OVERLAP_MAX_CELL_BACKWARD || p.route == POOL_OVERLAP_MAX_CELL_FORWARD)
     {
         uint columns = (p.width + p.pw + sw - 1) / sw;
         uint tx = gl_WorkGroupID.x % columns, ty = gl_WorkGroupID.x / columns;
         uint plane = gl_WorkGroupID.y;
         uint window = lane / 64, part = lane % 64;
         uint ox = tx + window % 2 - 1, oy = ty + window / 2 - 1;
-        bool forward = p.backward == POOL_OVERLAP_FORWARD_WIDE;
+        bool forward = p.route == POOL_OVERLAP_MAX_CELL_FORWARD;
         uint outputIndex = gl_WorkGroupID.x * 4 + window;
         if (forward)
         {
@@ -125,7 +123,7 @@ void main()
         }
         return;
     }
-    if (p.backward == POOL_OVERLAP_MAX_TILE || p.backward == POOL_OVERLAP_AVERAGE_WIDE)
+    if (p.route == POOL_OVERLAP_MAX_TILE_BACKWARD || p.route == POOL_OVERLAP_MAX_PAIRED_BACKWARD)
     {
         // In the padded grid two strides share one preceding halo window on each axis.
         bool aligned = sh >= 12 && sw >= 12 && kh * kw >= 196;
@@ -238,10 +236,10 @@ void main()
         }
         return;
     }
-    if (p.backward >= POOL_OVERLAP_BACKWARD_MODE_BASE)
+    if (p.route == POOL_OVERLAP_MAX_3X3_VALID_FORWARD || p.route == POOL_OVERLAP_MAX_3X3_PADDED_FORWARD)
     {
         // For forward values the two gradient parameters carry the output dimensions.
-        uint ow = p.dOffset, oh = p.accumulate, offset = p.backward - 4;
+        uint ow = p.dOffset, oh = p.accumulate, offset = uint(p.route == POOL_OVERLAP_MAX_3X3_PADDED_FORWARD);
         uint i = gl_GlobalInvocationID.x;
         if (i >= ow * oh) { return; }
         uint plane = gl_WorkGroupID.y, xx = i % ow, yy = i / ow;
@@ -262,11 +260,11 @@ void main()
         dx[VKDNN_INDEX(p.yOffset + plane * ow * oh + i)] = best;
         return;
     }
-    if (p.backward == POOL_OVERLAP_MAX_BACKWARD || p.backward == POOL_OVERLAP_AVERAGE_BACKWARD)
+    if (p.route == POOL_OVERLAP_MAX_3X3_PADDED_BACKWARD || p.route == POOL_OVERLAP_MAX_3X3_VALID_BACKWARD)
     {
         uint plane = gl_WorkGroupID.y;
         // Without padding, the first cell starts one pixel before the image.
-        uint shift = p.backward - 2;
+        uint shift = uint(p.route == POOL_OVERLAP_MAX_3X3_VALID_BACKWARD);
         uint width = (p.width + 1 - 2 * shift) / 2, height = (p.height + 1 - 2 * shift) / 2;
         uint tiles = (width + shift + 15) / 16;
         uint x0 = gl_WorkGroupID.x % tiles * 16, y0 = gl_WorkGroupID.x / tiles * 16;
@@ -345,11 +343,11 @@ void main()
         bool valid = col < p.width && row < p.height;
         uint i = base + row * p.width + col;
         values[j] = valid ? x[VKDNN_INDEX(p.xOffset + i)] : uintBitsToFloat(0x7fc00000u);
-        grads[j] = valid && p.backward != POOL_OVERLAP_FORWARD ? dy[VKDNN_INDEX(p.dOffset + i)] : 0.0;
+        grads[j] = valid && p.route != POOL_OVERLAP_MAX_5X5_FORWARD ? dy[VKDNN_INDEX(p.dOffset + i)] : 0.0;
         winners[j] = 0xffffffffu;
     }
     barrier();
-    if (p.backward == POOL_OVERLAP_FORWARD)
+    if (p.route == POOL_OVERLAP_MAX_5X5_FORWARD)
     {
         for (uint i = lane; i < area; i += 256)
         {

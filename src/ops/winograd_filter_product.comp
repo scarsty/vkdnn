@@ -21,7 +21,7 @@ p;
 
 // Each workgroup handles one Winograd component. Shared tiles retain a fixed pitch.
 shared vec4 aTile[512], bTile[512];
-layout(constant_id = 0) const uint variant = WINOGRAD_FILTER_PRODUCT_DEFAULT_VARIANT;
+layout(constant_id = 0) const uint variant = 8u | (64u << 8) | (64u << 16);
 // Low byte: passes (at most 24). The next two bytes hold the tile dimensions.
 const uint passes = variant & 255u, height = (variant >> 8) & 255u, width = (variant >> 16) & 255u;
 const bool complete = (variant >> 24) != 0;

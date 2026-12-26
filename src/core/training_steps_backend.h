@@ -294,7 +294,26 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         {
             return vkdnnErrorNotSupported;
         }
-        return dispatchBuffers(context, buffers, 5, expert, &stage, sizeof(stage), gx, gy, uint32_t(p.op));
+        uint32_t route;
+        switch (p.op)
+        {
+        case TrainingStep::swiglu: route = MOE_EXPERT_GATE; break;
+        case TrainingStep::swigluGrad: route = MOE_EXPERT_GATE_GRADIENT; break;
+        case TrainingStep::expertLinear: route = MOE_EXPERT_LINEAR; break;
+        case TrainingStep::expertDX: route = MOE_EXPERT_LINEAR_DX; break;
+        case TrainingStep::expertDW: route = MOE_EXPERT_LINEAR_DW; break;
+        case TrainingStep::expertNarrow: route = MOE_EXPERT_NARROW; break;
+        case TrainingStep::expertNarrowDX: route = MOE_EXPERT_NARROW_DX; break;
+        case TrainingStep::expertNarrowDW: route = MOE_EXPERT_NARROW_DW; break;
+        case TrainingStep::expertWideDX: route = MOE_EXPERT_WIDE_DX; break;
+        case TrainingStep::expertPanel: route = MOE_EXPERT_PANEL; break;
+        case TrainingStep::expertPanelDX: route = MOE_EXPERT_PANEL_DX; break;
+        case TrainingStep::expertPanelDW: route = MOE_EXPERT_PANEL_DW; break;
+        case TrainingStep::expertPanelShort: route = MOE_EXPERT_PANEL_SHORT; break;
+        case TrainingStep::expertPanelWideDX: route = MOE_EXPERT_PANEL_WIDE_DX; break;
+        default: return vkdnnErrorInvalidValue;
+        }
+        return dispatchBuffers(context, buffers, 5, expert, &stage, sizeof(stage), gx, gy, route);
     }
     if (p.op >= TrainingStep::streamStats)
     {
@@ -603,11 +622,11 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             {
                 return status;
             }
-            return launchPlan(TRAIN_ROUTE_PLAN_COUNT, (p.rows + 31) / 32);
+            return launchPlan(TRAIN_ROUTE_PLAN_FINALIZE, (p.rows + 31) / 32);
         }
     }
     // Same compute-stage subgroup arithmetic and width-32 requirement as bias reduction.
     const auto* binary = parallelPlan || (p.op == TrainingStep::blocks && context->biasChunkSupported) ? selection : code;
-    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, uint32_t(p.op));
+    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, TRAIN_ROUTE_GENERIC);
 }
 }    //namespace vkdnn

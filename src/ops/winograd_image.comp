@@ -6,7 +6,8 @@
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint stage = WINOGRAD_IMAGE_INPUT;
 const bool groupedRoute = stage >= WINOGRAD_IMAGE_GROUP_INPUT;
-const uint path = groupedRoute ? stage - WINOGRAD_IMAGE_GROUP_INPUT + WINOGRAD_IMAGE_INPUT : stage;
+const bool transformInput = stage == WINOGRAD_IMAGE_INPUT || stage == WINOGRAD_IMAGE_GROUP_INPUT;
+const bool transformFilter = stage == WINOGRAD_IMAGE_FILTER || stage == WINOGRAD_IMAGE_GROUP_FILTER;
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) readonly buffer Kernel { float w[]; };
 layout(binding = 2, std430) buffer Output { float y[]; };
@@ -48,7 +49,7 @@ void inverseTile(float x[6], out float z[4])
 float weight(uint i, uint o, uint tap, uint group)
 {
     uint addr = (o * p.c + i) * 9 + tap;
-    if (p.nan == CONV_ALGO_WINOGRAD)
+    if (p.nan == WINOGRAD_WEIGHTS_DX)
     {
         addr = (i * p.k + o) * 9 + 8 - tap;
     }
@@ -62,7 +63,7 @@ void main()
     uint pitch = p.groups, inputs = p.fc, outputs = p.mode, tw = extent(p.ow, p.dw), tiles = tw * extent(p.oh, p.dh);
     uint groups = groupedRoute ? p.sh : 1;
     uint plane = pitch * inputs;
-    if (path == WINOGRAD_IMAGE_FILTER)
+    if (transformFilter)
     {
         plane = inputs * outputs;
     }
@@ -80,7 +81,7 @@ void main()
     uint index = id % pitch, ch = id / pitch, batch = index / tiles, local = index % tiles;
     uint row = origin(local / tw, p.dh), col = origin(local % tw, p.dw);
     uint offset = pitch * inputs * 36 * groups, outStart = offset + inputs * outputs * 36 * groups;
-    if (path == WINOGRAD_IMAGE_INPUT)
+    if (transformInput)
     {
         if (id >= pitch * inputs)
         {
@@ -116,7 +117,7 @@ void main()
         }
         return;
     }
-    if (path == WINOGRAD_IMAGE_FILTER)
+    if (transformFilter)
     {
         if (id >= inputs * outputs)
         {

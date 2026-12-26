@@ -1,13 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "indexing.glsl"
 #include "convolution_codes.glsl"
+#include "indexing.glsl"
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint specializationVariant = PATCH_MODE_TRANSPOSE_INPUT;
-uint variant;
-uint mode;
+layout(constant_id = 0) const uint mode = PATCH_TRANSPOSE_INPUT;
 uint side;
 uint radius;
 layout(binding = 0, std430) readonly buffer First { float a[]; };
@@ -21,22 +19,22 @@ layout(push_constant) uniform Params
     uint op, n, nan;
 }
 p;
-layout(constant_id = 1) const uint fixed_channels = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_CHANNELS_DEFAULT;
-uint channelsValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_channels : p.c; }
-layout(constant_id = 2) const uint fixed_depth = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_DEPTH_DEFAULT;
-uint depthValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_depth : p.k; }
-layout(constant_id = 3) const uint fixed_width = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_WIDTH_DEFAULT;
-uint widthValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_width : p.w; }
-layout(constant_id = 4) const uint fixed_height = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_HEIGHT_DEFAULT;
-uint heightValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_height : p.h; }
-layout(constant_id = 5) const uint fixed_outputWidth = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_OUTPUTWIDTH_DEFAULT;
-uint outputWidthValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_outputWidth : p.ow; }
-layout(constant_id = 6) const uint fixed_outputHeight = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_OUTPUTHEIGHT_DEFAULT;
-uint outputHeightValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_outputHeight : p.oh; }
-layout(constant_id = 7) const uint fixed_pitch = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_PITCH_DEFAULT;
-uint pitchValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_pitch : p.pitch; }
-layout(constant_id = 8) const uint fixed_batchSize = SPECIALIZATION_CONVOLUTION_PATCH_PANEL_FIXED_BATCHSIZE_DEFAULT;
-uint batchSizeValue() { return (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE || mode == PATCH_MODE_FIXED_CHANNEL_GROUP) ? fixed_batchSize : p.n; }
+layout(constant_id = 1) const uint fixed_channels = 1;
+uint channelsValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_channels : p.c; }
+layout(constant_id = 2) const uint fixed_depth = 1;
+uint depthValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_depth : p.k; }
+layout(constant_id = 3) const uint fixed_width = 1;
+uint widthValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_width : p.w; }
+layout(constant_id = 4) const uint fixed_height = 1;
+uint heightValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_height : p.h; }
+layout(constant_id = 5) const uint fixed_outputWidth = 1;
+uint outputWidthValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_outputWidth : p.ow; }
+layout(constant_id = 6) const uint fixed_outputHeight = 1;
+uint outputHeightValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_outputHeight : p.oh; }
+layout(constant_id = 7) const uint fixed_pitch = 1;
+uint pitchValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_pitch : p.pitch; }
+layout(constant_id = 8) const uint fixed_batchSize = 1;
+uint batchSizeValue() { return (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD || mode == PATCH_GROUP_DX) ? fixed_batchSize : p.n; }
 
 uint pixel(uint token, uint feature)
 {
@@ -50,17 +48,14 @@ uint outputIndex(uint token, uint ch)
     return (token / area * depthValue() + ch) * area + token % area;
 }
 
-// Modes 1 and 4 transpose patch features. Modes 2 and 3 move dense output planes.
 shared float tile[16][17];
 layout(binding = 2) buffer OutVec { vec4 vecOut[]; };
 layout(binding = 2) writeonly buffer OutPair { vec2 pairs[]; };
 void main()
 {
-    variant = specializationVariant;
-    mode = variant;
-    side = (mode == PATCH_MODE_KERNEL_3 || mode == PATCH_MODE_KERNEL_3_ALT) ? 3u : 5u;
+    side = (mode == PATCH_PACK_3X3 || mode == PATCH_FOLD_3X3) ? 3u : 5u;
     radius = side / 2;
-    if (variant == PATCH_MODE_TRANSPOSE_OUTPUT)
+    if (mode == PATCH_PACK_TRANSPOSE)
     {
         uint lane = gl_LocalInvocationIndex, base = gl_WorkGroupID.x * 16, offset = gl_WorkGroupID.y * 16;
         uint feature = base + lane % 16, tap = feature % (p.kh * p.kw), channel = feature / (p.kh * p.kw);
@@ -83,7 +78,7 @@ void main()
         vecOut[VKDNN_INDEX((base + lane / 4) * (fixed_pitch / 4) + offset / 4 + lane % 4)] = values;
         return;
     }
-    if (variant == PATCH_MODE_GROUP_FILTER_TAIL)
+    if (mode == PATCH_PACK_VECTOR)
     {
         uint feature = gl_GlobalInvocationID.x, token = gl_WorkGroupID.y * 4;
         uint tap = feature % (p.kh * p.kw), channel = feature / (p.kh * p.kw);
@@ -96,7 +91,7 @@ void main()
         return;
     }
     // For grouped dX the matrix offset and pitch fields still hold fc and groups.
-    if (mode == PATCH_MODE_GROUP_CHANNEL_ALT)
+    if (mode == PATCH_TRANSPOSE_GROUP_FILTER)
     {
         uint i = gl_GlobalInvocationID.x;
         uint taps = p.kh * p.kw;
@@ -108,7 +103,7 @@ void main()
         return;
     }
 
-    if (mode == PATCH_MODE_TRANSPOSE_INPUT || mode == PATCH_MODE_TRANSPOSE_OUTPUT)
+    if (mode == PATCH_TRANSPOSE_INPUT || mode == PATCH_TRANSPOSE_OUTPUT)
     {
         uint lane = gl_LocalInvocationIndex;
         uint x0 = gl_WorkGroupID.x * 16, y0 = gl_WorkGroupID.y * 16;
@@ -116,7 +111,7 @@ void main()
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint x = lane % 16, y = lane / 16 + i * 4;
-            if (mode == PATCH_MODE_TRANSPOSE_INPUT) { tile[y][x] = x0 + y < tokens ? a[VKDNN_INDEX(p.aOffset + pixel(x0 + y, y0 + x))] : 0; }
+            if (mode == PATCH_TRANSPOSE_INPUT) { tile[y][x] = x0 + y < tokens ? a[VKDNN_INDEX(p.aOffset + pixel(x0 + y, y0 + x))] : 0; }
             else
             {
                 tile[x][y] = a[VKDNN_INDEX((y0 + y) * pitchValue() + x0 + x)];
@@ -126,7 +121,7 @@ void main()
         [[unroll]] for (uint i = 0; i < 4; i++)
         {
             uint x = lane % 16, y = lane / 16 + i * 4;
-            if (mode == PATCH_MODE_TRANSPOSE_INPUT) { yout[VKDNN_INDEX((y0 + y) * pitchValue() + x0 + x)] = tile[x][y]; }
+            if (mode == PATCH_TRANSPOSE_INPUT) { yout[VKDNN_INDEX((y0 + y) * pitchValue() + x0 + x)] = tile[x][y]; }
             else if (x0 + y < tokens)
             {
                 uint idx = p.cOffset + pixel(x0 + y, y0 + x);
@@ -139,20 +134,20 @@ void main()
     }
     uint token = gl_GlobalInvocationID.x, feature = gl_WorkGroupID.y;
     uint stride = pitchValue();
-    if (mode < PATCH_MODE_REDUCTION_INPUT && mode != PATCH_MODE_TOKEN_SKIP && token >= stride) { return; }
+    if (mode < PATCH_HORIZONTAL_INPUT && mode != PATCH_MERGE_PARTIALS && token >= stride) { return; }
     uint tokens = batchSizeValue() * outputHeightValue() * outputWidthValue();
     // Group-major scratch keeps channel padding inside each GEMM.
     // External tensors remain NCHW, with unpadded channels across groups.
-    if (mode >= PATCH_MODE_GROUP_INPUT && mode <= PATCH_MODE_FIXED_CHANNEL_GROUP)
+    if (mode >= PATCH_GROUP_INPUT && mode <= PATCH_GROUP_DX)
     {
         uint channels = channelsValue() / p.dh, filters = depthValue() / p.dh, width = channels * 9;
         uint rows = (width + 63) / 64 * 64, cols = (filters + 63) / 64 * 64;
         uint height = filters;
-        if (mode == PATCH_MODE_GROUP_INPUT) { height = rows; }
-        if (mode == PATCH_MODE_GROUP_FILTER || mode == PATCH_MODE_GROUP_FILTER_TAIL) { height = p.op == CONV_OP_DX ? (filters + 31) / 32 * 32 : cols; }
-        if (mode == PATCH_MODE_FIXED_CHANNEL_GROUP) { height = channels; }
+        if (mode == PATCH_GROUP_INPUT) { height = rows; }
+        if (mode == PATCH_GROUP_GRADIENT || mode == PATCH_GROUP_FILTER) { height = p.op == CONV_OP_DX ? (filters + 31) / 32 * 32 : cols; }
+        if (mode == PATCH_GROUP_DX) { height = channels; }
         uint group = feature / height, local = feature % height, base = group * p.dw;
-        if (mode == PATCH_MODE_GROUP_INPUT)
+        if (mode == PATCH_GROUP_INPUT)
         {
             float value = 0;
             if (token < tokens && local < width)
@@ -168,14 +163,14 @@ void main()
             yout[VKDNN_INDEX(base + local * stride + token)] = value;
             return;
         }
-        if (mode == PATCH_MODE_GROUP_FILTER)
+        if (mode == PATCH_GROUP_GRADIENT)
         {
             float value = 0;
             if (token < tokens && local < filters) { value = b[VKDNN_INDEX(p.bOffset + outputIndex(token, group * filters + local))]; }
             yout[VKDNN_INDEX(base + p.matrixOffset + local * stride + token)] = value;
             return;
         }
-        if (mode == PATCH_MODE_GROUP_FILTER_TAIL)
+        if (mode == PATCH_GROUP_FILTER)
         {
             float value = 0;
             if (token < width && local < filters)
@@ -188,13 +183,13 @@ void main()
         }
         float sum = 0;
         uint dst = p.cOffset;
-        if (mode == PATCH_MODE_GROUP_REDUCE)
+        if (mode == PATCH_GROUP_DW)
         {
             if (token >= width) { return; }
             for (uint part = 0; part < p.kind; ++part) { sum += a[VKDNN_INDEX(base + p.nan + (part * cols + local) * rows + token)]; }
             dst += feature * width + token;
         }
-        else if (mode == PATCH_MODE_GROUP_REDUCE_TAIL)
+        else if (mode == PATCH_GROUP_FORWARD)
         {
             if (token >= tokens) { return; }
             sum = a[VKDNN_INDEX(base + p.matrixOffset + local * stride + token)];
@@ -227,7 +222,7 @@ void main()
     // An aligned pair covers a sampled pixel and its horizontal gap.
     // The last row of an odd-height plane has no vertical neighbor.
     // Larger outputs favor contiguous four-element stores below.
-    if (mode == PATCH_MODE_FIXED_CHANNEL && p.beta == 0 && (p.cOffset & 1) == 0 && widthValue() % 2 == 0 && outputWidthValue() == widthValue() / 2 && p.count < 4 * 1024 * 1024)
+    if (mode == PATCH_EXPAND_POINT && p.beta == 0 && (p.cOffset & 1) == 0 && widthValue() % 2 == 0 && outputWidthValue() == widthValue() / 2 && p.count < 4 * 1024 * 1024)
     {
         if (token >= tokens)
         {
@@ -241,7 +236,7 @@ void main()
         return;
     }
     // Expand dense gradients with contiguous vector writes, including odd planes.
-    if (mode == PATCH_MODE_FIXED_CHANNEL && p.beta == 0 && (p.cOffset & 3) == 0 && p.count >= 1024 * 1024)
+    if (mode == PATCH_EXPAND_POINT && p.beta == 0 && (p.cOffset & 3) == 0 && p.count >= 1024 * 1024)
     {
         uint id = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationIndex;
         if (id > (p.count - 1) / 4)
@@ -273,22 +268,22 @@ void main()
     }
     // A single invocation owns a clipped 2x2 input tile. The four
     // parity classes receive 1, 2, 2 and 4 taps for a 3x3 filter.
-    if (mode == PATCH_MODE_FIXED_CHANNEL || mode == PATCH_MODE_FIXED_CHANNEL_STRIDE)
+    if (mode == PATCH_EXPAND_POINT || mode == PATCH_FOLD_STRIDE || mode == PATCH_FOLD_STRIDE_ODD)
     {
         if (token >= tokens) { return; }
         uint area = outputHeightValue() * outputWidthValue(), pos = token % area;
         uint row = pos / outputWidthValue() * 2, col = pos % outputWidthValue() * 2;
         uint start = p.cOffset + ((token / area * channelsValue() + feature) * heightValue() + row) * widthValue() + col;
         vec4 sums = vec4(0);
-        if (mode == PATCH_MODE_FIXED_CHANNEL) { sums.x = a[VKDNN_INDEX(feature * stride + token)]; }
+        if (mode == PATCH_EXPAND_POINT) { sums.x = a[VKDNN_INDEX(feature * stride + token)]; }
         else
         {
             uint base = feature * 9 * stride + token;
             sums = vec4(a[VKDNN_INDEX(base + 4 * stride)], a[VKDNN_INDEX(base + 5 * stride)], a[VKDNN_INDEX(base + 7 * stride)], a[VKDNN_INDEX(base + 8 * stride)]);
             // On an odd axis the boundary cell's second pixel is discarded.
             // Speculative neighbour reads stay inside the nine tap planes.
-            bool right = (variant == PATCH_MODE_STRIDE_MERGE && widthValue() % 2u == 1u) || col / 2 + 1 < outputWidthValue();
-            bool below = (variant == PATCH_MODE_STRIDE_MERGE && heightValue() % 2u == 1u) || row / 2 + 1 < outputHeightValue();
+            bool right = (mode == PATCH_FOLD_STRIDE_ODD && widthValue() % 2u == 1u) || col / 2 + 1 < outputWidthValue();
+            bool below = (mode == PATCH_FOLD_STRIDE_ODD && heightValue() % 2u == 1u) || row / 2 + 1 < outputHeightValue();
             if (right)
             {
                 sums.y += a[VKDNN_INDEX(base + 3 * stride + 1)];
@@ -314,11 +309,11 @@ void main()
         return;
     }
     // Pack spatial samples, output gradients and filters into full channel tiles.
-    if (mode >= PATCH_MODE_REDUCTION_WIDE && mode <= PATCH_MODE_REDUCTION_NARROW)
+    if (mode >= PATCH_PACK_INPUT && mode <= PATCH_MERGE_DW)
     {
         uint width = channelsValue() * p.kh * p.kw;
         uint rows = (width + 63) / 64 * 64;
-        if (mode == PATCH_MODE_REDUCTION_WIDE)
+        if (mode == PATCH_PACK_INPUT)
         {
             float value = 0;
             if (token < tokens && feature < width)
@@ -329,11 +324,11 @@ void main()
             }
             yout[VKDNN_INDEX(feature * stride + token)] = value;
         }
-        else if (mode == PATCH_MODE_REDUCTION_WIDE + 1)
+        else if (mode == PATCH_PACK_GRADIENT)
         {
             yout[VKDNN_INDEX(p.matrixOffset + feature * stride + token)] = feature < depthValue() && token < tokens ? b[VKDNN_INDEX(p.bOffset + outputIndex(token, feature))] : 0;
         }
-        else if (mode == PATCH_MODE_REDUCTION_WIDE + 2)
+        else if (mode == PATCH_PACK_FILTER)
         {
             float value = 0;
             if (feature < depthValue() && token < width)
@@ -355,11 +350,10 @@ void main()
         }
         return;
     }
-    // Horizontal convolution uses modes 11-13 to pack operands and 14-16 for the epilogue.
-    if (mode >= PATCH_MODE_REDUCTION_INPUT)
+    if (mode >= PATCH_HORIZONTAL_INPUT)
     {
         uint features = (channelsValue() + 63) / 64 * 64 * 3;
-        if (mode == PATCH_MODE_REDUCTION_INPUT && p.op != CONV_OP_DX)
+        if (mode == PATCH_HORIZONTAL_INPUT && p.op != CONV_OP_DX)
         {
             uint i = p.aOffset + (token / (heightValue() * widthValue()) * channelsValue() + feature) * heightValue() * widthValue() + token % (heightValue() * widthValue());
             for (uint tap = 0; tap < 3; ++tap)
@@ -373,7 +367,7 @@ void main()
             }
             return;
         }
-        if (mode == PATCH_MODE_REDUCTION_INPUT || mode == PATCH_MODE_REDUCTION_FILTER)
+        if (mode == PATCH_HORIZONTAL_INPUT || mode == PATCH_HORIZONTAL_GRADIENT)
         {
             float v = 0;
             if (feature < depthValue() && token < tokens)
@@ -383,7 +377,7 @@ void main()
             yout[VKDNN_INDEX(p.matrixOffset + feature * stride + token)] = v;
             return;
         }
-        if (mode == PATCH_MODE_REDUCTION_TAIL)
+        if (mode == PATCH_HORIZONTAL_FILTER)
         {
             float v = 0;
             if (feature < depthValue() && token < channelsValue() * 3)
@@ -396,7 +390,7 @@ void main()
         }
         float sum = 0;
         uint outIdx;
-        if (mode == PATCH_MODE_REDUCTION_NARROW)
+        if (mode == PATCH_HORIZONTAL_DW)
         {
             if (token >= channelsValue() * 3) { return; }
             outIdx = feature * channelsValue() * 3 + token;
@@ -411,7 +405,7 @@ void main()
             {
                 return;
             }
-            if (mode == PATCH_MODE_REDUCTION_WIDE)
+            if (mode == PATCH_HORIZONTAL_DX)
             {
                 outIdx = (token / (heightValue() * widthValue()) * channelsValue() + feature) * heightValue() * widthValue() + token % (heightValue() * widthValue());
                 for (uint tap = 0; tap < 3; ++tap)
@@ -440,7 +434,7 @@ void main()
         return;
     }
     // Load a horizontal strip once per token and pack consecutive filter taps.
-    if (mode == PATCH_MODE_PACKED || mode == PATCH_MODE_KERNEL_3)
+    if (mode == PATCH_PACK_5X5 || mode == PATCH_PACK_3X3)
     {
         uint area = heightValue() * widthValue();
         uint outputs = outputHeightValue() * outputWidthValue();
@@ -458,7 +452,7 @@ void main()
         return;
     }
     // Merge partial filter gradients before applying beta.
-    if (mode == PATCH_MODE_TOKEN_SKIP)
+    if (mode == PATCH_MERGE_PARTIALS)
     {
         uint idx = token;
         if (idx >= p.count)
@@ -479,7 +473,7 @@ void main()
         return;
     }
     // Gather every overlapping patch contribution for one input element.
-    if (mode == PATCH_MODE_PACKED_TAIL || mode == PATCH_MODE_KERNEL_3_ALT)
+    if (mode == PATCH_FOLD_5X5 || mode == PATCH_FOLD_3X3)
     {
         if (token >= tokens)
         {
@@ -508,12 +502,12 @@ void main()
         return;
     }
     uint packed = feature * stride + token;
-    if (mode == PATCH_MODE_DENSE_OUTPUT) { yout[VKDNN_INDEX(p.matrixOffset + packed)] = token < tokens ? b[VKDNN_INDEX(p.bOffset + outputIndex(token, feature))] : 0; }
-    if ((mode == PATCH_MODE_DENSE_OUTPUT_TAIL || mode == PATCH_MODE_STRIDE_INPUT) && token < tokens)
+    if (mode == PATCH_PACK_OUTPUT) { yout[VKDNN_INDEX(p.matrixOffset + packed)] = token < tokens ? b[VKDNN_INDEX(p.bOffset + outputIndex(token, feature))] : 0; }
+    if ((mode == PATCH_STORE_OUTPUT || mode == PATCH_MERGE_OUTPUT) && token < tokens)
     {
         uint i = p.cOffset + outputIndex(token, feature);
         float sum = a[VKDNN_INDEX(p.matrixOffset + packed)];
-        if (mode == PATCH_MODE_STRIDE_INPUT)
+        if (mode == PATCH_MERGE_OUTPUT)
         {
             for (uint part = 1; part < p.kind; part++)
             {

@@ -6,7 +6,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
 layout(local_size_x = 512) in;
-layout(constant_id = 0) const uint config = BATCH_CHANNEL_DEFAULT_CONFIG;
+layout(constant_id = 0) const uint config = 32u | (1u << 16);
 const uint width = config & 65535;
 const uint strips = (config >> 16) & 15;
 const bool backward = (config & (1 << 20)) != 0;

@@ -1,6 +1,6 @@
 #pragma once
-#include "vkdnn/vkdnn.h"
 #include "../ops/shader_constants.h"
+#include "vkdnn/vkdnn.h"
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -15,48 +15,10 @@ struct ComputeParams
     float activationCoef;
 };
 
-// Compute operation identifiers are shared by the public wrappers and the compute router.
-enum class ComputeOperation : uint32_t
-{
-    ActivationForward,
-    PoolingForward,
-    SoftmaxForward,
-    SoftmaxLogForward,
-    Elementwise,
-    SetTensor,
-    SoftmaxBackward,
-    Copy,
-    ReversePoolingForward,
-    ReversePoolingBackward,
-    ReversePoolingUpsample,
-    BlockLayout,
-    Permute4D,
-    Power,
-    PoolingBackwardWide,
-    PoolingForwardPair,
-    SoftmaxChannelForward,
-    SoftmaxChannelLog,
-    PermuteVector,
-    PermuteVectorAligned,
-    PermuteRows,
-    PermuteWide,
-    PermuteSpatial,
-    ElementwiseVector,
-    PermuteGeneral,
-    PermuteTail,
-};
-
-constexpr uint32_t computeValue(ComputeOperation op)
-{
-    return static_cast<uint32_t>(op);
-}
-
-
 vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace = false);
 vkdnnStatus_t vkdnnActivationForwardInPlace(vkdnnHandle_t handle, vkdnnActivationDescriptor_t a, const void* alpha,
     vkdnnTensorDescriptor_t xd, const void* x, const void* beta, vkdnnTensorDescriptor_t yd, void* y);
 
-constexpr uint32_t activationBackwardAdamMode = 0xffffffffu;
 struct ActivationBackwardParams
 {
     uint32_t count, mode, nan, xOffset, yOffset, dyOffset, dxOffset;
@@ -90,55 +52,53 @@ vkdnnError_t runtimeCtc(int device, const void* const* addresses, const size_t* 
 }    //namespace vkdnn
 enum class SpatialOperation : uint32_t
 {
-    BlurPoolForward,
-    BlurPoolBackward,
-    ApsForward,
-    ApsBackward,
-    SpatialNormalize,
-    RopeForward,
-    RopeBackward,
-    PrependTokenForward,
-    PrependTokenBackward,
-    FirstTokenForward,
-    FirstTokenBackward,
-    BilinearForward,
-    BilinearBackward,
-    RelativeFourierForward,
-    RelativeFourierBackward,
-    MaskedLossForward,
-    MaskedLossBackward,
-    OverlapFusionForward,
-    OverlapFusionBackward,
-    ZeroInvalid,
-    SpatialNeighborsForward,
-    WindowMergeForward,
-    WindowMergeBackward,
-    ConcatForward,
-    ConcatBackward,
-    ReflectPadForward,
-    ReflectPadBackward,
-    SpatialMerge,
-    L1LossMean,
-    IndexedCrossEntropyForward,
-    IndexedCrossEntropyBackward,
-    LinearForward,
-    ConcatMany,
-    SpatialExtension33,
-    PReluForward,
-    PReluBackwardData,
-    PReluBackwardSlope,
-    WarpForward,
-    WarpBackwardData,
-    WarpBackwardFlow,
-    WindowMask,
-    WarpBackward,
+    BlurPoolForward = SPATIAL_BLUR_POOL_FORWARD,
+    BlurPoolBackward = SPATIAL_BLUR_POOL_BACKWARD,
+    ApsForward = SPATIAL_APS_FORWARD,
+    ApsBackward = SPATIAL_APS_BACKWARD,
+    SpatialNormalize = SPATIAL_SPATIAL_NORMALIZE,
+    RopeForward = SPATIAL_ROPE_FORWARD,
+    RopeBackward = SPATIAL_ROPE_BACKWARD,
+    PrependTokenForward = SPATIAL_PREPEND_TOKEN_FORWARD,
+    PrependTokenBackward = SPATIAL_PREPEND_TOKEN_BACKWARD,
+    FirstTokenForward = SPATIAL_FIRST_TOKEN_FORWARD,
+    FirstTokenBackward = SPATIAL_FIRST_TOKEN_BACKWARD,
+    BilinearForward = SPATIAL_BILINEAR_FORWARD,
+    BilinearBackward = SPATIAL_BILINEAR_BACKWARD,
+    RelativeFourierForward = SPATIAL_RELATIVE_FOURIER_FORWARD,
+    RelativeFourierBackward = SPATIAL_RELATIVE_FOURIER_BACKWARD,
+    MaskedLossForward = SPATIAL_MASKED_LOSS_FORWARD,
+    MaskedLossBackward = SPATIAL_MASKED_LOSS_BACKWARD,
+    OverlapFusionForward = SPATIAL_OVERLAP_FUSION_FORWARD,
+    OverlapFusionBackward = SPATIAL_OVERLAP_FUSION_BACKWARD,
+    ZeroInvalid = SPATIAL_ZERO_INVALID,
+    SpatialNeighborsForward = SPATIAL_SPATIAL_NEIGHBORS_FORWARD,
+    WindowMergeForward = SPATIAL_WINDOW_MERGE_FORWARD,
+    WindowMergeBackward = SPATIAL_WINDOW_MERGE_BACKWARD,
+    ConcatForward = SPATIAL_CONCAT_FORWARD,
+    ConcatBackward = SPATIAL_CONCAT_BACKWARD,
+    ReflectPadForward = SPATIAL_REFLECT_PAD_FORWARD,
+    ReflectPadBackward = SPATIAL_REFLECT_PAD_BACKWARD,
+    SpatialMerge = SPATIAL_SPATIAL_MERGE,
+    L1LossMean = SPATIAL_L1_LOSS_MEAN,
+    IndexedCrossEntropyForward = SPATIAL_INDEXED_CROSS_ENTROPY_FORWARD,
+    IndexedCrossEntropyBackward = SPATIAL_INDEXED_CROSS_ENTROPY_BACKWARD,
+    LinearForward = SPATIAL_LINEAR_FORWARD,
+    ConcatMany = SPATIAL_CONCAT_MANY,
+    PReluForward = SPATIAL_PRELU_FORWARD,
+    PReluBackwardData = SPATIAL_PRELU_BACKWARD_DATA,
+    PReluBackwardSlope = SPATIAL_PRELU_BACKWARD_SLOPE,
+    WarpForward = SPATIAL_WARP_FORWARD,
+    WarpBackwardData = SPATIAL_WARP_BACKWARD_DATA,
+    WarpBackwardFlow = SPATIAL_WARP_BACKWARD_FLOW,
+    WindowMask = SPATIAL_WINDOW_MASK,
+    WarpBackward = SPATIAL_WARP_BACKWARD,
 };
 
 constexpr uint32_t spatialValue(SpatialOperation op)
 {
     return static_cast<uint32_t>(op);
 }
-
 
 struct SpatialParams
 {
@@ -192,21 +152,11 @@ inline bool groupTransform(uint32_t n, uint32_t c, uint32_t k, uint32_t h, uint3
 }    //namespace vkdnn
 enum class ConvolutionOperation : uint32_t
 {
-    Forward = 0,
-    BackwardData = 1,
-    BackwardFilter = 2,
-    Bias = 3,
-    Pool = 4,
-    Elementwise = 5,
-    SoftmaxBackward = 6,
-    ElementwiseAddSpecialized = 7,
-    ElementwiseMultiplySpecialized = 8
+    Forward = CONV_OP_DIRECT,
+    BackwardData = CONV_OP_DX,
+    BackwardFilter = CONV_OP_FILTER,
+    Bias = CONV_OP_BIAS
 };
-
-constexpr uint32_t convolutionOperationValue(ConvolutionOperation op)
-{
-    return static_cast<uint32_t>(op);
-}
 
 struct ConvolutionParams
 {

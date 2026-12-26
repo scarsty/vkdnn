@@ -4,17 +4,17 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 64) in;
-layout(constant_id = 0) const uint W = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_W_DEFAULT;
-layout(constant_id = 1) const uint H = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_H_DEFAULT;
-layout(constant_id = 2) const uint OW = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_OW_DEFAULT;
-layout(constant_id = 3) const uint OH = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_OH_DEFAULT;
-layout(constant_id = 4) const uint C = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_C_DEFAULT;
-layout(constant_id = 5) const uint K = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_K_DEFAULT;
-layout(constant_id = 6) const uint PH = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_PH_DEFAULT;
-layout(constant_id = 7) const uint SPLIT_CHANNELS = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_SPLIT_CHANNELS_DEFAULT;
-layout(constant_id = 8) const uint N = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_N_DEFAULT;
-layout(constant_id = 9) const uint OP = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_OP_DEFAULT;
-layout(constant_id = 10) const uint STRIDE = SPECIALIZATION_CONVOLUTION_DIRECT_TILED_STRIDE_DEFAULT;
+layout(constant_id = 0) const uint W = 1;
+layout(constant_id = 1) const uint H = 1;
+layout(constant_id = 2) const uint OW = 1;
+layout(constant_id = 3) const uint OH = 1;
+layout(constant_id = 4) const uint C = 1;
+layout(constant_id = 5) const uint K = 1;
+layout(constant_id = 6) const uint PH = 0;
+layout(constant_id = 7) const uint SPLIT_CHANNELS = 0;
+layout(constant_id = 8) const uint N = 1;
+layout(constant_id = 9) const uint OP = CONV_OP_DIRECT;
+layout(constant_id = 10) const uint STRIDE = 1;
 layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
 layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
@@ -31,7 +31,7 @@ shared float inputTile[216], weights[400];
 void main()
 {
     uint lane = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
-    if (PH == 2 && OP == DIRECT_OP_BACKWARD_DATA && STRIDE == 2)
+    if (PH == 2 && OP == CONV_OP_DX && STRIDE == 2)
     {
         group += gl_WorkGroupID.y * gl_NumWorkGroups.x;
         const bool splitChannels = SPLIT_CHANNELS != 0;
@@ -83,7 +83,7 @@ void main()
         }
         return;
     }
-    if (PH == 2 && OP == DIRECT_OP_BACKWARD_DATA)
+    if (PH == 2 && OP == CONV_OP_DX)
     {
         group += gl_WorkGroupID.y * gl_NumWorkGroups.x;
         uint cols = (W + 31) / 32, rows = (H + 7) / 8;
@@ -155,11 +155,11 @@ void main()
         }
         return;
     }
-    if (PH == 2 && ((OP == DIRECT_OP_STRIDE_TWO && STRIDE == 2) || OP == DIRECT_OP_RGB_WINDOW || OP == DIRECT_OP_RGB_STRIDE))
+    if (PH == 2 && ((OP == CONV_OP_PARTIAL_REDUCE && STRIDE == 2) || OP == CONV_OP_BATCH_SPAN || OP == CONV_OP_DX_COMPACT))
     {
-        const uint kernelRows = OP == DIRECT_OP_RGB_STRIDE ? 1 : 5;
+        const uint kernelRows = OP == CONV_OP_DX_COMPACT ? 1 : 5;
         uint firstRow = 0;
-        if (OP == DIRECT_OP_RGB_STRIDE)
+        if (OP == CONV_OP_DX_COMPACT)
         {
             firstRow = group % 5;
             group /= 5;
@@ -171,7 +171,7 @@ void main()
         uint columns = (OW + 1) / 2, pairs = p.n * OH * columns;
         uint blocks = (pairs + 63) / 64, span = (blocks + p.nan - 1) / p.nan;
         uint begin = part * span * 64, end = min(pairs, (part + 1) * span * 64);
-        if (OP == DIRECT_OP_RGB_WINDOW)
+        if (OP == CONV_OP_BATCH_SPAN)
         {
             begin = part * OH * columns;
             end = begin + OH * columns;
@@ -215,7 +215,7 @@ void main()
                 if (oc + k >= K) { continue; }
                 [[unroll]] for (uint j = 0; j < 5; ++j) { weights[j * 64 + lane] = sums[fy * 5 + j][k]; }
                 barrier();
-                if (OP == DIRECT_OP_RGB_STRIDE)
+                if (OP == CONV_OP_DX_COMPACT)
                 {
                     if (lane < 40)
                     {
@@ -250,7 +250,7 @@ void main()
         }
         return;
     }
-    if (PH == 2 && OP == DIRECT_OP_STRIDE_TWO)
+    if (PH == 2 && OP == CONV_OP_PARTIAL_REDUCE)
     {
         uint part = group % p.nan, key = group / p.nan, fy = key % 5, ic = key / 5 % C, oc = key / 5 / C * 4;
         vec4 sums[5];
@@ -287,7 +287,7 @@ void main()
         }
         return;
     }
-    if ((PH == 2 || PH == 0) && OP == DIRECT_OP_FORWARD)
+    if ((PH == 2 || PH == 0) && OP == CONV_OP_DIRECT)
     {
         group += gl_WorkGroupID.y * gl_NumWorkGroups.x;
         uint cols = (OW + 31) / 32, rows = (OH + 1) / 2, channels = (K + 15) / 16;
@@ -331,7 +331,7 @@ void main()
         }
         return;
     }
-    if (OP == DIRECT_OP_STRIDE_TWO)
+    if (OP == CONV_OP_PARTIAL_REDUCE)
     {
         uint split = group % p.nan, weight = group / p.nan, fy = weight % 25 / 5, fx = weight % 5, ic = weight / 25 % C, oc = weight / 25 / C;
         float val = 0.0;

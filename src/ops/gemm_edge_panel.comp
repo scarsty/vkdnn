@@ -15,7 +15,7 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-layout(constant_id = 0) const uint variant = GEMM_BATCH_PANEL_ROUTE_A;
+layout(constant_id = 0) const uint variant = GEMM_PANEL_NORMAL;
 const bool transposeB = variant == GEMM_PANEL_TRANSPOSE_B || variant == GEMM_PANEL_TRANSPOSE_AB;
 const bool transposeA = variant == GEMM_PANEL_TRANSPOSE_A || variant == GEMM_PANEL_TRANSPOSE_AB;
 

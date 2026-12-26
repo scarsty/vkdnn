@@ -16,7 +16,7 @@ layout(push_constant) uniform Params
     float gamma, delta;
 }
 p;
-layout(constant_id = 0) const uint channels = SPECIALIZATION_CONVOLUTION_BIAS_ROWS_CHANNELS_DEFAULT;
+layout(constant_id = 0) const uint channels = 8u;
 const uint rows = 256u / channels;
 shared float sums[channels * rows];
 void main()

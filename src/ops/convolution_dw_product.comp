@@ -21,7 +21,7 @@ p;
 
 // Each workgroup multiplies a 64 by 32 panel by a 32 by 64 panel for one Winograd component.
 shared vec4 aTile[512], bTile[512];
-layout(constant_id = 0) const uint passes = SPECIALIZATION_CONVOLUTION_DW_PRODUCT_PASSES_DEFAULT;
+layout(constant_id = 0) const uint passes = 8;
 void main()
 {
     uint lane = gl_LocalInvocationID.x;

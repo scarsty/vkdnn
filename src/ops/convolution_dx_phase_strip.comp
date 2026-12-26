@@ -5,7 +5,7 @@
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
 // The specialization route selects the channel width, packing, and tile shape.
-layout(constant_id = 0) const uint route = DX_PHASE_DEFAULT32;
+layout(constant_id = 0) const uint route = DX_PHASE_NARROW;
 const bool narrow = route == DX_PHASE_NARROW || route == DX_PHASE_NARROW_PACKED;
 const bool packed = route >= DX_PHASE_NARROW_PACKED;
 const uint channels = 8u + 8u * uint(route != DX_PHASE_NARROW && route != DX_PHASE_NARROW_PACKED) + 16u * uint(route == DX_PHASE_DEFAULT32 || route == DX_PHASE_DEFAULT32_PACKED);

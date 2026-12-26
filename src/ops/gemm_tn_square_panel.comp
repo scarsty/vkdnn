@@ -19,7 +19,7 @@ p;
 // 0 accumulates, 1 overwrites, 2 masks the last columns, 3 also splits K.
 layout(constant_id = 0) const uint writeMode = GEMM_BETA_DEFAULT;
 
-layout(constant_id = 1) const uint transposeA = GEMM_BATCH_PANEL_ROUTE_B;
+layout(constant_id = 1) const uint transposeA = GEMM_OP_TRANSPOSE_A;
 shared vec4 tileA[32][32];
 shared vec4 tileB[32][32];
 void main()

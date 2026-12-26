@@ -4,7 +4,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 layout(local_size_x = 128) in;
-layout(constant_id = 0) const uint config = CONCAT_CHANNEL_DEFAULT_CONFIG;
+layout(constant_id = 0) const uint config = CONCAT_CHANNEL_DEFAULT_ROUTE;
 const bool backward = (config & 1) != 0, accumulate = (config & 2) != 0;
 layout(binding = 0, std430) buffer Joined { float joined[]; };
 layout(binding = 1, std430) buffer A { float a[]; };

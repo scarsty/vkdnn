@@ -1,8 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "activation_codes.glsl"
 #include "gelu.glsl"
 #include "indexing.glsl"
-#include "activation_codes.glsl"
 #include "shader_constants.h"
 #ifdef ACTIVATION_BACKWARD_WIDE
 layout(local_size_x = 512) in;
@@ -44,7 +44,7 @@ vec4 evaluate(vec4 v)
     if (mode == ACT_RELU)
     {
         vec4 derivative = mix(zero, one, greaterThan(v, zero));
-        return mix(derivative, p.nan != 0u ? qnan : zero, bad);
+        return mix(derivative, p.nan == NAN_PROPAGATE ? qnan : zero, bad);
     }
     if (mode == ACT_CLIPPED_RELU)
     {
@@ -54,7 +54,7 @@ vec4 evaluate(vec4 v)
 #else
         vec4 result = mix(zero, one, mix(bvec4(false), lessThan(v, vec4(p.coef)), greaterThan(v, zero)));
 #endif
-        return mix(result, p.nan != 0u ? qnan : zero, bad);
+        return mix(result, p.nan == NAN_PROPAGATE ? qnan : zero, bad);
     }
     if (mode == ACT_LEAKY_RELU) { return mix(vec4(p.coef), one, greaterThanEqual(v, zero)); }
     if (mode == ACT_ZIGZAG) { return mix(one, vec4(-100.0), greaterThan(abs(v), vec4(0.99))); }
@@ -76,7 +76,7 @@ vec4 evaluate(vec4 v)
         vec4 s = mix(e, one, greaterThanEqual(v, zero)) / (one + e);
         result = mix(s * (one + v * (one - s)), mix(zero, one, greaterThan(v, zero)), isinf(v));
     }
-    else if (mode == ACT_HARDSWISH) { result = mix(zero, v / 3 + 0.5, lessThan(abs(v), vec4(3))); }
+    else if (mode == ACT_HARDSWISH) { result = mix(mix(zero, v / 3 + 0.5, greaterThan(v, vec4(-3))), one, greaterThanEqual(v, vec4(3))); }
     else if (mode == ACT_HARDSIGMOID)
     {
         result = mix(zero, vec4(1.0 / 6), lessThan(abs(v), vec4(3)));

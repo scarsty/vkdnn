@@ -7,9 +7,13 @@
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint variant = SPLIT_NARROW_NORMAL;
 const bool transposeA = variant == SPLIT_NARROW_TRANSPOSE_A || variant == SPLIT_NARROW_TRANSPOSE_AB
-    || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_A || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB;
+    || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_A || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB
+    || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_A || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_AB
+    || variant == SPLIT_NARROW_VECTOR_TRANSPOSE_A || variant == SPLIT_NARROW_VECTOR_TRANSPOSE_AB;
 const bool transposeB = variant == SPLIT_NARROW_TRANSPOSE_B || variant == SPLIT_NARROW_TRANSPOSE_AB
-    || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_B || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB;
+    || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_B || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB
+    || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_B || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_AB
+    || variant == SPLIT_NARROW_VECTOR_TRANSPOSE_B || variant == SPLIT_NARROW_VECTOR_TRANSPOSE_AB;
 const bool compact = variant >= SPLIT_NARROW_COMPACT && variant <= SPLIT_NARROW_COMPACT_TRANSPOSE_AB;
 const uint rows = compact ? 32 : 64;
 const uint columns = compact ? 16 : 32;
@@ -66,7 +70,7 @@ void main()
             uint address = transposeA ? k + row * p.lda : row + k * p.lda;
             aTile[kr][rr] = row < p.m && k < end ? a[VKDNN_INDEX(left + address)] : 0;
         }
-        if ((variant & 32u) != 0)
+        if (variant >= SPLIT_NARROW_VECTOR)
         {
             [[unroll]] for (uint i = 0; i < depth * columns / (4 * 128); ++i)
             {
@@ -101,7 +105,7 @@ void main()
         barrier();
     }
 
-    uint outputBase = (variant & 16u) != 0 ? p.cOffset + batch * p.strideC : batchSlice * p.m * p.n;
+    uint outputBase = variant >= SPLIT_NARROW_DIRECT ? p.cOffset + batch * p.strideC : batchSlice * p.m * p.n;
     [[unroll]] for (uint j = 0; j < columnsPerLane; ++j)
     {
         uint col = firstColumn + c + j * columnLanes;

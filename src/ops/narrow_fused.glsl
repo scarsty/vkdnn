@@ -33,7 +33,7 @@ float directValue(uint b, uint outCh, uint row, uint column)
             uint yy = row + tap / 3 * p.dh - p.ph, xx = column + tap % 3 * p.dw - p.pw;
             if (yy < p.h && xx < p.w)
             {
-                uint at = p.nan == CONV_ALGO_WINOGRAD ? (ic * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + ic) * 9 + tap;
+                uint at = p.nan == WINOGRAD_WEIGHTS_DX ? (ic * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + ic) * 9 + tap;
                 t += src[VKDNN_INDEX(p.aOffset + ((b * p.c + ic) * p.h + yy) * p.w + xx)] * w[VKDNN_INDEX(p.bOffset + (path == NARROW_PATH_GROUP_FORWARD ? b % p.groups * p.c * p.k * 9 : 0) + at)];
             }
         }
@@ -100,7 +100,7 @@ void main()
                 uint tap = j * 3 + i;
                 if (outCh < p.k && inputCh < p.c)
                 {
-                    uint address = p.nan == CONV_ALGO_WINOGRAD ? (inputCh * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + inputCh) * 9 + tap;
+                    uint address = p.nan == WINOGRAD_WEIGHTS_DX ? (inputCh * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + inputCh) * 9 + tap;
                     v[i] = w[VKDNN_INDEX(p.bOffset + group * p.c * p.k * 9 + address)];
                 }
             }

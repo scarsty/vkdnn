@@ -17,17 +17,17 @@ layout(push_constant) uniform Params
     float gamma, delta;
 }
 p;
-layout(constant_id = 0) const uint inputWidth = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_INPUTWIDTH_DEFAULT;
-layout(constant_id = 1) const uint inputHeight = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_INPUTHEIGHT_DEFAULT;
-layout(constant_id = 2) const uint outputWidth = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_OUTPUTWIDTH_DEFAULT;
-layout(constant_id = 3) const uint outputHeight = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_OUTPUTHEIGHT_DEFAULT;
-layout(constant_id = 4) const uint inputChannels = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_INPUTCHANNELS_DEFAULT;
-layout(constant_id = 5) const uint outputChannels = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_OUTPUTCHANNELS_DEFAULT;
-layout(constant_id = 6) const uint padHeight = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_PADHEIGHT_DEFAULT;
-layout(constant_id = 7) const uint padWidth = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_PADWIDTH_DEFAULT;
-layout(constant_id = 8) const uint batchCount = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_BATCHCOUNT_DEFAULT;
-layout(constant_id = 9) const uint kernelSize = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_KERNELSIZE_DEFAULT;
-layout(constant_id = 10) const uint partitions = SPECIALIZATION_CONVOLUTION_DW_STRIDE_VECTOR_PARTIAL_PARTITIONS_DEFAULT;
+layout(constant_id = 0) const uint inputWidth = 1;
+layout(constant_id = 1) const uint inputHeight = 1;
+layout(constant_id = 2) const uint outputWidth = 1;
+layout(constant_id = 3) const uint outputHeight = 1;
+layout(constant_id = 4) const uint inputChannels = 1;
+layout(constant_id = 5) const uint outputChannels = 1;
+layout(constant_id = 6) const uint padHeight = 1;
+layout(constant_id = 7) const uint padWidth = 1;
+layout(constant_id = 8) const uint batchCount = 1;
+layout(constant_id = 9) const uint kernelSize = 1;
+layout(constant_id = 10) const uint partitions = 1;
 shared vec4 gradPanel[32][17];
 shared vec4 inputPanel[32][17];
 

@@ -18,7 +18,7 @@ layout(push_constant) uniform Params
 p;
 bool nanBits(float value) { return (floatBitsToUint(value) & 0x7fffffffu) > 0x7f800000u; }
 // Transpose tap-major sums in shared memory to make adjacent output stores contiguous.
-layout(constant_id = 0) const uint parts = SPECIALIZATION_CONVOLUTION_DW_STRIDE_TRANSPOSE_MERGE_PARTS_DEFAULT;
+layout(constant_id = 0) const uint parts = 8;
 shared float staged[64 * 9];
 void main()
 {

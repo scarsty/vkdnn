@@ -68,7 +68,7 @@ void main()
     uint ai = p.offset[0] + i, bi = p.offset[1] + i, ci = p.offset[2] + i, di = p.offset[3] + i;
 #ifdef BASIC_TRAINING_PAIR
     uint ei = p.offset[4] + i;
-    if (p.op == BASIC_TRAINING_OP_VECTOR)
+    if (p.op == BASIC_TRAINING_MAXIMUM_BACKWARD)
     {
         float first = a[VKDNN_INDEX(ai)], outputValue = b[VKDNN_INDEX(bi)];
         bool pickFirst = !nanBits(first) && !nanBits(outputValue) && first == outputValue;
@@ -103,34 +103,34 @@ void main()
     float first = a[VKDNN_INDEX(ai)];
     switch (p.op)
     {
-    case 0u: b[VKDNN_INDEX(bi)] = thresholdSign(first, p.alpha, p.beta); break;
-    case 1u: c[VKDNN_INDEX(ci)] = p.gamma * (first + p.alpha) / (b[VKDNN_INDEX(bi)] + p.beta); break;
-    case 2u: b[VKDNN_INDEX(bi)] = p.alpha + first * p.beta; break;
-    case 3u:
+    case BASIC_TRAINING_SIGN: b[VKDNN_INDEX(bi)] = thresholdSign(first, p.alpha, p.beta); break;
+    case BASIC_TRAINING_DIVIDE: c[VKDNN_INDEX(ci)] = p.gamma * (first + p.alpha) / (b[VKDNN_INDEX(bi)] + p.beta); break;
+    case BASIC_TRAINING_ADD_NUMBER: b[VKDNN_INDEX(bi)] = p.alpha + first * p.beta; break;
+    case BASIC_TRAINING_MAXIMUM:
     {
         float second = b[VKDNN_INDEX(bi)];
         c[VKDNN_INDEX(ci)] = orderedGreater(first, second) ? first : second;
         break;
     }
-    case 4u:
+    case BASIC_TRAINING_ZERO_LIMIT:
     {
         float second = b[VKDNN_INDEX(bi)];
         c[VKDNN_INDEX(ci)] = orderedGreater(second, p.alpha) ? 0.0 : first - second;
         break;
     }
-    case 5u:
+    case BASIC_TRAINING_L1_BACKWARD:
     {
         float oldGradient = c[VKDNN_INDEX(ci)];
         c[VKDNN_INDEX(ci)] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * thresholdSign(first - b[VKDNN_INDEX(bi)], 1.0, 0.0);
         break;
     }
-    case 6u:
+    case BASIC_TRAINING_KL_BACKWARD:
     {
         float oldGradient = b[VKDNN_INDEX(bi)];
         b[VKDNN_INDEX(bi)] = nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * 0.5 * (exp(first) - 1.0);
         break;
     }
-    case 7u:
+    case BASIC_TRAINING_ADA_DELTA:
     {
         float oldUpdateSquare = c[VKDNN_INDEX(ci)];
         float gradientSquare = b[VKDNN_INDEX(bi)] * p.alpha + first * first * (1.0 - p.alpha);
@@ -140,14 +140,14 @@ void main()
         d[VKDNN_INDEX(di)] = update;
         break;
     }
-    case 8u:
+    case BASIC_TRAINING_RMS_PROP:
     {
         float gradientSquare = b[VKDNN_INDEX(bi)] * p.alpha + first * first * (1.0 - p.alpha);
         b[VKDNN_INDEX(bi)] = gradientSquare;
         c[VKDNN_INDEX(ci)] = first / sqrt(gradientSquare + p.beta);
         break;
     }
-    case 9u: d[VKDNN_INDEX(di)] = first + exp(b[VKDNN_INDEX(bi)] * 0.5) * c[VKDNN_INDEX(ci)]; break;
+    case BASIC_TRAINING_REPARAM_FORWARD: d[VKDNN_INDEX(di)] = first + exp(b[VKDNN_INDEX(bi)] * 0.5) * c[VKDNN_INDEX(ci)]; break;
     }
 #endif
 }

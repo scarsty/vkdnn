@@ -2,19 +2,19 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "shader_constants.h"
-layout(constant_id = 0) const uint W = SPECIALIZATION_PAD_LOCAL_W_DEFAULT;
-layout(constant_id = 1) const uint H = SPECIALIZATION_PAD_LOCAL_H_DEFAULT;
-layout(constant_id = 2) const uint OW = SPECIALIZATION_PAD_LOCAL_OW_DEFAULT;
-layout(constant_id = 3) const uint OH = SPECIALIZATION_PAD_LOCAL_OH_DEFAULT;
-layout(constant_id = 4) const uint C = SPECIALIZATION_PAD_LOCAL_C_DEFAULT;
-layout(constant_id = 5) const uint K = SPECIALIZATION_PAD_LOCAL_K_DEFAULT;
-layout(constant_id = 6) const uint PH = SPECIALIZATION_PAD_LOCAL_PH_DEFAULT;
-layout(constant_id = 7) const uint PW = SPECIALIZATION_PAD_LOCAL_PW_DEFAULT;
-layout(constant_id = 8) const uint N = SPECIALIZATION_PAD_LOCAL_N_DEFAULT;
-layout(constant_id = 9) const uint kernelFlags = SPECIALIZATION_PAD_LOCAL_KERNELFLAGS_DEFAULT;
-layout(constant_id = 10) const uint panel = SPECIALIZATION_PAD_LOCAL_PANEL_DEFAULT;
+layout(constant_id = 0) const uint W = 1;
+layout(constant_id = 1) const uint H = 1;
+layout(constant_id = 2) const uint OW = 1;
+layout(constant_id = 3) const uint OH = 1;
+layout(constant_id = 4) const uint C = 1;
+layout(constant_id = 5) const uint K = 1;
+layout(constant_id = 6) const uint PH = 0;
+layout(constant_id = 7) const uint PW = 0;
+layout(constant_id = 8) const uint N = 1;
+layout(constant_id = 9) const uint weightLayout = PAD_WEIGHTS_STANDARD;
+layout(constant_id = 10) const uint panel = 8;
 const uint panelElements = 16 * panel;
-const bool transposeKernel = (kernelFlags & 1u) != 0;
+const bool transposeKernel = weightLayout == PAD_WEIGHTS_TRANSPOSED || weightLayout == PAD_WEIGHTS_LOCAL_TRANSPOSED;
 
 layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly buffer Transformed { float x[]; };
@@ -37,7 +37,7 @@ shared float kernel[16 * panelElements];
 bool nanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 float originalWeight(uint channel, uint inputChannel, uint tap)
 {
-    if (p.nan == CONV_ALGO_WINOGRAD) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)]; }
+    if (p.nan == WINOGRAD_WEIGHTS_DX) { return w[VKDNN_INDEX(p.bOffset + (inputChannel * K + channel) * 9 + 8 - tap)]; }
     return w[VKDNN_INDEX(p.bOffset + (channel * C + inputChannel) * 9 + tap)];
 }
 float product(float a, float b)
@@ -66,7 +66,7 @@ void inputTransform(in float data[16], out float transformed[16])
 }
 void main()
 {
-    bool localWeights = p.nan == CONV_ALGO_WINOGRAD && (kernelFlags & 2u) != 0;
+    bool localWeights = p.nan == WINOGRAD_WEIGHTS_DX && (weightLayout == PAD_WEIGHTS_LOCAL || weightLayout == PAD_WEIGHTS_LOCAL_TRANSPOSED);
     uint lane = gl_LocalInvocationID.x;
     uint groupIndex = gl_WorkGroupID.x;
     uint cols = (OW + 1) / 2, tiles = cols * ((OH + 1) / 2), blocks = (tiles + 15) / 16, channels = (K + 15) / 16;
@@ -92,7 +92,7 @@ void main()
                     int inputRow = int(sourceTile / cols * 2 + entry / 4) - int(PH);
                     int inputColumn = int(sourceTile % cols * 2 + entry % 4) - int(PW);
 
-                    if ((kernelFlags & 2u) != 0)
+                    if ((weightLayout == PAD_WEIGHTS_LOCAL || weightLayout == PAD_WEIGHTS_LOCAL_TRANSPOSED))
                     {
                         bool valid = inputChannel < C && uint(inputRow) < H && uint(inputColumn) < W;
                         uint idx = ((batch * C + inputChannel) * H + uint(inputRow)) * W + uint(inputColumn);
@@ -156,7 +156,7 @@ void main()
                 }
             }
             barrier();
-            for (uint inputIndex = 0; inputIndex < ((kernelFlags & 2u) != 0 ? panel : min(panel, C - firstInput)); ++inputIndex)
+            for (uint inputIndex = 0; inputIndex < ((weightLayout == PAD_WEIGHTS_LOCAL || weightLayout == PAD_WEIGHTS_LOCAL_TRANSPOSED) ? panel : min(panel, C - firstInput)); ++inputIndex)
             {
                 for (uint entry = 0; entry < 4; ++entry)
                 {
