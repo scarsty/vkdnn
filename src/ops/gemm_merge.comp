@@ -12,11 +12,21 @@ layout(push_constant) uniform Parameters
     float alpha, beta;
 }
 p;
+layout(constant_id = 0) const uint planeCount = 0;
 shared float sums[256];
 void main()
 {
     uint index = gl_GlobalInvocationID.x;
     uint count = p.m * p.n;
+    if (planeCount != 0)
+    {
+        if (index >= count) { return; }
+        float sum = partial[VKDNN_INDEX(index)] + partial[VKDNN_INDEX(index + count)];
+        if (planeCount == 3) { sum += partial[VKDNN_INDEX(index + 2 * count)]; }
+        if (planeCount == 4) { sum += partial[VKDNN_INDEX(index + 2 * count)] + partial[VKDNN_INDEX(index + 3 * count)]; }
+        c[VKDNN_INDEX(p.cOffset + index)] = sum;
+        return;
+    }
     // Keep four independent sums and fold the scalar tail into the first one.
     // The transposed merge restores row order after the transposed split product.
     if (p.mode == GEMM_MERGE_PARALLEL_SUM || p.mode == GEMM_MERGE_PARALLEL_TRANSPOSE)

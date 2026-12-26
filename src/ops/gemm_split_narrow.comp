@@ -6,6 +6,7 @@
 
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint variant = SPLIT_NARROW_NORMAL;
+layout(constant_id = 1) const bool rowVector = false;
 const bool transposeA = variant == SPLIT_NARROW_TRANSPOSE_A || variant == SPLIT_NARROW_TRANSPOSE_AB
     || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_A || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB
     || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_A || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_AB
@@ -22,6 +23,7 @@ const uint rowLanes = rows / 4;
 const uint columnLanes = 128 / rowLanes;
 const uint columnsPerLane = columns / columnLanes;
 
+layout(binding = 0) readonly buffer VectorA { vec4 avectors[]; };
 layout(binding = 0) readonly buffer MatrixA { float a[]; };
 layout(binding = 1) readonly buffer MatrixB { float b[]; };
 layout(binding = 1) readonly buffer VectorB { vec4 bv[]; };
@@ -48,13 +50,26 @@ void main()
         partial[VKDNN_INDEX(p.strideA + index)] = sum + b[VKDNN_INDEX(p.bOffset + index % p.m)];
         return;
     }
-    uint tiles = (p.n - 1) / columns + 1;
+    uint tiles = (p.n - 1) / (rowVector ? 128 : columns) + 1;
     uint slices = (p.k - 1) / p.sliceDepth + 1;
     uint batchSlice = gl_WorkGroupID.y / tiles;
     uint batch = batchSlice / slices, slice = batchSlice % slices;
     uint firstRow = gl_WorkGroupID.x * rows, firstColumn = gl_WorkGroupID.y % tiles * columns;
     uint left = p.aOffset + batch * p.strideA, right = p.bOffset + batch * p.strideB;
     uint start = slice * p.sliceDepth, end = min(start + p.sliceDepth, p.k);
+    if (rowVector)
+    {
+        uint col = gl_WorkGroupID.y % tiles * 128 + gl_LocalInvocationIndex;
+        if (col >= p.n) { return; }
+        vec4 sum = vec4(0);
+        [[unroll]] for (uint i = 0; i < 32; ++i)
+        {
+            if (start + i < end) { sum = fma(avectors[VKDNN_INDEX(left / 4 + start + i)], vec4(b[VKDNN_INDEX(right + col + (start + i) * p.ldb)]), sum); }
+        }
+        for (uint k = start + 32; k < end; ++k) { sum = fma(avectors[VKDNN_INDEX(left / 4 + k)], vec4(b[VKDNN_INDEX(right + col + k * p.ldb)]), sum); }
+        [[unroll]] for (uint i = 0; i < 4; ++i) { partial[VKDNN_INDEX((batchSlice * p.n + col) * 4 + i)] = sum[i]; }
+        return;
+    }
     uint lane = gl_LocalInvocationIndex, r = lane % rowLanes, c = lane / rowLanes;
     vec4 sums[columnsPerLane];
     [[unroll]] for (uint j = 0; j < columnsPerLane; ++j) { sums[j] = vec4(0); }

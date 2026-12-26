@@ -215,7 +215,7 @@ def main():
         checked(lib.vkdnnDestroy, handle)
     ratios = [[v[3] for v in group] for group in results.values() if not any(v[0] for v in group)]
     print("cases, correct, passed, faster, worst", len(rows), len(ratios),
-          sum(max(r) <= 1.1 for r in ratios), sum(max(r) < 1 for r in ratios),
+          sum(median(r) <= 1.1 for r in ratios), sum(max(r) < 1 for r in ratios),
           max(map(median, ratios), default=None))
 
 

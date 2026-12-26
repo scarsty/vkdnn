@@ -16,6 +16,9 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint variant = GEMM_PANEL_NORMAL;
+layout(constant_id = 1) const uint partitions = 1;
+layout(constant_id = 2) const uint rowPitch = 0;
+const bool fullTiles = rowPitch == 64;
 const bool transposeB = variant == GEMM_PANEL_TRANSPOSE_B || variant == GEMM_PANEL_TRANSPOSE_AB;
 const bool transposeA = variant == GEMM_PANEL_TRANSPOSE_A || variant == GEMM_PANEL_TRANSPOSE_AB;
 
@@ -25,37 +28,51 @@ shared vec4 cols[16][16];
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
-    uint tiles = (p.n - 1) / 64 + 1, batch = gl_WorkGroupID.y / tiles;
+    uint tiles = (p.n - 1) / 64 + 1, plane = gl_WorkGroupID.y / tiles;
+    uint batches = max(p.batches, 1u);
+    uint batch = plane % batches, part = plane / batches;
+    uint slabs = (p.k + 7) / 8;
+    uint first = part * slabs / partitions * 8;
+    uint stop = (part + 1) * slabs / partitions * 8;
     uint row = gl_WorkGroupID.x * 64, col = gl_WorkGroupID.y % tiles * 64;
     uint ax = transposeA ? lane / 8 : lane % 16, ay = transposeA ? lane % 8 : lane / 16;
     uint bx = transposeB ? lane % 16 : lane / 8, by = transposeB ? lane / 16 : lane % 8;
     uint r = lane % 16, s = lane / 16;
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0); }
-    for (uint base = 0; base < p.k; base += 8)
+    for (uint base = first; base < stop; base += 16)
     {
-        uint slot = base % 16;
-        vec4 av, bv;
-        [[unroll]] for (uint i = 0; i < 4; ++i)
+        [[unroll]] for (uint slot = 0; slot < 16; slot += 8)
         {
-            uint h = row + ax + i * 16, j = col + bx + i * 16;
-            uint ai = transposeA ? base + ay + h * p.lda : h + (base + ay) * p.lda;
-            uint bi = transposeB ? j + (base + by) * p.ldb : base + by + j * p.ldb;
-            av[i] = h < p.m && base + ay < p.k ? a[VKDNN_INDEX(p.aOffset + batch * p.strideA + ai)] : 0;
-            bv[i] = j < p.n && base + by < p.k ? b[VKDNN_INDEX(p.bOffset + batch * p.strideB + bi)] : 0;
+            uint slab = base + slot;
+            vec4 av, bv;
+            [[unroll]] for (uint i = 0; i < 4; ++i)
+            {
+                uint h = row + ax + i * 16, j = col + bx + i * 16;
+                if (!fullTiles)
+                {
+                    h = min(h, p.m - 1);
+                    j = min(j, p.n - 1);
+                }
+                uint ai = transposeA ? slab + ay + h * p.lda : h + (slab + ay) * (rowPitch > 64 ? rowPitch : p.lda);
+                uint bi = transposeB ? j + (slab + by) * p.ldb : slab + by + j * p.ldb;
+                av[i] = slab < stop && slab + ay < p.k ? a[VKDNN_INDEX(p.aOffset + batch * p.strideA + ai)] : 0;
+                bv[i] = slab < stop && slab + by < p.k ? b[VKDNN_INDEX(p.bOffset + batch * p.strideB + bi)] : 0;
+            }
+            rows[slot + ay][ax] = av;
+            cols[slot + by][bx] = bv;
         }
-        rows[slot + ay][ax] = av;
-        cols[slot + by][bx] = bv;
         barrier();
-        [[unroll]] for (uint j = 0; j < 8; ++j)
+        [[unroll]] for (uint j = 0; j < 16; ++j)
         {
-            vec4 left = rows[slot + j][r];
+            vec4 left = rows[j][r];
             [[unroll]] for (uint t = 0; t < 2; ++t)
             {
-                vec4 right = cols[slot + j][s + 8 * t];
+                vec4 right = cols[j][s + 8 * t];
                 [[unroll]] for (uint i = 0; i < 4; ++i) { sums[4 * t + i] = fma(left, vec4(right[i]), sums[4 * t + i]); }
             }
         }
+        barrier();
     }
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
@@ -63,7 +80,7 @@ void main()
         [[unroll]] for (uint j = 0; j < 4; ++j)
         {
             uint x = row + r + j * 16;
-            if (x < p.m && y < p.n) { c[VKDNN_INDEX(p.cOffset + batch * p.strideC + x + y * p.ldc)] = sums[i][j]; }
+            if (x < p.m && y < p.n) { c[VKDNN_INDEX(p.cOffset + plane * p.strideC + x + y * p.ldc)] = sums[i][j]; }
         }
     }
 }

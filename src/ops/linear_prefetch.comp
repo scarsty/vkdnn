@@ -6,6 +6,8 @@
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer MatrixA { vec4 a[]; };
 layout(binding = 1) readonly buffer MatrixB { vec4 b[]; };
+layout(binding = 1) readonly buffer Features { float features[]; };
+layout(binding = 2) writeonly buffer ScalarC { float scalarC[]; };
 layout(binding = 2) buffer MatrixC { vec4 c[]; };
 layout(push_constant) uniform Params
 {
@@ -18,6 +20,11 @@ p;
 
 layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
 layout(constant_id = 0) const uint panel = 128;
+layout(constant_id = 1) const uint featureDepth = 0;
+// Positive pitch transposes B, negative pitch transposes A.
+layout(constant_id = 2) const int signedPitch = 0;
+const uint transposePitch = signedPitch > 0 ? uint(signedPitch) : 0u;
+const bool transposeLeft = signedPitch < 0;
 const uint N = panel & 255;
 // Bit 31 disables bias. Bit 30 selects a 96 by 128 panel with bias.
 // Bit 29 passes the depth per partition. Bit 28 shifts the last 128-row panel inside the input.
@@ -25,11 +32,39 @@ const uint N = panel & 255;
 const uint channels = (panel & 0x07ffffffu) >> 8;
 // Each lane keeps two or three row vectors in registers. Stage the next
 // reduction slab while the current slab is consumed from shared memory.
-const uint M = (panel & 0x40000000u) != 0 ? 96 : 128, T = 256, K = 32, span = 16;
+const uint M = (panel & 0x40000000u) != 0 ? 96 : 128, T = 256, K = 32, span = signedPitch > 0 ? 32 : 16;
 // Swizzle the shared columns in groups of four on full panels.
 const uint bankMask = N == 128 ? 3u : 7u;
 shared vec4 A[K][M / 4];
 shared vec4 B[K][N / 4];
+vec4 loadInput(uint ch, uint offset)
+{
+    if (ch >= p.k) { return vec4(0); }
+    if (featureDepth == 0) { return b[VKDNN_INDEX(p.bOffset / 4 + ch * (p.c / 4) + offset / 4)]; }
+    vec4 result = vec4(0);
+    [[unroll]] for (uint i = 0; i < 4; ++i)
+    {
+        if (offset + i < featureDepth) { result[i] = features[VKDNN_INDEX(p.bOffset + ch * featureDepth + offset + i)]; }
+    }
+    return result;
+}
+// Read contiguous columns across each warp, even for an odd pitch.
+vec4 loadTransposed(uint col, uint base, uint item)
+{
+    uint k = item / (N / 4), cc = item % (N / 4);
+    if (transposePitch % 128 == 0)
+    {
+        if (featureDepth != 0 && base + k >= featureDepth) { return vec4(0); }
+        return b[VKDNN_INDEX(p.bOffset / 4 + (base + k) * (transposePitch / 4) + col / 4 + cc)];
+    }
+    vec4 values = vec4(0);
+    [[unroll]] for (uint x = 0; x < 4; ++x)
+    {
+        uint ch = col + cc + x * (N / 4);
+        if (ch < transposePitch) { values[x] = features[VKDNN_INDEX(p.bOffset + (base + k) * transposePitch + ch)]; }
+    }
+    return values;
+}
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
@@ -58,13 +93,18 @@ void main()
         gy %= gl_NumWorkGroups.y / p.groups;
     }
     uint r = lane % 2 + lane / 32 * 2, s = lane / 2 % 16;
+    if (transposePitch != 0 && transposePitch % 128 == 0)
+    {
+        r = lane % 4 + lane / 64 * 4;
+        s = lane / 4 % 16;
+    }
     uint row = gx * M / 4, col = gy * N;
     // Shift a partial panel inside the matrix. Only its new rows are stored.
     if (M == 96 || (panel & 0x10000000u) != 0)
     {
         row = min(row, p.w / 4 - M / 4);
     }
-    uint lda = p.w / 4, ldb = p.c / 4, ldc = lda, depth = channels, cols = p.k;
+    uint lda = p.w / 4, ldc = lda, depth = channels, cols = p.k;
     precise vec4 sum[16];
     [[unroll]] for (uint j = 0; j < 16; j++)
     {
@@ -76,19 +116,34 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (part * depth + base + k) * lda)] : vec4(0);
+            if (transposeLeft)
+            {
+                uint h = gx * M + lane / (K / 4) + j * (M / 4);
+                va[j] = h < p.w ? a[VKDNN_INDEX(p.aOffset / 4 + h * (channels / 4) + base / 4 + lane % (K / 4))] : vec4(0);
+            }
+            else
+            {
+                va[j] = base + k < depth && (featureDepth == 0 || part * depth + base + k < featureDepth) ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (part * depth + base + k) * lda)] : vec4(0);
+            }
         }
         [[unroll]] for (uint j = 0; j < (K * N / 16 + T - 1) / T; j++)
         {
             uint i = lane + j * T;
-            if (i < K * N / 16)
+            if (transposePitch != 0)
+            {
+                [[unroll]] for (uint z = 0; z < 4; z++)
+                {
+                    vb[4 * j + z] = loadTransposed(col, part * depth + base, i + z * T);
+                }
+            }
+            else if (i < K * N / 16)
             {
                 uint k = i % (K / 4), cc = i / (K / 4);
 
                 [[unroll]] for (uint z = 0; z < 4; z++)
                 {
                     uint ch = col + 4 * cc + z;
-                    vb[4 * j + z] = ch < cols ? b[VKDNN_INDEX(p.bOffset / 4 + ch * ldb + (part * depth + base) / 4 + k)] : vec4(0);
+                    vb[4 * j + z] = loadInput(ch, part * depth + base + 4 * k);
                 }
             }
         }
@@ -96,15 +151,34 @@ void main()
     for (uint iter = 0; iter < depth; iter += K)
     {
         uint base = iter + K < depth ? iter + K : 0;
-        [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
+        if (transposeLeft)
         {
-            uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            A[k][rr] = va[j];
+            [[unroll]] for (uint z = 0; z < 4; z++)
+            {
+                uint d = lane % (K / 4) * 4 + z;
+                A[d][lane / (K / 4)] = vec4(va[0][z], va[1][z], va[2][z], va[3][z]);
+            }
+        }
+        else
+        {
+            [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
+            {
+                uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
+                A[k][rr] = va[j];
+            }
         }
         [[unroll]] for (uint j = 0; j < (K * N / 16 + T - 1) / T; j++)
         {
             uint i = lane + j * T;
-            if (i < K * N / 16)
+            if (transposePitch != 0)
+            {
+                [[unroll]] for (uint z = 0; z < 4; z++)
+                {
+                    uint item = i + z * T, k = item / (N / 4), cc = item % (N / 4);
+                    B[k][cc ^ ((k / 4) & bankMask)] = vb[4 * j + z];
+                }
+            }
+            else if (i < K * N / 16)
             {
                 uint k = i % (K / 4), cc = i / (K / 4);
                 [[unroll]] for (uint z = 0; z < 4; z++)
@@ -116,19 +190,34 @@ void main()
         [[unroll]] for (uint j = 0; j < K * M / 4 / T; j++)
         {
             uint i = lane + j * T, k = i / (M / 4), rr = i % (M / 4);
-            va[j] = base + k < depth ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (part * depth + base + k) * lda)] : vec4(0);
+            if (transposeLeft)
+            {
+                uint h = gx * M + lane / (K / 4) + j * (M / 4);
+                va[j] = h < p.w ? a[VKDNN_INDEX(p.aOffset / 4 + h * (channels / 4) + base / 4 + lane % (K / 4))] : vec4(0);
+            }
+            else
+            {
+                va[j] = base + k < depth && (featureDepth == 0 || part * depth + base + k < featureDepth) ? a[VKDNN_INDEX(p.aOffset / 4 + row + rr + (part * depth + base + k) * lda)] : vec4(0);
+            }
         }
         [[unroll]] for (uint j = 0; j < (K * N / 16 + T - 1) / T; j++)
         {
             uint i = lane + j * T;
-            if (i < K * N / 16)
+            if (transposePitch != 0)
+            {
+                [[unroll]] for (uint z = 0; z < 4; z++)
+                {
+                    vb[4 * j + z] = loadTransposed(col, part * depth + base, i + z * T);
+                }
+            }
+            else if (i < K * N / 16)
             {
                 uint k = i % (K / 4), cc = i / (K / 4);
 
                 [[unroll]] for (uint z = 0; z < 4; z++)
                 {
                     uint ch = col + 4 * cc + z;
-                    vb[4 * j + z] = ch < cols ? b[VKDNN_INDEX(p.bOffset / 4 + ch * ldb + (part * depth + base) / 4 + k)] : vec4(0);
+                    vb[4 * j + z] = loadInput(ch, part * depth + base + 4 * k);
                 }
             }
         }
@@ -213,11 +302,20 @@ void main()
         [[unroll]] for (uint z = 0; z < columns; z++)
         {
             uint cc = col + s * 4 + z % 4 + z / 4 * 64;
+            if (transposePitch % 128 != 0) { cc = col + s + z / 4 * 16 + z % 4 * (N / 4); }
             if (N == 96 && z >= 4)
             {
                 cc = col + 64 + s % 8 * 4 + 2 * (s / 8) + z - 4;
             }
-            if (cc < cols)
+            if (transposeLeft)
+            {
+                [[unroll]] for (uint u = 0; u < 4; ++u)
+                {
+                    uint h = gx * M + r + j * 16 + u * (M / 4);
+                    if (h < p.w && cc < cols) { scalarC[VKDNN_INDEX(p.cOffset + cc * p.w + h)] = sum[j * columns + z][u]; }
+                }
+            }
+            else if (cc < cols)
             {
                 c[VKDNN_INDEX(p.cOffset / 4 + (part * cols + cc) * ldc + rr)] = sum[j * columns + z] + ((panel & 0x80000000u) != 0 ? vec4(0) : bias[VKDNN_INDEX(p.fc / 4 + rr)]);
             }

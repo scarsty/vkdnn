@@ -16,6 +16,7 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint variant = GEMM_PANEL_NORMAL;
+layout(constant_id = 1) const uint packedRows = 0;
 const bool scalarRows = variant >= GEMM_PANEL_SCALAR_ROWS;
 const bool transposeA = variant == GEMM_PANEL_TRANSPOSE_A || variant == GEMM_PANEL_TRANSPOSE_AB
     || variant == GEMM_PANEL_SCALAR_ROWS_TRANSPOSE_A || variant == GEMM_PANEL_SCALAR_ROWS_TRANSPOSE_AB;
@@ -49,7 +50,7 @@ void main()
         {
             uint col = y + bx + j * 16;
             uint addr = transposeB ? col + (base + by) * p.ldb : base + by + col * p.ldb;
-            bv[j] = col < p.n && base + by < p.k ? b[VKDNN_INDEX(rightBase + addr)] : 0;
+            bv[j] = (packedRows != 0 || col < p.n) && base + by < p.k ? b[VKDNN_INDEX(rightBase + addr)] : 0;
         }
         if (scalarRows)
         {
@@ -57,10 +58,23 @@ void main()
             {
                 uint k = base + ay + 4 * t;
                 vec4 val;
-                [[unroll]] for (uint z = 0; z < 4; ++z)
+                if (packedRows != 0)
                 {
-                    uint rr = 4 * x + ax + 32 * z;
-                    val[z] = rr < p.m && k < p.k ? scalarA[VKDNN_INDEX(left + rr + k * p.lda)] : 0;
+                    val = vec4(0);
+                    if (k < p.k)
+                    {
+                        uint addr = left + ax + k * packedRows;
+                        val.xyz = vec3(scalarA[VKDNN_INDEX(addr)], scalarA[VKDNN_INDEX(addr + 32)], scalarA[VKDNN_INDEX(addr + 64)]);
+                        if (ax + 96 < packedRows) { val.w = scalarA[VKDNN_INDEX(addr + 96)]; }
+                    }
+                }
+                else
+                {
+                    [[unroll]] for (uint z = 0; z < 4; ++z)
+                    {
+                        uint rr = 4 * x + ax + 32 * z;
+                        val[z] = rr < p.m && k < p.k ? scalarA[VKDNN_INDEX(left + rr + k * p.lda)] : 0;
+                    }
                 }
                 rows[slot + ay + 4 * t][ax] = val;
             }
@@ -113,7 +127,11 @@ void main()
             [[unroll]] for (uint j = 0; j < 4; ++j)
             {
                 uint dstRow = 4 * x + r + i / 8 * 16 + j * 32;
-                if (dstRow < p.m && col < p.n) { scalarPartial[VKDNN_INDEX(dstRow + (col + plane * p.n) * p.m)] = sums[i][j]; }
+                if (packedRows != 0)
+                {
+                    if (dstRow < packedRows) { scalarPartial[VKDNN_INDEX(dstRow + (col + plane * p.n) * packedRows)] = sums[i][j]; }
+                }
+                else if (dstRow < p.m && col < p.n) { scalarPartial[VKDNN_INDEX(dstRow + (col + plane * p.n) * p.m)] = sums[i][j]; }
             }
         }
         else if (row < p.m / 4 && col < p.n) { partial[VKDNN_INDEX(row + (col + plane * p.n) * (p.m / 4))] = sums[i]; }

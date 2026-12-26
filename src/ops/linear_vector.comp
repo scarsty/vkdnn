@@ -27,9 +27,15 @@ vec4 loadFeature(uint column, uint depth)
 {
     vec4 tile = vec4(0.0);
     if (column >= p.k) { return tile; }
+    uint start = p.bOffset + column * fixedDepth + depth;
+    if (depth + 4 <= fixedDepth)
+    {
+        [[unroll]] for (uint i = 0; i < 4; ++i) { tile[i] = feature[VKDNN_INDEX(start + i)]; }
+        return tile;
+    }
     [[unroll]] for (uint i = 0; i < 4; ++i)
     {
-        if (depth + i < p.c) { tile[i] = feature[VKDNN_INDEX(p.bOffset + column * p.c + depth + i)]; }
+        if (depth + i < fixedDepth) { tile[i] = feature[VKDNN_INDEX(start + i)]; }
     }
     return tile;
 }
