@@ -145,13 +145,13 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
                     const uint32_t rowsPerGroup = p.input[0] <= 64 ? 4 : 2;
                     const uint32_t groups = (tokens - 1) / rowsPerGroup + 1;
                     const uint32_t grid = std::min(groups, limit);
-                    return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), grid, (groups - 1) / grid + 1, rowsPerGroup == 4 ? EMBEDDING_WIDE_PACKED : EMBEDDING_WIDE256);
+                    return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), grid, (groups - 1) / grid + 1, rowsPerGroup == 4 ? EMBEDDING_FOUR_ROWS : EMBEDDING_TWO_ROWS);
                 }
                 uint32_t mode = EMBEDDING_SCALAR;
                 if (nvidia && p.input[0] > 128)
                 {
-                    if (aligned) { mode = EMBEDDING_WIDE16; }
-                    else if (p.input[0] >= 256 && p.input[0] <= 320) { mode = EMBEDDING_WIDE256; }
+                    if (aligned) { mode = EMBEDDING_VECTOR; }
+                    else if (p.input[0] >= 256 && p.input[0] <= 320) { mode = EMBEDDING_VECTOR_UNROLLED; }
                 }
                 return dispatchBuffers(ctx, memory, 3, embeddingRowForwardSpirv, &row, sizeof(row), x, y, mode);
             }

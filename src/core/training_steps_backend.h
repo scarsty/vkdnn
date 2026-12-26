@@ -100,7 +100,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             uint32_t gx = std::min(size, limits.maxComputeWorkGroupCount[0]);
             uint32_t gy = (size - 1) / gx + 1;
             if (gy > limits.maxComputeWorkGroupCount[1]) { return vkdnnErrorNotSupported; }
-            return dispatchBuffers(context, io, 4, code, &stage, sizeof(stage), gx, gy, mode);
+            return dispatchBuffers(context, io, 4, code, &stage, sizeof(stage), gx, gy, mode, nullptr, static_cast<uint32_t>(stage.op));
         };
         uint32_t count = p.groupSize * p.width * p.inner;
         // Copy dy while reducing each batch partition. Merge the partials over width.
@@ -131,7 +131,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     {
         const uint32_t tiles = (p.rows - 1) / 64 + 1;
         const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, TRAIN_ROUTE_WIDE_ADD);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, TRAIN_ROUTE_WIDE_ADD, nullptr, static_cast<uint32_t>(p.op));
     }
     // Neighbouring lanes load adjacent columns instead of striding across the reduction axis.
     const bool reduction = p.op == TrainingStep::add || p.op == TrainingStep::maximum || p.op == TrainingStep::average || p.op == TrainingStep::norm;
@@ -146,14 +146,14 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         if (p.op == TrainingStep::average) { route = TRAIN_ROUTE_REDUCTION_AVERAGE; }
         if (p.op == TrainingStep::norm) { route = TRAIN_ROUTE_REDUCTION_NORM; }
         if (splitNorm) { route = TRAIN_ROUTE_REDUCTION_STATS; }
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, route);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, route, nullptr, static_cast<uint32_t>(p.op));
     }
     if (p.op == TrainingStep::adamW && vendor == DeviceVendor::Amd && p.rows >= 262144
         && ((p.rows | p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0)
     {
         const uint32_t tiles = (p.rows - 1) / 256 + 1;
         const uint32_t gx = std::min(tiles, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, TRAIN_ROUTE_EXPERT);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, TRAIN_ROUTE_EXPERT, nullptr, static_cast<uint32_t>(p.op));
     }
     const bool amdAttentionBackward = vendor == DeviceVendor::Amd && p.op >= TrainingStep::scoreGrad && p.op <= TrainingStep::valueGrad;
     if (nvidia || amdAttentionBackward)
@@ -161,20 +161,20 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         auto specialized = [&](uint32_t mode, uint32_t count)
         {
             uint32_t gx = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
-            return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (count - 1) / gx + 1, mode);
+            return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (count - 1) / gx + 1, mode, nullptr, static_cast<uint32_t>(p.op));
         };
         using S = TrainingStep;
         if (p.op == S::norm && p.inner == 1 && p.width <= 256 && context->biasChunkSupported && (p.rows - 1) / context->properties.limits.maxComputeWorkGroupCount[0] < context->properties.limits.maxComputeWorkGroupCount[1])
         {
             static constexpr ShaderBinary subgroup[] = { selection32, selection64 };
             uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
-            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, TRAIN_ROUTE_SELECTION);
+            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, TRAIN_ROUTE_SELECTION, nullptr, static_cast<uint32_t>(p.op));
         }
         if (p.op <= S::norm && p.inner == 1 && p.width % 128 == 0 && p.width <= 1024 && p.rows >= 128 && p.offset[0] % 4 == 0 && context->biasChunkSupported)
         {
             static constexpr ShaderBinary subgroup[] = { selection32, selection64 };
             uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
-            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, TRAIN_ROUTE_DYNAMIC_REDUCTION);
+            return dispatchBuffers(context, buffers, 4, subgroup, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, TRAIN_ROUTE_DYNAMIC_REDUCTION, nullptr, static_cast<uint32_t>(p.op), p.width / 128);
         }
         if ((p.op == S::clip || p.op == S::accumulate) && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0)
         {
@@ -218,19 +218,20 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
                         partial.causal = parts;
                         auto scratch = context->convolutionPartial;
                         vkdnnMemory_t io[] = { buffers[0], buffers[1], buffers[2], scratch };
-                        status = dispatchBuffers(context, io, 4, code, &partial, sizeof(partial), count * parts, 1, TRAIN_ROUTE_ATTENTION_TRANSPOSED_END);
+                        status = dispatchBuffers(context, io, 4, code, &partial, sizeof(partial), count * parts, 1, TRAIN_ROUTE_ATTENTION_TRANSPOSED_END, nullptr, static_cast<uint32_t>(partial.op));
                         if (status != vkdnnSuccess) { return status; }
                         partial.offset[0] = 0;
                         partial.offset[3] = p.offset[3];
                         partial.rows = elements;
                         vkdnnMemory_t merge[] = { scratch, buffers[1], buffers[2], buffers[3] };
-                        return dispatchBuffers(context, merge, 4, code, &partial, sizeof(partial), elements / 256, 1, TRAIN_ROUTE_MERGE);
+                        return dispatchBuffers(context, merge, 4, code, &partial, sizeof(partial), elements / 256, 1, TRAIN_ROUTE_MERGE, nullptr, static_cast<uint32_t>(partial.op));
                     }
                     if (status != vkdnnErrorNotSupported) { return status; }
                 }
             }
             uint32_t route = TRAIN_ROUTE_ATTENTION_VALUE;
-            if (stage == S::scores || stage == S::sharedScores || stage == S::scoreGrad) { route = TRAIN_ROUTE_ATTENTION_SCORE; }
+            if (stage == S::scores) { route = TRAIN_ROUTE_ATTENTION_SCORE; }
+            if (stage == S::scoreGrad) { route = TRAIN_ROUTE_ATTENTION_SCORE_GRAD; }
             if (stage == S::keyGrad || stage == S::valueGrad) { route = TRAIN_ROUTE_ATTENTION_TRANSPOSED; }
             auto status = specialized(route, count);
             if (status != vkdnnSuccess || stage != S::scoreGrad)
@@ -594,7 +595,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     if (vendor == DeviceVendor::Amd && (context->biasChunkSupported || context->layerStripSupported)
         && p.op == TrainingStep::blocks && p.width <= 32 && p.inner <= 4)
     {
-        return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), x, (groups - 1) / x + 1, TRAIN_ROUTE_SELECTION_WIDE);
+        return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), x, (groups - 1) / x + 1, TRAIN_ROUTE_SELECTION_WIDE, nullptr, static_cast<uint32_t>(p.op));
     }
     if ((nvidia || amdWideSubgroup) && parallelPlan && p.rows >= 2048 && p.width <= 128)
     {
@@ -604,7 +605,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         auto launchPlan = [&](uint32_t mode, uint32_t count)
         {
             uint32_t gx = std::min(count, context->properties.limits.maxComputeWorkGroupCount[0]);
-            return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), gx, (count - 1) / gx + 1, mode);
+            return dispatchBuffers(context, buffers, 4, selection, &p, sizeof(p), gx, (count - 1) / gx + 1, mode, nullptr, static_cast<uint32_t>(p.op));
         };
         if (p.op == TrainingStep::planCount)
         {
@@ -627,6 +628,6 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
     }
     // Same compute-stage subgroup arithmetic and width-32 requirement as bias reduction.
     const auto* binary = parallelPlan || (p.op == TrainingStep::blocks && context->biasChunkSupported) ? selection : code;
-    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, TRAIN_ROUTE_GENERIC);
+    return dispatchBuffers(context, buffers, 4, binary, &p, sizeof(p), x, (groups - 1) / x + 1, TRAIN_ROUTE_GENERIC, nullptr, static_cast<uint32_t>(p.op));
 }
 }    //namespace vkdnn

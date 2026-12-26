@@ -24,41 +24,41 @@ The [matrix suite](tests/matrix.csv) covers 1,000 cases, with 300 MM, 300 BMM an
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward | 2000 | 1879 | 94.0% | 1765 (88.3%) | 1.397× |
-| Convolution input gradient (dX) | 2000 | 1941 | 97.1% | 1907 (95.4%) | 1.369× |
-| Convolution weight gradient (dW) | 2000 | 1830 | 91.5% | 1677 (83.9%) | 1.394× |
-| **Convolution total** | **6000** | **5650** | **94.2%** | **5349 (89.2%)** | **1.397×** |
-| Shapes passing all three directions (β=0 and β=1) | 1000 | 835 | 83.5% | 731 (73.1%) | 1.397× |
+| Convolution forward | 2000 | 1888 | 94.4% | 1790 (89.5%) | 1.401× |
+| Convolution input gradient (dX) | 2000 | 1953 | 97.7% | 1919 (96.0%) | 1.340× |
+| Convolution weight gradient (dW) | 2000 | 1841 | 92.1% | 1688 (84.4%) | 1.408× |
+| **Convolution total** | **6000** | **5682** | **94.7%** | **5397 (90.0%)** | **1.408×** |
+| Shapes passing all three directions (β=0 and β=1) | 1000 | 842 | 84.2% | 741 (74.1%) | 1.408× |
 
 #### Matrix multiplication
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| MM | 300 | 262 | 87.3% | 240 (80.0%) | 1.87× |
-| BMM | 300 | 233 | 77.7% | 197 (65.7%) | 1.91× |
-| AddMM | 400 | 350 | 87.5% | 274 (68.5%) | 1.95× |
-| **Matrix multiplication total** | **1000** | **845** | **84.5%** | **711 (71.1%)** | **1.95×** |
+| MM | 300 | 266 | 88.7% | 248 (82.7%) | 1.85× |
+| BMM | 300 | 245 | 81.7% | 215 (71.7%) | 1.87× |
+| AddMM | 400 | 351 | 87.8% | 275 (68.8%) | 1.95× |
+| **Matrix multiplication total** | **1000** | **862** | **86.2%** | **738 (73.8%)** | **1.95×** |
 
 #### Other operators
 
 | Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio  |
 |---|---:|---:|---:|---:|---:|
-| Pooling (cuDNN) | 102 | 102 | 100.0% | 99 (97.1%) | 1.06× |
-| Softmax (cuDNN) | 122 | 122 | 100.0% | 113 (92.6%) | 1.09× |
-| Normalization | 76 | 76 | 100.0% | 73 (96.1%) | 1.01× |
-| Activation | 444 | 444 | 100.0% | 441 (99.3%) | 1.04× |
-| Tensor concatenation | 26 | 26 | 100.0% | 25 (96.2%) | 1.04× |
-| Tensor transforms | 76 | 76 | 100.0% | 72 (94.7%) | 1.01× |
-| Elementwise operations | 42 | 42 | 100.0% | 40 (95.2%) | 0.98× |
-| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.89× |
-| Training helpers | 95 | 95 | 100.0% | 89 (93.7%) | 1.03× |
-| Attention | 26 | 26 | 100.0% | 25 (96.2%) | 1.03× |
+| Pooling (cuDNN) | 102 | 102 | 100.0% | 99 (97.1%) | 1.05× |
+| Softmax (cuDNN) | 122 | 122 | 100.0% | 115 (94.3%) | 1.09× |
+| Normalization | 76 | 76 | 100.0% | 74 (97.4%) | 1.00× |
+| Activation | 444 | 444 | 100.0% | 443 (99.8%) | 1.00× |
+| Tensor concatenation | 26 | 26 | 100.0% | 24 (92.3%) | 1.06× |
+| Tensor transforms | 76 | 76 | 100.0% | 73 (96.1%) | 1.01× |
+| Elementwise operations | 42 | 42 | 100.0% | 41 (97.6%) | 0.99× |
+| Reduction operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.84× |
+| Training helpers | 95 | 95 | 100.0% | 93 (97.9%) | 1.01× |
+| Attention | 26 | 26 | 100.0% | 25 (96.2%) | 0.98× |
 | MoE | 33 | 33 | 100.0% | 30 (90.9%) | 1.02× |
-| Embedding | 9 | 9 | 100.0% | 7 (77.8%) | 1.03× |
-| Dropout | 8 | 8 | 100.0% | 7 (87.5%) | 1.01× |
-| Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.64× |
-| Training utilities | 14 | 14 | 100.0% | 12 (85.7%) | 1.03× |
-| **Other total** | **1128** | **1128** | **100.0%** | **1088 (96.5%)** | **1.09×** |
+| Embedding | 9 | 9 | 100.0% | 7 (77.8%) | 1.01× |
+| Dropout | 8 | 8 | 100.0% | 6 (75.0%) | 0.98× |
+| Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.62× |
+| Training utilities | 14 | 14 | 100.0% | 12 (85.7%) | 1.01× |
+| **Other total** | **1128** | **1128** | **100.0%** | **1097 (97.3%)** | **1.09×** |
 
 Pooling and Softmax (including LogSoftmax) use cuDNN directly. All other categories use PyTorch CUDA.
 
@@ -72,47 +72,47 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward (β=0) | 1000 | 480 | 48.0% | 451 (45.1%) | 9.81× |
-| Convolution input gradient (dX, β=0) | 1000 | 561 | 56.1% | 510 (51.0%) | 9.90× |
-| Convolution weight gradient (dW, β=0) | 1000 | 775 | 77.5% | 748 (74.8%) | 9.86× |
-| **Convolution total** | **3000** | **1816** | **60.5%** | **1709 (57.0%)** | **9.90×** |
-| Shapes passing all three directions (β=0) | 1000 | 318 | 31.8% | 285 (28.5%) | 9.90× |
+| Convolution forward (β=0) | 1000 | 627 | 62.7% | 580 (58.0%) | 5.98× |
+| Convolution input gradient (dX, β=0) | 1000 | 684 | 68.4% | 636 (63.6%) | 8.67× |
+| Convolution weight gradient (dW, β=0) | 1000 | 825 | 82.5% | 804 (80.4%) | 9.32× |
+| **Convolution total** | **3000** | **2136** | **71.2%** | **2020 (67.3%)** | **9.32×** |
+| Shapes passing all three directions (β=0) | 1000 | 496 | 49.6% | 437 (43.7%) | 9.32× |
 
 #### Matrix multiplication
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| MM | 300 | 229 | 76.3% | 205 (68.3%) | 8.09× |
-| BMM | 300 | 170 | 56.7% | 143 (47.7%) | 21.66× |
-| AddMM | 400 | 333 | 83.2% | 296 (74.0%) | 4.02× |
-| **Matrix multiplication total** | **1000** | **732** | **73.2%** | **644 (64.4%)** | **21.66×** |
+| MM | 300 | 236 | 78.7% | 213 (71.0%) | 7.94× |
+| BMM | 300 | 173 | 57.7% | 154 (51.3%) | 20.29× |
+| AddMM | 400 | 343 | 85.8% | 305 (76.3%) | 3.95× |
+| **Matrix multiplication total** | **1000** | **752** | **75.2%** | **672 (67.2%)** | **20.29×** |
 
 #### Other operators
 
 | Category | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Pooling (MIOpen) | 102 | 102 | 100.0% | 100 (98.0%) | 1.08× |
-| Softmax (MIOpen) | 122 | 122 | 100.0% | 121 (99.2%) | 1.07× |
-| Normalization | 76 | 76 | 100.0% | 76 (100.0%) | 0.90× |
-| Activation | 444 | 427 | 96.2% | 418 (94.1%) | 2.26× |
-| Tensor concatenation | 26 | 26 | 100.0% | 26 (100.0%) | 0.96× |
-| Tensor transforms | 76 | 76 | 100.0% | 76 (100.0%) | 0.95× |
-| Elementwise operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.91× |
-| Reduction operations | 42 | 39 | 92.9% | 39 (92.9%) | 1.78× |
-| Training helpers | 95 | 95 | 100.0% | 94 (98.9%) | 1.03× |
-| Attention | 26 | 25 | 96.2% | 25 (96.2%) | 1.19× |
-| MoE | 33 | 33 | 100.0% | 33 (100.0%) | 0.55× |
-| Embedding | 9 | 9 | 100.0% | 9 (100.0%) | 0.99× |
-| Dropout | 8 | 8 | 100.0% | 8 (100.0%) | 0.93× |
-| Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.41× |
-| Training utilities | 14 | 14 | 100.0% | 14 (100.0%) | 0.68× |
-| **Other total** | **1128** | **1107** | **98.1%** | **1094 (97.0%)** | **2.26×** |
+| Pooling (MIOpen) | 102 | 102 | 100.0% | 99 (97.1%) | 1.04× |
+| Softmax (MIOpen) | 122 | 119 | 97.5% | 118 (96.7%) | 1.01× |
+| Normalization | 76 | 76 | 100.0% | 76 (100.0%) | 0.86× |
+| Activation | 444 | 441 | 99.3% | 435 (98.0%) | 1.12× |
+| Tensor concatenation | 26 | 26 | 100.0% | 26 (100.0%) | 0.94× |
+| Tensor transforms | 76 | 76 | 100.0% | 76 (100.0%) | 0.94× |
+| Elementwise operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.87× |
+| Reduction operations | 42 | 40 | 95.2% | 40 (95.2%) | 1.68× |
+| Training helpers | 95 | 95 | 100.0% | 95 (100.0%) | 1.00× |
+| Attention | 26 | 26 | 100.0% | 25 (96.2%) | 1.09× |
+| MoE | 33 | 33 | 100.0% | 33 (100.0%) | 0.52× |
+| Embedding | 9 | 9 | 100.0% | 9 (100.0%) | 0.89× |
+| Dropout | 8 | 8 | 100.0% | 8 (100.0%) | 0.91× |
+| Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.38× |
+| Training utilities | 14 | 14 | 100.0% | 14 (100.0%) | 0.69× |
+| **Other total** | **1128** | **1120** | **99.3%** | **1109 (98.3%)** | **1.68×** |
 
 Pooling and Softmax (including LogSoftmax) use MIOpen directly. The remaining 904 cases use PyTorch ROCm. For other operators, the worst ratio is the largest single-round ratio among numerically valid cases.
 
 AMD convolution uses a fixed minimum valid MIOpen time per case, retaining existing historical baselines. The worst ratio is the largest of the three-round peak times divided by their respective baselines across valid cases. Matrix multiplication uses rocBLAS.
 
-On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Some matrix products and AddMM gradients also miss the target. Among other operators, 17 activation, 3 spatial mean and 1 attention case missed the target. See the [AMD performance report](docs/AMD.md).
+On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Some matrix products and AddMM gradients also miss the target. Three activation and two spatial mean cases exceeded the timing threshold. Three Softmax cases failed the numerical comparison with MIOpen. See the [AMD performance report](docs/AMD.md).
 
 ## Development Roadmap
 

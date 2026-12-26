@@ -17,6 +17,7 @@ layout(push_constant) uniform Params
 p;
 
 layout(constant_id = 0) const uint mode = STRIDE3_SMALL_BASE;
+layout(constant_id = 1) const uint stride = 1;
 shared float samples[1296];
 shared float values[32][37];
 void storeGradient(uint index, float sum)
@@ -29,9 +30,8 @@ void storeGradient(uint index, float sum)
 void main()
 {
     uint lane = gl_LocalInvocationID.x;
-    if (mode >= STRIDE3_SMALL_STRIDE_BASE)
+    if (mode == STRIDE3_SMALL_LINE_DX)
     {
-        const uint stride = mode >= STRIDE3_SMALL_STRIDE_BASE ? mode - STRIDE3_SMALL_STRIDE_BASE : 1;
         uint t = gl_WorkGroupID.x * 8 + lane % 8;
         uint plane = gl_WorkGroupID.y;
         float sums[stride];
@@ -163,7 +163,7 @@ void main()
         }
         return;
     }
-    if (mode == STRIDE3_SMALL_DX)
+    if (mode == STRIDE3_SMALL_DW_MERGE)
     {
         // Read consecutive coefficients together and reduce the partitions in a fixed order.
         const uint width = 16;
@@ -201,7 +201,7 @@ void main()
     uint left = block % tiles * 16;
     uint col = left + lane % 16;
     // Partial filter gradients use partition-major storage for the common merge.
-    if (mode == STRIDE3_SMALL_REDUCE)
+    if (mode == STRIDE3_SMALL_DW_PARTIAL)
     {
         uint firstC = group % ((p.c + 3) / 4) * 4, firstK = group / ((p.c + 3) / 4) * 32;
         uint c = lane / 32, k = lane % 32;

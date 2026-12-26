@@ -34,8 +34,8 @@ def prepare(row, buffer):
     if op == "ReduceAxis":
         y = buffer(t.zeros(outer, inner))
         mode = row["mode"]
-        code, func = {"sum": (0, t.sum), "max": (3, t.amax), "mean": (5, t.mean),
-                      "norm2": (7, t.linalg.vector_norm)}[mode]
+        code, func = {"sum": (0, t.sum), "max": (1, t.amax), "mean": (2, t.mean),
+                      "norm2": (3, t.linalg.vector_norm)}[mode]
         return (code, *shape, a.ptr, y.ptr), [y], lambda: func(a.x.view(shape), dim=1, out=y.x)
     if op == "ClipGradNorm":
         norm = buffer(t.tensor([2.0]))

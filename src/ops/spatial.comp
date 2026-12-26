@@ -150,7 +150,7 @@ void vectorLayout(uint i)
         outputVec[VKDNN_INDEX(b)] = inputVec[VKDNN_INDEX(a + i + i / w * (p.h - 1) * w)];
         return;
     }
-    if (vectorOp == SPATIAL_VECTOR_TOKEN && i < w && p.interleaved != 0)
+    if (vectorOp == SPATIAL_VECTOR_PREPEND_BACKWARD && i < w && p.interleaved != 0)
     {
         vec4 sum = vec4(0);
         uint stride = (p.h + 1) * w;
@@ -170,7 +170,7 @@ void vectorLayout(uint i)
     }
     uint n = i / (w * p.h), j = i - n * w * p.h;
     vec4 v = vec4(0);
-    if (vectorOp == SPATIAL_VECTOR_TOKEN)
+    if (vectorOp == SPATIAL_VECTOR_PREPEND_BACKWARD)
     {
         v = inputVec[VKDNN_INDEX(a + i + (n + 1) * w)];
     }

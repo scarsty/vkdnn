@@ -328,7 +328,6 @@ bool dataAlgorithm(vkdnnConvolutionBwdDataAlgo_t algo, vkdnnTensorDescriptor_t x
 }
 bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p)
 {
-    uint64_t groups = uint64_t(f->count) * uint32_t(algo);
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER) { return true; }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH)
     {
@@ -353,7 +352,13 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_0 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_1 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_3) { return p->groups == 1; }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_8
         || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32
-        || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64) { return groups <= 65535; }
+        || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64)
+    {
+        uint32_t partitions = 8;
+        if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_32) { partitions = 32; }
+        if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64) { partitions = 64; }
+        return uint64_t(f->count) * partitions <= 65535;
+    }
     if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TAPS_5X5_32 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_32 || algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_TILE_5X5_64)
     {
         uint64_t dispatchGroups = uint64_t(f->count) / 5 * 32;

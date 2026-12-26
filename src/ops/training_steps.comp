@@ -11,6 +11,8 @@ layout(local_size_x = 32) in;
 layout(local_size_x = 64) in;
 #endif
 layout(constant_id = 0) const uint variant = TRAIN_ROUTE_GENERIC;
+layout(constant_id = 1) const uint trainingOperation = TRAIN_OP_ADD;
+layout(constant_id = 2) const uint reductionVectors = 1;
 // TrainingStep is a contiguous host/shader operation enum.
 layout(std430, binding = 0) buffer A { float a[]; };
 layout(std430, binding = 1) buffer B { float b[]; };
@@ -162,13 +164,13 @@ void selectBlocks(uint row, uint l)
 void attention(uint block, uint l)
 {
     uint depth = p.inner, keys = p.width;
-    bool reuse = p.operation == TRAIN_OP_SHARED_SCORES || p.operation == TRAIN_OP_SHARED_OUTPUT;
+    bool reuse = trainingOperation == TRAIN_OP_SHARED_SCORES || trainingOperation == TRAIN_OP_SHARED_OUTPUT;
     uint pack = reuse ? 4 : 1;
     uint tiles = (keys - 1) / 64 + 1;
-    if (p.operation == TRAIN_OP_PARTIAL_VALUE || p.operation == TRAIN_OP_MERGE_VALUE)
+    if (trainingOperation == TRAIN_OP_PARTIAL_VALUE || trainingOperation == TRAIN_OP_MERGE_VALUE)
     {
         uint r = block;
-        if (p.operation == TRAIN_OP_PARTIAL_VALUE)
+        if (trainingOperation == TRAIN_OP_PARTIAL_VALUE)
         {
             r /= tiles;
         }
@@ -180,7 +182,7 @@ void attention(uint block, uint l)
         for (uint i = l; i < depth; i += 64)
         {
             float value = 0;
-            if (p.operation == TRAIN_OP_PARTIAL_VALUE)
+            if (trainingOperation == TRAIN_OP_PARTIAL_VALUE)
             {
                 uint first = block % tiles * 64;
                 for (uint j = first; j < min(first + 64, keys); ++j)
@@ -200,11 +202,11 @@ void attention(uint block, uint l)
         return;
     }
     uint index = block;
-    if (p.operation == TRAIN_OP_SCORES || p.operation == TRAIN_OP_SHARED_SCORES)
+    if (trainingOperation == TRAIN_OP_SCORES || trainingOperation == TRAIN_OP_SHARED_SCORES)
     {
         index /= tiles;
     }
-    if (p.operation == TRAIN_OP_KEY_GRAD || p.operation == TRAIN_OP_VALUE_GRAD)
+    if (trainingOperation == TRAIN_OP_KEY_GRAD || trainingOperation == TRAIN_OP_VALUE_GRAD)
     {
         if (block >= p.rows / p.queries / p.groupSize * keys)
         {
@@ -229,7 +231,7 @@ void attention(uint block, uint l)
     }
     uint row = index % p.queries + (index / p.queries) * pack * p.queries;
     uint start = row / p.queries / p.groupSize * keys;
-    if (p.operation == TRAIN_OP_SCORES || p.operation == TRAIN_OP_SHARED_SCORES)
+    if (trainingOperation == TRAIN_OP_SCORES || trainingOperation == TRAIN_OP_SHARED_SCORES)
     {
         uint key = block % tiles * 64 + l;
         if (key >= keys)
@@ -255,7 +257,7 @@ void attention(uint block, uint l)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_NORMALIZE)
+    if (trainingOperation == TRAIN_OP_NORMALIZE)
     {
         float peak = -uintBitsToFloat(0x7f800000u);
         for (uint j = l; j < keys; j += 64)
@@ -275,7 +277,7 @@ void attention(uint block, uint l)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_SCORE_GRAD)
+    if (trainingOperation == TRAIN_OP_SCORE_GRAD)
     {
         float total = 0;
         for (uint j = l; j < keys; j += 64)
@@ -324,7 +326,7 @@ void gradient(uint i, float v)
 void moeStep(uint row, uint lane)
 {
     uint slots = p.width, dim = p.inner;
-    if (p.operation == TRAIN_OP_WEIGHT_GRAD)
+    if (trainingOperation == TRAIN_OP_WEIGHT_GRAD)
     {
         if (row >= p.rows * slots)
         {
@@ -347,7 +349,7 @@ void moeStep(uint row, uint lane)
         return;
     }
     uint first = row * slots, base = row * dim;
-    if (p.operation == TRAIN_OP_GATE)
+    if (trainingOperation == TRAIN_OP_GATE)
     {
         float peak = -uintBitsToFloat(0x7f800000u);
         for (uint j = lane; j < slots; j += 64)
@@ -381,7 +383,7 @@ void moeStep(uint row, uint lane)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_GATE_GRAD)
+    if (trainingOperation == TRAIN_OP_GATE_GRAD)
     {
         float mean = 0;
         for (uint j = lane; j < slots; j += 64)
@@ -409,7 +411,7 @@ void moeStep(uint row, uint lane)
     }
     for (uint i = lane; i < dim; i += 64)
     {
-        if (p.operation == TRAIN_OP_COMBINE)
+        if (trainingOperation == TRAIN_OP_COMBINE)
         {
             precise float value = 0;
             for (uint j = 0; j < slots; ++j)
@@ -422,7 +424,7 @@ void moeStep(uint row, uint lane)
             }
             W(base + i) = value;
         }
-        else if (p.operation == TRAIN_OP_SHARED_GRAD)
+        else if (trainingOperation == TRAIN_OP_SHARED_GRAD)
         {
             gradient(base + i, X(base + i));
         }
@@ -444,7 +446,7 @@ layout(std430, binding = 3) buffer Slots { int slotIds[]; };
 // One subgroup owns an expert. Prefix sums order matching lanes without atomics.
 void parallelPlan(uint block, uint lane)
 {
-    if (p.operation == TRAIN_OP_PLAN_PREFIX)
+    if (trainingOperation == TRAIN_OP_PLAN_PREFIX)
     {
         uint cursor = 0;
         for (uint first = 0; first < p.width; first += 32)
@@ -468,7 +470,7 @@ void parallelPlan(uint block, uint lane)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_PLAN_COUNT)
+    if (trainingOperation == TRAIN_OP_PLAN_COUNT)
     {
         uint slot = block * 32 + lane;
         if (slot < p.rows)
@@ -482,7 +484,7 @@ void parallelPlan(uint block, uint lane)
         return;
     }
     uint cursor = 0;
-    if (p.operation == TRAIN_OP_PLAN_FILL)
+    if (trainingOperation == TRAIN_OP_PLAN_FILL)
     {
         cursor = uint(ids[VKDNN_INDEX(p.bo + block)]);
     }
@@ -501,7 +503,7 @@ void parallelPlan(uint block, uint lane)
         }
         [[unroll]] for (uint j = 0; j < 4; ++j)
         {
-            if (p.operation == TRAIN_OP_PLAN_COUNT)
+            if (trainingOperation == TRAIN_OP_PLAN_COUNT)
             {
                 count += match[j];
             }
@@ -518,7 +520,7 @@ void parallelPlan(uint block, uint lane)
             }
         }
     }
-    if (p.operation == TRAIN_OP_PLAN_COUNT)
+    if (trainingOperation == TRAIN_OP_PLAN_COUNT)
     {
         count = subgroupAdd(count);
         if (lane == 0)
@@ -531,7 +533,7 @@ void parallelPlan(uint block, uint lane)
 void trainingUtility(uint block, uint lane)
 {
     uint i = block * 64 + lane;
-    if (p.operation == TRAIN_OP_PLAN_COUNT)
+    if (trainingOperation == TRAIN_OP_PLAN_COUNT)
     {
         if (i < p.width)
         {
@@ -549,7 +551,7 @@ void trainingUtility(uint block, uint lane)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_PLAN_PREFIX)
+    if (trainingOperation == TRAIN_OP_PLAN_PREFIX)
     {
         if (i == 0)
         {
@@ -564,7 +566,7 @@ void trainingUtility(uint block, uint lane)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_PLAN_FILL)
+    if (trainingOperation == TRAIN_OP_PLAN_FILL)
     {
         if (i < p.width)
         {
@@ -580,13 +582,13 @@ void trainingUtility(uint block, uint lane)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_UNSCALE || p.operation == TRAIN_OP_ACCUMULATE)
+    if (trainingOperation == TRAIN_OP_UNSCALE || trainingOperation == TRAIN_OP_ACCUMULATE)
     {
         if (i >= p.rows)
         {
             return;
         }
-        if (p.operation == TRAIN_OP_UNSCALE)
+        if (trainingOperation == TRAIN_OP_UNSCALE)
         {
             float value = X(i) * p.scale;
             X(i) = value;
@@ -601,7 +603,7 @@ void trainingUtility(uint block, uint lane)
         }
         return;
     }
-    if (p.operation == TRAIN_OP_BALANCE)
+    if (trainingOperation == TRAIN_OP_BALANCE)
     {
         if (block >= p.rows)
         {
@@ -635,7 +637,7 @@ void trainingUtility(uint block, uint lane)
         }
         return;
     }
-    uint span = p.operation == TRAIN_OP_DISPATCH_GRAD ? p.width : 1;
+    uint span = trainingOperation == TRAIN_OP_DISPATCH_GRAD ? p.width : 1;
     if (block >= p.rows / span)
     {
         return;
@@ -677,14 +679,14 @@ void columnReduce(uint row)
         }
     }
     float value = 0.0;
-    if (p.operation == TRAIN_OP_MAXIMUM)
+    if (trainingOperation == TRAIN_OP_MAXIMUM)
     {
         value = -uintBitsToFloat(0x7f800000u);
     }
     for (uint j = 0; j < p.width; ++j)
     {
         float x = X(base + j * p.inner);
-        if (p.operation == TRAIN_OP_MAXIMUM)
+        if (trainingOperation == TRAIN_OP_MAXIMUM)
         {
             value = larger(value, x);
         }
@@ -724,20 +726,20 @@ void contiguousReduce(uint row, uint lane)
     vec4 values[8];
     float peak = -uintBitsToFloat(0x7f800000u);
     vec4 accum = vec4(0);
-    const uint count = p.width / 128u;
+    const uint count = reductionVectors;
 
     [[unroll]] for (uint i = 0; i < 8; i++)
     {
         if (i < count)
         {
             vec4 v = va[VKDNN_INDEX(base + 32 * i)];
-            if (p.operation == TRAIN_OP_NORM)
+            if (trainingOperation == TRAIN_OP_NORM)
             {
                 values[i] = v;
             }
-            if (p.operation == TRAIN_OP_NORM || p.operation == TRAIN_OP_MAXIMUM)
+            if (trainingOperation == TRAIN_OP_NORM || trainingOperation == TRAIN_OP_MAXIMUM)
             {
-                if (p.operation == TRAIN_OP_NORM)
+                if (trainingOperation == TRAIN_OP_NORM)
                 {
                     v = abs(v);
                 }
@@ -749,7 +751,7 @@ void contiguousReduce(uint row, uint lane)
             }
         }
     }
-    if (p.operation == TRAIN_OP_NORM || p.operation == TRAIN_OP_MAXIMUM)
+    if (trainingOperation == TRAIN_OP_NORM || trainingOperation == TRAIN_OP_MAXIMUM)
     {
         uint invalid = subgroupAdd(uint(isnan(peak)));
         peak = subgroupMax(peak);
@@ -757,7 +759,7 @@ void contiguousReduce(uint row, uint lane)
         {
             peak = uintBitsToFloat(0x7fc00000u);
         }
-        if (p.operation == TRAIN_OP_MAXIMUM || peak == 0 || isnan(peak) || isinf(peak))
+        if (trainingOperation == TRAIN_OP_MAXIMUM || peak == 0 || isnan(peak) || isinf(peak))
         {
             if (lane == 0)
             {
@@ -777,11 +779,11 @@ void contiguousReduce(uint row, uint lane)
     float total = subgroupAdd((accum.x + accum.y) + (accum.z + accum.w));
     if (lane == 0)
     {
-        if (p.operation == TRAIN_OP_AVERAGE)
+        if (trainingOperation == TRAIN_OP_AVERAGE)
         {
             total /= float(p.width);
         }
-        if (p.operation == TRAIN_OP_NORM)
+        if (trainingOperation == TRAIN_OP_NORM)
         {
             total = peak * sqrt(total);
         }
@@ -823,8 +825,8 @@ shared vec4 lhs[32][8];
 shared vec4 rhs[32][8];
 void attentionTile(uint block, uint lane)
 {
-    const bool score = variant == TRAIN_ROUTE_ATTENTION_SCORE || variant == TRAIN_ROUTE_ATTENTION_VALUE;
-    const bool transposed = variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_PAIR || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END;
+    const bool score = variant == TRAIN_ROUTE_ATTENTION_SCORE || variant == TRAIN_ROUTE_ATTENTION_SCORE_GRAD;
+    const bool transposed = variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END;
     uint queries = p.queries * p.groupSize;
     uint rows = transposed ? p.width : queries;
     uint cols = score ? p.width : p.inner;
@@ -1289,7 +1291,7 @@ void main()
         vd[VKDNN_INDEX(p.od / 4 + i)] = sum;
         return;
     }
-    if ((variant >= TRAIN_ROUTE_ATTENTION_SCORE && variant <= TRAIN_ROUTE_ATTENTION_TRANSPOSED_PAIR) || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END)
+    if (variant >= TRAIN_ROUTE_ATTENTION_SCORE && variant <= TRAIN_ROUTE_ATTENTION_TRANSPOSED_END)
     {
         attentionTile(block, l);
         return;
@@ -1333,7 +1335,7 @@ void main()
         Y(row) = even + odd;
         return;
     }
-    if (p.operation >= TRAIN_OP_PLAN_COUNT)
+    if (trainingOperation >= TRAIN_OP_PLAN_COUNT)
     {
 #ifdef SELECT_SUBGROUP
         parallelPlan(block, subgroupExclusiveAdd(1u));
@@ -1342,12 +1344,12 @@ void main()
 #endif
         return;
     }
-    if (p.operation >= TRAIN_OP_GATE)
+    if (trainingOperation >= TRAIN_OP_GATE)
     {
         moeStep(block, l);
         return;
     }
-    if (p.operation >= TRAIN_OP_SCORES && p.operation != TRAIN_OP_BLOCKS)
+    if (trainingOperation >= TRAIN_OP_SCORES && trainingOperation != TRAIN_OP_BLOCKS)
     {
         attention(block, l);
         return;
@@ -1356,7 +1358,7 @@ void main()
     {
         return;
     }
-    if (p.operation == TRAIN_OP_BLOCKS)
+    if (trainingOperation == TRAIN_OP_BLOCKS)
     {
 #ifdef SELECT_SUBGROUP
         selectBlocks(block, gl_SubgroupInvocationID);
@@ -1365,14 +1367,14 @@ void main()
 #endif
         return;
     }
-    if (p.operation == TRAIN_OP_CLIP || p.operation == TRAIN_OP_ADAMW)
+    if (trainingOperation == TRAIN_OP_CLIP || trainingOperation == TRAIN_OP_ADAMW)
     {
         uint i = block * 64 + l;
         if (i >= p.rows)
         {
             return;
         }
-        if (p.operation == TRAIN_OP_CLIP)
+        if (trainingOperation == TRAIN_OP_CLIP)
         {
             float norm = Y(0);
             if (norm >= 0 && !isinf(norm))
@@ -1391,11 +1393,11 @@ void main()
     }
     uint base = block / p.inner * p.width * p.inner + block % p.inner;
     float value = 0, scale = 1;
-    if (p.operation == TRAIN_OP_MAXIMUM)
+    if (trainingOperation == TRAIN_OP_MAXIMUM)
     {
         value = -uintBitsToFloat(0x7f800000u);
     }
-    if (p.operation == TRAIN_OP_NORM)
+    if (trainingOperation == TRAIN_OP_NORM)
     {
         scale = 0;
         for (uint j = l; j < p.width; j += 64)
@@ -1415,11 +1417,11 @@ void main()
     for (uint j = l; j < p.width; j += 64)
     {
         float x = X(base + j * p.inner);
-        if (p.operation == TRAIN_OP_MAXIMUM)
+        if (trainingOperation == TRAIN_OP_MAXIMUM)
         {
             value = larger(value, x);
         }
-        else if (p.operation == TRAIN_OP_NORM)
+        else if (trainingOperation == TRAIN_OP_NORM)
         {
             float z = x / scale;
             value += z * z;
@@ -1429,14 +1431,14 @@ void main()
             value += x;
         }
     }
-    value = reduce(value, p.operation == TRAIN_OP_MAXIMUM);
+    value = reduce(value, trainingOperation == TRAIN_OP_MAXIMUM);
     if (l == 0)
     {
-        if (p.operation == TRAIN_OP_AVERAGE)
+        if (trainingOperation == TRAIN_OP_AVERAGE)
         {
             value /= float(p.width);
         }
-        if (p.operation == TRAIN_OP_NORM)
+        if (trainingOperation == TRAIN_OP_NORM)
         {
             value = scale * sqrt(value);
         }

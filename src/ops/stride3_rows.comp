@@ -36,7 +36,7 @@ void main()
     uint left = block % tiles * 16;
     uint col = left + lane % 16;
     // Partial filter gradients use partition-major storage for the common merge.
-    if (mode == STRIDE3_ROWS_DX)
+    if (mode == STRIDE3_ROWS_DW_PARTIAL)
     {
         uint firstC = group % ((p.c + 15) / 16) * 16, firstK = group / ((p.c + 15) / 16) * 32;
         uint c = lane / 32, k = lane % 32;
@@ -93,7 +93,7 @@ void main()
         }
         return;
     }
-    if (mode == STRIDE3_ROWS_REDUCE)
+    if (mode == STRIDE3_ROWS_DX)
     {
         uint top = block / tiles * 8, n = group / ((p.c + 3) / 4), first = group % ((p.c + 3) / 4) * 4;
         uint row = top + lane / 16;

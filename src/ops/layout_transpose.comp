@@ -22,12 +22,13 @@ layout(binding = 1) writeonly buffer WideOutput { vec4 yv[]; };
 shared float transposeTile[32][33];
 vec4 cleanVector(vec4 a) { return mix(a, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(a) & uvec4(0x7fffffffu), uvec4(0x7f800000u))); }
 layout(constant_id = 0) const uint route = LAYOUT_ROUTE_NONE;
+layout(constant_id = 1) const uint transposeWidth = 1;
 layout(binding = 0) readonly buffer PairInput { vec2 pairInput[]; };
 void main()
 {
     if (route == LAYOUT_ROUTE_CHANNEL_PACK || route == LAYOUT_ROUTE_CHANNEL_PLANAR)
     {
-        const uint channels = p.outputC;
+        const uint channels = transposeWidth;
         const bool pack = route == LAYOUT_ROUTE_CHANNEL_PACK;
         uint i = gl_GlobalInvocationID.x, size = pack ? p.h : p.w;
         if (i >= size)
@@ -46,7 +47,7 @@ void main()
     // Pair route transposes channel pairs, including odd plane sizes.
     if (route == LAYOUT_ROUTE_PAIR)
     {
-        const uint width = p.outputC;
+        const uint width = transposeWidth;
         uint span = p.sh / 2;
         uint batchBase = gl_WorkGroupID.y * p.sh;
         for (uint j = 0; j < 2; ++j)

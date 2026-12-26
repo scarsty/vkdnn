@@ -18,6 +18,8 @@ layout(push_constant) uniform Params
 }
 p;
 layout(constant_id = 0) const uint kind = LINEAR_VECTOR_DEFAULT;
+layout(constant_id = 1) const uint fixedDepth = 0;
+layout(constant_id = 2) const bool compactTail = false;
 layout(binding = 3) readonly buffer Bias { vec4 bias[]; };
 shared vec4 tileA[32][16];
 shared vec4 tileB[32][16];
@@ -35,7 +37,6 @@ vec4 loadFeature(uint column, uint depth)
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
-    uint fixedDepth = kind == LINEAR_VECTOR_KIND_SPLIT_TAIL ? p.mode : 0u;
     // Split small grids along depth. The final pass may add a per-feature bias.
     if (kind == LINEAR_VECTOR_KIND_REDUCE || kind == LINEAR_VECTOR_KIND_REDUCE_WIDE)
     {
@@ -47,9 +48,9 @@ void main()
         c[VKDNN_INDEX(p.cOffset / 4 + id)] = total;
         return;
     }
-    // Variant 6 keeps the packed split-K layout and masks the last vector tile.
+    // The split tail keeps the packed split-K layout and masks the last vector tile.
     // Short batches use four output columns per lane instead of eight.
-    bool compact = (fixedDepth != 0 && p.k <= 32) || kind == LINEAR_VECTOR_KIND_COMPACT || kind == LINEAR_VECTOR_KIND_COMPACT_MASKED;
+    bool compact = compactTail || kind == LINEAR_VECTOR_KIND_COMPACT || kind == LINEAR_VECTOR_KIND_COMPACT_MASKED;
     bool split = kind == LINEAR_VECTOR_KIND_SPLIT || kind == LINEAR_VECTOR_KIND_SPLIT_TAIL || compact;
     uint partIndex = 0;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 64;
