@@ -10,7 +10,7 @@ The core compute functionality for common FP32 inference and training workloads 
 
 The training helper subset of [other.csv](tests/other.csv) covers 16 FP32 APIs for elementwise operations, loss gradients, forward and backward reparameterization, axis reductions, gradient clipping, and optimizer updates. Both GPUs include these 95 cases, using PyTorch CUDA and PyTorch ROCm respectively. Some helpers combine multiple operations.
 
-Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS 13.4.0, cuDNN 9.20 and PyTorch 2.12.0+cu132. AMD references were ROCm 10.1, MIOpen 3.6.1 and rocBLAS 5.7.0. The AMD tests use PyTorch 2.14.0+rocm10.1.0.
+Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS 13.4.0, cuDNN 9.20 and PyTorch 2.12.0+cu132. AMD matrix multiplication used rocBLAS 5.8.0 with MIOpen 3.6.2 for AddMM bias operations. AMD convolution and other operators used ROCm 10.1, MIOpen 3.6.1 and PyTorch 2.14.0+rocm10.1.0.
 
 Both GPUs used the convolution shape list in [conv1000.csv](tests/conv1000.csv) across all three directions. The RTX 5090 ran both β=0 (overwrite) and β=1 (accumulate) for every shape, totaling 6,000 cases. For the RX 7900 XTX table, all 1,000 shapes with β=0 in all three directions are counted, totaling 3,000 cases. The AMD run used only β=0 because MIOpen 3.6.1 supports only β=0 for 2D convolution.
 
@@ -82,10 +82,10 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| MM | 300 | 245 | 81.7% | 213 (71.0%) | 7.90× |
-| BMM | 300 | 183 | 61.0% | 154 (51.3%) | 19.12× |
-| AddMM | 400 | 348 | 87.0% | 305 (76.3%) | 3.64× |
-| **Matrix multiplication total** | **1000** | **776** | **77.6%** | **672 (67.2%)** | **19.12×** |
+| MM | 300 | 277 | 92.3% | 248 (82.7%) | 1.30× |
+| BMM | 300 | 277 | 92.3% | 236 (78.7%) | 1.34× |
+| AddMM | 400 | 366 | 91.5% | 325 (81.3%) | 1.30× |
+| **Matrix multiplication total** | **1000** | **920** | **92.0%** | **809 (80.9%)** | **1.34×** |
 
 #### Other operators
 

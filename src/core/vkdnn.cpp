@@ -2211,7 +2211,10 @@ static vkdnnError_t shortLinearGrid(ContextHandle context, vkdnnMemory_t* buffer
     }
     // Round short linear reductions up to full 32-element panels and mask the final panel.
     const bool padded = bias && p.c % 64 != 0;
-    if (padded) { parts = std::min(32u, (p.c + 255) / 256); }
+    // One workgroup per K32 panel keeps small output grids occupied.
+    const bool splitFeature = padded && p.c < 256 && p.w % 64 == 0 && p.k >= 128 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd;
+    if (splitFeature) { parts = (p.c + 31) / 32; }
+    else if (padded) { parts = std::min(32u, (p.c + 255) / 256); }
     p.groups = parts;
     if (parts <= 1) { return vkdnnErrorNotSupported; }
     const auto& limits = context->properties.limits;
@@ -2225,6 +2228,11 @@ static vkdnnError_t shortLinearGrid(ContextHandle context, vkdnnMemory_t* buffer
     if (bias && variant == LINEAR_VECTOR_KIND_SPLIT_TAIL && !padded && p.c / parts <= 256 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia)
     {
         fixedDepth = p.c / parts;
+    }
+    if (splitFeature)
+    {
+        variant = LINEAR_VECTOR_KIND_FEATURE;
+        fixedDepth = p.c;
     }
     if (bias && p.w % 64 == 0 && p.k <= 32) { variant = padded ? LINEAR_VECTOR_KIND_COMPACT_MASKED : LINEAR_VECTOR_KIND_COMPACT; }
     auto status = dispatchBuffers(context, io, 4, linearVector, &p, sizeof(p), tiles, (p.k + 63) / 64 * parts, variant, nullptr, fixedDepth, uint32_t(fixedDepth != 0 && p.k <= 32));
@@ -2389,7 +2397,9 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         {
             return dispatchBuffers(context, buffers, 4, code, &stage, sizeof(stage), (p.count + 511) / 512, 1, LINEAR_KIND_BIAS_VECTOR);
         }
-        const bool narrowLinear = context->properties.vendorID == 0x10de && p.w >= 16 && p.w < 128 && p.h <= 128 && p.c >= 1024 && p.c % 64 == 0;
+        const auto linearVendor = deviceVendorFromId(context->properties.vendorID);
+        const bool splitLinear = linearVendor == DeviceVendor::Nvidia || linearVendor == DeviceVendor::Amd;
+        const bool narrowLinear = splitLinear && p.w >= 16 && p.w < 128 && p.h <= 128 && p.c >= 1024 && p.c % 64 == 0;
         if (p.w % 4 == 0 && (p.w >= 128 || narrowLinear) && p.w <= 4096 && p.c >= 256 && (p.c <= 8192 || (p.c <= 65536 && p.h <= 128)) && (p.c % 64 == 0 || (p.c % 4 == 0 && p.c >= 1024 && p.c <= 8192 && p.h <= 32 && p.w % 64 == 0 && context->properties.vendorID == 0x10de)) && p.h >= 9 && p.h <= 8192 && ((p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384)
         {
             auto status = shortLinearGrid(context, buffers, stage, true);
@@ -2453,7 +2463,7 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         }
         const bool narrowOutput = p.w >= 16 && p.w <= 128 && p.h >= 16 && p.h <= 512;
         const bool partialOutput = p.w > 128 && p.w < 256 && p.w % 64 != 0 && p.h >= 256 && p.h <= 768 && p.c <= 256;
-        if (context->properties.vendorID == 0x10de && (narrowOutput || partialOutput)
+        if (splitLinear && (narrowOutput || partialOutput)
             && p.c >= 192 && (p.c <= 1024 || (p.h <= 64 && p.w % 4 != 0 && p.c >= 4096 && p.c <= 16384))
             && limits.maxComputeSharedMemorySize >= 32 * (65 + 33) * sizeof(float))
         {
@@ -2487,7 +2497,7 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
             else if (status != vkdnnErrorNotSupported) { return status; }
         }
         // Preserve vector weight loads when only the input's reduction pitch has a tail.
-        if (context->properties.vendorID == 0x10de && p.w >= 64 && p.w % 64 == 0 && p.h >= 128
+        if ((linearVendor == DeviceVendor::Nvidia || (linearVendor == DeviceVendor::Amd && p.c < 256)) && p.w >= 64 && p.w % 64 == 0 && p.h >= 128
             && p.c >= 96 && p.c <= 8192 && p.c % 32 != 0 && ((p.offset[0] | p.offset[2] | p.offset[3]) & 3u) == 0
             && limits.maxComputeSharedMemorySize >= 16384 && p.w / 64 <= limits.maxComputeWorkGroupCount[0]
             && (p.h - 1) / 64 < limits.maxComputeWorkGroupCount[1])
@@ -2502,6 +2512,11 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
                     return dispatchBuffers(context, buffers, 4, linearPanelCode, &stage, sizeof(stage), p.w / 128, rows, (p.c << 8) | 128u, nullptr, p.c);
                 }
                 auto status = splitLinearPanel(context, buffers, stage, panels < 40 ? 4 : 2);
+                if (status != vkdnnErrorNotSupported) { return status; }
+            }
+            if (linearVendor == DeviceVendor::Amd && uint64_t(p.h) * p.w <= 131072)
+            {
+                auto status = shortLinearGrid(context, buffers, stage, true);
                 if (status != vkdnnErrorNotSupported) { return status; }
             }
             stage.mode = VKDNN_CONVOLUTION;
@@ -9353,7 +9368,9 @@ static bool compactSplitReduction(const GemmParams& p)
 
 bool vkdnn::useThinBatchedGemm(ContextHandle context, const GemmParams& p)
 {
-    return deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && context->preserveFloat32
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    const bool supportedVendor = vendor == DeviceVendor::Nvidia || vendor == DeviceVendor::Amd;
+    return supportedVendor && context->preserveFloat32
         && p.alpha != 0 && p.beta == 0
         && ((p.transa + p.transb <= 1 && std::min(p.m, p.n) >= 32 && std::min(p.m, p.n) <= 256
                 && std::max(p.m, p.n) > 4096 && std::max(p.m, p.n) <= 8192 && p.k >= 32 && p.k <= 1024)
@@ -10179,7 +10196,10 @@ static vkdnnError_t gemmDefault(ContextHandle context, vkdnnMemory_t a, vkdnnMem
     const bool batchedReduction = splitBatches > 1 && compactSplitReduction(params) && params.strideC == outputCount;
     const bool vectorReduction = params.m == 4 && !params.transa && params.transb && params.lda == 4 && ((params.aOffset | params.strideA) & 3u) == 0
         && params.k >= 512 && params.n >= 64 && (splitBatches == 1 || params.strideC == outputCount);
-    if (properties.vendorID == 0x10de && context->preserveFloat32 && params.alpha == 1 && params.beta == 0
+    // Keep compact batched reductions parallel when the output has too few tiles.
+    const auto reductionVendor = deviceVendorFromId(properties.vendorID);
+    const bool amdBatchReduction = reductionVendor == DeviceVendor::Amd && splitBatches > 1 && (batchedReduction || vectorReduction);
+    if ((reductionVendor == DeviceVendor::Nvidia || amdBatchReduction) && context->preserveFloat32 && params.alpha == 1 && params.beta == 0
         && params.transa + params.transb <= 1 && params.ldc == params.m && params.k <= 16384
         && outputCount <= 131072 && (vectorReduction || (thinAxis >= 16 && (singleReduction || batchedReduction)))
         && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128
@@ -11003,8 +11023,12 @@ static vkdnnError_t gemmDefault(ContextHandle context, vkdnnMemory_t a, vkdnnMem
 vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
 {
     const auto& limits = context->properties.limits;
-    if (context->properties.vendorID != 0x10de || !context->preserveFloat32 || params.alpha != 1 || params.beta != 0
-        || params.transa + params.transb > 1 || params.m < 32 || params.n < 32 || params.k < 16 || a == c || b == c)
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    const bool amd = vendor == DeviceVendor::Amd;
+    const uint32_t minOutput = amd ? 8 : 32;
+    const uint32_t minDepth = amd ? 4 : 16;
+    if ((!amd && vendor != DeviceVendor::Nvidia) || !context->preserveFloat32 || params.alpha != 1 || params.beta != 0
+        || params.transa + params.transb > 1 || params.m < minOutput || params.n < minOutput || params.k < minDepth || a == c || b == c)
     {
         return gemmDefault(context, a, b, c, params);
     }
@@ -11026,15 +11050,17 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
             == 0
         && panelX <= limits.maxComputeWorkGroupCount[0] && uint64_t(panelY) * batches <= limits.maxComputeWorkGroupCount[1]
         && limits.maxComputeWorkGroupSize[0] >= 64 && limits.maxComputeWorkGroupInvocations >= 64 && limits.maxComputeSharedMemorySize >= 9216;
-    const bool maskedBatch = batches > 1 && params.ldc == params.m && params.k <= 2048
+    const bool maskedBatch = (batches > 1 || amd) && params.ldc == params.m && params.k <= 2048
         && (std::max(params.m, params.n) <= 1024 || (std::min(params.m, params.n) <= 256 && std::max(params.m, params.n) <= 8192))
         && (params.m - 1) / 64 + 1 <= limits.maxComputeWorkGroupCount[0]
         && uint64_t((params.n - 1) / 32 + 1) * batches <= limits.maxComputeWorkGroupCount[1]
         && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
         && limits.maxComputeSharedMemorySize >= 32 * (65 + 33) * sizeof(float);
     const uint32_t edgeX = (params.m - 1) / 64 + 1, edgeY = (params.n - 1) / 64 + 1;
-    const bool edge = params.k >= 16 && params.k <= 2048 && (((params.m | params.n | params.k) & 31u) || (std::min(params.m, params.n) <= 512 && (batches > 1 || std::max(params.m, params.n) <= 1024)))
-        && uint64_t(edgeX) * edgeY * batches >= 16 && edgeX <= limits.maxComputeWorkGroupCount[0]
+    const bool amdSquareBatch = amd && batches > 1 && std::max(params.m, params.n) <= 1024 && std::min(params.m, params.n) > 512;
+    const bool largeAligned = amd && batches == 1 && !params.transa && !params.transb && params.k <= 4096 && params.m % 64 == 0 && params.n % 64 == 0;
+    const bool edge = params.k >= 16 && (largeAligned || params.k <= 2048) && (largeAligned || amdSquareBatch || ((params.m | params.n | params.k) & 31u) || (std::min(params.m, params.n) <= 512 && (batches > 1 || std::max(params.m, params.n) <= 1024)))
+        && (amd || uint64_t(edgeX) * edgeY * batches >= 16u) && edgeX <= limits.maxComputeWorkGroupCount[0]
         && uint64_t(edgeY) * batches <= limits.maxComputeWorkGroupCount[1]
         && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeSharedMemorySize >= 8192;
     // Split dense output planes when a short grid leaves too few independent tiles.
@@ -11072,8 +11098,10 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
         && context->convolutionPartial != a && context->convolutionPartial != b && context->convolutionPartial != c;
     const bool maskedVector = maskedBatch && !params.transb
         && ((params.k | params.ldb | params.bOffset | params.strideB) & 3u) == 0;
-    const bool narrowSplit = batches == 1 && params.ldc == params.m && std::min(params.m, params.n) <= 128
-        && params.k >= 128 && params.k <= 2048 && uint64_t(params.m) * params.n <= 131072
+    // Batch small output grids across depth and merge only tightly packed planes.
+    const bool splitBatch = amd && denseBatch && batches > 1 && batchTiles <= 128;
+    const bool narrowSplit = (batches == 1 || splitBatch) && params.ldc == params.m && shortAxis <= (amd ? 256u : 128u)
+        && params.k >= (amd ? 32u : 128u) && params.k <= (amd ? 8192u : 2048u) && uint64_t(params.m) * params.n <= 131072
         && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128
         && limits.maxComputeSharedMemorySize >= 32 * (65 + 33) * sizeof(float)
         && context->convolutionPartial != a && context->convolutionPartial != b && context->convolutionPartial != c;
@@ -11130,6 +11158,13 @@ vkdnnError_t vkdnn::gemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMem
                 if (p.transa && p.transb) { route = GEMM_PANEL_TRANSPOSE_AB; }
                 else if (p.transa) { route = GEMM_PANEL_TRANSPOSE_A; }
                 else if (p.transb) { route = GEMM_PANEL_TRANSPOSE_B; }
+                // A full K slab permits vector loads even when the transposed input ends on a partial row tile.
+                if (amd && !p.transb && p.k % 16 == 0 && p.n % 64 == 0
+                    && ((p.aOffset | p.bOffset | p.lda | p.ldb | p.strideA | p.strideB) & 3u) == 0)
+                {
+                    if (p.transa) { route = GEMM_PANEL_PACKED_TRANSPOSE_A; }
+                    else if (p.m % 64 == 0 && ((p.cOffset | p.ldc | p.strideC) & 3u) == 0) { route = GEMM_PANEL_PACKED; }
+                }
                 return dispatchBuffers(context, io, 3, gemmEdgePanel, &p, sizeof(p), edgeX, edgeY * batches, route, nullptr, 1, (p.m | p.n) % 64 == 0 ? 64 : 0);
             }
             if (choice == GemmAlgorithm::SplitEdge)

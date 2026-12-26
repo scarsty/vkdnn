@@ -57,7 +57,8 @@ void main()
     // The split tail keeps the packed split-K layout and masks the last vector tile.
     // Short batches use four output columns per lane instead of eight.
     bool compact = compactTail || kind == LINEAR_VECTOR_KIND_COMPACT || kind == LINEAR_VECTOR_KIND_COMPACT_MASKED;
-    bool split = kind == LINEAR_VECTOR_KIND_SPLIT || kind == LINEAR_VECTOR_KIND_SPLIT_TAIL || compact;
+    bool splitFeature = kind == LINEAR_VECTOR_KIND_FEATURE && p.groups > 1;
+    bool split = splitFeature || kind == LINEAR_VECTOR_KIND_SPLIT || kind == LINEAR_VECTOR_KIND_SPLIT_TAIL || compact;
     uint partIndex = 0;
     uint rowGroup = gl_WorkGroupID.x * 16, colGroup = gl_WorkGroupID.y * 64;
     if (split)
@@ -80,7 +81,7 @@ void main()
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
 
     uint depth = split ? p.c / p.groups : p.c;
-    if (fixedDepth != 0) { depth = fixedDepth; }
+    if (fixedDepth != 0) { depth = splitFeature ? 32 : fixedDepth; }
     if (kind == LINEAR_VECTOR_KIND_COMPACT_MASKED)
     {
         depth = ((p.c + 32 * p.groups - 1) / (32 * p.groups)) * 32;
