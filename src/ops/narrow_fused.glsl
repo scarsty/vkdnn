@@ -15,17 +15,70 @@ p;
 
 // A panel holds 16 transform components for eight channels and 32 tiles or filters.
 #ifdef VKDNN_STREAM_FILTER
+layout(constant_id = 1) const uint imagesPerGrid = 1;
 shared float buf[4096];
 #else
 shared float buf[8192];
 #endif
 vec4 F(vec4 v) { return vec4(v.x - v.z, v.y + v.z, v.z - v.y, v.y - v.w); }
+#ifdef WINOGRAD_PAIRS
+const uint outputSide = 3;
+#ifdef WINOGRAD_SAMPLED
+// Pair taps two positions apart, interleaving even and odd origins.
+uvec2 pairOrigin(uint pair)
+{
+    uint columns = (p.kw + 3) / 4 + (p.kw + 2) / 4;
+    uvec2 cell = uvec2(pair % columns, pair / columns);
+    return (cell / 2) * 4 + cell % 2;
+}
+#endif
+#if defined(WINOGRAD_PHASE) || defined(WINOGRAD_SAMPLED)
+const uint spacing = 2;
+#else
+const uint spacing = 1;
+#endif
+vec4 G(vec2 v) { return vec4(v.x, (v.x + v.y) * .5, (v.x - v.y) * .5, v.y); }
+vec3 H(vec4 v) { return vec3(v.x + v.y + v.z, v.y - v.z, v.y + v.z - v.w); }
+uint pairWeight(uint ic, uint oc, uint tap)
+{
+    uint area = p.kh * p.kw;
+    if (p.nan == WINOGRAD_WEIGHTS_DX) { return (ic * p.k + oc) * area + area - 1 - tap; }
+    return (oc * p.fc + ic) * area + tap;
+}
+#else
+const uint outputSide = 2;
 vec4 G(vec3 v) { return vec4(v.x, (v.x + v.y + v.z) * .5, (v.x - v.y + v.z) * .5, v.z); }
 vec2 H(vec4 v) { return vec2(v.x + v.y + v.z, v.y - v.z - v.w); }
+#endif
 // Recompute exceptional results so a nonfinite tap cannot contaminate neighboring pixels.
 float directValue(uint b, uint outCh, uint row, uint column)
 {
     precise float t = 0;
+#ifdef WINOGRAD_PAIRS
+    [[dont_unroll]] for (uint ic = 0; ic < p.fc; ic++)
+    {
+        [[dont_unroll]] for (uint tap = 0; tap < p.kh * p.kw; tap++)
+        {
+            uint yy = row + tap / p.kw * p.dh - p.ph, xx = column + tap % p.kw * p.dw - p.pw;
+#ifdef WINOGRAD_SAMPLED
+            yy += row;
+            xx += column;
+#else
+            if (yy % spacing != 0 || xx % spacing != 0) { continue; }
+            yy /= spacing;
+            xx /= spacing;
+#endif
+            if (yy < p.h && xx < p.w)
+            {
+                uint at = pairWeight(ic, outCh, tap);
+#ifdef WINOGRAD_GROUPED_PAIRS
+                at += b % p.groups * p.fc * p.k * p.kh * p.kw;
+#endif
+                t += src[VKDNN_INDEX(p.aOffset + ((b * p.fc + ic) * p.h + yy) * p.w + xx)] * w[VKDNN_INDEX(p.bOffset + at)];
+            }
+        }
+    }
+#else
     [[dont_unroll]] for (uint ic = 0; ic < p.c; ic++)
     {
         [[dont_unroll]] for (uint tap = 0; tap < 9; tap++)
@@ -38,6 +91,7 @@ float directValue(uint b, uint outCh, uint row, uint column)
             }
         }
     }
+#endif
     return t;
 }
 // Paths 5/6 fold groups into the batch. Path 8 emits channel slices, merged by path 7.
@@ -91,6 +145,44 @@ void main()
         {
             return;
         }
+#ifdef WINOGRAD_PAIRS
+        uint pair = inputCh / p.fc;
+#ifdef WINOGRAD_SAMPLED
+        uvec2 origin = pairOrigin(pair);
+        uint firstY = origin.y, firstX = origin.x;
+#else
+#ifdef WINOGRAD_GROUPED_PAIRS
+        uint across = (p.kw + 1) / 2;
+        uint firstY = pair / across * 2;
+        uint firstX = pair % across * 2;
+#else
+        uint across = (p.kw + 2 * spacing - 1 - group % spacing) / (2 * spacing);
+        uint firstY = pair / across * 2 * spacing + group / spacing;
+        uint firstX = pair % across * 2 * spacing + group % spacing;
+#endif
+#endif
+        mat2x4 tmp;
+        [[unroll]] for (uint j = 0; j < 2; j++)
+        {
+            vec2 v = vec2(0);
+            if (outCh < p.k && inputCh < p.c)
+            {
+                [[unroll]] for (uint i = 0; i < 2; i++)
+                {
+                    if (firstY + j * spacing < p.kh && firstX + i * spacing < p.kw)
+                    {
+                        uint at = pairWeight(inputCh % p.fc, outCh, (firstY + j * spacing) * p.kw + firstX + i * spacing);
+#ifdef WINOGRAD_GROUPED_PAIRS
+                        at += group * p.fc * p.k * p.kh * p.kw;
+#endif
+                        v[i] = w[VKDNN_INDEX(p.bOffset + at)];
+                    }
+                }
+            }
+            tmp[j] = G(v);
+        }
+        mat4x2 u = transpose(tmp);
+#else
         mat3x4 tmp;
         [[unroll]] for (uint j = 0; j < 3; j++)
         {
@@ -107,6 +199,7 @@ void main()
             tmp[j] = G(v);
         }
         mat4x3 u = transpose(tmp);
+#endif
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
 #ifdef VKDNN_STREAM_FILTER
@@ -152,9 +245,42 @@ void main()
     // Each group of 16 lanes multiplies one transform component.
     if (path == NARROW_PATH_GROUP_FORWARD)
     {
-        dx = tile % ((p.ow + 1) / 2) * 2;
-        dy = tile / ((p.ow + 1) / 2) * 2;
+#ifdef VKDNN_STREAM_FILTER
+        // Consecutive images share a filter group. Keep the last partial wave in bounds.
+        if (imagesPerGrid > 1)
+        {
+            uint perImage = ((p.ow + 1) / 2) * ((p.oh + 1) / 2);
+            uint imageIndex = tile / perImage;
+            b += min(imageIndex, imagesPerGrid - 1) * p.groups;
+            tile = imageIndex < imagesPerGrid ? tile % perImage : perImage;
+        }
+#endif
+        dx = tile % ((p.ow + outputSide - 1) / outputSide) * outputSide;
+        dy = tile / ((p.ow + outputSide - 1) / outputSide) * outputSide;
     }
+#ifdef WINOGRAD_PHASE
+    uint phase = b % 4;
+    uint across = (p.ow + 5) / 6;
+    uint tilesPerImage = across * ((p.oh + 5) / 6);
+    uint imageIndex = tile / tilesPerImage;
+    b += min(imageIndex, p.n - 1) * 4;
+    tile = imageIndex < p.n ? tile % tilesPerImage : tilesPerImage;
+    stepX = stepY = spacing;
+    dx = tile % across * 6 + (p.pw - phase % spacing) % spacing;
+    dy = tile / across * 6 + (p.ph - phase / spacing) % spacing;
+#elif defined(WINOGRAD_SAMPLED) || defined(WINOGRAD_PACKED)
+    uint across = (p.ow + 2) / 3;
+    uint tilesPerImage = across * ((p.oh + 2) / 3);
+    uint imageIndex = tile / tilesPerImage;
+#ifdef WINOGRAD_GROUPED_PAIRS
+    b += min(imageIndex, p.n - 1) * p.groups;
+#else
+    b = min(imageIndex, p.n - 1);
+#endif
+    tile = imageIndex < p.n ? tile % tilesPerImage : tilesPerImage;
+    dx = tile % across * 3;
+    dy = tile / across * 3;
+#endif
     uint part = l / 16, r = l % 4, col = l / 4 % 4;
     if (slim)
     {
@@ -177,9 +303,49 @@ void main()
         acc[j][0] = vec4(0);
         acc[j][1] = vec4(0);
     }
-    for (uint base = slice * 8; base < p.c; base += step)
+#ifdef WINOGRAD_PHASE
+    // Odd filters have fewer pairs on the second residue of each axis.
+    uint pairCols = (p.kw + 3 - phase % 2) / 4;
+    uint pairRows = (p.kh + 3 - phase / 2) / 4;
+    uint depth = pairCols * pairRows * p.fc;
+#else
+    uint depth = p.c;
+#endif
+    for (uint base = slice * 8; base < depth; base += step)
     {
         uint ic = base + l / 32;
+#ifdef WINOGRAD_PAIRS
+        uint pair = ic / p.fc;
+#ifdef WINOGRAD_SAMPLED
+        uvec2 origin = pairOrigin(pair);
+        uint sy = dy * 2 + origin.y - p.ph;
+        uint sx = dx * 2 + origin.x - p.pw;
+        const uint sampleStep = 2;
+        uint imageBase = b * p.fc;
+#else
+        const uint sampleStep = 1;
+        uint imageBase = b / (spacing * spacing) * p.fc;
+#ifndef WINOGRAD_PHASE
+        uint pairCols = (p.kw + 2 * spacing - 1) / (2 * spacing);
+#endif
+        uint phaseId = b % (spacing * spacing);
+        uint sy = uint(int(dy + phaseId / spacing - p.ph) / int(spacing)) + pair / pairCols * 2;
+        uint sx = uint(int(dx + phaseId % spacing - p.pw) / int(spacing)) + pair % pairCols * 2;
+#endif
+        mat4 tmp;
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            vec4 v = vec4(0);
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                uint row = sy + j * sampleStep, xx = sx + i * sampleStep;
+                uint safe = ((imageBase + ic % p.fc) * p.h + min(row, p.h - 1)) * p.w + min(xx, p.w - 1);
+                float sampleVal = src[VKDNN_INDEX(p.aOffset + safe)];
+                v[i] = ic < depth && row < p.h && xx < p.w ? sampleVal : 0;
+            }
+            tmp[j] = F(v);
+        }
+#else
         mat4 tmp;
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
@@ -194,6 +360,7 @@ void main()
             }
             tmp[j] = F(v);
         }
+#endif
         tmp = transpose(tmp);
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
@@ -306,6 +473,9 @@ void main()
         }
         barrier();
     }
+#ifdef WINOGRAD_PHASE
+    b /= 4;
+#endif
     // Exchange eight output channels at a time when only the image panel
     // uses shared memory. The original two-panel layout exchanges sixteen.
 #ifdef VKDNN_STREAM_FILTER
@@ -358,18 +528,30 @@ void main()
                 outCh = oc * width + 32 + ch / 2;
             }
 #endif
+#ifdef WINOGRAD_PAIRS
+            mat4x3 v;
+#else
             mat4x2 v;
+#endif
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
                 vec4 z;
                 [[unroll]] for (uint i = 0; i < 4; i++) { z[i] = slim ? buf[((j * 4 + i) * 16 + ch) * 32 + (s ^ ((ch % 2 + i % 2 * 2) * 8))] : buf[((j * 4 + i) * (4 * perLane) + ch) * 32 + (s ^ (ch / perLane + 4 * (i % 2)))]; }
                 v[j] = H(z);
             }
+#ifdef WINOGRAD_PAIRS
+            mat3x4 a = transpose(v);
+#else
             mat2x4 a = transpose(v);
-            [[unroll]] for (uint j = 0; j < 2; j++)
+#endif
+            [[unroll]] for (uint j = 0; j < outputSide; j++)
             {
+#ifdef WINOGRAD_PAIRS
+                vec3 z = H(a[j]);
+#else
                 vec2 z = H(a[j]);
-                [[unroll]] for (uint i = 0; i < 2; i++)
+#endif
+                [[unroll]] for (uint i = 0; i < outputSide; i++)
                 {
                     uint addr = p.cOffset + ((b * p.k + outCh) * p.oh + dy + j * stepY) * p.ow + dx + i * stepX;
                     if (outCh < p.k && ((!slim && path != NARROW_PATH_GROUP_FORWARD) || (dx + i * stepX < p.ow && dy + j * stepY < p.oh)))

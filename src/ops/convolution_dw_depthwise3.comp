@@ -1,0 +1,110 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 192) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+#extension GL_EXT_control_flow_attributes : require
+// At most six 32-lane subgroups. Only read slots written by active subgroups.
+// Four neighboring stride-two windows share a 5x5 input patch.
+shared vec3 partial[3][192 / 32];
+void main()
+{
+    uint c = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
+    uint area = p.oh * p.ow;
+    uint first = gl_WorkGroupID.y * p.n / gl_NumWorkGroups.y;
+    uint end = (gl_WorkGroupID.y + 1) * p.n / gl_NumWorkGroups.y;
+    precise vec3 acc[3];
+    [[unroll]] for (uint j = 0; j < 3; j++)
+    {
+        acc[j] = vec3(0);
+    }
+    uint cols = (p.ow + 1) / 2;
+    for (uint i = lane; i < ((p.oh + 1) / 2) * cols; i += gl_WorkGroupSize.x)
+    {
+        uint row = i / cols * 2, col = i % cols * 2;
+        uint iy = row * 2 - p.ph, ix = col * 2 - p.pw;
+        uint a = p.aOffset + ((first * p.c + c) * p.h + iy) * p.w + ix;
+        uint b = p.bOffset + (first * p.c + c) * area + row * p.ow + col;
+        for (uint n = first; n < end; ++n)
+        {
+            vec2 g[2];
+            [[unroll]] for (uint t = 0; t < 2; t++)
+            {
+                g[t] = vec2(0);
+                if (row + t < p.oh)
+                {
+                    g[t].x = gradient[VKDNN_INDEX(b + t * p.ow)];
+                    if (col + 1 < p.ow)
+                    {
+                        g[t].y = gradient[VKDNN_INDEX(b + t * p.ow + 1)];
+                    }
+                }
+            }
+            [[unroll]] for (uint r = 0; r < 5; r++)
+            {
+                float v[5];
+                [[unroll]] for (uint j = 0; j < 5; j++)
+                {
+                    v[j] = iy + r < p.h && ix + j < p.w ? x[VKDNN_INDEX(a + r * p.w + j)] : 0;
+                }
+                [[unroll]] for (uint t = 0; t < 2; t++)
+                {
+                    if (r >= t * 2 && r < t * 2 + 3)
+                    {
+                        acc[r - t * 2] = fma(vec3(v[0], v[1], v[2]), vec3(g[t].x), acc[r - t * 2]);
+                        acc[r - t * 2] = fma(vec3(v[2], v[3], v[4]), vec3(g[t].y), acc[r - t * 2]);
+                    }
+                }
+            }
+            a += p.c * p.h * p.w;
+            b += p.c * area;
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 3; j++)
+    {
+        vec3 val = subgroupAdd(acc[j]);
+        if (subgroupElect())
+        {
+            partial[j][gl_SubgroupID] = val;
+        }
+    }
+    barrier();
+    if (lane < 9)
+    {
+        float v = 0;
+        for (uint w = 0; w < gl_NumSubgroups; w++)
+        {
+            v += partial[lane / 3][w][lane % 3];
+        }
+        uint idx = c * 9 + lane;
+        if (gl_NumWorkGroups.y > 1)
+        {
+            y[VKDNN_INDEX(gl_WorkGroupID.y * p.count + idx)] = v;
+        }
+        else
+        {
+            precise float value = p.alpha * v;
+            if (p.beta != 0)
+            {
+                value += p.beta * y[VKDNN_INDEX(p.cOffset + idx)];
+            }
+            y[VKDNN_INDEX(p.cOffset + idx)] = value;
+        }
+    }
+}

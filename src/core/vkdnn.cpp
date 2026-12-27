@@ -866,6 +866,69 @@ static constexpr uint32_t convolutionDwStride2DepthwiseSpirv64[] =
 #include "convolution_dw_stride2_depthwise_index64_spv.inc"
     ;
 static constexpr vkdnn::ShaderBinary convolutionDwStride2DepthwiseSpirv[] = { convolutionDwStride2DepthwiseSpirv32, convolutionDwStride2DepthwiseSpirv64 };
+static constexpr uint32_t convolutionDwDepthwise3Spirv32[] =
+#include "convolution_dw_depthwise3_spv.inc"
+    ;
+static constexpr uint32_t convolutionDwDepthwise3Spirv64[] =
+#include "convolution_dw_depthwise3_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionDwDepthwise3Spirv[] = { convolutionDwDepthwise3Spirv32, convolutionDwDepthwise3Spirv64 };
+static constexpr uint32_t convolutionDwPlaneTileSpirv32[] =
+#include "convolution_dw_plane_tile_spv.inc"
+    ;
+static constexpr uint32_t convolutionDwPlaneTileSpirv64[] =
+#include "convolution_dw_plane_tile_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionDwPlaneTileSpirv[] = { convolutionDwPlaneTileSpirv32, convolutionDwPlaneTileSpirv64 };
+static constexpr uint32_t convolutionDwSlidingRowsSpirv32[] =
+#include "convolution_dw_sliding_rows_spv.inc"
+    ;
+static constexpr uint32_t convolutionDwSlidingRowsSpirv64[] =
+#include "convolution_dw_sliding_rows_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionDwSlidingRowsSpirv[] = { convolutionDwSlidingRowsSpirv32, convolutionDwSlidingRowsSpirv64 };
+static constexpr uint32_t convolutionDwWaveRowsSpirv32[] =
+#include "convolution_dw_wave_rows_spv.inc"
+    ;
+static constexpr uint32_t convolutionDwWaveRowsSpirv64[] =
+#include "convolution_dw_wave_rows_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionDwWaveRowsSpirv[] = { convolutionDwWaveRowsSpirv32, convolutionDwWaveRowsSpirv64 };
+static constexpr uint32_t convolutionDwWaveRowsWideSpirv32[] =
+#include "convolution_dw_wave_rows_wide_spv.inc"
+    ;
+static constexpr uint32_t convolutionDwWaveRowsWideSpirv64[] =
+#include "convolution_dw_wave_rows_wide_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionDwWaveRowsWideSpirv[] = { convolutionDwWaveRowsWideSpirv32, convolutionDwWaveRowsWideSpirv64 };
+static constexpr uint32_t convolutionDwStripeSpirv32[] =
+#include "convolution_dw_stripe_spv.inc"
+    ;
+static constexpr uint32_t convolutionDwStripeSpirv64[] =
+#include "convolution_dw_stripe_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionDwStripeSpirv[] = { convolutionDwStripeSpirv32, convolutionDwStripeSpirv64 };
+static constexpr uint32_t convolutionForwardGroup4Spirv32[] =
+#include "convolution_forward_group4_spv.inc"
+    ;
+static constexpr uint32_t convolutionForwardGroup4Spirv64[] =
+#include "convolution_forward_group4_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionForwardGroup4Spirv[] = { convolutionForwardGroup4Spirv32, convolutionForwardGroup4Spirv64 };
+static constexpr uint32_t convolutionDxWideWindowSpirv32[] =
+#include "convolution_dx_wide_window_spv.inc"
+    ;
+static constexpr uint32_t convolutionDxWideWindowSpirv64[] =
+#include "convolution_dx_wide_window_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionDxWideWindowSpirv[] = { convolutionDxWideWindowSpirv32, convolutionDxWideWindowSpirv64 };
+static constexpr uint32_t convolutionForwardWindowSpirv32[] =
+#include "convolution_forward_window_spv.inc"
+    ;
+static constexpr uint32_t convolutionForwardWindowSpirv64[] =
+#include "convolution_forward_window_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary convolutionForwardWindowSpirv[] = { convolutionForwardWindowSpirv32, convolutionForwardWindowSpirv64 };
 static constexpr uint32_t convolutionDxStride2PhaseSpirv32[] =
 #include "convolution_dx_stride2_phase_spv.inc"
     ;
@@ -1204,7 +1267,7 @@ struct vkdnnContext
         const vkdnn::ShaderBinary* code;
         uint32_t bufferCount, paramSize;
         bool wideIndexing = false;
-        std::array<uint32_t, 11> specialization{};
+        std::array<uint32_t, 14> specialization{};
         VkShaderModule shader = VK_NULL_HANDLE;
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -1230,6 +1293,7 @@ struct vkdnnContext
     bool batchTrainPlaneSupported = false;
     bool softmaxSubgroupSupported = false;
     bool arithmeticSubgroupSupported = false;
+    bool depthwiseFilterSubgroupSupported = false;
     bool layerStripSupported = false;
     bool pointDwSubgroupSupported = false;
     bool wideIndexingSupported = false;
@@ -1238,6 +1302,7 @@ struct vkdnnContext
     uint32_t bf16WorkgroupDepth = 0;
     bool bf16ColumnPanel = false;
     bool firstDwShuffleSupported = false;
+    bool waveRowShuffleSupported = false;
 
     bool firstDwShuffleReported = false;
     vkdnnContext* primary = nullptr;
@@ -1321,6 +1386,16 @@ static constexpr uint32_t filterPartitions(uint32_t algorithm)
     case CONV_ALGO_DW_SPLIT64: return 64;
     default: return 1;
     }
+}
+
+// Wide stride-two dW reuses a padded input tile across eight filters per wave.
+// Keep four waves for partial panels and for the larger 7x7 register footprint.
+static uint32_t wideRowThreads(const ConvolutionParams& p, const VkPhysicalDeviceLimits& limits)
+{
+    if (p.sh == 1 && p.sw == 1) { return 128; }
+    const bool fullPanel = p.kh == 5 && p.k % 64 == 0 && p.fc >= 112;
+    if (fullPanel && limits.maxComputeWorkGroupInvocations >= 512 && limits.maxComputeWorkGroupSize[0] >= 512) { return 512; }
+    return 256;
 }
 
 static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y,
@@ -1461,7 +1536,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         return vkdnnErrorUnknown;
     };
     vkdnnContext::ComputeResources* cached = nullptr;
-    std::array<uint32_t, 11> spec{};
+    std::array<uint32_t, 14> spec{};
     spec[0] = tileExtent;
     spec[1] = secondSpecialization;
     spec[2] = thirdSpecialization;
@@ -1503,7 +1578,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         }
         else if (code == convolutionDxStride2PackedSpirv)
         {
-            spec = { tileExtent, p.c, p.k, p.ow, p.oh, p.groups, p.n };
+            spec = { tileExtent, p.c, p.k, p.ow, p.oh, p.groups, p.n, p.kh * p.kw, secondSpecialization };
         }
         else if (code == convolutionPointDwSubgroupSpirv)
         {
@@ -1521,6 +1596,24 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         if (code == convolutionScalarSpirv && (tileExtent >= POINT_VARIANT_GENERAL_FORWARD && tileExtent != POINT_VARIANT_BETA_MERGE && tileExtent != POINT_VARIANT_SPATIAL_POINT && tileExtent != POINT_VARIANT_DW_DIRECT && tileExtent != POINT_VARIANT_DW_WIDE && tileExtent != POINT_VARIANT_SCALAR_GROUP))
         {
             spec[7] = (p.kh - 1) | ((p.kw - 1) << 4) | (p.dh << 8) | (p.dw << 12) | (p.sw << 16);
+            // The general panel packs the group count in fc and the patch depth in c.
+            const bool forwardPatch = tileExtent == POINT_VARIANT_GENERAL_FORWARD || tileExtent == POINT_VARIANT_GENERAL_SPLIT_FORWARD || tileExtent == POINT_VARIANT_BATCH_FORWARD;
+            if (forwardPatch && deviceVendorFromId(properties.vendorID) == DeviceVendor::Amd && !p.ph && !p.pw && p.dh == 1 && p.dw == 1
+                && p.kh >= 2 && p.kw >= 2 && p.kh <= 11 && p.kw <= 11 && p.fc && p.c >= 4 * p.kh * p.kw && p.k / p.fc >= 2
+                && (p.kh != p.kw || (p.n >= 8 && (p.kh != 3 || p.fc > 1 || (p.c >= 32 * p.kh * p.kw && p.k >= 32 && p.sh == 1 && p.sw == 1)) && ((p.sh == 1 && p.sw == 1 && p.k / p.fc > 32) || p.c >= 64 * p.kh * p.kw)))
+                && p.oh && p.ow && uint64_t(p.oh - 1) * p.sh + p.kh <= p.h && uint64_t(p.ow - 1) * p.sw + p.kw <= p.w)
+            {
+                spec[11] = VK_TRUE;
+            }
+            // Padded rectangular filters with a vertical stride can diverge at
+            // both ends of a wave. Mask loads on large planes with a single output panel.
+            if (forwardPatch && deviceVendorFromId(properties.vendorID) == DeviceVendor::Amd && (p.ph || p.pw)
+                && p.dh == 1 && p.dw == 1 && p.sh == 2 && (p.kh != p.kw || (p.kh >= 5 && p.c >= 32 * p.kh * p.kw)) && uint64_t(p.h) * p.w >= 1024
+                && p.fc && p.c >= 8 * p.kh * p.kw && p.k / p.fc <= 64)
+            {
+                spec[12] = p.ph;
+                spec[13] = p.pw;
+            }
         }
     }
     const bool pointBatchSpec = code == convolutionPointBatchSpirv || code == convolutionPointWideSpirv;
@@ -1531,7 +1624,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     }
     const bool padSpec = code == padLocalSpirv || code == padLocalRegisterSpirv || code == padLocalRegisterVec2Spirv;
     const bool f43Spec = code == convolutionDxF43Spirv || code == convolutionDxF43WeightsSpirv;
-    const bool convolutionSpec = code == depthwisePlaneSpirv || code == convolutionDwStrideVectorPartialSpirv || code == convolutionDxStridePackedPhaseSpirv || code == convolutionDwPairedSpirv || code == convolutionDwPadPairedSpirv || padSpec || code == convolutionDwRgbWindowSpirv || code == convolutionDirectTiledSpirv
+    const bool convolutionSpec = code == convolutionForwardGroup4Spirv || code == convolutionForwardWindowSpirv || code == convolutionDxWideWindowSpirv || code == convolutionDwStripeSpirv || code == convolutionDwSlidingRowsSpirv || code == convolutionDwWaveRowsSpirv || code == convolutionDwWaveRowsWideSpirv || code == convolutionDwPlaneTileSpirv || code == depthwisePlaneSpirv || code == convolutionDwStrideVectorPartialSpirv || code == convolutionDxStridePackedPhaseSpirv || code == convolutionDwPairedSpirv || code == convolutionDwPadPairedSpirv || padSpec || code == convolutionDwRgbWindowSpirv || code == convolutionDirectTiledSpirv
         || code == convolutionDwRowReduceSpirv || code == convolutionDwRowAlignedSpirv || f43Spec;
     if (convolutionSpec)
     {
@@ -1550,6 +1643,15 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
             {
                 spec[9] = p.kh;
                 spec[10] = p.cOffset;
+            }
+            if (code == convolutionForwardGroup4Spirv || code == convolutionForwardWindowSpirv || code == convolutionDxWideWindowSpirv)
+            {
+                spec = { p.w, p.h, p.ow, p.oh, p.fc, p.k / p.groups, p.sh, p.sw, p.op, p.kh, p.kw };
+            }
+            if (code == convolutionDwStripeSpirv || code == convolutionDwSlidingRowsSpirv || code == convolutionDwWaveRowsSpirv || code == convolutionDwWaveRowsWideSpirv || code == convolutionDwPlaneTileSpirv)
+            {
+                spec[9] = p.kh;
+                spec[10] = code == convolutionDwWaveRowsWideSpirv ? wideRowThreads(p, properties.limits) : p.kw;
             }
             if (padSpec) { spec[9] = tileExtent; }
         }
@@ -1655,7 +1757,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         pipeline.stage.module = r.shader;
         pipeline.stage.pName = "main";
         pipeline.layout = r.layout;
-        VkSpecializationMapEntry map[11]{};
+        VkSpecializationMapEntry map[14]{};
         VkSpecializationInfo info{};
         uint32_t specializationCount = tileExtent ? 1u : 0u;
         if (secondSpecialization) { specializationCount = 2u; }
@@ -1667,12 +1769,13 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         if (scalarSpec)
         {
             if (code == convolutionDxPatchFoldSpirv) { specializationCount = 8u; }
-            else if (code == convolutionDxStride2PackedSpirv) { specializationCount = 7u; }
+            else if (code == convolutionDxStride2PackedSpirv) { specializationCount = 9u; }
             else if (code == convolutionPointDwSubgroupSpirv) { specializationCount = 5u; }
             else if (code == convolutionPatchPanelSpirv) { specializationCount = 9u; }
             else
             {
-                specializationCount = 11u;
+                specializationCount = spec[11] ? 12u : 11u;
+                if (spec[12] || spec[13]) { specializationCount = 14u; }
             }
         }
         if (convolutionSpec)
@@ -4479,10 +4582,10 @@ static vkdnnError_t projectInputPatches(ContextHandle context, vkdnnMemory_t x, 
         const bool narrow = taps == 4 && p.groups == 1 && p.k >= 256 && uint64_t(stage.n) * p.oh * p.ow < 512 && p.fc * taps % 64 == 0 && stage.groups / 32 <= limits.maxComputeWorkGroupCount[0]
             && tiles * 2 <= limits.maxComputeWorkGroupCount[1] && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia;
         const bool halfColumns = taps == 5 && p.groups == 1 && p.k >= 256 && p.k % 16 == 0 && stage.groups <= 384 && p.fc * taps % 64 == 0 && tiles * 2 <= limits.maxComputeWorkGroupCount[1] && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia;
-        uint32_t geometry = taps | ((p.groups - 1) << 16);
-        if (narrow) { geometry |= 32768u; }
-        if (halfColumns) { geometry |= 16384u; }
-        const auto status = dispatchBuffers(context, pack, 3, convolutionDxStride2PackedSpirv, &stage, sizeof(stage), stage.groups / (narrow ? 32 : 64), uint32_t(tiles * p.groups) * ((narrow || halfColumns) ? 2 : 1), geometry);
+        uint32_t variant = DX_PROJECTION_FULL_TILE;
+        if (narrow) { variant = DX_PROJECTION_NARROW_TILE; }
+        if (halfColumns) { variant = DX_PROJECTION_HALF_COLUMNS; }
+        const auto status = dispatchBuffers(context, pack, 3, convolutionDxStride2PackedSpirv, &stage, sizeof(stage), stage.groups / (narrow ? 32 : 64), uint32_t(tiles * p.groups) * ((narrow || halfColumns) ? 2 : 1), variant, nullptr, p.groups);
         if (status != vkdnnSuccess) { return status; }
         if (auto folded = foldStridePatches(context, context->convolutionPartial, y, stage, p.dh); folded != vkdnnSuccess) { return folded; }
     }
@@ -4541,7 +4644,7 @@ static vkdnnError_t convolutionPaddedPanel(ContextHandle context, vkdnnMemory_t 
     };
     if (projectDx || projectFold)
     {
-        if (auto e = dispatchBuffers(context, pack, 3, convolutionDxStride2PackedSpirv, &stage, sizeof(stage), pitch / 64, rows / 64, p.kh * p.kw); e != vkdnnSuccess) { return e; }
+        if (auto e = dispatchBuffers(context, pack, 3, convolutionDxStride2PackedSpirv, &stage, sizeof(stage), pitch / 64, rows / 64, DX_PROJECTION_FULL_TILE, nullptr, 1); e != vkdnnSuccess) { return e; }
         if (projectFold) { return foldStridePatches(context, scratch, y, stage); }
         // Only odd axes have a clipped parity at the trailing boundary.
         const uint32_t merge = ((p.h | p.w) & 1u) ? PATCH_FOLD_STRIDE_ODD : PATCH_FOLD_STRIDE;
@@ -5083,13 +5186,13 @@ static ConvolutionParams winogradImageParams(const ConvolutionParams& params, vk
 }
 // Image and filter transforms share geometry and device requirements.
 // Channel thresholds, alias rules, and temporary sizes remain direction-specific.
-static bool supportsWinogradTransform(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& p, bool grouped = false)
+static bool supportsWinogradTransform(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& p, bool grouped = false, bool packImages = false)
 {
     const auto& limits = context->properties.limits;
     // Forward and filter transforms mask partial 4x4 tiles. A long axis can supply enough
     // work even when the other axis spans only one complete tile.
     // For dX the transform also masks partial tiles along a short spatial axis.
-    const bool thinTransform = p.op != uint32_t(ConvolutionOperation::BackwardData) && !grouped && p.dh == 1 && p.dw == 1 && p.oh >= 4 && p.ow >= 4;
+    const bool thinTransform = p.op != uint32_t(ConvolutionOperation::BackwardData) && (!grouped || packImages) && p.dh == 1 && p.dw == 1 && p.oh >= 4 && p.ow >= 4;
     // Fused tiles mask the short axis, but small reductions favor the existing direct path.
     const bool strip = context->properties.vendorID == 0x1002 && p.op == uint32_t(ConvolutionOperation::Forward) && !grouped && p.c >= 96 && p.c <= 256 && p.k >= 64 && p.k <= 256
         && p.dh == 1 && p.dw == 1 && p.ph == 1 && p.pw == 1 && std::min(p.oh, p.ow) == 3 && std::max(p.oh, p.ow) >= 96;
@@ -5238,13 +5341,22 @@ static vkdnnError_t wideFilter(ContextHandle context, vkdnnMemory_t x, vkdnnMemo
 }
 // Three non-overlapping matrices share the partial buffer. The 36 components
 // are independent batches with an individual transformed kernel matrix.
-static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, bool query)
+// Enough spatial tiles amortize the filter transform without a padded border.
+static bool amdValidWinograd(const ConvolutionParams& p)
+{
+    return p.op == uint32_t(ConvolutionOperation::Forward) && p.mode == VKDNN_CROSS_CORRELATION && p.groups == 1
+        && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1 && !p.ph && !p.pw
+        && p.c >= 32 && p.c <= 96 && p.k >= 48 && p.k <= 128 && p.oh >= 8 && p.ow >= 8
+        && uint64_t(p.n) * p.oh * p.ow >= 8192 && p.alpha == 1 && p.beta == 0;
+}
+
+static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, bool query, bool packImages = false)
 {
     const auto& limits = context->properties.limits;
     const uint32_t groups = params.groups;
     const bool grouped = groups > 1;
-    if (!groups || (grouped && (!vkdnn::groupImageGeometry(params.n, params.c, params.k, params.h, params.w, groups) || params.fc != params.c / groups || params.dh != 1 || params.dw != 1 || params.ph != 1 || params.pw != 1))) { return vkdnnErrorNotSupported; }
-    if (params.op > uint32_t(ConvolutionOperation::BackwardData) || params.alpha == 0 || params.c < (params.dh == 1 && params.dw == 1 ? 8u : 64u) || params.k < (params.dh == 1 && params.dw == 1 ? 16u : 64u) || params.n < 1 || x == y || w == y || !supportsWinogradTransform(context, x, w, y, params, grouped)
+    if (!groups || (grouped && !packImages && (!vkdnn::groupImageGeometry(params.n, params.c, params.k, params.h, params.w, groups) || params.fc != params.c / groups || params.dh != 1 || params.dw != 1 || params.ph != 1 || params.pw != 1))) { return vkdnnErrorNotSupported; }
+    if (params.op > uint32_t(ConvolutionOperation::BackwardData) || params.alpha == 0 || params.c < (params.dh == 1 && params.dw == 1 ? 8u : 64u) || params.k < (params.dh == 1 && params.dw == 1 ? 16u : 64u) || params.n < 1 || x == y || w == y || !supportsWinogradTransform(context, x, w, y, params, grouped, packImages)
         || (context->convolutionPartial && context->convolutionPartial->size > limits.maxStorageBufferRange))
     {
         return vkdnnErrorNotSupported;
@@ -5260,16 +5372,18 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
     const bool nvidiaGrouped = grouped && t.c <= 128 && t.k <= 128 && context->properties.vendorID == 0x10de;
     const bool nvidiaValid = !grouped && params.op == uint32_t(ConvolutionOperation::Forward) && context->properties.vendorID == 0x10de
         && t.dh == 1 && t.dw == 1 && t.ph == 0 && t.pw == 0 && t.c <= 128 && t.k <= 128 && t.oh >= 32 && t.ow >= 32;
+    const bool denseValid = deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd && amdValidWinograd(params);
     const bool amdFused = context->properties.vendorID == 0x1002 && t.dh == 1 && t.dw == 1
         && t.ph == 1 && t.pw == 1 && t.h == t.oh && t.w == t.ow && t.c <= 256 && t.k <= 256;
-    if ((nvidiaGrouped || nvidiaValid || amdFused) && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256)
+    if ((nvidiaGrouped || nvidiaValid || amdFused || denseValid || packImages) && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256)
     {
         // Four extra output channels can eliminate an entire pass over the input tiles.
         const bool extended = amdFused && params.op == uint32_t(ConvolutionOperation::BackwardData) && t.h * t.w >= 2048 && t.k <= 5 * 36 && (t.k + 35) / 36 < (t.k + 31) / 32;
         const uint32_t panel = extended ? 36 : 32;
         const uint32_t blocks = (t.k + panel - 1) / panel;
         uint64_t count = uint64_t(groups) * blocks * ((t.c + 7) / 8) * 8 * panel;
-        uint64_t tiles = (uint64_t((t.ow + 1) / 2) * ((t.oh + 1) / 2) + 31) / 32;
+        const uint32_t imagesPerGrid = packImages ? params.n : 1;
+        uint64_t tiles = (uint64_t((t.ow + 1) / 2) * ((t.oh + 1) / 2) * imagesPerGrid + 31) / 32;
         if (count * 64 <= limits.maxStorageBufferRange && (count + 255) / 256 <= limits.maxComputeWorkGroupCount[0] && tiles <= limits.maxComputeWorkGroupCount[0] && uint64_t(blocks) * params.n * groups <= limits.maxComputeWorkGroupCount[1])
         {
             if (query)
@@ -5299,7 +5413,7 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
             // Narrow output panels benefit from streaming when enough independent tiles hide load latency.
             const bool streamForward = params.op == uint32_t(ConvolutionOperation::Forward) && (t.k >= 48 || (t.k >= 20 && t.c <= 80 && tiles * blocks * params.n * groups >= 192));
             const bool streamGradient = params.op == uint32_t(ConvolutionOperation::BackwardData) && (t.k > 40 || t.c <= 64);
-            const bool streamFilter = amdFused && (streamForward || streamGradient);
+            const bool streamFilter = packImages || ((denseValid || amdFused) && (streamForward || streamGradient));
             static constexpr uint32_t extended32[] =
 #include "narrow_extended_spv.inc"
                 ;
@@ -5315,9 +5429,10 @@ static vkdnnError_t wideImage(ContextHandle context, vkdnnMemory_t x, vkdnnMemor
             {
                 return status;
             }
-            return dispatchBuffers(context, io, 4, shader, &t, sizeof(t), uint32_t(tiles), blocks * params.n * groups, NARROW_PATH_GROUP_FORWARD);
+            return dispatchBuffers(context, io, 4, shader, &t, sizeof(t), uint32_t(tiles), blocks * (params.n / imagesPerGrid) * groups, NARROW_PATH_GROUP_FORWARD, nullptr, packImages ? imagesPerGrid : 0);
         }
     }
+    if (packImages) { return vkdnnErrorNotSupported; }
     if (grouped && !vkdnn::groupImageGeometry(params.n, params.c, params.k, params.h, params.w, groups, false))
     {
         return vkdnnErrorNotSupported;
@@ -5465,7 +5580,8 @@ static vkdnnError_t convolutionScalarPanel(ContextHandle context, vkdnnMemory_t 
     const bool groupedSplit = (params.fc >= 64 || (params.fc >= 32 && patchBlocks < 224)) && area <= 4096 && uint64_t(params.count) <= uint64_t(context->properties.limits.maxComputeWorkGroupCount[0]) * 64;
     // Combine short planes to keep 64-site tiles full. Long planes already
     // have enough independent tiles without remapping their image index.
-    const bool packImages = batchForward && params.n > 1 && (area <= 384 || (area <= 768 && stageParams.c >= 1536));
+    const bool packValid = deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd && params.groups == 1 && params.fc >= 32 && params.k >= 32 && params.kh == 3 && params.kw == 3 && params.sh == 1 && params.sw == 1 && !params.ph && !params.pw && params.dh == 1 && params.dw == 1 && area <= 768;
+    const bool packImages = batchForward && params.n > 1 && (packValid || area <= 384 || (area <= 768 && stageParams.c >= 1536));
     uint32_t generalParts = general ? patchParts(patchBlocks, stageParams.c) : 1;
     if (packImages)
     {
@@ -5505,12 +5621,34 @@ static vkdnnError_t convolutionScalarPanel(ContextHandle context, vkdnnMemory_t 
     }
     uint32_t parts = narrow ? 4 : params.n * chunks;
     const bool crossImage = batchFilter && (params.n == 1 || uint64_t(parts) * params.count >= 4ull * 1024 * 1024 || uint64_t(parts) * groupsY > context->properties.limits.maxComputeWorkGroupCount[1]);
-    if (crossImage)
+    // Stage a short plane in LDS. Large filters also amortize multiple
+    // gradient strips over the same padded input.
+    const auto& tileLimits = context->properties.limits;
+    const bool amdStrideFilter = crossImage && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd
+        && params.groups == 1 && params.sh == 2 && params.sw == 2 && params.kh >= 5 && params.kw >= 5;
+    const bool stripTile = batchFilter && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd
+        && params.groups == 1 && params.n >= 16 && params.sh <= 2 && params.sw <= 2 && params.dh == 1 && params.dw == 1
+        && params.kh <= 11 && params.kw <= 11 && params.kh * params.kw >= 81 && area > 80 && area <= 144 && params.k >= 16
+        && params.c && params.c <= tileLimits.maxComputeWorkGroupCount[0]
+        && ((params.h + 2ull * params.ph) * (params.w + 2ull * params.pw) + 32 * 64) * sizeof(float) <= tileLimits.maxComputeSharedMemorySize;
+    const bool planeTile = stripTile || (amdStrideFilter && params.n >= 32 && params.dh == 1 && params.dw == 1 && params.kh <= 11 && params.kw <= 11 && params.kh * params.kw >= 49 && area <= 80 && params.k >= 16 && params.c && params.c <= tileLimits.maxComputeWorkGroupCount[0] && (2 * (params.h + 2ull * params.ph) * (params.w + 2ull * params.pw) + 32 * area) * sizeof(float) <= tileLimits.maxComputeSharedMemorySize);
+    if (crossImage || stripTile)
     {
         // Bound scratch traffic by splitting the entire batch, independent of image boundaries.
         const uint32_t tiles = ((stageParams.c + 63) / 64) * groupsY;
         const uint32_t depthTiles = params.n * ((area + 31) / 32);
         parts = std::min({ 128u, (640u + tiles - 1) / tiles, (depthTiles + 3) / 4 });
+        if (planeTile)
+        {
+            const uint32_t panels = (params.k + 31) / 32;
+            const uint64_t grid = uint64_t(stripTile ? params.c : (params.c + 1) / 2) * panels;
+            parts = std::min(params.n, uint32_t(1 + 2047 / grid));
+            if (uint64_t(parts) * panels > tileLimits.maxComputeWorkGroupCount[1]) { return vkdnnErrorNotSupported; }
+        }
+        else if (amdStrideFilter && params.n >= 64)
+        {
+            parts = std::min(64u, parts * 2);
+        }
         if (uint64_t(parts) * groupsY > context->properties.limits.maxComputeWorkGroupCount[1]) { return vkdnnErrorNotSupported; }
     }
     if (splitPatch)
@@ -5549,6 +5687,12 @@ static vkdnnError_t convolutionScalarPanel(ContextHandle context, vkdnnMemory_t 
                 uint32_t variant = params.op == uint32_t(ConvolutionOperation::Forward) ? POINT_VARIANT_SPLIT_FORWARD : POINT_VARIANT_SPLIT_DX;
                 if (splitPatch) { variant = POINT_VARIANT_PATCH_SPLIT_FORWARD; }
                 status = dispatchBuffers(context, partial, 3, code, &stage, sizeof(stage), (area + 63) / 64, params.n * (splitPatch ? groupsY : (columns + 63) / 64) * parts, general ? POINT_VARIANT_GENERAL_SPLIT_FORWARD : variant);
+            }
+            else if (planeTile)
+            {
+                stage = params;
+                stage.groups = parts;
+                status = dispatchBuffers(context, partial, 3, convolutionDwPlaneTileSpirv, &stage, sizeof(stage), stripTile ? params.c : (params.c + 1) / 2, parts * ((params.k + 31) / 32));
             }
             else if (crossImage)
             {
@@ -5604,9 +5748,502 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     const uint32_t routeCode = uint32_t(plan.algorithm);
     uint32_t splits = plan.partitionCount ? plan.partitionCount : routeCode;
     const ConvolutionRoutes routes{ params, context->properties.limits, context->preserveFloat32, deviceVendorFromId(context->properties.vendorID) };
+    // Keep the padded plane resident across all output columns. Stride two
+    // benefits on narrow planes where a row needs at most four windows.
+    const bool validRows = routes.unitStride() && !params.ph && !params.pw && params.kh == 5 && params.kw == 5 && params.ow <= 12;
+    const bool paddedRows = params.sh == 2 && params.sw == 2 && params.kh == params.kw && (params.kh == 5 || params.kh == 7)
+        && params.ph == params.kh / 2 && params.pw == params.kw / 2 && params.w <= 8 && params.h <= 16;
+    // A fifth filter per wave avoids a second mostly empty 32-filter panel.
+    const bool pairedStripe = params.groups == 1 && params.k > 32 && params.k <= 40 && params.kh == 5 && params.kw == 5
+        && params.sh == 2 && params.sw == 2 && params.ph == 2 && params.pw == 2 && params.oh % 2 == 0
+        && params.n >= 32 && params.fc >= 16 && params.fc <= 48 && params.h >= 24 && params.h <= 64
+        && params.w >= 24 && params.w <= 48 && routes.limits.maxComputeWorkGroupInvocations >= 256
+        && routes.limits.maxComputeWorkGroupSize[0] >= 256 && routes.limits.maxComputeSharedMemorySize >= 18432;
+    // A small padded plane can be reused across all gradient rows without reloading the halo.
+    const bool smallPlane = params.groups == 1 && params.n >= 32 && params.k >= 8 && params.k <= 40 && params.kh == params.kw
+        && params.kh >= 7 && params.kh <= 11 && params.kh % 2 == 1 && params.sh == 2 && params.sw == 2
+        && params.ph == params.kh / 2 && params.pw == params.kw / 2 && params.h <= 24 && params.w <= 16
+        && routes.limits.maxComputeWorkGroupInvocations >= 256 && routes.limits.maxComputeWorkGroupSize[0] >= 256
+        && routes.limits.maxComputeSharedMemorySize >= 32768;
+    // A single output panel can mask missing filters while keeping all waves active.
+    const bool tailWave = smallPlane && context->waveRowShuffleSupported && params.fc >= 48 && params.w > 8
+        && params.k > 16 && params.k <= 32 && params.kh == 9;
+    const bool planeStripe = smallPlane && !tailWave;
+    // With at most four output channels, both input planes and all gradient rows fit in 32 KiB.
+    const bool narrowStripe = params.groups == 1 && params.n >= 8 && params.k >= 2 && params.k <= 4
+        && params.kh == 11 && params.kw == 11 && params.sh == 2 && params.sw == 2 && params.ph == 5 && params.pw == 5
+        && params.h <= 48 && params.w <= 28 && routes.limits.maxComputeSharedMemorySize >= 32768
+        && routes.limits.maxComputeWorkGroupInvocations >= 256 && routes.limits.maxComputeWorkGroupSize[0] >= 256;
+    const bool wideStripe = params.groups == 1 && params.n >= 8 && params.k >= 8 && params.k <= 32
+        && params.kh == 7 && params.kw == 7 && params.sh == 2 && params.sw == 2 && params.ph == 3 && params.pw == 3
+        && params.oh % 2 == 0 && params.h >= 20 && params.w > 16 && params.w <= 64 && routes.limits.maxComputeSharedMemorySize >= 32768
+        && routes.limits.maxComputeWorkGroupInvocations >= 256 && routes.limits.maxComputeWorkGroupSize[0] >= 256;
+    const bool mixedStripe = params.groups == 1 && params.k >= 16 && params.k <= 40
+        && params.kh >= 5 && params.kh <= 11 && params.kw >= 5 && params.kw <= 11
+        && (params.kh != params.kw || params.kh % 2 == 0) && params.sh == 2 && params.sw == 2
+        && params.ph == (params.kh - 1) / 2 && params.pw == (params.kw - 1) / 2 && params.w <= 48 && params.h <= 48
+        // Each workgroup covers floor(32 / kh) input channels and one or more images.
+        && uint64_t(params.n) * ((uint64_t(params.fc) + 32 / params.kh - 1) / (32 / params.kh)) >= 32
+        && routes.limits.maxComputeSharedMemorySize >= 32768 && routes.limits.maxComputeWorkGroupInvocations >= 256
+        && routes.limits.maxComputeWorkGroupSize[0] >= 256;
+    const bool horizontalStride = params.groups == 1 && params.fc >= 48 && params.k >= 64 && params.k <= 128
+        && params.kh >= 4 && params.kh <= 6 && params.kw >= 7 && params.kw <= 9 && params.sh == 1 && params.sw == 2
+        && params.ph == (params.kh - 1) / 2 && params.pw == (params.kw - 1) / 2 && params.w <= 48 && params.h <= 48
+        && routes.limits.maxComputeSharedMemorySize >= 32768 && routes.limits.maxComputeWorkGroupInvocations >= 256
+        && routes.limits.maxComputeWorkGroupSize[0] >= 256;
+    const bool stripeRows = pairedStripe || planeStripe || narrowStripe || wideStripe || mixedStripe || horizontalStride;
+    // Each wave caches at most 64 gradients. Taller planes reuse the same input tile storage.
+    const bool unitWaveRows = context->waveRowShuffleSupported && params.groups == 1 && params.n >= 16 && params.fc >= 64
+        && params.k >= 32 && params.k % 16 == 0 && params.sh == 1 && params.sw == 1 && params.kh == 7 && params.kw == 7
+        && params.ph == 3 && params.pw == 3 && params.w >= 9 && params.w <= 16 && params.h <= 16;
+    const bool strideWaveRows = context->waveRowShuffleSupported && params.groups == 1 && params.n >= 32 && params.fc >= 48
+        && params.k >= 64 && params.k % 32 == 0 && params.sh == 2 && params.sw == 2 && params.kh == params.kw
+        && (params.kh == 5 || params.kh == 7) && params.ph == params.kh / 2 && params.pw == params.kw / 2
+        && params.w > 8 && params.w <= 16 && params.h <= 32 && params.ow <= 8 && params.oh <= 16
+        && routes.limits.maxComputeWorkGroupInvocations >= 256 && routes.limits.maxComputeWorkGroupSize[0] >= 256
+        && routes.limits.maxComputeSharedMemorySize >= 20160;
+    // One 16-filter panel per group keeps short grouped reductions independent.
+    const bool groupWaveRows = context->waveRowShuffleSupported && params.groups > 1 && params.k % params.groups == 0
+        && params.k / params.groups >= 8 && params.k / params.groups <= 16 && params.fc >= 16
+        && params.kh == 9 && params.kw == 9 && params.ph == 4 && params.pw == 4 && routes.unitStride()
+        && params.h <= 16 && params.w > 8 && params.w <= 16;
+    const bool tallWaveRows = context->waveRowShuffleSupported && params.groups == 1 && params.n >= 16 && params.fc <= 32
+        && params.k >= 64 && params.sh == 1 && params.sw == 2 && params.kh == 11 && params.kw >= 5 && params.kw <= 9
+        && params.ph == 5 && params.kw == 2 * params.pw + 1 && params.h <= 24 && params.w >= 10 && params.w <= 24
+        && routes.limits.maxComputeWorkGroupInvocations >= 256 && routes.limits.maxComputeWorkGroupSize[0] >= 256
+        && routes.limits.maxComputeSharedMemorySize >= 22440;
+    const bool wideWaveRows = unitWaveRows || strideWaveRows || tailWave || groupWaveRows || tallWaveRows;
+    const bool wholePlane = (validRows || paddedRows) && params.groups && params.k / params.groups % 32 == 0
+        && uint64_t(params.oh) * params.ow <= 64;
+    if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardFilter)
+        && routes.panel() && (wholePlane || stripeRows || wideWaveRows) && params.mode == VKDNN_CROSS_CORRELATION
+        && params.dh == 1 && params.dw == 1 && params.groups && params.fc >= 8
+        && params.c / params.groups == params.fc && params.n >= 8 && params.n <= 512
+        && params.oh && params.ow
+        && params.k && params.count && params.alpha != 0 && routes.workgroup(17408)
+        && uint64_t(params.n) * params.c * params.h <= (UINT32_MAX - params.aOffset) / params.w
+        && uint64_t(params.n) * params.k * params.oh <= (UINT32_MAX - params.bOffset) / params.ow
+        && params.count <= UINT32_MAX - params.cOffset && (params.count - 1) / 64 < routes.limits.maxComputeWorkGroupCount[0])
+    {
+        // A subgroup owns eight filters. Each lane supplies one spatial gradient.
+        const bool waveRows = paddedRows && !stripeRows && context->waveRowShuffleSupported;
+        const auto channelBlock = ((waveRows || wideWaveRows) ? 64 : 32) / params.kh;
+        const auto blocks = (params.fc + channelBlock - 1) / channelBlock;
+        auto panels = stripeRows ? 1u : params.k / 32;
+        if (waveRows) { panels = params.k / 16; }
+        if (horizontalStride) { panels = (params.k + 31) / 32; }
+        auto target = paddedRows && !stripeRows ? 512u : 1024u;
+        // Large 5x5 panels benefit from another batch split. Keep short reductions on the smaller grid.
+        if (waveRows && params.kh == 5 && blocks * panels >= 128 && params.n >= 32) { target = 704u; }
+        if (wideWaveRows)
+        {
+            const auto threads = wideRowThreads(params, routes.limits);
+            panels = (params.k + threads / 8 - 1) / (threads / 8);
+            target = threads == 512 ? 256u : 512u;
+            if (unitWaveRows) { target = 768u; }
+            if (groupWaveRows) { panels = params.groups; }
+        }
+        if (planeStripe) { target = 384u; }
+        const auto maxParts = stripeRows ? 64u : 32u;
+        const auto parts = std::min({ params.n, maxParts, 1 + (target - 1) / (blocks * panels) });
+        const auto bytes = uint64_t(parts) * params.count * sizeof(float);
+        if (blocks <= routes.limits.maxComputeWorkGroupCount[0] && parts * panels <= routes.limits.maxComputeWorkGroupCount[1]
+            && bytes <= routes.limits.maxStorageBufferRange && bytes <= 256ull * 1024 * 1024)
+        {
+            if (auto error = reservePartial(context, size_t(bytes), PartialPolicy::AllowEmpty); error != vkdnnSuccess) { return error; }
+            auto scratch = context->convolutionPartial;
+            if (scratch && scratch->size >= bytes)
+            {
+                auto stage = params;
+                stage.groups = parts;
+                vkdnnMemory_t io[] = { x, w, scratch };
+                const auto* shader = stripeRows ? convolutionDwStripeSpirv : convolutionDwSlidingRowsSpirv;
+                if (waveRows) { shader = convolutionDwWaveRowsSpirv; }
+                if (wideWaveRows) { shader = convolutionDwWaveRowsWideSpirv; }
+                auto status = dispatchBuffers(context, io, 3, shader, &stage, sizeof(stage), blocks, parts * panels);
+                if (status != vkdnnSuccess) { return status; }
+                stage = params;
+                stage.fc = 0;
+                stage.mode = parts;
+                vkdnnMemory_t reduce[] = { scratch, scratch, y };
+                return dispatchBuffers(context, reduce, 3, convolutionPatchPanelSpirv, &stage, sizeof(stage), (params.count + 63) / 64, 1, PATCH_MERGE_PARTIALS);
+            }
+        }
+    }
+    // A tap reduction avoids padding both channel axes to a dense matrix tile.
+    const bool depthwiseFilter = params.fc == 1 && params.c == params.groups && params.k == params.c && params.kh * params.kw >= 9;
+    const bool smallGroupFilter = params.groups >= 32 && params.fc && params.fc <= 8 && params.k >= params.groups
+        && params.k / params.groups <= 5 && params.n >= 4 && params.kh * params.kw >= 7
+        && uint64_t(params.n) * params.oh * params.ow <= 65536;
+    if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && routes.panel()
+        && (depthwiseFilter || smallGroupFilter)
+        && params.mode == VKDNN_CROSS_CORRELATION && params.dh == 1 && params.dw == 1
+        && params.c && params.n && params.n <= 128 && uint64_t(params.oh) * params.ow >= 64)
+    {
+        const auto& limits = context->properties.limits;
+        if (params.count <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupInvocations >= 256
+            && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeSharedMemorySize >= 4096
+            && uint64_t(params.h) * params.w <= (UINT32_MAX - params.aOffset) / params.c / params.n
+            && uint64_t(params.oh) * params.ow <= (UINT32_MAX - params.bOffset) / params.k / params.n
+            && params.count <= UINT32_MAX - params.cOffset && x->size <= limits.maxStorageBufferRange
+            && w->size <= limits.maxStorageBufferRange && y->size <= limits.maxStorageBufferRange)
+        {
+            // Split batches on small grids to keep the GPU occupied while bounding merge traffic.
+            const bool filterRow = params.kh == 3 && params.kw == 3;
+            const bool fullFilter = depthwiseFilter && filterRow && params.sh == 2 && params.sw == 2 && context->depthwiseFilterSubgroupSupported;
+            const auto* kernel = fullFilter ? convolutionDwDepthwise3Spirv : convolutionDwStride2DepthwiseSpirv;
+            auto blocks = filterRow ? params.count / 3 : params.count;
+            if (fullFilter) { blocks = params.c; }
+            const auto parts = std::min({ params.n, 32u, (2048u + blocks - 1) / blocks });
+            if (parts > 1 && uint64_t(parts) * params.count * sizeof(float) <= limits.maxStorageBufferRange)
+            {
+                const auto bytes = size_t(parts) * params.count * sizeof(float);
+                if (auto error = reservePartial(context, bytes, PartialPolicy::AllowEmpty); error != vkdnnSuccess) { return error; }
+                auto& scratch = context->convolutionPartial;
+                if (scratch && scratch->size >= bytes)
+                {
+                    vkdnnMemory_t buffers[] = { x, w, scratch };
+                    if (auto error = dispatchBuffers(context, buffers, 3, kernel, &params, sizeof(params), blocks, parts); error != vkdnnSuccess) { return error; }
+                    auto stage = params;
+                    stage.fc = 0;
+                    stage.mode = parts;
+                    vkdnnMemory_t reduce[] = { scratch, scratch, y };
+                    return dispatchBuffers(context, reduce, 3, convolutionPatchPanelSpirv, &stage, sizeof(stage), (params.count + 63) / 64, 1, uint32_t(PATCH_MERGE_PARTIALS));
+                }
+            }
+            vkdnnMemory_t io[] = { x, w, y };
+            return dispatchBuffers(context, io, 3, kernel, &params, sizeof(params), blocks, 1);
+        }
+    }
     // Keep dedicated 3x3 and square stride-two kernels. Project overlapping patches with enough channel reuse.
     const bool narrowPlane = params.groups == 1 && params.fc <= 16 && params.k <= 16
         && uint64_t(params.n) * params.oh * params.ow >= 32768 && params.kh == params.kw && (params.kh <= 5 || ((params.h | params.w) & 1u));
+    // Rectangular stride phases need fewer channels per tile to amortize partial filter blocks.
+    const bool rectangularWindow = params.groups && params.fc > 8 && params.fc <= 16
+        && params.k / params.groups >= 6 && params.k / params.groups <= 16
+        && params.kh != params.kw && (params.kh & 1u) && (params.kw & 1u)
+        && std::min(params.kh, params.kw) >= 3 && std::max(params.kh, params.kw) <= 9
+        && uint64_t(params.n) * params.h * params.w >= 32768;
+    const bool wideFilterWindow = params.groups == 1 && params.fc >= 32 && params.fc <= 64 && params.k >= 3 && params.k <= 8
+        && params.kh == 11 && params.kw == 11 && params.ph == 5 && params.pw == 5
+        && params.n >= 8 && uint64_t(params.n) * params.h * params.w >= 16384;
+    const bool fewChannelWindow = routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardData)
+        && context->preserveFloat32 && params.mode == VKDNN_CROSS_CORRELATION && (rectangularWindow || wideFilterWindow)
+        && params.sh == 2 && params.sw == 2 && params.alpha == 1 && params.beta == 0 && params.dh == 1 && params.dw == 1;
+    // Reuse each gradient across adjacent channels when the per-group reduction is short.
+    if (routes.vendor == DeviceVendor::Amd && routes.panel() && !fewChannelWindow && routes.workgroup(16896)
+        && params.op == uint32_t(ConvolutionOperation::BackwardData) && params.groups && params.fc > 8 && params.fc % 2 == 0 && params.kh * params.kw >= 9
+        && params.k && params.k / params.groups <= 4 && params.kh <= 11 && params.kw <= 11 && params.sh <= 2 && params.sw <= 2
+        && params.dh == 1 && params.dw == 1 && params.n && params.c && params.w && params.ow && params.h && params.oh
+        && uint64_t(params.n) * params.c / 2 <= routes.limits.maxComputeWorkGroupCount[1]
+        && uint64_t(params.n) * params.c * params.h <= (UINT32_MAX - params.cOffset) / params.w
+        && uint64_t(params.n) * params.k * params.oh <= (UINT32_MAX - params.bOffset) / params.ow
+        && uint64_t(params.k) * params.fc * params.kh * params.kw <= UINT32_MAX - params.aOffset)
+    {
+        const uint32_t tiles = (params.h * params.w - 1) / 128 + 1;
+        if (tiles <= routes.limits.maxComputeWorkGroupCount[0])
+        {
+            vkdnnMemory_t io[] = { x, w, y };
+            return dispatchBuffers(context, io, 3, convolutionScalarSpirv, &params, sizeof(params), tiles, params.n * (params.c / 2), POINT_VARIANT_GROUPED_INPUT_GRADIENT);
+        }
+    }
+    // Decompose filters into 2x2 subfilters. Each transform produces
+    // nine sites and accumulates every subfilter before the inverse transform.
+    const bool pairDx = params.op == uint32_t(ConvolutionOperation::BackwardData);
+    const bool phaseDx = pairDx && params.sh == 2 && params.sw == 2 && params.groups == 1 && params.dh == 1 && params.dw == 1
+        && params.kh >= 3 && params.kw >= 3 && params.kh * params.kw >= 25 && params.c >= 14 && params.c <= 256 && params.k >= 20 && params.k <= 128
+        && (params.ph || params.pw) && (params.kh * params.kw >= 49 || uint64_t(params.h) * params.w >= 1024)
+        && uint64_t(params.n) * params.h * params.w >= 4096;
+    const bool phaseForward = params.op == uint32_t(ConvolutionOperation::Forward) && params.sh == 2 && params.sw == 2
+        && params.kh >= 3 && params.kw >= 3 && params.c >= 4 && params.c <= 128 && params.k >= 24 && params.k <= 192
+        && (params.n >= 8 || params.k >= 32)
+        && (params.kh * params.kw > 9 || (params.n >= 32 && params.k <= 32))
+        && uint64_t(params.n) * params.h * params.w >= 4096;
+    // Combine short output planes so a workgroup can span image boundaries.
+    const bool groupedPairs = params.groups > 1 && routes.unitStride() && params.fc >= 6 && params.k / params.groups >= 8
+        && params.kh * params.kw >= 16 && uint64_t(params.n) * params.h * params.w >= 512
+        && (pairDx ? params.fc >= 20 : params.k / params.groups >= 20)
+        && (params.kh * params.kw >= 36 || uint64_t(params.h) * params.w >= 1024);
+    const bool packedPlane = groupedPairs || (routes.unitStride() && params.n >= 4 && params.kh * params.kw > 9 && params.c >= 4 && params.c <= 256 && params.k >= 12 && params.k <= 256 && uint64_t(params.h) * params.w < 512 && uint64_t(params.n) * params.h * params.w >= 2048);
+    if (routes.vendor == DeviceVendor::Amd && (pairDx || (params.op == uint32_t(ConvolutionOperation::Forward) && params.nan == CONV_ALGO_FORWARD_LOCAL))
+        && routes.panel() && (phaseForward || phaseDx || routes.unitStride()) && (params.groups == 1 || groupedPairs) && params.dh == 1 && params.dw == 1
+        && params.kh >= 2 && params.kw >= 2 && params.kh <= 11 && params.kw <= 11 && (phaseForward || params.kh * params.kw > 9 || (params.kh == 2 && params.kw == 2)) && (packedPlane || phaseForward || phaseDx || (uint64_t(params.n) * params.oh * params.ow >= 5500 && uint64_t(params.h) * params.w >= 160))
+        && params.ph < params.kh && params.pw < params.kw && params.mode == VKDNN_CROSS_CORRELATION && params.n
+        && params.alpha == 1 && params.beta == 0 && params.k >= 8 && (packedPlane || phaseForward || params.c >= 8) && params.k <= 512 && params.c <= 512 && (pairDx || groupedPairs || params.k >= 12)
+        && params.h && params.w && params.oh && params.ow && params.h <= 65535 && params.w <= 65535
+        && routes.limits.maxComputeWorkGroupInvocations >= 256 && routes.limits.maxComputeWorkGroupSize[0] >= 256
+        && routes.limits.maxComputeSharedMemorySize >= 16384)
+    {
+        auto t = params;
+        t.nan = WINOGRAD_WEIGHTS_FORWARD;
+        if (pairDx)
+        {
+            std::swap(t.aOffset, t.bOffset);
+            std::swap(t.c, t.k);
+            std::swap(t.h, t.oh);
+            std::swap(t.w, t.ow);
+            t.ph = t.kh - 1 - t.ph;
+            t.pw = t.kw - 1 - t.pw;
+            t.nan = WINOGRAD_WEIGHTS_DX;
+        }
+        // Each group has independent weights. Keep its tiles together across images.
+        t.c /= params.groups;
+        t.k /= params.groups;
+        t.fc = t.c;
+        // Split dX into four disjoint spatial phases, each with dense gradient samples.
+        const uint32_t step = phaseDx ? 2 : 1;
+        t.groups = groupedPairs ? params.groups : step * step;
+        if (phaseForward)
+        {
+            // Each output site consumes both even and odd input samples.
+            auto pairsPerAxis = [](uint32_t extent)
+            {
+                return (extent + 3) / 4 + (extent + 2) / 4;
+            };
+            t.c *= pairsPerAxis(t.kh) * pairsPerAxis(t.kw);
+        }
+        else
+        {
+            t.c *= ((t.kh + 2 * step - 1) / (2 * step)) * ((t.kw + 2 * step - 1) / (2 * step));
+        }
+        const uint32_t blocks = (t.k + 31) / 32;
+        const uint64_t pairs = uint64_t((t.c + 7) / 8) * 8 * blocks * 32 * t.groups;
+        const uint32_t imagesPerGrid = (packedPlane || phaseDx || phaseForward) ? t.n : 1;
+        const uint64_t tiles = (uint64_t((t.ow + 3 * step - 1) / (3 * step)) * ((t.oh + 3 * step - 1) / (3 * step)) * imagesPerGrid + 31) / 32;
+        if (tiles <= routes.limits.maxComputeWorkGroupCount[0] && uint64_t(blocks) * t.n * t.groups <= routes.limits.maxComputeWorkGroupCount[1]
+            && pairs * 64 <= routes.limits.maxStorageBufferRange && pairs <= uint64_t(routes.limits.maxComputeWorkGroupCount[0]) * 256
+            && uint64_t(t.n) * params.groups * t.fc * t.h <= (UINT32_MAX - t.aOffset) / t.w && uint64_t(t.n) * params.groups * t.k * t.oh <= (UINT32_MAX - t.cOffset) / t.ow
+            && uint64_t(params.groups) * t.fc * t.k * t.kh * t.kw <= UINT32_MAX - t.bOffset)
+        {
+            if (auto error = reservePartial(context, pairs * 64); error != vkdnnSuccess) { return error; }
+            static constexpr uint32_t pair32[] =
+#include "narrow_pairs_spv.inc"
+                ;
+            static constexpr uint32_t pair64[] =
+#include "narrow_pairs_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary paired[] = { pair32, pair64 };
+            static constexpr uint32_t phase32[] =
+#include "narrow_phase_spv.inc"
+                ;
+            static constexpr uint32_t phase64[] =
+#include "narrow_phase_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary phases[] = { phase32, phase64 };
+            static constexpr uint32_t sampled32[] =
+#include "narrow_sampled_spv.inc"
+                ;
+            static constexpr uint32_t sampled64[] =
+#include "narrow_sampled_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary sampled[] = { sampled32, sampled64 };
+            static constexpr uint32_t packed32[] =
+#include "narrow_packed_spv.inc"
+                ;
+            static constexpr uint32_t packed64[] =
+#include "narrow_packed_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary packed[] = { packed32, packed64 };
+            static constexpr uint32_t grouped32[] =
+#include "narrow_grouped_spv.inc"
+                ;
+            static constexpr uint32_t grouped64[] =
+#include "narrow_grouped_index64_spv.inc"
+                ;
+            static constexpr vkdnn::ShaderBinary grouped[] = { grouped32, grouped64 };
+            const auto* shader = phaseDx ? phases : paired;
+            if (phaseForward) { shader = sampled; }
+            if (packedPlane) { shader = packed; }
+            if (groupedPairs) { shader = grouped; }
+            vkdnnMemory_t io[] = { pairDx ? w : x, pairDx ? x : w, y, context->convolutionPartial };
+            auto result = dispatchBuffers(context, io, 4, shader, &t, sizeof(t), uint32_t((pairs + 255) / 256), 1, NARROW_PATH_GROUP_FILTER);
+            if (result != vkdnnSuccess) { return result; }
+            return dispatchBuffers(context, io, 4, shader, &t, sizeof(t), uint32_t(tiles), blocks * (t.n / imagesPerGrid) * t.groups, NARROW_PATH_GROUP_FORWARD);
+        }
+    }
+    // Stride-parity tiles pay off on wide input gradients. Grouped unit
+    // stride uses the same window when a complete group fits in a tile.
+    const bool strideWindow = params.sh == 2 && params.sw == 2 && params.fc >= 32 && params.kh * params.kw >= 12
+        && (params.fc >= 96 || params.groups > 1 || uint64_t(params.h) * params.w >= 16384);
+    const bool groupWindow = params.groups > 1 && routes.unitStride() && params.fc >= 16 && params.fc <= 32 && params.kh * params.kw >= 16;
+    const bool regularDx = (strideWindow || groupWindow) && params.groups && params.fc >= 8 && params.fc <= 128
+        && params.k / params.groups >= 12 && params.k / params.groups <= 48 && params.kh <= 11 && params.kw <= 11;
+    // A horizontal kernel with vertical stride two contributes only to even rows.
+    const bool rowDx = params.groups == 1 && params.kh == 1 && params.kw >= 5 && params.kw <= 9
+        && params.sh == 2 && params.sw == 1 && !params.ph && params.pw < params.kw && params.fc >= 16 && params.fc <= 64
+        && params.k >= 32 && params.k <= 128 && params.w % 16 == 0 && params.fc % 16 == 0
+        && uint64_t(params.n) * params.h * params.w >= 65536 && context->preserveFloat32 && params.mode == VKDNN_CROSS_CORRELATION;
+    const bool compactDx = routes.unitStride() && params.groups > 1 && params.fc >= 8 && params.fc <= 16
+        && params.k / params.groups >= 8 && params.k / params.groups <= 64 && params.kh >= 2 && params.kw >= 2
+        && params.kh <= 3 && params.kw <= 3 && params.h <= 16 && params.w <= 8;
+    if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardData)
+        && ((params.nan == CONV_ALGO_GATHER && routes.panel() && (compactDx || regularDx)) || fewChannelWindow || rowDx)
+        && params.alpha == 1 && params.beta == 0 && params.groups && params.dh == 1 && params.dw == 1
+        && params.n && params.h && params.w && params.oh && params.ow && params.c && routes.workgroup(18432)
+        && uint64_t(params.n) * params.c * params.h <= (UINT32_MAX - params.cOffset) / params.w
+        && uint64_t(params.k) * params.fc * params.kh * params.kw <= UINT32_MAX - params.aOffset
+        && uint64_t(params.n) * params.k * params.oh <= (UINT32_MAX - params.bOffset) / params.ow)
+    {
+        const uint32_t tileWidth = fewChannelWindow ? 12u : 8u;
+        uint64_t gx = uint64_t((params.w - 1) / (tileWidth * params.sw) + 1) * ((params.h - 1) / (8 * params.sh) + 1) * params.sh * params.sw;
+        if (rowDx) { gx = uint64_t((params.w - 1) / 16 + 1) * ((params.oh - 1) / 4 + 1); }
+        const uint32_t block = (compactDx || fewChannelWindow || rowDx) ? 16u : 32u;
+        const uint64_t gy = uint64_t(params.n) * params.groups * ((params.fc + block - 1) / block);
+        if (gx <= routes.limits.maxComputeWorkGroupCount[0] && gy <= routes.limits.maxComputeWorkGroupCount[1])
+        {
+            auto stage = params;
+            std::swap(stage.aOffset, stage.bOffset);
+            std::swap(stage.c, stage.k);
+            std::swap(stage.h, stage.oh);
+            std::swap(stage.w, stage.ow);
+            stage.fc = stage.c / stage.groups;
+            if (compactDx || rowDx)
+            {
+                // Transpose the channel axes and reverse the filter along the sampled axes.
+                stage.ph = params.kh - 1 - params.ph;
+                stage.pw = params.kw - 1 - params.pw;
+            }
+            vkdnnMemory_t io[] = { w, x, y };
+            const auto* window = (compactDx || rowDx) ? convolutionForwardGroup4Spirv : convolutionForwardWindowSpirv;
+            if (fewChannelWindow) { window = convolutionDxWideWindowSpirv; }
+            return dispatchBuffers(context, io, 3, window, &stage, sizeof(stage), uint32_t(gx), uint32_t(gy));
+        }
+    }
+    if (routes.vendor == DeviceVendor::Amd && params.nan == CONV_ALGO_DIRECT && amdValidWinograd(params))
+    {
+        auto status = wideImage(context, x, w, y, params, false);
+        if (status != vkdnnErrorNotSupported) { return status; }
+    }
+    // Flatten short tile rows across the batch without mixing filter groups.
+    if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::Forward)
+        && params.nan == CONV_ALGO_DIRECT && params.groups > 1 && params.groups <= 16 && params.n >= 8 && params.n <= 64
+        && params.kh == 3 && params.kw == 3 && routes.unitStride() && !params.ph && !params.pw && params.dh == 1 && params.dw == 1
+        && params.fc >= 48 && params.fc <= 96 && params.k / params.groups >= 48 && params.k / params.groups <= 96
+        && params.oh >= 8 && params.ow >= 8 && params.oh <= 24 && params.ow <= 24 && params.alpha == 1 && params.beta == 0)
+    {
+        auto status = wideImage(context, x, w, y, params, false, true);
+        if (status != vkdnnErrorNotSupported) { return status; }
+    }
+    // Horizontal filters reuse neighboring samples across four output columns.
+    const bool channelSlices = params.kh == 3 && params.kw == 3 && params.sh == 2 && params.sw == 2 && !params.ph && !params.pw
+        && params.fc >= 8 && params.fc <= 128 && params.groups && params.k / params.groups <= 4
+        && (params.groups == 1 || params.fc >= 16);
+    const bool fewFilters = params.groups && params.k / params.groups <= 4 && params.fc >= 16 && params.kh * params.kw >= 12
+        && params.kh >= 2 && params.kw >= 2 && params.kh <= 11 && params.kw <= 11 && params.sh <= 2 && params.sw <= 2
+        && params.mode == VKDNN_CROSS_CORRELATION;
+    const bool strip = params.kh == 1 && params.kw >= 3 && params.kw <= 11 && params.sh <= 2 && params.sw <= 2
+        && params.groups && params.fc >= 8 && params.fc <= 32 && params.k / params.groups >= 16 && params.k / params.groups <= 128
+        && params.ow >= 12 && (params.fc <= 24 || params.sh > 1 || params.groups > 1);
+    const bool compactGroup = params.groups > 1 && params.fc >= 8 && params.fc <= 32
+        && params.k / params.groups >= 8 && params.k / params.groups <= 32 && params.kh >= 2 && params.kw >= 2
+        && params.kh <= 3 && params.kw <= 3 && params.ow <= 8 && params.oh <= 16 && routes.unitStride();
+    if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::Forward) && context->preserveFloat32
+        && params.mode == VKDNN_CROSS_CORRELATION && ((params.nan == CONV_ALGO_DIRECT && (strip || compactGroup || fewFilters || channelSlices)) || (channelSlices && params.nan == CONV_ALGO_FORWARD_PANEL_BATCH))
+        && params.alpha == 1 && params.beta == 0 && params.dh == 1 && params.dw == 1
+        && params.n && params.h && params.w && params.oh && params.ow && params.c && routes.workgroup(5504)
+        && uint64_t(params.n) * params.c * params.h <= (UINT32_MAX - params.aOffset) / params.w
+        && uint64_t(params.k) * params.fc * params.kh * params.kw <= UINT32_MAX - params.bOffset
+        && uint64_t(params.n) * params.k * params.oh <= (UINT32_MAX - params.cOffset) / params.ow)
+    {
+        uint64_t gx = strip ? ((uint64_t(params.ow) + 15) / 16) * ((uint64_t(params.oh) + 3) / 4) : ((uint64_t(params.ow) + 7) / 8) * ((uint64_t(params.oh) + 7) / 8);
+        if (channelSlices) { gx = (uint64_t(params.ow) * params.oh + 15) / 16; }
+        const uint64_t gy = uint64_t(params.n) * params.groups * ((params.k / params.groups + 15) / 16);
+        if (gx <= routes.limits.maxComputeWorkGroupCount[0] && gy <= routes.limits.maxComputeWorkGroupCount[1])
+        {
+            vkdnnMemory_t io[] = { x, w, y };
+            return dispatchBuffers(context, io, 3, convolutionForwardGroup4Spirv, &params, sizeof(params), uint32_t(gx), uint32_t(gy));
+        }
+    }
+    // Share a window across filters when direct sampling would reload overlapping patches.
+    const auto windowArea = uint64_t(params.h) * params.w;
+    // Wide filters with few input channels reuse the same patch across multiple filter blocks.
+    const bool shallowWindow = params.groups == 1 && routes.unitStride() && params.n >= 4 && windowArea >= 384
+        && params.k >= 48 && params.k <= 192 && params.kh <= 11 && params.kw <= 11
+        && ((params.fc <= 4 && params.kh >= 9 && params.kw >= 9)
+            || (params.fc <= 32 && params.k >= 96 && windowArea < 1024 && std::min(params.kh, params.kw) == 3 && std::max(params.kh, params.kw) >= 5));
+    const bool singleBlockWindow = params.groups && params.fc <= 56
+        && params.k / params.groups >= 9 && params.k / params.groups <= 32 && params.kh <= 11 && params.kw <= 11
+        && params.kh >= 2 && params.kw >= 2 && params.kh * params.kw >= 16 && params.sh <= 2 && params.sw <= 2
+        && (windowArea >= 192 || params.fc <= 8) && (params.kh * params.kw > 16 || windowArea <= 1024)
+        && (params.sh == 1 || params.fc <= 8 || params.k / params.groups >= 16 || params.kh * params.kw > 25);
+    if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::Forward) && params.nan == CONV_ALGO_DIRECT
+        && routes.panel() && params.alpha == 1 && params.beta == 0 && params.groups && params.fc && params.dh == 1 && params.dw == 1
+        && (singleBlockWindow || shallowWindow)
+        && params.n && params.h && params.w && params.oh && params.ow && params.c && routes.workgroup(18432)
+        && uint64_t(params.n) * params.c * params.h <= (UINT32_MAX - params.aOffset) / params.w
+        && uint64_t(params.k) * params.fc * params.kh * params.kw <= UINT32_MAX - params.bOffset
+        && uint64_t(params.n) * params.k * params.oh <= (UINT32_MAX - params.cOffset) / params.ow)
+    {
+        const uint64_t gx = ((uint64_t(params.ow) + 7) / 8) * ((uint64_t(params.oh) + 7) / 8);
+        const uint64_t gy = uint64_t(params.n) * params.groups * ((params.k / params.groups + 31) / 32);
+        if (gx <= routes.limits.maxComputeWorkGroupCount[0] && gy <= routes.limits.maxComputeWorkGroupCount[1])
+        {
+            vkdnnMemory_t io[] = { x, w, y };
+            return dispatchBuffers(context, io, 3, convolutionForwardWindowSpirv, &params, sizeof(params), uint32_t(gx), uint32_t(gy));
+        }
+    }
+    // Try one output-channel panel per workgroup alongside the regular projection.
+    const uint64_t registerArea = uint64_t(params.h) * params.w;
+    const bool narrowOutput = params.k <= 24 && registerArea >= 1024 && (params.fc <= 8 || params.k <= 16 || params.sh == 2);
+    const bool registerForward = params.op == uint32_t(ConvolutionOperation::Forward) && params.nan == CONV_ALGO_FORWARD_LOCAL && (params.fc <= 8 || params.kh * params.kw != 9 || params.sh != 1) && (narrowOutput || params.fc == 1 || (std::min(params.kh, params.kw) == 1 && params.n >= 4 && params.fc % 2 == 0));
+    const bool registerDx = params.op == uint32_t(ConvolutionOperation::BackwardData) && params.nan == CONV_ALGO_DX_GATHER && params.k <= 32 && registerArea <= 16384 && (params.k <= 16 || registerArea >= 512);
+    const bool denseForward = params.op == uint32_t(ConvolutionOperation::Forward) && params.nan == CONV_ALGO_DIRECT && routes.unitStride()
+        && ((params.k <= 16 && ((params.fc <= 8 && params.kh * params.kw <= 25) || params.kh * params.kw == 4)) || (registerArea < 128 && params.k <= 48 && params.kh * params.kw <= 25));
+    const bool denseDx = params.op == uint32_t(ConvolutionOperation::BackwardData) && params.nan == CONV_ALGO_GATHER
+        && registerArea > 16384 && params.sh == 2 && params.sw == 2 && params.kh * params.kw >= 10 && params.k > 4 && params.k <= 32 && params.fc >= 16;
+    const uint32_t groupFilters = params.groups ? params.k / params.groups : 0;
+    // Short planes favor the shared panel unless a narrow group can reuse padded inputs.
+    const bool shortKernel = params.kh * params.kw <= 9;
+    const bool narrowGroup = groupFilters <= 8 && (registerArea >= 256 || (params.ph && params.pw && routes.unitStride()));
+    const bool groupForward = params.op == uint32_t(ConvolutionOperation::Forward) && params.nan == CONV_ALGO_DIRECT
+        && (narrowGroup || (params.fc <= 2 && registerArea >= 1024) || (shortKernel && params.fc <= 16 && groupFilters <= 16 && registerArea >= 256));
+    const bool groupDx = params.op == uint32_t(ConvolutionOperation::BackwardData) && params.nan == CONV_ALGO_GATHER
+        && (narrowGroup || (params.fc <= 8 && registerArea >= 256 && (params.sh == 2 || params.fc == 8))
+            || (shortKernel && groupFilters <= 16 && registerArea >= 256));
+    const bool groupedRegister = params.groups > 1 && params.fc >= 2 && groupFilters > 4 && groupFilters <= 32
+        && (params.fc > 8 || groupFilters > 8) && (groupForward || groupDx);
+    if (routes.vendor == DeviceVendor::Amd && context->preserveFloat32 && params.alpha != 0 && params.mode == VKDNN_CROSS_CORRELATION && routes.workgroup(16896)
+        && (groupedRegister || ((registerForward || registerDx || denseForward || denseDx) && params.groups == 1 && params.k <= 64))
+        && params.fc >= 1 && params.fc <= 32 && params.k >= 1 && params.kh * params.kw >= 4 && (!registerDx || params.k > 4)
+        && params.kh <= 11 && params.kw <= 11 && params.sh <= 2 && params.sw <= 2 && params.dh == 1 && params.dw == 1
+        && params.n && params.h && params.w && params.oh && params.ow && params.c
+        && uint64_t(params.n) * params.groups <= routes.limits.maxComputeWorkGroupCount[1])
+    {
+        const bool dx = params.op == uint32_t(ConvolutionOperation::BackwardData);
+        const uint32_t panels = ((dx ? params.fc : params.k / params.groups) + 7) / 8;
+        const auto inputArea = uint64_t(params.h) * params.w;
+        const auto outputArea = uint64_t(params.oh) * params.ow;
+        const auto tiles = ((dx ? inputArea : outputArea) + 127) / 128;
+        if (uint64_t(panels) * params.n * params.groups <= routes.limits.maxComputeWorkGroupCount[1] && tiles <= routes.limits.maxComputeWorkGroupCount[0]
+            && inputArea <= (UINT32_MAX - (dx ? params.cOffset : params.aOffset)) / params.c / params.n
+            && outputArea <= (UINT32_MAX - (dx ? params.bOffset : params.cOffset)) / params.k / params.n
+            && uint64_t(params.k) * params.fc * params.kh * params.kw <= UINT32_MAX - (dx ? params.aOffset : params.bOffset))
+        {
+            vkdnnMemory_t io[] = { x, w, y };
+            return dispatchBuffers(context, io, 3, convolutionScalarSpirv, &params, sizeof(params), uint32_t(tiles), params.n * params.groups * panels, pointDirection(params.op, POINT_VARIANT_SCALAR_LINE, POINT_VARIANT_GROUPED_INPUT_GRADIENT));
+        }
+    }
+    // Keep a whole group in registers before considering patch projection.
+    if (routes.vendor == DeviceVendor::Amd && routes.panel() && routes.workgroup(16896)
+        && params.op <= uint32_t(ConvolutionOperation::BackwardData) && params.groups > 1
+        && params.fc >= 2 && params.fc <= 8 && params.k / params.groups >= 1 && params.k / params.groups <= 8
+        && params.kh <= 11 && params.kw <= 11 && params.sh <= 2 && params.sw <= 2 && params.dh == 1 && params.dw == 1
+        && params.n && params.h && params.w && params.oh && params.ow && params.c
+        && uint64_t(params.n) * params.groups <= routes.limits.maxComputeWorkGroupCount[1])
+    {
+        const bool dx = params.op == uint32_t(ConvolutionOperation::BackwardData);
+        const auto inputArea = uint64_t(params.h) * params.w;
+        const auto outputArea = uint64_t(params.oh) * params.ow;
+        const auto tiles = ((dx ? inputArea : outputArea) + 127) / 128;
+        if (tiles <= routes.limits.maxComputeWorkGroupCount[0]
+            && inputArea <= (UINT32_MAX - (dx ? params.cOffset : params.aOffset)) / params.c / params.n
+            && outputArea <= (UINT32_MAX - (dx ? params.bOffset : params.cOffset)) / params.k / params.n
+            && uint64_t(params.k) * params.fc * params.kh * params.kw <= UINT32_MAX - (dx ? params.aOffset : params.bOffset))
+        {
+            vkdnnMemory_t io[] = { x, w, y };
+            return dispatchBuffers(context, io, 3, convolutionScalarSpirv, &params, sizeof(params), uint32_t(tiles), params.n * params.groups, pointDirection(params.op, POINT_VARIANT_SCALAR_LINE, POINT_VARIANT_GROUPED_INPUT_GRADIENT));
+        }
+    }
     const bool amdLargeInputGradient = routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardData) && routes.panel()
         && routes.workgroup(16896) && routes.unitStride() && params.dh == 1 && params.dw == 1
         && params.kh >= 5 && params.kw >= 5 && params.kh * params.kw >= 64 && params.kh <= 11 && params.kw <= 11
@@ -5646,7 +6283,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         && params.fc >= 4 && projectedChannels >= 1 && projectedChannels < 4 && projectedTaps >= 3;
     if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardData) && params.mode == VKDNN_CROSS_CORRELATION && context->preserveFloat32
         && params.alpha == 1 && params.beta == 0 && params.groups && params.groups <= 64
-        && (params.fc >= 4 || groupedStrideProjection || narrowStrideProjection || amdSmallInputProjection || amdTailProjection) && params.fc <= 512 && (projectedChannels >= 4 || amdNarrowGroupProjection)
+        && !amdGroupInputGradient && (params.fc >= 4 || groupedStrideProjection || narrowStrideProjection || amdSmallInputProjection || amdTailProjection) && params.fc <= 512 && (projectedChannels >= 4 || amdNarrowGroupProjection)
         && (amdNarrowGroupProjection || amdTailProjection || amdSmallInputProjection || amdShortStrideProjection || smallGroupedProjection || lowChannelProjection || groupedStrideProjection || narrowStrideProjection || unitProjection || rectangularProjection || (params.sh == 1 && params.sw == 2) || (params.sh == 2 && params.sw == 1)
             || (params.sh == 2 && params.sw == 2 && params.kh >= 5 && params.kw >= 5 && !(params.kh % 2) && !(params.kw % 2)
                 && params.kh * params.kw < 49)
@@ -5657,8 +6294,17 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         && routes.workgroup(8192) && x->size <= routes.limits.maxStorageBufferRange
         && w->size <= routes.limits.maxStorageBufferRange && y->size <= routes.limits.maxStorageBufferRange)
     {
-        const auto status = projectInputPatches(context, x, w, y, params);
-        if (status != vkdnnErrorNotSupported) { return status; }
+        // A large padded 3x3 gradient expands to nine planes per channel.
+        // Let Find time the native kernels, including non-fused Winograd.
+        const uint64_t spatialSites = uint64_t(params.h) * params.w;
+        const bool transformDx = params.kh == 3 && params.kw == 3 && routes.unitStride()
+            && params.ph == 1 && params.pw == 1 && params.fc >= 16 && projectedChannels >= 16
+            && projectedChannels <= 128 && spatialSites * params.n >= 2048 && (spatialSites >= 128 || params.fc >= 128);
+        if (!transformDx)
+        {
+            const auto status = projectInputPatches(context, x, w, y, params);
+            if (status != vkdnnErrorNotSupported) { return status; }
+        }
     }
     // One workgroup covers a single stride parity, 16 local channels and an 8x8 gradient tile.
     const auto& latticeLimits = routes.limits;
@@ -5913,7 +6559,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             }
         }
     }
-    if (routes.vendor == DeviceVendor::Nvidia && routes.panel() && routes.workgroup(20992) && params.op <= uint32_t(ConvolutionOperation::BackwardData)
+    if ((routes.vendor == DeviceVendor::Nvidia || routes.vendor == DeviceVendor::Amd) && routes.panel() && routes.workgroup(20992) && params.op <= uint32_t(ConvolutionOperation::BackwardData)
         && params.groups == params.c && params.c == params.k && params.fc == 1 && !(params.op == uint32_t(ConvolutionOperation::BackwardData) && params.kh == 1 && params.kw == 1) && (params.op != uint32_t(ConvolutionOperation::Forward) || uint64_t(params.oh) * params.ow > 32 || !params.ph || params.kh >= 5)
         && !(params.kh == 3 && params.kw == 3 && params.sh == params.sw && (params.ph || params.pw || uint64_t(params.oh) * params.ow < 64))
         && !routes.depthwisePlane()
@@ -6006,12 +6652,14 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     const bool amdUnitFilterPanel = routes.vendor == DeviceVendor::Amd && routes.unitStride() && params.dh == 1 && params.dw == 1
         && params.alpha == 1 && params.beta == 0 && params.groups && params.groups <= 16 && params.fc >= 8
         && params.k / params.groups >= 8 && params.kh * params.kw >= 3 && (params.kh != 3 || params.kw != 3);
-    const bool amdFilterTail = routes.vendor == DeviceVendor::Amd && params.groups && params.groups <= 16
+    const bool amdFilterTail = routes.vendor == DeviceVendor::Amd && params.groups && (params.groups <= 16 || (params.groups <= 64 && params.fc >= 8 && params.kh * params.kw <= 9 && routes.unitStride()))
         && params.dh == 1 && params.dw == 1 && params.fc >= 2 && params.k / params.groups >= 4
         && params.alpha == 1 && params.beta == 0 && (params.groups > 1 || (params.kh * params.kw >= 25 && params.k <= 8));
-    if ((routes.vendor == DeviceVendor::Nvidia || amdFilterPanel || amdUnitFilterPanel || amdFilterTail) && routes.panel() && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && routes.workgroup(16896)
+    const bool amdDenseFilter = routes.vendor == DeviceVendor::Amd && routes.dense() && params.alpha == 1 && params.beta == 0
+        && params.k >= 16 && params.fc >= 2;
+    if ((routes.vendor == DeviceVendor::Nvidia || amdDenseFilter || amdFilterPanel || amdUnitFilterPanel || amdFilterTail) && routes.panel() && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && routes.workgroup(16896)
         && params.groups && params.groups <= 64 && params.fc && params.fc <= 512 && params.k / params.groups >= 4
-        && params.kh <= 11 && params.kw <= 11 && (longPoint || strideFilter || otherFilter || amdFilterTail || (params.kh == 1 && params.kw == 1 && params.sh == 2 && params.sw == 2))
+        && params.kh <= 11 && params.kw <= 11 && (amdDenseFilter || longPoint || strideFilter || otherFilter || amdFilterTail || (params.kh == 1 && params.kw == 1 && params.sh == 2 && params.sw == 2))
         && params.dh == params.dw && params.dh >= 1 && params.dh <= 4 && params.sh && params.sw && params.sh <= 2 && params.sw <= 2
         && params.n <= 256 && params.h <= 65535 && params.w <= 65535 && uint64_t(params.oh) * params.ow <= 1048576
         && uint64_t(params.n) * params.c * params.h * params.w <= UINT32_MAX - params.aOffset
@@ -6034,8 +6682,8 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         }
     }
     const bool amdForwardPanel = routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::Forward) && params.alpha == 1 && params.beta == 0
-        && params.groups && params.fc >= 2 && params.k / params.groups >= 4 && params.dh == 1 && params.dw == 1
-        && (params.groups > 1 || (params.kh * params.kw >= 3 && (params.kh != 3 || params.kw != 3 || (!params.ph && !params.pw))));
+        && params.groups && (params.fc >= 2 || (params.fc == 1 && params.kh >= 4 && params.kw >= 4)) && params.k / params.groups >= 4 && params.dh == 1 && params.dw == 1
+        && (params.groups > 1 || ((params.kh * params.kw >= 3 || (params.kh * params.kw == 2 && params.fc >= 16 && params.k >= 64)) && (params.kh != 3 || params.kw != 3 || (!params.ph && !params.pw))));
     if ((routes.vendor == DeviceVendor::Nvidia || amdForwardPanel) && routes.panel() && params.op <= uint32_t(ConvolutionOperation::BackwardData) && routes.workgroup(params.op == uint32_t(ConvolutionOperation::BackwardData) ? 8192 : 16896)
         && params.groups && params.groups <= 64 && params.fc && params.fc <= 512 && (params.k / params.groups >= 2)
         && params.kh <= 11 && params.kw <= 11 && params.kh && params.kw
@@ -6171,23 +6819,6 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             return dispatchBuffers(context, io, 3, phase, &params, sizeof(params), uint32_t(gx), uint32_t(gy), route);
         }
     }
-    if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && routes.panel() && params.fc == 1
-        && params.c == params.groups && params.k == params.c && params.kh == 3 && params.kw == 3
-        && params.sh == 2 && params.sw == 2 && params.ph == 1 && params.pw == 1 && params.dh == 1 && params.dw == 1
-        && params.c && params.n && params.n <= 16 && uint64_t(params.oh) * params.ow >= 256)
-    {
-        const auto& limits = context->properties.limits;
-        if (params.count <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupInvocations >= 256
-            && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeSharedMemorySize >= 1024
-            && uint64_t(params.h) * params.w <= (UINT32_MAX - params.aOffset) / params.c / params.n
-            && uint64_t(params.oh) * params.ow <= (UINT32_MAX - params.bOffset) / params.c / params.n
-            && params.count <= UINT32_MAX - params.cOffset && x->size <= limits.maxStorageBufferRange
-            && w->size <= limits.maxStorageBufferRange && y->size <= limits.maxStorageBufferRange)
-        {
-            vkdnnMemory_t io[] = { x, w, y };
-            return dispatchBuffers(context, io, 3, convolutionDwStride2DepthwiseSpirv, &params, sizeof(params), params.count, 1);
-        }
-    }
     if (routes.vendor == DeviceVendor::Amd && params.op <= uint32_t(ConvolutionOperation::BackwardData) && params.kh == 3 && params.kw == 3
         && params.sh == 2 && params.sw == 2 && params.ph == 1 && params.pw == 1 && params.dh == 1 && params.dw == 1
         && params.mode == VKDNN_CROSS_CORRELATION && params.alpha != 0 && params.n && params.groups && params.fc && params.k && params.c)
@@ -6267,7 +6898,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
         // and long dense reductions waste most lanes or stall on barriers.
         const uint32_t groupPanelLimit = kg <= 64 ? 96 : 80;
         const bool groupedInput = dx && params.groups > 1 && params.fc >= 8 && params.fc <= groupPanelLimit && kg <= 96;
-        const bool compactInput = dx && params.groups == 1 && area <= 128 && params.fc >= 64 && kg >= 128;
+        const bool compactInput = dx && params.groups == 1 && ((area <= 128 && params.fc >= 64 && kg >= 128) || (params.fc <= 8 && kg <= 8));
         bool usePhase = wideDx || (routes.panel() && (compactForward || groupedInput || compactInput))
             || (compactForward && params.nan == uint32_t(CONV_ALGO_FORWARD_PANEL_BATCH) && params.k < 16 && context->preserveFloat32);
 #if defined(VKDNN_WINDOW_TIMING) && defined(_WIN32)
@@ -7124,7 +7755,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     if (params.op == uint32_t(ConvolutionOperation::BackwardData) && (params.nan == uint32_t(CONV_ALGO_DIRECT) || params.nan == uint32_t(CONV_ALGO_GATHER)) && params.groups == 1 && params.mode == VKDNN_CROSS_CORRELATION && ((params.c == 3 && (params.kh == 3 || params.kh == 5)) || (params.c == 1 && params.kh == 3 && params.k >= 32)) && params.kw == params.kh && params.ph == params.kh / 2 && params.pw == params.ph && params.sh == 1 && params.sw == 1 && params.dh == 1 && params.dw == 1 && params.alpha != 0 && params.w % 4 == 0 && uint64_t(params.w) * params.h % 64 == 0)
     {
         // Eight channel slices reduce four adjacent pixels per lane and all three input planes.
-        if (context->preserveFloat32 && context->properties.vendorID == 0x10de && params.k >= 32 && params.k <= 128 && context->properties.limits.maxComputeWorkGroupInvocations >= 128 && context->properties.limits.maxComputeWorkGroupSize[0] >= 128)
+        if (context->preserveFloat32 && (routes.vendor == DeviceVendor::Nvidia || routes.vendor == DeviceVendor::Amd) && params.k >= 32 && params.k <= 128 && context->properties.limits.maxComputeWorkGroupInvocations >= 128 && context->properties.limits.maxComputeWorkGroupSize[0] >= 128)
         {
             const uint32_t outputsPerGroup = 16 * 4 * params.c;
             uint32_t tiles = params.count / outputsPerGroup, limit = context->properties.limits.maxComputeWorkGroupCount[0];
@@ -8994,8 +9625,14 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
                 us /= iterations;
                 return ended;
             };
+            // Use direct accumulation for wide unpadded filters. The transformed
+            // path introduces rounding during its input and output transforms.
+            const bool directPatch = deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd
+                && params.op != uint32_t(ConvolutionOperation::BackwardData) && params.groups == 1 && params.c >= 32 && params.k >= 32
+                && params.kh == 3 && params.kw == 3 && params.sh == 1 && params.sw == 1 && !params.ph && !params.pw && params.dh == 1 && params.dw == 1;
             for (uint32_t candidate : candidates)
             {
+                if (directPatch && candidate == transform) { continue; }
                 uint64_t candidateGroups = uint64_t(params.count) * filterPartitions(candidate);
                 if (params.op == uint32_t(ConvolutionOperation::BackwardFilter) && candidate == uint32_t(CONV_ALGO_DW_TILED)) { candidateGroups = uint64_t(params.count) / 3 * 8; }
                 if (params.op == uint32_t(ConvolutionOperation::BackwardFilter) && candidate == uint32_t(CONV_ALGO_DW_FIVE_TAP)) { candidateGroups = uint64_t(params.count) / 5 * 32; }
@@ -11942,6 +12579,7 @@ vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
         context->firstDwShuffleSupported = (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
             && (subgroup.supportedOperations & requiredSubgroup) == requiredSubgroup
             && subgroup.subgroupSize > 0 && subgroup.subgroupSize <= 64;
+        context->waveRowShuffleSupported = context->firstDwShuffleSupported && subgroup.subgroupSize == 64;
         constexpr VkSubgroupFeatureFlags softmaxOps = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT;
         constexpr uint32_t workgroupSize = softmaxLanes * softmaxRowsPerGroup;
         const auto& limits = context->properties.limits;
@@ -11958,6 +12596,7 @@ vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
         context->arithmeticSubgroupSupported = context->preserveFloat32 && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
             && (subgroup.supportedOperations & arithmeticFeatures) == arithmeticFeatures
             && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
+        context->depthwiseFilterSubgroupSupported = context->arithmeticSubgroupSupported && (subgroup.subgroupSize == 32 || subgroup.subgroupSize == 64);
         context->layerStripSupported = context->arithmeticSubgroupSupported && subgroup.subgroupSize == 64;
         context->pointDwSubgroupSupported = context->arithmeticSubgroupSupported && subgroup.subgroupSize == 32;
         uint32_t count = 0;
@@ -12172,6 +12811,7 @@ vkdnnError_t vkdnn::createStreamContext(ContextHandle primary, ContextHandle* ou
         child->bf16WorkgroupDepth = primary->bf16WorkgroupDepth;
         child->bf16ColumnPanel = primary->bf16ColumnPanel;
         child->firstDwShuffleSupported = primary->firstDwShuffleSupported;
+        child->waveRowShuffleSupported = primary->waveRowShuffleSupported;
         child->device = primary->device;
         child->family = primary->family;
         child->index = primary->index;

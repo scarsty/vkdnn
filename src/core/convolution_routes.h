@@ -122,7 +122,11 @@ struct ConvolutionRoutes
     {
         if (!panel() || !workgroup(16896) || !p.c || !p.k || !p.n || !p.groups || !p.sh || !p.sw) { return false; }
         // The input-gradient panel reverses taps and padding, including a zero padding origin.
-        const bool rectGradient = vendor == DeviceVendor::Nvidia && p.op == uint32_t(ConvolutionOperation::BackwardData) && p.kh != p.kw && p.ph < p.kh && p.pw < p.kw
+        const bool amdInputPanel = vendor == DeviceVendor::Amd && p.groups == 1 && unitStride() && p.n <= 16
+            && p.kh >= 2 && p.kw >= 2 && p.kh * p.kw <= 36 && uint64_t(p.h) * p.w <= 1024
+            && ((p.kh != p.kw && p.fc >= 64) || (p.k <= 8 && p.kh >= 5));
+        const bool rectGradient = ((vendor == DeviceVendor::Nvidia && p.kh != p.kw) || amdInputPanel)
+            && p.op == uint32_t(ConvolutionOperation::BackwardData) && p.ph < p.kh && p.pw < p.kw
             && p.sh <= 2 && p.sw <= 2 && p.dh == 1 && p.dw == 1 && p.kh <= 16 && p.kw <= 16
             && p.fc >= 4 && p.k / p.groups >= 4 && p.n <= 256 && p.c <= 1024 && p.k <= 1024
             && uint64_t(p.n) * p.groups * ((p.fc + 63) / 64) <= limits.maxComputeWorkGroupCount[1];
@@ -279,13 +283,16 @@ struct ConvolutionRoutes
     }
     bool pointScalar() const
     {
+        const bool amdForward = vendor == DeviceVendor::Amd && p.op == uint32_t(ConvolutionOperation::Forward)
+            && p.n <= 128 && p.c >= 64 && p.k >= 64 && uint64_t(p.h) * p.w <= 4096
+            && uint64_t(p.n) * ((uint64_t(p.k) + 63) / 64) <= limits.maxComputeWorkGroupCount[1];
         return dense()
-            && p.n <= 16
+            && (p.n <= 16 || amdForward)
             && p.c <= 2048
             && p.k <= 2048
             && p.h == p.oh
             && p.w == p.ow
-            && uint64_t(p.h) * p.w >= 64
+            && uint64_t(p.h) * p.w >= (amdForward ? 32u : 64u)
             && uint64_t(p.h) * p.w <= 16384
             && uint64_t(std::max(p.c, p.k)) * std::max(p.n * p.h * p.w, std::min(p.c, p.k)) <= UINT32_MAX - std::max({ p.aOffset, p.bOffset, p.cOffset })
             && workgroup(32 * 33 * 16)

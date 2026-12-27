@@ -27,7 +27,7 @@
     <VkDnnShader Include="gemm_split_tall_tail" Source="ops\gemm_split_tall.comp" Flags="-O -DVECTOR_A -DCOLUMNS=56" />
     <VkDnnShader Include="gemm_split_small;gemm_split_rect" />
     <VkDnnShader Include="group_filter_strip;layer_warp;gemm_patch_tile;pool_plane_reduce" Preserve="true" />
-    <VkDnnShader Include="narrow_flat;narrow_fused;narrow_stream_filter;narrow_extended" Preserve="true" ExtraInputs="ops\narrow_fused.glsl" />
+    <VkDnnShader Include="narrow_flat;narrow_fused;narrow_pairs;narrow_phase;narrow_grouped;narrow_packed;narrow_sampled;narrow_stream_filter;narrow_extended" Preserve="true" ExtraInputs="ops\narrow_fused.glsl" />
     <VkDnnShader Include="activation_extended_forward;activation_extended_backward" Flags="-O" />
     <VkDnnShader Include="activation_extended_backward_pair" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR" />
     <VkDnnShader Include="activation_extended_backward_wide" Source="ops\activation_extended_backward.comp" Flags="-O -DACTIVATION_BACKWARD_PAIR -DACTIVATION_BACKWARD_WIDE" />
@@ -110,7 +110,8 @@
     <VkDnnShader Include="cross_entropy_binary_aligned" Source="ops\cross_entropy.comp" Preserve="true" Flags="-CrossEntropyAligned -CrossEntropyBinary" />
     <VkDnnShader Include="roi_align" Flags="-O" />
     <VkDnnShader Include="roi_align_backward_atomic" Source="ops\roi_align.comp" Flags="-O -DROI_ALIGN_NATIVE_BACKWARD" />
-    <VkDnnShader Include="convolution_stride2_fwd_proto;convolution_stride2_dense;convolution_stride2_winograd;convolution_dx_stride2_packed;convolution_dx_stride2_phase;convolution_dw_stride2_depthwise" Flags="-O" />
+    <VkDnnShader Include="convolution_dx_wide_window" Source="ops\convolution_forward_window.comp" Flags="-O -DWIDE_DX_TILE" />
+    <VkDnnShader Include="convolution_stride2_fwd_proto;convolution_stride2_dense;convolution_stride2_winograd;convolution_dx_stride2_packed;convolution_dx_stride2_phase;convolution_dw_stride2_depthwise;convolution_dw_depthwise3;convolution_dw_plane_tile;convolution_dw_sliding_rows;convolution_dw_wave_rows;convolution_dw_wave_rows_wide;convolution_dw_stripe;convolution_forward_window;convolution_forward_group4" Flags="-O" />
     <VkDnnShader Include="convolution_stride2_dense_short" Source="ops\convolution_stride2_dense.comp" Flags="-O -DVKDNN_SHORT_PANEL=1" />
     <VkDnnShader Include="convolution_stride2_dense_packed" Source="ops\convolution_stride2_dense.comp" Flags="-O -DVKDNN_SHORT_PANEL=1 -DVKDNN_PACK_FILTER=1" />
     <VkDnnShader Include="convolution_dx_stride2_phase_wide" Source="ops\convolution_dx_stride2_phase.comp" Flags="-O -DVKDNN_DX_WIDE=1" />
@@ -134,7 +135,7 @@
     <Error Condition="'$(VULKAN_SDK)'=='' Or !Exists('$(VkDnnShaderTools)\glslc.exe') Or !Exists('$(VULKAN_SDK)\Lib\vulkan-1.lib')" Text="Install the x64 Vulkan SDK and set VULKAN_SDK to its root directory." />
   </Target>
   <Target Name="BuildVkDnnShaders" BeforeTargets="ClCompile" DependsOnTargets="CheckVkDnnSDK"
-          Inputs="ops\indexing.glsl;%(VkDnnShader.Source);%(VkDnnShader.ExtraInputs);$(MSBuildThisFileFullPath);$(VkDnnFloatControls);$(VkDnnShaderTools)\glslc.exe;$(VkDnnShaderTools)\spirv-dis.exe;$(VkDnnShaderTools)\spirv-as.exe;$(VkDnnShaderTools)\spirv-val.exe"
+          Inputs="ops\indexing.glsl;ops\shader_constants.h;%(VkDnnShader.Source);%(VkDnnShader.ExtraInputs);$(MSBuildThisFileFullPath);$(VkDnnFloatControls);$(VkDnnShaderTools)\glslc.exe;$(VkDnnShaderTools)\spirv-dis.exe;$(VkDnnShaderTools)\spirv-as.exe;$(VkDnnShaderTools)\spirv-val.exe"
           Outputs="%(VkDnnShader.Header);%(VkDnnShader.WideHeader)">
     <MakeDir Directories="$(VkDnnShaderDir)" />
     <Message Importance="high" Text="Compiling shader %(VkDnnShader.Source) -&gt; %(VkDnnShader.Identity)_spv.inc" />

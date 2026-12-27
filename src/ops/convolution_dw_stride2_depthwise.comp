@@ -17,44 +17,89 @@ layout(push_constant) uniform Params
 }
 p;
 
-// One independent workgroup per channel and filter tap. Distribute the
-// flattened dY plane across lanes, reusing the NHW mapping across batches.
-shared float partial[256];
+// Each workgroup reduces a batch slice for one tap or a full 3x3 filter row.
+// Adjacent taps share the same gradient and spatial coordinates.
+shared vec3 partial[256];
 
 void main()
 {
     uint id = gl_WorkGroupID.x;
     uint lane = gl_LocalInvocationID.x;
-    uint c = id / 9u, tap = id % 9u;
+    uint taps = p.kh * p.kw;
+    bool row = p.kw == 3 && p.kh == 3;
+    if (row)
+    {
+        id *= 3;
+    }
+    uint outCh = id / taps / p.fc, tap = id % taps;
+    uint c = outCh / (p.k / p.groups) * p.fc + id / taps % p.fc;
     uint area = p.oh * p.ow;
+    uint first = gl_WorkGroupID.y * p.n / gl_NumWorkGroups.y;
+    uint end = (gl_WorkGroupID.y + 1) * p.n / gl_NumWorkGroups.y;
     uint plane = p.h * p.w;
-    precise float sum = 0.0;
+    precise vec3 sum = vec3(0);
     for (uint pos = lane; pos < area; pos += 256u)
     {
-        uint iy = (pos / p.ow) * 2u + tap / 3u - 1u;
-        uint ix = (pos % p.ow) * 2u + tap % 3u - 1u;
-        if (iy >= p.h || ix >= p.w) continue;
-        uint a = p.aOffset + c * plane + iy * p.w + ix;
-        uint b = p.bOffset + c * area + pos;
-        for (uint n = 0; n < p.n; ++n)
+        uint iy = (pos / p.ow) * p.sh + tap / p.kw - p.ph;
+        uint ix = (pos % p.ow) * p.sw + tap % p.kw - p.pw;
+        if (iy >= p.h || (!row && ix >= p.w))
         {
-            sum = fma(x[VKDNN_INDEX(a)], gradient[VKDNN_INDEX(b)], sum);
+            continue;
+        }
+        uint a = p.aOffset + c * plane + iy * p.w + ix;
+        uint b = p.bOffset + outCh * area + pos;
+        a += first * p.c * plane;
+        b += first * p.k * area;
+        for (uint n = first; n < end; ++n)
+        {
+            float g = gradient[VKDNN_INDEX(b)];
+            if (ix < p.w)
+            {
+                sum.x = fma(x[VKDNN_INDEX(a)], g, sum.x);
+            }
+            if (row)
+            {
+                if (ix + 1 < p.w)
+                {
+                    sum.y = fma(x[VKDNN_INDEX(a + 1)], g, sum.y);
+                }
+                if (ix + 2 < p.w)
+                {
+                    sum.z = fma(x[VKDNN_INDEX(a + 2)], g, sum.z);
+                }
+            }
             a += p.c * plane;
-            b += p.c * area;
+            b += p.k * area;
         }
     }
     partial[lane] = sum;
     barrier();
     for (uint span = 128u; span != 0; span >>= 1u)
     {
-        if (lane < span) partial[lane] += partial[lane + span];
+        if (lane < span)
+        {
+            partial[lane] += partial[lane + span];
+        }
         barrier();
     }
     if (lane == 0)
     {
-        uint dst = p.cOffset + id;
-        precise float value = p.alpha * partial[0];
-        if (p.beta != 0.0) value += p.beta * y[VKDNN_INDEX(dst)];
-        y[VKDNN_INDEX(dst)] = value;
+        for (uint j = 0; j < (row ? 3u : 1u); ++j)
+        {
+            if (gl_NumWorkGroups.y > 1)
+            {
+                y[VKDNN_INDEX(gl_WorkGroupID.y * p.count + id + j)] = partial[0][j];
+            }
+            else
+            {
+                uint dst = p.cOffset + id + j;
+                precise float value = p.alpha * partial[0][j];
+                if (p.beta != 0.0)
+                {
+                    value += p.beta * y[VKDNN_INDEX(dst)];
+                }
+                y[VKDNN_INDEX(dst)] = value;
+            }
+        }
     }
 }

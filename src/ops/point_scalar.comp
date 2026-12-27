@@ -50,6 +50,10 @@ layout(constant_id = 9) const uint fixedGroupCount = 1;
 uint groupCountValue() { return (sampled || filterGradient || variant == POINT_VARIANT_DX) ? fixedGroupCount : p.groups; }
 layout(constant_id = 10) const uint fixedBatchCount = 1;
 uint batchCountValue() { return (sampled || filterGradient || variant == POINT_VARIANT_DX) ? fixedBatchCount : p.n; }
+layout(constant_id = 11) const bool validWindow = false;
+layout(constant_id = 12) const uint padY = 0;
+layout(constant_id = 13) const uint padX = 0;
+const bool maskedWindow = padY != 0 || padX != 0;
 shared vec4 aa[32][filterGradient ? 16 : 17];
 shared vec4 bb[32][16];
 // The channel and spatial index are already known before flattening.
@@ -61,7 +65,14 @@ float sampleInput(uint feature, uint pos)
     {
         uint kh = (fixedGroupDepth & 15) + 1, kw = ((fixedGroupDepth >> 4) & 15) + 1, dh = (fixedGroupDepth >> 8) & 15, dw = (fixedGroupDepth >> 12) & 15, sw = fixedGroupDepth >> 16;
         uint tap = feature % (kh * kw);
-        uint ry = tap / kw * dh - p.ph, rx = tap % kw * dw - p.pw;
+        // Valid windows have no halo. Skip all per-tap padding predicates.
+        if (validWindow)
+        {
+            uint at = (feature / (kh * kw) * fixedInputHeight + row * fixedStride + tap / kw) * fixedInputWidth + col * sw + tap % kw;
+            return x[VKDNN_INDEX(p.aOffset + at)];
+        }
+        uint ry = tap / kw * dh - (maskedWindow ? padY : p.ph);
+        uint rx = tap % kw * dw - (maskedWindow ? padX : p.pw);
 
         if (gradient)
         {
@@ -78,6 +89,15 @@ float sampleInput(uint feature, uint pos)
         {
             row = row * fixedStride + ry;
             col = col * sw + rx;
+        }
+        if (maskedWindow)
+        {
+            // Keep the wave active at the border. The load stays inside the current plane.
+            bool inside = row < fixedInputHeight && col < fixedInputWidth;
+            uint plane = feature / (kh * kw) * fixedInputHeight * fixedInputWidth;
+            uint offset = inside ? row * fixedInputWidth + col : 0;
+            float pixel = x[VKDNN_INDEX(p.aOffset + plane + offset)];
+            return inside ? pixel : 0;
         }
         if (row >= inputHeightValue() || col >= inputWidthValue())
         {
@@ -116,6 +136,7 @@ layout(binding = 1, std430) readonly buffer VectorFilter { vec4 kernels[]; };
 vec4 readW(uint i)
 {
     if (variant == POINT_VARIANT_SPATIAL_POINT) { return kernels[VKDNN_INDEX(i / 4)]; }
+    if (validWindow && batchForward && fixedChannels % 4 == 0 && p.bOffset % 4 == 0) { return kernels[VKDNN_INDEX(i / 4)]; }
     return vec4(w[VKDNN_INDEX(i)], w[VKDNN_INDEX(i + 1)], w[VKDNN_INDEX(i + 2)], w[VKDNN_INDEX(i + 3)]);
 }
 layout(binding = 0) readonly buffer VectorWeights { vec4 filterVec[]; };
@@ -309,19 +330,44 @@ void smallGroup()
     const uint fc = line ? fixedChannels / fixedGroupCount : fixedGroupDepth;
     const uint filters = fixedFilters / fixedGroupCount;
     const uint depth = dx ? filters : fc;
-    const uint outputs = dx ? fc : filters;
+    // Other specializations use fixedGroupCount for reduction partitions.
+    // Keep the divisor valid before the driver eliminates this unused path.
+    const uint channels = max(1u, dx ? fc : filters);
+    const uint outputs = depth <= 4 && channels > 8 && dx ? 2 : min(8u, channels);
+    const uint panels = (channels + outputs - 1) / outputs;
     const uint width = dx ? fixedInputWidth : fixedOutputWidth;
     const uint area = width * (dx ? fixedInputHeight : fixedOutputHeight);
     uint pos = gl_GlobalInvocationID.x;
     if (pos >= area) { return; }
-    uint ng = gl_WorkGroupID.y, group = ng % fixedGroupCount;
+    uint firstChannel = gl_WorkGroupID.y % panels * outputs;
+    uint ng = gl_WorkGroupID.y / panels, group = ng % fixedGroupCount;
     float sums[8];
     [[unroll]] for (uint o = 0; o < outputs; ++o) { sums[o] = 0; }
-    [[unroll]] for (uint tap = 0; tap < kh * kw; ++tap)
+    const bool phased = variant == POINT_VARIANT_GROUPED_INPUT_GRADIENT && fixedStride == 2 && sw == 2;
+    // Keep a wave on one stride parity to avoid divergent tap masks.
+    if (phased && fixedGroupCount == 1 && area > 16384 && fc >= 16 && width % 2 == 0 && fixedInputHeight % 2 == 0)
     {
+        uint phase = pos / (area / 4);
+        uint site = pos % (area / 4);
+        pos = (2 * (site / (width / 2)) + phase / 2) * width + 2 * (site % (width / 2)) + phase % 2;
+    }
+    const uint tapRows = phased ? (kh + 1) / 2 : kh;
+    const uint tapCols = phased ? (kw + 1) / 2 : kw;
+    [[unroll]] for (uint index = 0; index < tapRows * tapCols; ++index)
+    {
+        uint tap = index;
         uint row = pos / width * fixedStride + tap / kw - (line ? p.ph : 1);
         uint col = pos % width * sw + tap % kw - (line ? p.pw : 1);
-        if (variant == POINT_VARIANT_GROUPED_INPUT_GRADIENT)
+        if (phased)
+        {
+            uint y = pos / width + p.ph, xPos = pos % width + p.pw;
+            uint ky = 2 * (index / tapCols) + y % 2, kx = 2 * (index % tapCols) + xPos % 2;
+            if (ky >= kh || kx >= kw) { continue; }
+            tap = ky * kw + kx;
+            row = (y - ky) / 2;
+            col = (xPos - kx) / 2;
+        }
+        else if (variant == POINT_VARIANT_GROUPED_INPUT_GRADIENT)
         {
             row = pos / width + p.ph - tap / kw;
             col = pos % width + p.pw - tap % kw;
@@ -338,7 +384,11 @@ void smallGroup()
                 float value = dx ? w[VKDNN_INDEX(p.bOffset + at)] : x[VKDNN_INDEX(p.aOffset + at)];
                 [[unroll]] for (uint o = 0; o < outputs; ++o)
                 {
-                    uint f = (group * filters + (dx ? i : o)) * fc + (dx ? o : i);
+                    if (channels % outputs != 0 && firstChannel + o >= channels)
+                    {
+                        continue;
+                    }
+                    uint f = (group * filters + (dx ? i : firstChannel + o)) * fc + (dx ? firstChannel + o : i);
                     uint wi = f * kh * kw + (dx && !line ? 8 - tap : tap);
                     float weight = dx ? x[VKDNN_INDEX(p.aOffset + wi)] : w[VKDNN_INDEX(p.bOffset + wi)];
                     sums[o] = fma(value, weight, sums[o]);
@@ -348,7 +398,11 @@ void smallGroup()
     }
     [[unroll]] for (uint o = 0; o < outputs; ++o)
     {
-        uint dest = p.cOffset + (ng * outputs + o) * area + pos;
+        if (channels % outputs != 0 && firstChannel + o >= channels)
+        {
+            continue;
+        }
+        uint dest = p.cOffset + (ng * channels + firstChannel + o) * area + pos;
         float result = p.alpha * sums[o];
         if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(dest)]; }
         y[VKDNN_INDEX(dest)] = result;
@@ -984,6 +1038,23 @@ void main()
     // Distribute complete 32-site tiles across partitions, padding each image separately.
     uint pitch = (depth + 31) / 32 * 32;
     if (variant == POINT_VARIANT_GENERAL_BATCH_DW) { end = pitch * fixedBatchCount; }
+    // A batch tile may straddle images. Resolve its four input origins once
+    // so the inner reduction only adds a common channel and filter offset.
+    const uint patchHeight = (fixedGroupDepth & 15) + 1;
+    const uint patchWidth = ((fixedGroupDepth >> 4) & 15) + 1;
+    const uint patchSize = patchHeight * patchWidth;
+    uvec4 origins;
+    if (batchForward && validWindow)
+    {
+        [[unroll]] for (uint l = 0; l < 4; ++l)
+        {
+            uint site = min(first + r + l * 16, m - 1);
+            uint image = site / area * groupCount + groupIndex;
+            uint row = site % area / fixedOutputWidth * fixedStride;
+            uint col = site % fixedOutputWidth * (fixedGroupDepth >> 16);
+            origins[l] = p.aOffset + ((image * (fixedChannels / patchSize)) * fixedInputHeight + row) * fixedInputWidth + col;
+        }
+    }
     for (uint offset = begin; offset < end; offset += step)
     {
         uint base = offset;
@@ -1006,7 +1077,14 @@ void main()
                     if (forward)
                     {
                         uint plane = (batch * groupCount + groupIndex) * depth + base + k;
-                        if (batchForward)
+                        if (batchForward && validWindow)
+                        {
+                            uint tap = (base + k) % patchSize;
+                            uint channel = (base + k) / patchSize;
+                            uint at = (channel * fixedInputHeight + tap / patchWidth) * fixedInputWidth + tap % patchWidth;
+                            [[unroll]] for (uint l = 0; l < 4; ++l) { v[l] = x[VKDNN_INDEX(origins[l] + at)]; }
+                        }
+                        else if (batchForward)
                         {
                             [[unroll]] for (uint l = 0; l < 4; ++l)
                             {

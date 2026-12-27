@@ -1,0 +1,146 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#ifdef WIDE_DX_TILE
+layout(local_size_x = 64) in;
+const uint vectors = 4;
+const uint columns = 3;
+#else
+layout(local_size_x = 128) in;
+const uint vectors = 8;
+const uint columns = 2;
+#endif
+const uint tileWidth = columns * 4;
+const uint blockSize = vectors * 4;
+const uint sites = columns * 2;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weights { float weights[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+#extension GL_EXT_control_flow_attributes : require
+layout(constant_id = 0) const uint width = 1;
+layout(constant_id = 1) const uint height = 1;
+layout(constant_id = 2) const uint ow = 1;
+layout(constant_id = 3) const uint oh = 1;
+layout(constant_id = 4) const uint channels = 1;
+layout(constant_id = 5) const uint filters = 1;
+layout(constant_id = 6) const uint strideY = 1;
+layout(constant_id = 7) const uint strideX = 1;
+layout(constant_id = 8) const uint operation = CONV_OP_DIRECT;
+layout(constant_id = 9) const uint kh = 1;
+layout(constant_id = 10) const uint kw = 1;
+
+const bool dx = operation == CONV_OP_DX;
+const uint stepY = dx ? 1 : strideY;
+const uint stepX = dx ? 1 : strideX;
+const uint rows = dx ? (kh + strideY - 1) / strideY : kh;
+const uint cols = dx ? (kw + strideX - 1) / strideX : kw;
+const uint taps = rows * cols;
+const uint pitch = (tileWidth - 1) * stepX + cols;
+const uint footprint = pitch * (7 * stepY + rows);
+shared float image[footprint];
+shared vec4 kernel[taps][vectors];
+
+// Each lane accumulates four filters over a grid of 4x4 patches. Lanes
+// read adjacent sites. All patches reuse the same filter vector.
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    // A dX workgroup owns one stride residue, so all lanes visit
+    // the same taps without inserting zeroes between gradient samples.
+    const uint sy = dx ? strideY : 1;
+    const uint sx = dx ? strideX : 1;
+    uint tile = gl_WorkGroupID.x / (sy * sx);
+    uint across = (ow + tileWidth * sx - 1) / (tileWidth * sx);
+    uint ox = tile % across * tileWidth * sx + gl_WorkGroupID.x % sx;
+    uint oy = tile / across * 8 * sy + gl_WorkGroupID.x / sx % sy;
+    uint beginY = (oy + p.ph) % sy, beginX = (ox + p.pw) % sx;
+    uint originY = dx ? (oy + p.ph) / sy + 1 - rows : oy * strideY - p.ph;
+    uint originX = dx ? (ox + p.pw) / sx + 1 - cols : ox * strideX - p.pw;
+    uint block = gl_WorkGroupID.y % ((filters + blockSize - 1) / blockSize);
+    uint ng = gl_WorkGroupID.y / ((filters + blockSize - 1) / blockSize);
+    uint start = ng % p.groups * filters + block * blockSize;
+    uint site = lane % 16;
+    uint top = site / 4 * stepY * pitch + site % 4 * stepX;
+    precise vec4 sums[sites];
+    [[unroll]] for (uint j = 0; j < sites; ++j) { sums[j] = vec4(0); }
+    for (uint c = 0; c < channels; ++c)
+    {
+        for (uint i = lane; i < footprint; i += gl_WorkGroupSize.x)
+        {
+            uint row = originY + i / pitch;
+            uint col = originX + i % pitch;
+            float v = 0;
+            if (row < height && col < width)
+            {
+                v = x[VKDNN_INDEX(p.aOffset + ((ng * channels + c) * height + row) * width + col)];
+            }
+            image[i] = v;
+        }
+        for (uint i = lane; i < taps * vectors; i += gl_WorkGroupSize.x)
+        {
+            uint tap = i % taps, f = i / taps;
+            vec4 w = vec4(0);
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                if (block * blockSize + f + j * vectors < filters)
+                {
+                    uint k = start + f + j * vectors;
+                    if (dx)
+                    {
+                        uint ry = beginY + tap / cols * sy;
+                        uint rx = beginX + tap % cols * sx;
+                        if (ry < kh && rx < kw)
+                        {
+                            uint index = ((ng % p.groups * channels + c) * filters + k % filters) * kh * kw;
+                            w[j] = weights[VKDNN_INDEX(p.bOffset + index + ry * kw + rx)];
+                        }
+                    }
+                    else
+                    {
+                        w[j] = weights[VKDNN_INDEX(p.bOffset + (k * channels + c) * taps + tap)];
+                    }
+                }
+            }
+            kernel[tap][f] = w;
+        }
+        barrier();
+        [[unroll]] for (uint tap = 0; tap < taps; ++tap)
+        {
+            vec4 w = kernel[tap][lane / 16];
+            uint source = dx ? taps - 1 - tap : tap;
+            uint at = top + source / cols * pitch + source % cols;
+            [[unroll]] for (uint j = 0; j < sites; ++j)
+            {
+                uint offset = j / columns * 4 * stepY * pitch + j % columns * 4 * stepX;
+                sums[j] = fma(vec4(image[at + offset]), w, sums[j]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < sites; ++j)
+    {
+        uint row = oy + (site / 4 + j / columns * 4) * sy;
+        uint col = ox + (site % 4 + j % columns * 4) * sx;
+        if (row >= oh || col >= ow) { continue; }
+        [[unroll]] for (uint i = 0; i < 4; ++i)
+        {
+            uint filterIndex = block * blockSize + lane / 16 + i * vectors;
+            if (filterIndex < filters)
+            {
+                y[VKDNN_INDEX(p.cOffset + ((ng * filters + filterIndex) * oh + row) * ow + col)] = sums[j][i];
+            }
+        }
+    }
+}

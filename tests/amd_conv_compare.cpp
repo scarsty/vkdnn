@@ -317,6 +317,9 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
     {
         float ms;
         VK(hipEventRecord(start, stream));
+        // On Windows HIP can defer the start marker past part of a multi-kernel
+        // MIOpen call. Complete it before submitting the timed window.
+        VK(hipEventSynchronize(start));
         for (int j = 0; j < repeats; j++)
         {
             af();

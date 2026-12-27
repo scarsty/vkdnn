@@ -1,0 +1,160 @@
+#version 450
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x_id = 10) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+#extension GL_EXT_control_flow_attributes : require
+layout(constant_id = 0) const uint width = 1;
+layout(constant_id = 1) const uint height = 1;
+layout(constant_id = 2) const uint ow = 1;
+layout(constant_id = 3) const uint oh = 1;
+layout(constant_id = 4) const uint channels = 1;
+layout(constant_id = 5) const uint filters = 1;
+layout(constant_id = 6) const uint ph = 0;
+layout(constant_id = 7) const uint pw = 0;
+layout(constant_id = 8) const uint batches = 1;
+layout(constant_id = 9) const uint kh = 1;
+const uint kw = 2 * pw + 1;
+const uint waves = gl_WorkGroupSize.x / 64;
+
+const uint area = ow * oh;
+// Unit stride and stride two share a sliding window. Only the latter subsamples the input.
+// Each 64-lane subgroup broadcasts the gradient plane from registers.
+// Each lane slides one filter row across a short plane for eight filters.
+const uint channelBlock = 64 / kh;
+const uint stride = ow == width ? 1u : 2u;
+// Stagger adjacent filter rows across shared memory banks.
+const uint pitch = (width + 2 * pw) | 1u;
+const uint rowStride = oh == height ? 1u : 2u;
+const uint tileLimit = rowStride == 1 ? 64 / ow : 8u;
+const uint tileHeight = oh < tileLimit ? oh : tileLimit;
+const uint tiles = (oh + tileHeight - 1) / tileHeight;
+const uint inputRows = height < 16u ? height : 16u;
+// The large-filter routes reserve enough shared memory for the full input, including both halos.
+const bool fullPlane = kh >= 9;
+const uint stagedRows = stride == 1 ? tileHeight : inputRows;
+const uint rows = (fullPlane ? height : stagedRows) + 2 * ph;
+shared float samples[channelBlock * rows * pitch];
+
+void main()
+{
+    uint lane = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+    uint partitions = p.groups;
+    uint groupCount = channels / p.fc;
+    uint kGroup = filters / groupCount;
+    uint part = gl_WorkGroupID.y % partitions;
+    // The 9x9 routes have a single panel per group. Other routes may need multiple panels.
+    uint panelWidth = kh == 9 ? min(kGroup, waves * 8) : waves * 8;
+    uint firstFilter = gl_WorkGroupID.y / partitions * panelWidth;
+    uint firstChannel = gl_WorkGroupID.x * channelBlock;
+    uint inputBase = firstFilter / kGroup * p.fc + firstChannel;
+    uint row = lane % 64;
+    uint channel = min(row / kh, channelBlock - 1);
+    uint filterLane = lane / 64;
+    precise vec4 sums[2 * kw];
+    [[unroll]] for (uint j = 0; j < 2 * kw; ++j) { sums[j] = vec4(0); }
+    uint end = (part + 1) * batches / partitions;
+    if (pw != 0)
+    {
+        for (uint i = lane; i < channelBlock * rows * pitch; i += gl_WorkGroupSize.x) { samples[i] = 0.0; }
+        barrier();
+    }
+    for (uint n = part * batches / partitions; n < end; ++n)
+    {
+        if (fullPlane)
+        {
+            for (uint i = lane; i < channelBlock * height * width; i += gl_WorkGroupSize.x)
+            {
+                uint channelIndex = i / (height * width);
+                float value = 0;
+                if (firstChannel + channelIndex < p.fc)
+                {
+                    value = x[VKDNN_INDEX(p.aOffset + (n * channels + inputBase) * height * width + i)];
+                }
+                samples[(channelIndex * rows + i / width % height + ph) * pitch + i % width + pw] = value;
+            }
+            barrier();
+        }
+        for (uint tile = 0; tile < tiles; ++tile)
+        {
+            uint offset = tile * tileHeight;
+            if (!fullPlane)
+            {
+                for (uint i = lane; i < channelBlock * rows * width; i += gl_WorkGroupSize.x)
+                {
+                    uint channelIndex = i / (rows * width);
+                    uint inputRow = offset * stride + i / width % rows - ph;
+                    float value = 0;
+                    if (firstChannel + channelIndex < p.fc && inputRow < height)
+                    {
+                        value = x[VKDNN_INDEX(p.aOffset + ((n * channels + inputBase + channelIndex) * height + inputRow) * width + i % width)];
+                    }
+                    samples[i / width * pitch + i % width + pw] = value;
+                }
+            }
+            float cache[8];
+            [[unroll]] for (uint t = 0; t < 8; ++t)
+            {
+                uint filterIndex = firstFilter + filterLane + t * waves;
+                cache[t] = 0.0;
+                if (filterIndex - firstFilter < panelWidth && filterIndex < filters)
+                {
+                    cache[t] = gradient[VKDNN_INDEX(p.bOffset + (n * filters + filterIndex) * area + min(offset * ow + row, area - 1))];
+                }
+            }
+            if (!fullPlane) { barrier(); }
+            uint firstRow = fullPlane ? offset : 0u;
+            for (uint r = 0; r < min(tileHeight, oh - offset); ++r)
+            {
+                uint base = (channel * rows + row % kh + (firstRow + r) * rowStride) * pitch;
+                float values[kw];
+                [[unroll]] for (uint j = 0; j + stride < kw; ++j) { values[j] = samples[base + j]; }
+                [[unroll]] for (uint col = 0; col < ow; ++col)
+                {
+                    if (stride == 2) { values[kw - 2] = samples[base + 2 * col + kw - 2]; }
+                    values[kw - 1] = samples[base + stride * col + kw - 1];
+                    [[unroll]] for (uint h = 0; h < 2; ++h)
+                    {
+                        vec4 g;
+                        [[unroll]] for (uint k = 0; k < 4; ++k)
+                        {
+                            g[k] = subgroupShuffle(cache[h + k * 2], r * ow + col);
+                        }
+                        [[unroll]] for (uint j = 0; j < kw; ++j)
+                        {
+                            sums[h * kw + j] = fma(vec4(values[j]), g, sums[h * kw + j]);
+                        }
+                    }
+                    [[unroll]] for (uint j = 0; j + stride < kw; ++j) { values[j] = values[j + stride]; }
+                }
+            }
+            if (!fullPlane) { barrier(); }
+        }
+        if (fullPlane) { barrier(); }
+    }
+    if (row < channelBlock * kh && firstChannel + channel < p.fc)
+    {
+        [[unroll]] for (uint k = 0; k < 8; ++k)
+        {
+            uint f = firstFilter + filterLane + k * waves;
+            if (f - firstFilter >= panelWidth || f >= filters) { continue; }
+            uint base = part * p.count + ((f * p.fc + firstChannel + channel) * kh + row % kh) * kw;
+            [[unroll]] for (uint j = 0; j < kw; ++j) { y[VKDNN_INDEX(base + j)] = sums[(k % 2) * kw + j][k / 2]; }
+        }
+    }
+}
