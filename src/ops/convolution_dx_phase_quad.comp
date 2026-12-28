@@ -1,0 +1,116 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Filter { float weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float dx[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+#extension GL_EXT_control_flow_attributes : require
+layout(constant_id = 0) const uint width = 1;
+layout(constant_id = 1) const uint height = 1;
+layout(constant_id = 2) const uint ow = 1;
+layout(constant_id = 3) const uint oh = 1;
+layout(constant_id = 4) const uint channels = 1;
+layout(constant_id = 5) const uint filters = 1;
+layout(constant_id = 6) const uint strideY = 1;
+layout(constant_id = 7) const uint strideX = 1;
+layout(constant_id = 8) const uint operation = CONV_OP_DIRECT;
+layout(constant_id = 9) const uint kh = 1;
+layout(constant_id = 10) const uint kw = 1;
+
+const uint panel = 16;
+const uint cols = (width + 1) / 2;
+const uint plane = cols * ((height + 1) / 2);
+// Constant tap parities let the compiler remove the unused edge taps.
+void accumulate(uint ry, uint rx, uint row, uint col, uint n, out vec4 acc[panel])
+{
+    [[unroll]] for (uint j = 0; j < panel; j++)
+    {
+        acc[j] = vec4(0);
+    }
+    const uint step = filters * oh * ow;
+    for (uint k = 0; k < filters; k++)
+    {
+        [[unroll]] for (uint i = 0; i < (kh + 1) / 2; i++)
+        {
+            [[unroll]] for (uint t = 0; t < (kw + 1) / 2; t++)
+            {
+                uint r = 2 * i + ry, s = 2 * t + rx;
+                if (r >= kh || s >= kw)
+                {
+                    continue;
+                }
+                uint yy = (row + p.ph - r) / 2, xx = (col + p.pw - s) / 2;
+                vec4 a = vec4(0);
+                if (yy < oh && xx < ow)
+                {
+                    uint off = p.bOffset + ((n * filters + k) * oh + yy) * ow + xx;
+                    a = vec4(dy[VKDNN_INDEX(off)], dy[VKDNN_INDEX(off + step)], dy[VKDNN_INDEX(off + 2 * step)], dy[VKDNN_INDEX(off + 3 * step)]);
+                }
+                [[unroll]] for (uint j = 0; j < panel; j++)
+                {
+                    uint addr = p.aOffset + ((k * channels + j) * kh + r) * kw + s;
+                    acc[j] = fma(a, vec4(weights[VKDNN_INDEX(addr)]), acc[j]);
+                }
+            }
+        }
+    }
+}
+void main()
+{
+    uint phase = gl_WorkGroupID.x % 4, site = gl_WorkGroupID.x / 4 * gl_WorkGroupSize.x + gl_LocalInvocationIndex;
+    uint n = site / plane * 4;
+    if (n >= p.n)
+    {
+        return;
+    }
+    site %= plane;
+    uint row = site / cols * 2 + phase / 2, col = site % cols * 2 + phase % 2;
+    if (row >= height || col >= width)
+    {
+        return;
+    }
+    precise vec4 acc[panel];
+    if ((row + p.ph) % 2 == 0)
+    {
+        if ((col + p.pw) % 2 == 0)
+        {
+            accumulate(0, 0, row, col, n, acc);
+        }
+        else
+        {
+            accumulate(0, 1, row, col, n, acc);
+        }
+    }
+    else
+    {
+        if ((col + p.pw) % 2 == 0)
+        {
+            accumulate(1, 0, row, col, n, acc);
+        }
+        else
+        {
+            accumulate(1, 1, row, col, n, acc);
+        }
+    }
+    [[unroll]] for (uint j = 0; j < panel; j++)
+    {
+        uint dst = p.cOffset + ((n * channels + j) * height + row) * width + col;
+        [[unroll]] for (uint b = 0; b < 4; b++)
+        {
+            dx[VKDNN_INDEX(dst + b * channels * height * width)] = acc[j][b];
+        }
+    }
+}

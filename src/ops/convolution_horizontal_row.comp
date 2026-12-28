@@ -1,0 +1,92 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weights { float weights[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+#extension GL_EXT_control_flow_attributes : require
+layout(constant_id = 0) const uint width = 1;
+layout(constant_id = 1) const uint height = 1;
+layout(constant_id = 2) const uint ow = 1;
+layout(constant_id = 3) const uint oh = 1;
+layout(constant_id = 4) const uint channels = 1;
+layout(constant_id = 5) const uint filters = 1;
+layout(constant_id = 6) const uint strideY = 1;
+layout(constant_id = 7) const uint strideX = 1;
+layout(constant_id = 8) const uint operation = CONV_OP_DIRECT;
+layout(constant_id = 9) const uint kh = 1;
+layout(constant_id = 10) const uint kw = 1;
+
+// One group shares a padded input row. Each lane accumulates six positions
+// for seven filters and reads the weights directly through the cache.
+const uint lanesPerRow = 8;
+const uint sites = 6;
+const uint outputs = 7;
+const uint filterStride = gl_WorkGroupSize.x / lanesPerRow;
+const uint footprint = (sites * lanesPerRow - 1) * strideX + kw;
+shared float samples[footprint];
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint row = gl_WorkGroupID.x;
+    uint n = gl_WorkGroupID.y;
+    uint col = lane % lanesPerRow;
+    uint f = lane / lanesPerRow;
+    precise float sum[sites][outputs];
+    [[unroll]] for (uint i = 0; i < sites; ++i)
+    {
+        [[unroll]] for (uint j = 0; j < outputs; ++j) { sum[i][j] = 0.0; }
+    }
+    for (uint c = 0; c < channels; ++c)
+    {
+        if (lane < footprint)
+        {
+            uint x1 = lane - p.pw;
+            float value = 0;
+            if (x1 < width) { value = x[VKDNN_INDEX(p.aOffset + ((n * channels + c) * height + row) * width + x1)]; }
+            samples[lane] = value;
+        }
+        barrier();
+        [[unroll]] for (uint t = 0; t < kw; ++t)
+        {
+            [[unroll]] for (uint j = 0; j < outputs; ++j)
+            {
+                uint filterIndex = f + j * filterStride;
+                float weight = 0;
+                if (filterIndex < filters) { weight = weights[VKDNN_INDEX(p.bOffset + (filterIndex * channels + c) * kw + t)]; }
+                [[unroll]] for (uint i = 0; i < sites; ++i)
+                {
+                    sum[i][j] = fma(samples[(col + i * lanesPerRow) * strideX + t], weight, sum[i][j]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint i = 0; i < sites; ++i)
+    {
+        uint x1 = col + i * lanesPerRow;
+        if (x1 >= ow) { continue; }
+        [[unroll]] for (uint j = 0; j < outputs; ++j)
+        {
+            uint filterIndex = f + j * filterStride;
+            if (filterIndex < filters)
+            {
+                y[VKDNN_INDEX(p.cOffset + ((n * filters + filterIndex) * oh + row) * ow + x1)] = sum[i][j];
+            }
+        }
+    }
+}

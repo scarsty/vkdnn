@@ -14,7 +14,7 @@ Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS
 
 Both GPUs used the convolution shape list in [conv1000.csv](tests/conv1000.csv) across all three directions. The RTX 5090 ran both β=0 (overwrite) and β=1 (accumulate) for every shape, totaling 6,000 cases. For the RX 7900 XTX table, all 1,000 shapes with β=0 in all three directions are counted, totaling 3,000 cases. The AMD run used only β=0 because MIOpen 3.6.1 supports only β=0 for 2D convolution.
 
-Each case must pass numerical checks in all three rounds. A case passes when the median of its three time ratios is at most 1.10. The worst ratio is the largest such median among numerically valid cases in the row. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
+Each case must pass numerical checks in all three rounds. Each of the three time ratios must be at most 1.10 for a case to pass. The worst ratio is the largest per-case median among numerically valid cases in the row. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
 
 The [matrix suite](tests/matrix.csv) covers 1,000 cases, with 300 MM, 300 BMM and 400 AddMM cases. In [other.csv](tests/other.csv), `group` matches the table rows and `suite` identifies 888 base cases (`base`), 95 training helpers (`training_helpers`) and 145 network and training cases (`network`).
 
@@ -24,20 +24,20 @@ The [matrix suite](tests/matrix.csv) covers 1,000 cases, with 300 MM, 300 BMM an
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward | 2000 | 1911 | 95.6% | 1790 (89.5%) | 1.401× |
-| Convolution input gradient (dX) | 2000 | 1967 | 98.4% | 1919 (96.0%) | 1.340× |
-| Convolution weight gradient (dW) | 2000 | 1875 | 93.8% | 1688 (84.4%) | 1.408× |
-| **Convolution total** | **6000** | **5753** | **95.9%** | **5397 (90.0%)** | **1.408×** |
-| Shapes passing all three directions (β=0 and β=1) | 1000 | 872 | 87.2% | 741 (74.1%) | 1.408× |
+| Convolution forward | 2000 | 1888 | 94.4% | 1790 (89.5%) | 1.401× |
+| Convolution input gradient (dX) | 2000 | 1953 | 97.7% | 1919 (96.0%) | 1.340× |
+| Convolution weight gradient (dW) | 2000 | 1841 | 92.1% | 1688 (84.4%) | 1.408× |
+| **Convolution total** | **6000** | **5682** | **94.7%** | **5397 (90.0%)** | **1.408×** |
+| Shapes passing all three directions (β=0 and β=1) | 1000 | 842 | 84.2% | 741 (74.1%) | 1.408× |
 
 #### Matrix multiplication
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| MM | 300 | 283 | 94.3% | 255 (85.0%) | 1.39× |
-| BMM | 300 | 287 | 95.7% | 244 (81.3%) | 1.30× |
-| AddMM | 400 | 373 | 93.3% | 277 (69.3%) | 1.32× |
-| **Matrix multiplication total** | **1000** | **943** | **94.3%** | **776 (77.6%)** | **1.39×** |
+| MM | 300 | 276 | 92.0% | 255 (85.0%) | 1.39× |
+| BMM | 300 | 271 | 90.3% | 244 (81.3%) | 1.30× |
+| AddMM | 400 | 357 | 89.3% | 277 (69.3%) | 1.32× |
+| **Matrix multiplication total** | **1000** | **904** | **90.4%** | **776 (77.6%)** | **1.39×** |
 
 #### Other operators
 
@@ -72,20 +72,20 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward (β=0) | 1000 | 792 | 79.2% | 703 (70.3%) | 3.55× |
-| Convolution input gradient (dX, β=0) | 1000 | 825 | 82.5% | 762 (76.2%) | 2.81× |
-| Convolution weight gradient (dW, β=0) | 1000 | 885 | 88.5% | 860 (86.0%) | 3.66× |
-| **Convolution total** | **3000** | **2502** | **83.4%** | **2325 (77.5%)** | **3.66×** |
-| Shapes passing all three directions (β=0) | 1000 | 708 | 70.8% | 604 (60.4%) | 3.66× |
+| Convolution forward (β=0) | 1000 | 799 | 79.9% | 768 (76.8%) | 1.89× |
+| Convolution input gradient (dX, β=0) | 1000 | 857 | 85.7% | 829 (82.9%) | 1.92× |
+| Convolution weight gradient (dW, β=0) | 1000 | 935 | 93.5% | 926 (92.6%) | 1.89× |
+| **Convolution total** | **3000** | **2591** | **86.4%** | **2523 (84.1%)** | **1.92×** |
+| Shapes passing all three directions (β=0) | 1000 | 734 | 73.4% | 701 (70.1%) | 1.92× |
 
 #### Matrix multiplication
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| MM | 300 | 277 | 92.3% | 248 (82.7%) | 1.30× |
-| BMM | 300 | 277 | 92.3% | 236 (78.7%) | 1.34× |
-| AddMM | 400 | 366 | 91.5% | 325 (81.3%) | 1.30× |
-| **Matrix multiplication total** | **1000** | **920** | **92.0%** | **809 (80.9%)** | **1.34×** |
+| MM | 300 | 271 | 90.3% | 248 (82.7%) | 1.30× |
+| BMM | 300 | 264 | 88.0% | 236 (78.7%) | 1.34× |
+| AddMM | 400 | 358 | 89.5% | 325 (81.3%) | 1.30× |
+| **Matrix multiplication total** | **1000** | **893** | **89.3%** | **809 (80.9%)** | **1.34×** |
 
 #### Other operators
 
@@ -94,7 +94,7 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 | Pooling (MIOpen) | 102 | 102 | 100.0% | 99 (97.1%) | 1.01× |
 | Softmax (MIOpen) | 122 | 119 | 97.5% | 118 (96.7%) | 1.01× |
 | Normalization | 76 | 76 | 100.0% | 76 (100.0%) | 0.86× |
-| Activation | 444 | 443 | 99.8% | 435 (98.0%) | 1.11× |
+| Activation | 444 | 441 | 99.3% | 435 (98.0%) | 1.11× |
 | Tensor concatenation | 26 | 26 | 100.0% | 26 (100.0%) | 0.94× |
 | Tensor transforms | 76 | 76 | 100.0% | 76 (100.0%) | 0.94× |
 | Elementwise operations | 42 | 42 | 100.0% | 42 (100.0%) | 0.86× |
@@ -106,7 +106,7 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 | Dropout | 8 | 8 | 100.0% | 8 (100.0%) | 0.85× |
 | Losses | 13 | 13 | 100.0% | 13 (100.0%) | 0.37× |
 | Training utilities | 14 | 14 | 100.0% | 14 (100.0%) | 0.60× |
-| **Other total** | **1128** | **1122** | **99.5%** | **1109 (98.3%)** | **1.58×** |
+| **Other total** | **1128** | **1120** | **99.3%** | **1109 (98.3%)** | **1.58×** |
 
 Pooling and Softmax (including LogSoftmax) use MIOpen directly. The remaining 904 cases use PyTorch ROCm.
 

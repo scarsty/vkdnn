@@ -47,6 +47,9 @@ uint pairWeight(uint ic, uint oc, uint tap)
 }
 #else
 const uint outputSide = 2;
+#ifdef WINOGRAD_TRIPLETS
+const uint spacing = 1;
+#endif
 vec4 G(vec3 v) { return vec4(v.x, (v.x + v.y + v.z) * .5, (v.x - v.y + v.z) * .5, v.z); }
 vec2 H(vec4 v) { return vec2(v.x + v.y + v.z, v.y - v.z - v.w); }
 #endif
@@ -54,7 +57,7 @@ vec2 H(vec4 v) { return vec2(v.x + v.y + v.z, v.y - v.z - v.w); }
 float directValue(uint b, uint outCh, uint row, uint column)
 {
     precise float t = 0;
-#ifdef WINOGRAD_PAIRS
+#if defined(WINOGRAD_PAIRS) || defined(WINOGRAD_TRIPLETS)
     [[dont_unroll]] for (uint ic = 0; ic < p.fc; ic++)
     {
         [[dont_unroll]] for (uint tap = 0; tap < p.kh * p.kw; tap++)
@@ -70,7 +73,11 @@ float directValue(uint b, uint outCh, uint row, uint column)
 #endif
             if (yy < p.h && xx < p.w)
             {
+#ifdef WINOGRAD_TRIPLETS
+                uint at = (outCh * p.fc + ic) * p.kh * p.kw + tap;
+#else
                 uint at = pairWeight(ic, outCh, tap);
+#endif
 #ifdef WINOGRAD_GROUPED_PAIRS
                 at += b % p.groups * p.fc * p.k * p.kh * p.kw;
 #endif
@@ -121,7 +128,11 @@ void main()
         }
         if (isnan(sum) || isinf(sum))
         {
+#ifdef WINOGRAD_GROUPED_PAIRS
+            sum = directValue(pos / (p.k * p.ow * p.oh), pos / (p.ow * p.oh) % p.k, pos / p.ow % p.oh, pos % p.ow);
+#else
             sum = directValue(pos / (p.k * p.w * p.h), pos / (p.w * p.h) % p.k, pos / p.w % p.h, pos % p.w);
+#endif
         }
         precise float val = p.alpha * sum;
         if (p.beta != 0)
@@ -136,7 +147,16 @@ void main()
         uint id = gl_WorkGroupID.x * 256 + l;
         uint inputCh = id / (blocks * width), outCh = id % (blocks * width);
         uint stride = ((p.c + 7) / 8) * 8, group = 0;
+#ifdef WINOGRAD_GROUPED_PAIRS
+        // Keep eight adjacent channels of a single filter panel together.
+        if (path == NARROW_PATH_FILTER)
+        {
+            inputCh = id / (blocks * width * 8) * 8 + id / width % 8;
+            outCh = id / (width * 8) % blocks * width + id % width;
+        }
+#else
         if (path == NARROW_PATH_GROUP_FILTER)
+#endif
         {
             group = inputCh / stride;
             inputCh %= stride;
@@ -189,12 +209,23 @@ void main()
             vec3 v = vec3(0);
             [[unroll]] for (uint i = 0; i < 3; i++)
             {
+#ifdef WINOGRAD_TRIPLETS
+                // Four disjoint subfilters contribute to each 2x2 output tile.
+                uint block = inputCh / p.fc;
+                uint y = block / 2 * 3 + j, x = block % 2 * 3 + i;
+                if (outCh < p.k && inputCh < p.c && y < p.kh && x < p.kw)
+                {
+                    uint address = ((outCh * p.fc + inputCh % p.fc) * p.kh + y) * p.kw + x;
+                    v[i] = w[VKDNN_INDEX(p.bOffset + address)];
+                }
+#else
                 uint tap = j * 3 + i;
                 if (outCh < p.k && inputCh < p.c)
                 {
                     uint address = p.nan == WINOGRAD_WEIGHTS_DX ? (inputCh * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + inputCh) * 9 + tap;
                     v[i] = w[VKDNN_INDEX(p.bOffset + group * p.c * p.k * 9 + address)];
                 }
+#endif
             }
             tmp[j] = G(v);
         }
@@ -225,24 +256,33 @@ void main()
         }
         return;
     }
+#ifdef WINOGRAD_GROUPED_PAIRS
+    const bool fullTile = false;
+#else
+    const bool fullTile = !slim && path != NARROW_PATH_GROUP_FORWARD;
+#endif
     uint stepX = slim ? p.dw : 1, stepY = slim ? p.dh : 1;
     uint b = gl_WorkGroupID.y / blocks, oc = gl_WorkGroupID.y % blocks;
     uint slice = 0, step = 8;
     if (path == NARROW_PATH_SLICED)
     {
+#ifdef WINOGRAD_GROUPED_PAIRS
+        slice = b / p.groups;
+        b %= p.groups;
+#else
         slice = b / p.n;
         b %= p.n;
+#endif
         step = 8 * p.sh;
     }
     uint tile = gl_WorkGroupID.x * 32 + l % 32;
     uint tx = 0, ty = 0;
-    if (!slim && path != NARROW_PATH_GROUP_FORWARD)
+    if (fullTile)
     {
         tx = gl_WorkGroupID.x % (p.w / 16) * 16;
         ty = gl_WorkGroupID.x / (p.w / 16) * 8;
     }
     uint s = l % 32, dx = tx + s % 8 * 2, dy = ty + s / 8 * 2;
-    // Each group of 16 lanes multiplies one transform component.
     if (path == NARROW_PATH_GROUP_FORWARD)
     {
 #ifdef VKDNN_STREAM_FILTER
@@ -269,8 +309,8 @@ void main()
     dx = tile % across * 6 + (p.pw - phase % spacing) % spacing;
     dy = tile / across * 6 + (p.ph - phase / spacing) % spacing;
 #elif defined(WINOGRAD_SAMPLED) || defined(WINOGRAD_PACKED)
-    uint across = (p.ow + 2) / 3;
-    uint tilesPerImage = across * ((p.oh + 2) / 3);
+    uint across = (p.ow + outputSide - 1) / outputSide;
+    uint tilesPerImage = across * ((p.oh + outputSide - 1) / outputSide);
     uint imageIndex = tile / tilesPerImage;
 #ifdef WINOGRAD_GROUPED_PAIRS
     b += min(imageIndex, p.n - 1) * p.groups;
@@ -278,17 +318,19 @@ void main()
     b = min(imageIndex, p.n - 1);
 #endif
     tile = imageIndex < p.n ? tile % tilesPerImage : tilesPerImage;
-    dx = tile % across * 3;
-    dy = tile / across * 3;
+    dx = tile % across * outputSide;
+    dy = tile / across * outputSide;
 #endif
     uint part = l / 16, r = l % 4, col = l / 4 % 4;
     if (slim)
     {
+#ifndef WINOGRAD_GROUPED_PAIRS
         // Each transform stays within one residue class on both dilated axes.
         uint pitch = (p.w + 2 * p.dw - 1) / (2 * p.dw) * p.dw;
         uint sx = tile % pitch, sy = tile / pitch;
         dx = sx / p.dw * 2 * p.dw + sx % p.dw;
         dy = sy / p.dh * 2 * p.dh + sy % p.dh;
+#endif
         r = l % 8;
         col = l / 8 % 2;
     }
@@ -354,9 +396,16 @@ void main()
             [[unroll]] for (uint i = 0; i < 4; i++)
             {
                 uint xx = dx + i * stepX - p.pw;
+#ifdef WINOGRAD_TRIPLETS
+                uint yy = row + ic / p.fc / 2 * 3;
+                xx += ic / p.fc % 2 * 3;
+                uint safe = ((b * p.fc + ic % p.fc) * p.h + min(yy, p.h - 1)) * p.w + min(xx, p.w - 1);
+#else
+                uint yy = row;
                 uint safe = ((b * p.c + min(ic, p.c - 1)) * p.h + min(row, p.h - 1)) * p.w + min(xx, p.w - 1);
+#endif
                 float sampleVal = src[VKDNN_INDEX(p.aOffset + safe)];
-                v[i] = ic < p.c && row < p.h && xx < p.w ? sampleVal : 0;
+                v[i] = ic < p.c && yy < p.h && xx < p.w ? sampleVal : 0;
             }
             tmp[j] = F(v);
         }
@@ -392,7 +441,12 @@ void main()
             [[unroll]] for (uint q = 0; q < 2; q++)
             {
                 uint z = l + q * 256;
-                vec4 fil = weight[VKDNN_INDEX(((base + z / 64) * blocks + oc) * 64 + z % 64)];
+                uint inputCh = base + z / 64;
+#ifdef WINOGRAD_GROUPED_PAIRS
+                // Packed images retain the group index even across an image boundary.
+                inputCh += b % p.groups * ((p.c + 7) / 8 * 8);
+#endif
+                vec4 fil = weight[VKDNN_INDEX((inputCh * blocks + oc) * 64 + z % 64)];
                 [[unroll]] for (uint i = 0; i < 4; i++)
                 {
                     buf[4096 + (z / 16 % 4 * 4 + i) * 128 + z / 64 * 16 + (z % 16 ^ (i * 2))] = fil[i];
@@ -422,7 +476,11 @@ void main()
             uint aBase = part * 256u + r * 8u;
 #ifdef VKDNN_STREAM_FILTER
             // Limit the number of live coefficients and skip unused half panels.
-            [[dont_unroll]] for (uint chunk = 0; chunk < min(8u, p.c - base); chunk += 4)
+            uint activeChannels = min(8u, p.c - base);
+#ifdef WINOGRAD_GROUPED_PAIRS
+            if (path == NARROW_PATH_SLICED) { activeChannels = 8u; }
+#endif
+            [[dont_unroll]] for (uint chunk = 0; chunk < activeChannels; chunk += 4)
             [[unroll]] for (uint t = 0; t < 4; t++)
             {
                 uint k = chunk + t;
@@ -554,7 +612,7 @@ void main()
                 [[unroll]] for (uint i = 0; i < outputSide; i++)
                 {
                     uint addr = p.cOffset + ((b * p.k + outCh) * p.oh + dy + j * stepY) * p.ow + dx + i * stepX;
-                    if (outCh < p.k && ((!slim && path != NARROW_PATH_GROUP_FORWARD) || (dx + i * stepX < p.ow && dy + j * stepY < p.oh)))
+                    if (outCh < p.k && (fullTile || (dx + i * stepX < p.ow && dy + j * stepY < p.oh)))
                     {
                         if (path == NARROW_PATH_SLICED)
                         {

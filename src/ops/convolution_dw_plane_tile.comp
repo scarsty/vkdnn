@@ -38,12 +38,87 @@ const uint rows = (taps + 15) / 16;
 const uint planes = area <= 80 ? 2 : 1;
 shared float imageData[planes * paddedSize];
 const uint span = area > 80 ? 64 : area;
-shared float gradTile[32][span];
+const bool groupedStrip = area > 144;
+shared float gradTile[groupedStrip ? 36 : 32][groupedStrip ? ow : span];
+
+// Reuse one input plane across all filters of a small group. A single
+// gradient row per iteration keeps the inner loop free of spatial division.
+void groupedRows()
+{
+    precise float tail[rows];
+    [[unroll]] for (uint i = 0; i < rows; i++) { tail[i] = 0; }
+    uint lane = gl_LocalInvocationIndex;
+    uint channel = gl_WorkGroupID.x;
+    uint part = gl_WorkGroupID.y % p.groups;
+    uint count = filters / (channels / p.fc);
+    uint start = channel / p.fc * count;
+    uint first = part * batches / p.groups, end = (part + 1) * batches / p.groups;
+    uint r = lane % 16, c = lane / 16;
+    precise vec4 sums[rows];
+    [[unroll]] for (uint j = 0; j < rows; ++j)
+    {
+        sums[j] = vec4(0);
+    }
+    for (uint n = first; n < end; ++n)
+    {
+        for (uint i = lane; i < paddedSize; i += 128)
+        {
+            imageData[i] = x[VKDNN_INDEX(p.aOffset + (n * channels + channel) * paddedSize + i)];
+        }
+        for (uint base = 0; base < area; base += ow)
+        {
+            for (uint i = lane; i < 36 * ow; i += 128)
+            {
+                uint f = start + i / ow;
+                float g = 0;
+                if (f < start + count)
+                {
+                    g = gradient[VKDNN_INDEX(p.bOffset + (n * filters + f) * area + base + i % ow)];
+                }
+                gradTile[i / ow][i % ow] = g;
+            }
+            barrier();
+            [[unroll]] for (uint site = 0; site < ow; ++site)
+            {
+                uint origin = (base / ow) * 2 * pitch + site * 2;
+                float extra = gradTile[(c % 4) + 32][site];
+                vec4 g = vec4(gradTile[c][site], gradTile[c + 8][site], gradTile[c + 16][site], gradTile[c + 24][site]);
+                [[unroll]] for (uint j = 0; j < rows; ++j)
+                {
+                    uint tap = min(r + j * 16, taps - 1);
+                    float v = imageData[origin + tap / kw * pitch + tap % kw];
+                    sums[j] = fma(vec4(v), g, sums[j]);
+                    tail[j] = fma(v, extra, tail[j]);
+                }
+            }
+            barrier();
+        }
+    }
+    [[unroll]] for (uint j = 0; j < rows; ++j)
+    {
+        uint tap = r + j * 16;
+        [[unroll]] for (uint i = 0; i < 5; ++i)
+        {
+            uint f = start + c + 8 * i;
+            if (tap < taps && f < start + count)
+            {
+                float value = tail[j];
+                if (i < 4) { value = sums[j][i]; }
+                y[VKDNN_INDEX(part * p.count + (f * p.fc + channel % p.fc) * taps + tap)] = value;
+            }
+        }
+    }
+}
 
 // Stage an entire short plane once. Each lane owns one residue class
 // of filter taps and four output channels over a contiguous batch slice.
 void main()
 {
+    if (groupedStrip)
+    {
+        groupedRows();
+        return;
+    }
     uint lane = gl_LocalInvocationIndex;
     uint channel = gl_WorkGroupID.x * planes;
     uint part = gl_WorkGroupID.y % p.groups;

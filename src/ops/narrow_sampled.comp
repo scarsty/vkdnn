@@ -5,6 +5,7 @@
 #define VKDNN_STREAM_FILTER
 #define WINOGRAD_PAIRS
 #define WINOGRAD_SAMPLED
+#define WINOGRAD_GROUPED_PAIRS
 #define SLIM_TILE false
 #include "narrow_fused.glsl"
 #include "shader_constants.h"
