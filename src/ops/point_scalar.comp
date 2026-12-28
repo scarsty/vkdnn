@@ -1043,8 +1043,8 @@ void main()
     const uint patchHeight = (fixedGroupDepth & 15) + 1;
     const uint patchWidth = ((fixedGroupDepth >> 4) & 15) + 1;
     const uint patchSize = patchHeight * patchWidth;
-    uvec4 origins;
-    if (batchForward && validWindow)
+    uvec4 origins, rows, inputCols;
+    if (batchForward && (validWindow || maskedWindow))
     {
         [[unroll]] for (uint l = 0; l < 4; ++l)
         {
@@ -1052,6 +1052,8 @@ void main()
             uint image = site / area * groupCount + groupIndex;
             uint row = site % area / fixedOutputWidth * fixedStride;
             uint col = site % fixedOutputWidth * (fixedGroupDepth >> 16);
+            rows[l] = row - padY;
+            inputCols[l] = col - padX;
             origins[l] = p.aOffset + ((image * (fixedChannels / patchSize)) * fixedInputHeight + row) * fixedInputWidth + col;
         }
     }
@@ -1083,6 +1085,19 @@ void main()
                             uint channel = (base + k) / patchSize;
                             uint at = (channel * fixedInputHeight + tap / patchWidth) * fixedInputWidth + tap % patchWidth;
                             [[unroll]] for (uint l = 0; l < 4; ++l) { v[l] = x[VKDNN_INDEX(origins[l] + at)]; }
+                        }
+                        else if (batchForward && maskedWindow)
+                        {
+                            uint tap = (base + k) % patchSize;
+                            uint channel = (base + k) / patchSize;
+                            uint at = (channel * fixedInputHeight + tap / patchWidth) * fixedInputWidth + tap % patchWidth;
+                            [[unroll]] for (uint l = 0; l < 4; ++l)
+                            {
+                                bool ok = rows[l] + tap / patchWidth < fixedInputHeight && inputCols[l] + tap % patchWidth < fixedInputWidth;
+                                uint offset = origins[l] + at - padY * fixedInputWidth - padX;
+                                uint safeOffset = ok ? offset : p.aOffset;
+                                v[l] = ok ? x[VKDNN_INDEX(safeOffset)] : 0;
+                            }
                         }
                         else if (batchForward)
                         {

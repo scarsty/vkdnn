@@ -30,8 +30,41 @@ layout(constant_id = 8) const uint operation = CONV_OP_DIRECT;
 layout(constant_id = 9) const uint kh = 1;
 layout(constant_id = 10) const uint kw = 1;
 
+void validRowQuad()
+{
+    uint site = gl_WorkGroupID.y * gl_WorkGroupSize.x + gl_LocalInvocationIndex;
+    uint n = site / (ow / 4 * oh);
+    if (n >= p.n) { return; }
+    uint l = site * 4 % (ow * oh), row = l / ow, col = l % ow;
+    uint k = gl_WorkGroupID.x * 8, group = k / filters;
+    precise vec4 acc[8];
+    [[unroll]] for (uint j = 0; j < 8; j++) { acc[j] = vec4(0); }
+    for (uint c = 0; c < channels; c++)
+    {
+        [[unroll]] for (uint t = 0; t < 25; t++)
+        {
+            uint off = p.aOffset + (((n * p.groups + group) * channels + c) * height + row + t / 5) * width + col + t % 5;
+            vec4 a = vec4(x[VKDNN_INDEX(off)], x[VKDNN_INDEX(off + 1)], x[VKDNN_INDEX(off + 2)], x[VKDNN_INDEX(off + 3)]);
+            [[unroll]] for (uint j = 0; j < 8; j++)
+            {
+                acc[j] = fma(a, vec4(weights[VKDNN_INDEX(p.bOffset + ((k + j) * channels + c) * 25 + t)]), acc[j]);
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 8; j++)
+    {
+        uint dst = p.cOffset + (n * p.k + k + j) * oh * ow + l;
+        [[unroll]] for (uint b = 0; b < 4; b++) { y[VKDNN_INDEX(dst + b)] = acc[j][b]; }
+    }
+}
+
 void main()
 {
+    if (strideX == 1 && strideY == 1 && filters == 32 && ow % 4 == 0)
+    {
+        validRowQuad();
+        return;
+    }
     uint l = gl_LocalInvocationIndex, k = gl_WorkGroupID.x * 16, n = gl_WorkGroupID.y * 2;
     // Small valid planes share a workgroup across image pairs. Each filter
     // panel stays inside a single group, even when a wave crosses a plane.
@@ -40,6 +73,12 @@ void main()
         l += gl_WorkGroupID.y * gl_WorkGroupSize.x;
         n = l / (ow * oh) * 2;
         l %= ow * oh;
+    }
+    else if (ow % 2 == 0)
+    {
+        if (l >= oh * ow) { return; }
+        n += l / (oh * ow / 2);
+        l = l * 2 % (ow * oh);
     }
     if (n >= p.n || l >= oh * ow) { return; }
     uint row = l / ow, col = l % ow;
@@ -56,7 +95,13 @@ void main()
         {
             uint r = row * strideY + t / 5 - pad, s = col * strideX + t % 5 - pad;
             vec2 a = vec2(0);
-            if (r < height && s < width)
+            if (strideX == 2 && ow % 2 == 0)
+            {
+                uint off = p.aOffset + ((n * channels + c) * height + r) * width;
+                if (r < height && s < width) { a.x = x[VKDNN_INDEX(off + s)]; }
+                if (r < height && s + 2 < width) { a.y = x[VKDNN_INDEX(off + s + 2)]; }
+            }
+            else if (r < height && s < width)
             {
                 uint off = p.aOffset + (((n * p.groups + group) * channels + c) * height + r) * width + s;
                 a = vec2(x[VKDNN_INDEX(off)], x[VKDNN_INDEX(off + p.c * height * width)]);
@@ -71,6 +116,6 @@ void main()
     {
         uint dst = p.cOffset + (n * p.k + k + j) * oh * ow + l;
         y[VKDNN_INDEX(dst)] = acc[j].x;
-        y[VKDNN_INDEX(dst + p.k * oh * ow)] = acc[j].y;
+        y[VKDNN_INDEX(dst + ((strideX == 2 && ow % 2 == 0) ? 1 : p.k * oh * ow))] = acc[j].y;
     }
 }

@@ -13,7 +13,7 @@ layout(binding = 2, std430) buffer Output { float outputValue[]; };
 
 layout(push_constant) uniform Parameters
 {
-    uint area, channels, outputs, batches;
+    uint area, channels, outputs, batchOrGroupCount;
     uint srcOffset, weightOffset, dstOffset;
     float alpha, beta;
 }
@@ -29,14 +29,17 @@ void shortPanel()
     uint panel = gl_WorkGroupID.y;
     uint channel = panel * 8 % p.channels;
     uint batch = panel * 8 / p.channels;
+    // Short panels store the group count in the fourth push constant.
+    uint group = batch % p.batchOrGroupCount;
     precise float sums[8];
     [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = 0; }
-    [[unroll]] for (uint k = 0; k < 16; ++k)
+    [[unroll]] for (uint k = 0; k < 24; ++k)
     {
-        float value = gradient[VKDNN_INDEX(p.weightOffset + (batch * 16 + k) * p.area + pos)];
+        if (k >= p.outputs) { break; }
+        float value = gradient[VKDNN_INDEX(p.weightOffset + (batch * p.outputs + k) * p.area + pos)];
         [[unroll]] for (uint j = 0; j < 8; ++j)
         {
-            float weight = filterData[VKDNN_INDEX(p.srcOffset + k * p.channels + channel + j)];
+            float weight = filterData[VKDNN_INDEX(p.srcOffset + (group * p.outputs + k) * p.channels + channel + j)];
             sums[j] = fma(value, weight, sums[j]);
         }
     }
@@ -48,7 +51,7 @@ void shortPanel()
 
 void main()
 {
-    if (p.outputs == 16)
+    if (p.outputs < 32)
     {
         shortPanel();
         return;
@@ -57,7 +60,7 @@ void main()
     uint spatialTile = gl_WorkGroupID.x;
     uint channelTile = gl_WorkGroupID.y % ((p.channels + 31u) / 32u);
     uint batch = gl_WorkGroupID.y / ((p.channels + 31u) / 32u);
-    if (batch >= p.batches) { return; }
+    if (batch >= p.batchOrGroupCount) { return; }
 
     uint spatial = spatialTile * 64u;
     uint channel = channelTile * 32u;

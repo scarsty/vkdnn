@@ -52,10 +52,63 @@ const uint footprint = pitch * (7 * stepY + rows);
 shared float image[footprint];
 shared vec4 kernel[taps][vectors];
 
+#ifndef WIDE_DX_TILE
+
+const bool smallBand = !dx && kh == 8 && kw == 8 && channels <= 2 && strideX == 2 && strideY == 2 && filters >= 16 && filters <= 24 && ow <= 13 && oh <= 13;
+// Pad each 32-sample row by one to avoid shared memory bank conflicts.
+const uint bandPitch = 33;
+shared float band[smallBand ? 32 * bandPitch : 1];
+void groupedBand()
+{
+    uint lane = gl_LocalInvocationIndex, ng = gl_WorkGroupID.y;
+    uint group = ng % p.groups;
+    precise vec2 sums[smallBand ? filters : 1];
+    for (uint k = 0; k < filters; ++k) { sums[k] = vec2(0); }
+    for (uint c = 0; c < channels; ++c)
+    {
+        for (uint i = lane; i < 1024; i += gl_WorkGroupSize.x)
+        {
+            uint row = i / 32 - p.ph, col = i % 32 - p.pw;
+            uint address = p.aOffset + ((ng * channels + c) * height + row) * width + col;
+            band[i + i / 32] = row < height && col < width ? x[VKDNN_INDEX(address)] : 0;
+        }
+        barrier();
+        uint first = min(lane, ow * oh - 1);
+        uint second = min(lane + 128, ow * oh - 1);
+        uint a = first / ow * (2 * bandPitch) + first % ow * 2;
+        uint b = second / ow * (2 * bandPitch) + second % ow * 2;
+        for (uint t = 0; t < 64; ++t)
+        {
+            uint tap = t / 8 * bandPitch + t % 8;
+            vec2 pixel = vec2(band[a + tap], band[b + tap]);
+            [[unroll]] for (uint k = 0; k < filters; ++k)
+            {
+                uint offset = p.bOffset + ((group * filters + k) * channels + c) * 64 + t;
+                sums[k] = fma(pixel, vec2(weights[VKDNN_INDEX(offset)]), sums[k]);
+            }
+        }
+        barrier();
+    }
+    for (uint k = 0; k < filters; ++k)
+    {
+        uint dst = p.cOffset + (ng * filters + k) * oh * ow + lane;
+        if (lane < ow * oh) { y[VKDNN_INDEX(dst)] = sums[k].x; }
+        if (lane + 128 < ow * oh) { y[VKDNN_INDEX(dst + 128)] = sums[k].y; }
+    }
+}
+#endif
+
 // Each lane accumulates four filters over a grid of 4x4 patches. Lanes
 // read adjacent sites. All patches reuse the same filter vector.
 void main()
 {
+#ifndef WIDE_DX_TILE
+    if (smallBand)
+    {
+        groupedBand();
+        return;
+    }
+#endif
     uint lane = gl_LocalInvocationIndex;
     // A dX workgroup owns one stride residue, so all lanes visit
     // the same taps without inserting zeroes between gradient samples.

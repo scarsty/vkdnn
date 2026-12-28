@@ -35,8 +35,11 @@ const uint tileHeight = strip ? 4 : 8;
 const uint pitch = (tileWidth - 1) * strideX + kw;
 const uint footprint = pitch * (tileHeight - 1 + kh);
 const bool fewFilters = filters <= 4 && operation == CONV_OP_DIRECT;
-const uint patchPitch = 7 * strideX + kw;
-shared float patchData[fewFilters ? patchPitch * (7 * strideY + kh) : 1];
+const bool narrowRows = fewFilters && kw == 11 && kh == 11 && strideX == 2 && strideY == 2;
+const uint columns = narrowRows ? 12 : 8;
+const uint rows = narrowRows ? 5 : 8;
+const uint patchPitch = (columns - 1) * strideX + kw;
+shared float patchData[fewFilters ? patchPitch * ((rows - 1) * strideY + kh) : 1];
 shared float image[4][fewFilters ? 1 : footprint];
 shared vec4 kernel[4][fewFilters ? 1 : taps][4];
 #extension GL_EXT_control_flow_attributes : require
@@ -45,16 +48,16 @@ shared vec4 kernel[4][fewFilters ? 1 : taps][4];
 void smallOutput()
 {
     uint lane = gl_LocalInvocationIndex;
-    uint across = (ow + 7) / 8;
-    uint x0 = gl_WorkGroupID.x % across * 8;
-    uint y0 = gl_WorkGroupID.x / across * 8;
+    uint across = (ow + columns - 1) / columns;
+    uint x0 = gl_WorkGroupID.x % across * columns;
+    uint y0 = gl_WorkGroupID.x / across * rows;
     uint ng = gl_WorkGroupID.y;
     uint first = (ng % p.groups) * filters;
-    uint base = lane / 8 * strideY * patchPitch + lane % 8 * strideX;
+    uint base = (lane % (rows * columns)) / columns * strideY * patchPitch + lane % columns * strideX;
     precise vec4 sum = vec4(0);
     for (uint c = 0; c < channels; ++c)
     {
-        for (uint i = lane; i < patchPitch * (7 * strideY + kh); i += 64)
+        for (uint i = lane; i < patchPitch * ((rows - 1) * strideY + kh); i += 64)
         {
             uint row = y0 * strideY + i / patchPitch - p.ph;
             uint col = x0 * strideX + i % patchPitch - p.pw;
@@ -80,9 +83,9 @@ void smallOutput()
         }
         barrier();
     }
-    uint row = y0 + lane / 8;
-    uint col = x0 + lane % 8;
-    if (row < oh && col < ow)
+    uint row = y0 + lane / columns;
+    uint col = x0 + lane % columns;
+    if (lane < rows * columns && row < oh && col < ow)
     {
         for (uint k = 0; k < filters; ++k)
         {

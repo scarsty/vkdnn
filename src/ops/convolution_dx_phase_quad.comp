@@ -68,8 +68,144 @@ void accumulate(uint ry, uint rx, uint row, uint col, uint n, out vec4 acc[panel
         }
     }
 }
+// At stride two a 2x2 input tile needs only four adjacent gradients per filter.
+void singleChannelGradient()
+{
+    uint site = gl_GlobalInvocationID.x;
+    if (site >= oh * ow) { return; }
+    uint n = gl_WorkGroupID.y;
+    uint row = site / ow, col = site % ow;
+    precise vec4 acc = vec4(0);
+    for (uint k = 0; k < filters; ++k)
+    {
+        uint b = p.bOffset + (n * filters + k) * oh * ow + site;
+        uint a = p.aOffset + k * 9;
+        float center = dy[VKDNN_INDEX(b)];
+        float right = col + 1 < ow ? dy[VKDNN_INDEX(b + 1)] : 0;
+        float lower = row + 1 < oh ? dy[VKDNN_INDEX(b + ow)] : 0;
+        float corner = col + 1 < ow && row + 1 < oh ? dy[VKDNN_INDEX(b + ow + 1)] : 0;
+        acc.x = fma(center, weights[VKDNN_INDEX(a + 4)], acc.x);
+        if (col + 1 < ow) { acc.y = fma(right, weights[VKDNN_INDEX(a + 3)], acc.y); }
+        acc.y = fma(center, weights[VKDNN_INDEX(a + 5)], acc.y);
+        if (row + 1 < oh) { acc.z = fma(lower, weights[VKDNN_INDEX(a + 1)], acc.z); }
+        acc.z = fma(center, weights[VKDNN_INDEX(a + 7)], acc.z);
+        if (row + 1 < oh && col + 1 < ow) { acc.w = fma(corner, weights[VKDNN_INDEX(a)], acc.w); }
+        if (row + 1 < oh) { acc.w = fma(lower, weights[VKDNN_INDEX(a + 2)], acc.w); }
+        if (col + 1 < ow) { acc.w = fma(right, weights[VKDNN_INDEX(a + 6)], acc.w); }
+        acc.w = fma(center, weights[VKDNN_INDEX(a + 8)], acc.w);
+    }
+    uint dst = p.cOffset + (n * height + 2 * row) * width + 2 * col;
+    dx[VKDNN_INDEX(dst)] = acc.x;
+    dx[VKDNN_INDEX(dst + 1)] = acc.y;
+    dx[VKDNN_INDEX(dst + width)] = acc.z;
+    dx[VKDNN_INDEX(dst + width + 1)] = acc.w;
+}
+
+// A 2x2 input tile shares four gradients. The last row and column only use the preceding gradient.
+void validGroupedGradient()
+{
+    uint site = gl_GlobalInvocationID.x;
+    if (site >= plane) { return; }
+    uint row = site / cols, col = site % cols;
+    uint ng = gl_WorkGroupID.y;
+    uint g = ng % p.groups;
+    precise vec4 sums[channels];
+    [[unroll]] for (uint j = 0; j < channels; ++j) { sums[j] = vec4(0); }
+    for (uint k = 0; k < filters; ++k)
+    {
+        uint base = p.bOffset + (ng * filters + k) * oh * ow + row * ow + col;
+        float a = row < oh && col < ow ? dy[VKDNN_INDEX(base)] : 0;
+        float b = row < oh && col > 0 ? dy[VKDNN_INDEX(base - 1)] : 0;
+        float c = row > 0 && col < ow ? dy[VKDNN_INDEX(base - ow)] : 0;
+        float d = row > 0 && col > 0 ? dy[VKDNN_INDEX(base - ow - 1)] : 0;
+        [[unroll]] for (uint j = 0; j < channels; ++j)
+        {
+            uint off = p.aOffset + ((g * filters + k) * channels + j) * 9;
+            sums[j].x = fma(a, weights[VKDNN_INDEX(off)], sums[j].x);
+            sums[j].x = fma(b, weights[VKDNN_INDEX(off + 2)], sums[j].x);
+            sums[j].x = fma(c, weights[VKDNN_INDEX(off + 6)], sums[j].x);
+            sums[j].x = fma(d, weights[VKDNN_INDEX(off + 8)], sums[j].x);
+            sums[j].y = fma(a, weights[VKDNN_INDEX(off + 1)], sums[j].y);
+            sums[j].y = fma(c, weights[VKDNN_INDEX(off + 7)], sums[j].y);
+            sums[j].z = fma(a, weights[VKDNN_INDEX(off + 3)], sums[j].z);
+            sums[j].z = fma(b, weights[VKDNN_INDEX(off + 5)], sums[j].z);
+            sums[j].w = fma(a, weights[VKDNN_INDEX(off + 4)], sums[j].w);
+        }
+    }
+    [[unroll]] for (uint j = 0; j < channels; ++j)
+    {
+        uint dst = p.cOffset + (ng * channels + j) * height * width + 2 * (row * width + col);
+        dx[VKDNN_INDEX(dst)] = sums[j].x;
+        dx[VKDNN_INDEX(dst + 1)] = sums[j].y;
+        dx[VKDNN_INDEX(dst + width)] = sums[j].z;
+        dx[VKDNN_INDEX(dst + width + 1)] = sums[j].w;
+    }
+}
+// Four images share a 5x5 filter. A 3x3 gradient neighborhood covers all four stride phases.
+const uint channelTile = 4;
+void phaseGradient()
+{
+    uint idx = gl_GlobalInvocationID.x;
+    uint n = 4 * (idx / plane);
+    if (n >= p.n) { return; }
+    uint row = idx % plane / cols, col = idx % cols;
+    uint block = gl_WorkGroupID.y * channelTile;
+    precise vec4 sums[channelTile * 4];
+    [[unroll]] for (uint j = 0; j < channelTile * 4; ++j) { sums[j] = vec4(0); }
+    for (uint k = 0; k < filters; ++k)
+    {
+        vec4 tile[9];
+        [[unroll]] for (uint i = 0; i < 9; ++i)
+        {
+            uint y = row + 1 - i / 3, x = col + 1 - i % 3;
+            bool inside = y < oh && x < ow;
+            uint offset = inside ? y * ow + x : 0;
+            uint start = p.bOffset + (n * filters + k) * oh * ow + offset;
+            uint step = filters * oh * ow;
+            vec4 v = vec4(dy[VKDNN_INDEX(start)], dy[VKDNN_INDEX(start + step)], dy[VKDNN_INDEX(start + 2 * step)], dy[VKDNN_INDEX(start + 3 * step)]);
+            tile[i] = inside ? v : vec4(0);
+        }
+        [[unroll]] for (uint j = 0; j < channelTile; ++j)
+        {
+            uint addr = p.aOffset + (k * channels + block + j) * 25;
+            [[unroll]] for (uint t = 0; t < 25; ++t)
+            {
+                uint r = t / 5, s = t % 5;
+                uint phase = r % 2 * 2 + s % 2;
+                sums[j * 4 + phase] = fma(tile[r / 2 * 3 + s / 2], vec4(weights[VKDNN_INDEX(addr + t)]), sums[j * 4 + phase]);
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < channelTile; ++j)
+    {
+        uint dst = p.cOffset + ((n * channels + block + j) * height + 2 * row) * width + 2 * col;
+        [[unroll]] for (uint b = 0; b < 4; ++b)
+        {
+            dx[VKDNN_INDEX(dst)] = sums[j * 4][b];
+            dx[VKDNN_INDEX(dst + 1)] = sums[j * 4 + 1][b];
+            dx[VKDNN_INDEX(dst + width)] = sums[j * 4 + 2][b];
+            dx[VKDNN_INDEX(dst + width + 1)] = sums[j * 4 + 3][b];
+            dst += channels * width * height;
+        }
+    }
+}
 void main()
 {
+    if (kh == 5)
+    {
+        phaseGradient();
+        return;
+    }
+    if (channels > 1 && kh == 3)
+    {
+        validGroupedGradient();
+        return;
+    }
+    if (channels == 1)
+    {
+        singleChannelGradient();
+        return;
+    }
     uint phase = gl_WorkGroupID.x % 4, site = gl_WorkGroupID.x / 4 * gl_WorkGroupSize.x + gl_LocalInvocationIndex;
     uint n = site / plane * 4;
     if (n >= p.n)

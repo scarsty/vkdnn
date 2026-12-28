@@ -72,11 +72,11 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward (β=0) | 1000 | 799 | 79.9% | 768 (76.8%) | 1.89× |
-| Convolution input gradient (dX, β=0) | 1000 | 857 | 85.7% | 829 (82.9%) | 1.92× |
-| Convolution weight gradient (dW, β=0) | 1000 | 935 | 93.5% | 926 (92.6%) | 1.89× |
-| **Convolution total** | **3000** | **2591** | **86.4%** | **2523 (84.1%)** | **1.92×** |
-| Shapes passing all three directions (β=0) | 1000 | 734 | 73.4% | 701 (70.1%) | 1.92× |
+| Convolution forward (β=0) | 1000 | 809 | 80.9% | 775 (77.5%) | 1.60× |
+| Convolution input gradient (dX, β=0) | 1000 | 863 | 86.3% | 835 (83.5%) | 1.59× |
+| Convolution weight gradient (dW, β=0) | 1000 | 939 | 93.9% | 928 (92.8%) | 1.59× |
+| **Convolution total** | **3000** | **2611** | **87.0%** | **2538 (84.6%)** | **1.60×** |
+| Shapes passing all three directions (β=0) | 1000 | 744 | 74.4% | 709 (70.9%) | 1.60× |
 
 #### Matrix multiplication
 
