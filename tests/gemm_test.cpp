@@ -1027,6 +1027,10 @@ int main()
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 704, 1024, 512, 1, true, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 128, 192, 2, true, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 127, 128, 192, 2, false, 0.25f);
+    // Parallel reduction with nonzero beta, unaligned views, and a final partial output tile.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 35, 47, 50176, 1, false, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 63, 16, 8192, 1, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 16, 64, 4096, 1, true, 0);
     bf16LongReduction(handle, true, 2048);
     bf16LongReduction(handle, false, 2048);
     bf16LongReduction(handle, false, 1024);

@@ -11173,6 +11173,49 @@ vkdnnError_t vkdnn::convolutionBuffers(ContextHandle context, vkdnnMemory_t x, v
 vkdnnError_t vkdnn::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
 {
     const auto& limits = context->properties.limits;
+    // A narrow output can still occupy many cooperative groups along the reduction axis.
+    // Short FP32 partials also avoid accumulating an entire long dot product in a single matrix accumulator.
+    constexpr uint32_t panelDepth = 32, maxPanelDepth = 1024;
+    constexpr uint64_t partialBudget = 128ull * 1024 * 1024;
+    const uint64_t elements = uint64_t(params.m) * params.n;
+    if (context->bf16WorkgroupDepth && params.batches == 1 && params.k >= 2048 && params.k % panelDepth == 0
+        && (params.k >= 16384 || elements <= 16384) && elements <= uint64_t(limits.maxComputeWorkGroupCount[0]) * 32
+        && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256)
+    {
+        uint32_t depth = elements <= 16384 ? 256 : maxPanelDepth;
+        while (params.k % depth != 0) { depth -= panelDepth; }
+        const uint32_t parts = params.k / depth;
+        const uint64_t columns = (uint64_t(params.n) + 63) / 64;
+        const uint64_t bytes = elements * parts * sizeof(float);
+        if (columns * parts <= limits.maxComputeWorkGroupCount[1] && (uint64_t(params.m) + 63) / 64 <= limits.maxComputeWorkGroupCount[0]
+            && bytes <= partialBudget && bytes <= limits.maxStorageBufferRange)
+        {
+            const auto reserved = reservePartial(context, size_t(bytes), PartialPolicy::KeepExisting);
+            if (reserved == vkdnnSuccess)
+            {
+                auto partial = params;
+                partial.k = depth;
+                partial.strideA = params.transa ? depth : depth * params.lda;
+                partial.strideB = params.transb ? depth * params.ldb : depth;
+                partial.cOffset = 0;
+                partial.ldc = params.m;
+                partial.strideC = uint32_t(elements);
+                partial.batches = parts;
+                partial.alpha = 1;
+                partial.beta = 0;
+                vkdnnMemory_t inputs[] = { a, b, context->convolutionPartial };
+                auto status = dispatchBuffers(context, inputs, 3, gemmBf16WorkgroupSpirv, &partial, sizeof(partial), (params.m + 63) / 64, uint32_t(columns * parts));
+                if (status != vkdnnSuccess) { return status; }
+                auto merge = params;
+                merge.lda = params.m;
+                merge.transa = GEMM_MERGE_PITCHED_SUM;
+                merge.transb = parts;
+                vkdnnMemory_t outputs[] = { context->convolutionPartial, c };
+                return dispatchBuffers(context, outputs, 2, gemmMergeSpirv, &merge, sizeof(merge), uint32_t((elements + 31) / 32), 1);
+            }
+            if (reserved != vkdnnErrorNotSupported) { return reserved; }
+        }
+    }
     const bool cooperative = context->bf16CooperativeSupported && params.k >= 16 && params.m >= 32 && params.n >= 32;
     if (!cooperative && (limits.maxComputeWorkGroupInvocations < 256 || limits.maxComputeWorkGroupSize[0] < 16 || limits.maxComputeWorkGroupSize[1] < 16 || limits.maxComputeSharedMemorySize < 2 * 16 * 17 * sizeof(float)))
     {

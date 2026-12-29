@@ -126,47 +126,49 @@ The tables use the FP32 case lists and β settings as coverage targets. A dash m
 
 ### NVIDIA RTX 5090
 
-The reference libraries are cuBLAS, cuDNN and PyTorch CUDA. In the [standalone BF16 GEMM benchmark](docs/BLAS.md#rtx-5090-实测), all 10 cases met the threshold against cuBLAS (version 130400). Three were faster in every round. The worst median ratio was 1.095×. The geometric mean speedup over vkdnn FP32 was 2.63×. These samples are separate from the full suite below.
+References are cuBLAS 13.4, cuDNN 9.20 and PyTorch 2.12.0+cu132. Both convolution backends use v7 queries. MM, BMM and AddMM matrix gradients use cuBLAS with 24 output samples per case per round. AddMM forward and bias gradients use PyTorch CUDA. Matrix speedups use 999 matched cases. One AddMM weight gradient failed the separate FP32 check.
+
+Pass rates use the full list. Unsupported cases and numerical mismatches count against the rate. The numerical column counts agreement with the reference in all three rounds. All 179 convolution mismatches matched the independent CPU FP64 result exactly after rounding to BF16 on recheck. They remain excluded from performance passes. [Benchmark details](docs/BLAS.md#rtx-5090-实测)
 
 #### Convolution
 
-| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+| Operator | Planned | Unsupported | Numerical passes | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Convolution forward | 2000 | — | — | — | — | — | — | — |
-| Convolution input gradient (dX) | 2000 | — | — | — | — | — | — | — |
-| Convolution weight gradient (dW) | 2000 | — | — | — | — | — | — | — |
-| **Convolution total** | **6000** | — | — | — | — | — | — | — |
-| Shapes passing all three directions (β=0 and β=1) | 1000 | — | — | — | — | — | — | — |
+| Convolution forward | 2000 | 0 | 1996 | 353 | 17.65% | 285 | 33.071× | — |
+| Convolution input gradient (dX) | 2000 | 0 | 1909 | 782 | 39.10% | 684 | 94.242× | — |
+| Convolution weight gradient (dW) | 2000 | 0 | 1916 | 695 | 34.75% | 657 | 275.300× | — |
+| **Convolution total** | **6000** | **0** | **5821** | **1830** | **30.50%** | **1626** | **275.300×** | — |
+| Shapes passing all three directions (β=0 and β=1) | 1000 | 0 | 916 | 36 | 3.60% | 19 | — | — |
 
 #### Matrix multiplication
 
-| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+| Operator | Planned | Unsupported | Numerical passes | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| MM | 300 | — | — | — | — | — | — | — |
-| BMM | 300 | — | — | — | — | — | — | — |
-| AddMM | 400 | — | — | — | — | — | — | — |
-| **Matrix multiplication total** | **1000** | — | — | — | — | — | — | — |
+| MM | 300 | 0 | 300 | 108 | 36.00% | 85 | 27.053× | 1.00× |
+| BMM | 300 | 0 | 300 | 131 | 43.67% | 92 | 12.792× | 1.25× |
+| AddMM | 400 | 0 | 400 | 77 | 19.25% | 54 | 31.214× | 0.82× |
+| **Matrix multiplication total** | **1000** | **0** | **1000** | **316** | **31.60%** | **231** | **31.214×** | **0.99×** |
 
 #### Other operators
 
-| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+| Operator | Planned | Unsupported | Numerical passes | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Pooling (cuDNN) | 102 | — | — | — | — | — | — | — |
-| Softmax (cuDNN) | 122 | — | — | — | — | — | — | — |
-| Normalization | 76 | — | — | — | — | — | — | — |
-| Activation | 444 | — | — | — | — | — | — | — |
-| Tensor concatenation | 26 | — | — | — | — | — | — | — |
-| Tensor transforms | 76 | — | — | — | — | — | — | — |
-| Elementwise operations | 42 | — | — | — | — | — | — | — |
-| Reduction operations | 42 | — | — | — | — | — | — | — |
-| Training helpers | 95 | — | — | — | — | — | — | — |
-| Attention | 26 | — | — | — | — | — | — | — |
-| MoE | 33 | — | — | — | — | — | — | — |
-| Embedding | 9 | — | — | — | — | — | — | — |
-| Dropout | 8 | — | — | — | — | — | — | — |
-| Losses | 13 | — | — | — | — | — | — | — |
-| Training utilities | 14 | — | — | — | — | — | — | — |
-| **Other total** | **1128** | — | — | — | — | — | — | — |
+| Pooling (cuDNN) | 102 | 0 | 102 | 4 | 3.92% | 4 | 7.258× | — |
+| Softmax (cuDNN) | 122 | 0 | 122 | 34 | 27.87% | 31 | 17.419× | — |
+| Normalization | 76 | 4 | 72 | 7 | 9.21% | 7 | 5.622× | — |
+| Activation | 444 | 60 | 384 | 19 | 4.28% | 15 | 16.854× | — |
+| Tensor concatenation | 26 | 26 | 0 | 0 | 0.00% | 0 | — | — |
+| Tensor transforms | 76 | 76 | 0 | 0 | 0.00% | 0 | — | — |
+| Elementwise operations | 42 | 21 | 21 | 0 | 0.00% | 0 | 8.668× | — |
+| Reduction operations | 42 | 42 | 0 | 0 | 0.00% | 0 | — | — |
+| Training helpers | 95 | 90 | 5 | 5 | 5.26% | 5 | 0.585× | — |
+| Attention | 26 | 6 | 20 | 11 | 42.31% | 10 | 2.345× | — |
+| MoE | 33 | 27 | 6 | 0 | 0.00% | 0 | 3.244× | — |
+| Embedding | 9 | 0 | 9 | 6 | 66.67% | 6 | 6.250× | — |
+| Dropout | 8 | 0 | 8 | 1 | 12.50% | 0 | 19.953× | — |
+| Losses | 13 | 13 | 0 | 0 | 0.00% | 0 | — | — |
+| Training utilities | 14 | 11 | 3 | 0 | 0.00% | 0 | 1.770× | — |
+| **Other total** | **1128** | **376** | **752** | **87** | **7.71%** | **78** | **19.953×** | — |
 
 ### AMD RX 7900 XTX
 
