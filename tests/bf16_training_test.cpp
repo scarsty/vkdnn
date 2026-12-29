@@ -257,6 +257,46 @@ static void training(vkdnnHandle_t h)
     c.check(9);
 }
 
+static void softmaxGradient(vkdnnHandle_t handle)
+{
+    vkdnnTensorDescriptor_t desc;
+    OK(vkdnnCreateTensorDescriptor(&desc));
+    const float one = 1, zero = 0;
+    constexpr int rows = 10;
+    for (int width : { 1, 3, 31, 32, 33, 49, 63, 64, 65 })
+    {
+        OK(vkdnnSetTensor4dDescriptor(desc, VKDNN_TENSOR_NCHW, VKDNN_DATA_BFLOAT16, rows, width, 1, 1));
+        const int count = rows * width;
+        Buffer y(count + 2, true, 0), dy(count + 2, true, 0), dx(count + 2, true, -1);
+        std::vector<uint16_t> values(count), gradients(count), result(count + 2);
+        for (int row = 0; row < rows; ++row)
+        {
+            values[row * width] = Buffer::encode(width == 1 ? 1.f : 0.5f);
+            values[(row + 1) * width - 1] = values[row * width];
+            gradients[row * width] = Buffer::encode(float(row + 1));
+        }
+        RT(vkMemcpy(y.bf() + 2, values.data(), count * sizeof(uint16_t), vkdnnMemcpyHostToDevice));
+        RT(vkMemcpy(dy.bf() + 2, gradients.data(), count * sizeof(uint16_t), vkdnnMemcpyHostToDevice));
+        OK(vkdnnSoftmaxBackward(handle, VKDNN_SOFTMAX_ACCURATE, VKDNN_SOFTMAX_MODE_INSTANCE,
+            &one, desc, y.bf() + 2, desc, dy.bf() + 2, &zero, desc, dx.bf() + 2));
+        RT(vkDeviceSynchronize());
+        RT(vkMemcpy(result.data(), dx.data, dx.bytes(), vkdnnMemcpyDeviceToHost));
+        REQUIRE(result[0] == Buffer::encode(-1) && result[1] == Buffer::encode(-1));
+        for (int i = 0; i < count; ++i)
+        {
+            float expected = 0;
+            if (width > 1 && i % width == 0) { expected = (i / width + 1) * 0.25f; }
+            if (width > 1 && i % width == width - 1) { expected = -(i / width + 1) * 0.25f; }
+            if (expected == 0) { REQUIRE((result[i + 2] & 0x7fff) == 0); }
+            else
+            {
+                REQUIRE(result[i + 2] == Buffer::encode(expected));
+            }
+        }
+    }
+    OK(vkdnnDestroyTensorDescriptor(desc));
+}
+
 int main()
 {
     int devices = 0;
@@ -268,6 +308,7 @@ int main()
         convolution(handle, narrow, 1);
         convolution(handle, narrow, 3);
     }
+    softmaxGradient(handle);
     training(handle);
     vkdnnStream_t stream;
     RT(vkStreamCreate(&stream));

@@ -30,6 +30,11 @@ vkdnnError_t runTraining(vkdnnHandle_t handle, vkdnnDataType_t type, Params p, A
     const float beta = dropout ? 0 : p.beta;
     if (type == VKDNN_DATA_BFLOAT16)
     {
+        if (dropout && deviceVendorFromId(handle->vendorId) == DeviceVendor::Nvidia && p.count % 4 == 0
+            && (reinterpret_cast<uintptr_t>(args[0].address) | reinterpret_cast<uintptr_t>(args[1].address)) % 8 == 0)
+        {
+            return run(handle->device, p, args, true);
+        }
         for (unsigned i = 0; i <= output; ++i)
         {
             const auto start = reinterpret_cast<uintptr_t>(args[i].address);

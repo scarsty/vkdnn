@@ -6,26 +6,68 @@
 
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint mode = ACT_SIGMOID;
+#ifdef PACKED_BFLOAT16
+#include "bfloat16.glsl"
+#include "gelu.glsl"
+layout(binding = 0, std430) readonly buffer Input { uvec2 x[]; };
+layout(binding = 1, std430) writeonly buffer Output { uvec2 y[]; };
+#else
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) writeonly buffer Output { vec4 y[]; };
 layout(binding = 0, std430) readonly buffer PairInput { vec2 pairX[]; };
 layout(binding = 1, std430) writeonly buffer PairOutput { vec2 pairY[]; };
+#endif
 layout(push_constant) uniform Params
 {
-    uint count, xOffset, yOffset, pair;
+    uint count, xOffset, yOffset;
+#ifdef PACKED_BFLOAT16
+    uint nan;
+#else
+    uint pair;
+#endif
     float coef;
 }
 p;
 
 vec4 evaluate(vec4 v)
 {
+#ifdef PACKED_BFLOAT16
+    if (mode == ACT_RELU || mode == ACT_CLIPPED_RELU)
+    {
+        vec4 result = max(v, vec4(0));
+        if (mode == ACT_CLIPPED_RELU) { result = min(result, vec4(p.coef)); }
+        return mix(result, p.nan == NAN_SUPPRESS ? vec4(0) : v, isnan(v));
+    }
+    if (mode == ACT_SIGMOID || mode == ACT_SILU)
+    {
+        vec4 e = exp(-abs(v));
+        vec4 s = mix(e, vec4(1), greaterThanEqual(v, vec4(0))) / (1 + e);
+        if (mode == ACT_SIGMOID) { return s; }
+        return mix(v * s, max(v, vec4(0)), isinf(v));
+    }
+    if (mode == ACT_TANH) { return tanh(v); }
+    if (mode == ACT_HARDSIGMOID) { return mix(clamp(v + 3, 0, 6) / 6, v, isnan(v)); }
+    if (mode == ACT_HARDSWISH)
+    {
+        return mix(mix(v * (v + 3) / 6, vec4(0), lessThanEqual(v, vec4(-3))), v, greaterThanEqual(v, vec4(3)));
+    }
+    if (mode == ACT_GELU_ERF) { return vec4(geluNormal(v.x, false), geluNormal(v.y, false), geluNormal(v.z, false), geluNormal(v.w, false)); }
+    if (mode == ACT_GELU)
+    {
+        vec4 z = 0.7978845608 * (v + 0.044715 * v * v * v);
+        return 0.5 * v * (1 + tanh(z));
+    }
+#endif
     if (mode == ACT_ABS) { return abs(v); }
     if (mode == ACT_LEAKY_RELU) { return mix(v, p.coef * v, lessThan(v, vec4(0))); }
-    if (mode == ACT_SELU)
+    if (mode == ACT_SELU || mode == ACT_ELU)
     {
         vec4 t = min(v, vec4(0));
         vec4 e = t * (1.0 + t * (0.5 + t * (1.0 / 6.0 + t * (1.0 / 24.0 + t * (1.0 / 120.0 + t / 720.0)))));
         e = mix(exp(t) - 1.0, e, greaterThan(t, vec4(-0.125)));
+#ifdef PACKED_BFLOAT16
+        if (mode == ACT_ELU) { return mix(v, p.coef * e, lessThanEqual(v, vec4(0))); }
+#endif
         return 1.0507009873554805 * mix(v, 1.6732632423543772 * e, lessThanEqual(v, vec4(0)));
     }
     if (mode == ACT_SOFTPLUS)
@@ -55,6 +97,10 @@ void main()
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
+#ifdef PACKED_BFLOAT16
+    vec4 v = unpackBfloat16(x[VKDNN_INDEX(p.xOffset + i)]);
+    y[VKDNN_INDEX(p.yOffset + i)] = packBfloat16(evaluate(v));
+#else
     if (p.pair != 0u)
     {
         vec2 v = pairX[VKDNN_INDEX(p.xOffset + i)];
@@ -82,4 +128,5 @@ void main()
         return;
     }
     y[VKDNN_INDEX(p.yOffset + i)] = evaluate(x[VKDNN_INDEX(p.xOffset + i)]);
+#endif
 }

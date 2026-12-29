@@ -153,7 +153,8 @@ endif()
 # Training primitives
 foreach(module training_normalization training_batch_inference_vec4 training_batch_inference_vec4_128 training_batch_inference_vec4_batch training_batch_inference_vec4_batch_128 training_group_forward_vec4 training_group_backward_vec4 training_pointwise
         training_lrn_forward_vec4 training_lrn_backward_tile training_lrn_forward_window training_lrn_backward_terms
-        training_batch_grad_apply_plane training_dropout_forward training_dropout_backward training_dropout_backward_128)
+        training_batch_grad_apply_plane training_dropout_forward training_dropout_backward training_dropout_backward_128
+        training_dropout_forward_bf16 training_dropout_backward_bf16 activation_extended_backward_bf16 activation_unary_bf16 softmax_gradient_bf16)
     set(source "src/ops/${module}.comp")
     set(flags)
     if(module STREQUAL "training_batch_inference_vec4_128")
@@ -171,6 +172,18 @@ foreach(module training_normalization training_batch_inference_vec4 training_bat
     elseif(module STREQUAL "training_lrn_backward_tile")
         set(source src/ops/training_pointwise.comp)
         set(flags -DTRAINING_LRN_BACKWARD_TILE)
+    elseif(module STREQUAL "activation_unary_bf16")
+        set(source src/ops/activation_unary_vector.comp)
+        set(flags -DPACKED_BFLOAT16)
+    elseif(module STREQUAL "activation_extended_backward_bf16")
+        set(source src/ops/activation_extended_backward.comp)
+        set(flags -DPACKED_BFLOAT16)
+    elseif(module STREQUAL "training_dropout_forward_bf16")
+        set(source src/ops/training_pointwise.comp)
+        set(flags -DTRAINING_DROPOUT_FORWARD -DPACKED_BFLOAT16)
+    elseif(module STREQUAL "training_dropout_backward_bf16")
+        set(source src/ops/training_pointwise.comp)
+        set(flags -DTRAINING_DROPOUT_BACKWARD -DPACKED_BFLOAT16)
     elseif(module STREQUAL "training_dropout_forward")
         set(source src/ops/training_pointwise.comp)
         set(flags -DTRAINING_DROPOUT_FORWARD)
@@ -184,7 +197,7 @@ foreach(module training_normalization training_batch_inference_vec4 training_bat
     set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}_spv.inc")
     vkdnn_shader("${output}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O ${flags} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -o "${output}"
-        DEPENDS "${source}" VERBATIM)
+        DEPENDS "${source}" src/ops/bfloat16.glsl src/ops/gelu.glsl src/ops/activation_codes.glsl VERBATIM)
     target_sources(vkdnn PRIVATE "${output}")
 endforeach()
 if(BUILD_TESTING)
@@ -325,7 +338,7 @@ foreach(format f32_bf16 f16_f32 f16_bf16 bf16_f16)
     set(quad "${CMAKE_CURRENT_BINARY_DIR}/generated/convert_quad_${format}_spv.inc")
     vkdnn_shader("${quad}"
         COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -O -DCONVERT_${upper_format} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/convert_data_quad.comp" -o "${quad}"
-        DEPENDS src/ops/convert_data_quad.comp VERBATIM)
+        DEPENDS src/ops/convert_data_quad.comp src/ops/bfloat16.glsl VERBATIM)
     target_sources(vkdnn PRIVATE "${quad}")
 endforeach()
 

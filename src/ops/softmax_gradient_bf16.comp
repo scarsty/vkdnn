@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint width = 32;
+layout(binding = 0, std430) readonly buffer Output { uint y[]; };
+layout(binding = 1, std430) readonly buffer Gradient { uint dy[]; };
+layout(binding = 2, std430) writeonly buffer InputGradient { uint dx[]; };
+layout(push_constant) uniform Params
+{
+    uint pairs, yOffset, dyOffset, dxOffset;
+}
+p;
+
+void main()
+{
+    // Own two complete rows, so even the word straddling an odd row boundary has a single writer.
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint pair = group * 4 + gl_SubgroupID;
+    if (pair >= p.pairs) { return; }
+    uint lane = gl_SubgroupInvocationID;
+    uint base = pair * width + lane;
+    uvec2 values = uvec2(0), gradients = uvec2(0);
+    for (uint i = 0; i < 2; ++i)
+    {
+        uint offset = i * 32;
+        if (lane + offset < width)
+        {
+            values[i] = y[VKDNN_INDEX(p.yOffset + base + offset)];
+            gradients[i] = dy[VKDNN_INDEX(p.dyOffset + base + offset)];
+        }
+    }
+    vec4 a = unpackBfloat16(values);
+    vec4 b = unpackBfloat16(gradients);
+    bvec4 second = greaterThanEqual(uvec4(lane * 2) + uvec4(0, 1, 64, 65), uvec4(width));
+    vec4 product = a * b;
+    vec2 sums = subgroupAdd(vec2(dot(mix(product, vec4(0), second), vec4(1)), dot(mix(vec4(0), product, second), vec4(1))));
+    uvec2 result = packBfloat16(a * (b - mix(vec4(sums.x), vec4(sums.y), second)));
+    if (lane < width) { dx[VKDNN_INDEX(p.dxOffset + base)] = result.x; }
+    if (lane + 32 < width) { dx[VKDNN_INDEX(p.dxOffset + base + 32)] = result.y; }
+}

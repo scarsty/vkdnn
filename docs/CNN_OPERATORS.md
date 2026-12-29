@@ -41,7 +41,7 @@ cccc 仅负责 Matrix 适配、首次或 batch 数变化时显式 Find，以及�
 在临时输出上以直接算法作数值基准，通过后预热并计时，返回按实测毫秒升序排列的结果；
 每个候选测三组、每组四次取中位数，支持GPU时间戳时累计全部变换/merge dispatch时间，
 否则使用执行完成的主机时间。保留输入和调用方输出，不因requested较小就只测一个候选。
-无输入数据的GetAlgorithm_v7仍只返回基线算法，time为NaN，不能混同真实Find。
+无输入数据的静态查询只返回一个候选，time 为 NaN。实际测量使用 Find。
 显式前向还支持 IMPLICIT_GEMM（16×16 输出块，归约块 16）及融合 WINOGRAD。
 两者都要求 FP32、单组、互相关、膨胀 1，调用方工作区为 0。Find 对适用候选实测。
 
@@ -101,7 +101,7 @@ Find标记NON_DETERMINISTIC；dx分8片、dw分32片。ALGO_1使用相同分块�
 groups>1明确NOT_SUPPORTED，保留GATHER支持原有分组范围。
 旧确定性基线迁为dx/dw GATHER=100，dx DIRECT_3X3/PAIR_3X3迁为102/103，
 不再占用官方FFT的2/3；调用方须重编译并清除旧数字算法缓存。
-GetAlgorithm_v7返回未测量GATHER，time=NaN，不是完整启发式搜索。
+静态查询按设备、精度和卷积参数返回一个未计时的候选。
 ALGO_1最终merge受工作组数量限制，超限明确拒绝，Find跳过不支持候选。
 外部workspace仍为0，内部scratch不为0；Find计入初始化、索引、主矩阵与merge。
 已实现三个方向FFT/FFT_TILING：前向4/5、dx2/3、dw2/6，dw非融合Winograd为5；均接入真实Find。

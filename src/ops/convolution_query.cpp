@@ -1,4 +1,4 @@
-#include "vkdnn/vkdnn.h"
+#include "../core/compute_internal.h"
 #include <limits>
 
 namespace
@@ -23,30 +23,41 @@ vkdnnStatus_t queryAlgorithm(int requested, int* returned, Perf* results, Algo a
 }
 }    //namespace
 
-vkdnnStatus_t vkdnnGetConvolutionForwardAlgorithm_v7(vkdnnHandle_t handle,
+vkdnnStatus_t vkdnnGetConvolutionForwardAlgorithm(vkdnnHandle_t handle,
     vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t w, vkdnnConvolutionDescriptor_t conv,
     vkdnnTensorDescriptor_t y, int requested, int* returned, vkdnnConvolutionFwdAlgoPerf_t* results)
 {
-    return queryAlgorithm(requested, returned, results, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, [&](size_t* bytes)
+    const auto algo = vkdnn::convolutionDefaults(handle, x, w, conv, y).forward;
+    return queryAlgorithm(requested, returned, results, algo, [&](size_t* bytes)
         {
-            return vkdnnGetConvolutionForwardWorkspaceSize(handle, x, w, conv, y, VKDNN_CONVOLUTION_FWD_ALGO_DIRECT, bytes);
+            return vkdnnGetConvolutionForwardWorkspaceSize(handle, x, w, conv, y, algo, bytes);
         });
 }
-vkdnnStatus_t vkdnnGetConvolutionBackwardDataAlgorithm_v7(vkdnnHandle_t handle,
+vkdnnStatus_t vkdnnGetConvolutionBackwardDataAlgorithm(vkdnnHandle_t handle,
     vkdnnFilterDescriptor_t w, vkdnnTensorDescriptor_t dy, vkdnnConvolutionDescriptor_t conv,
     vkdnnTensorDescriptor_t dx, int requested, int* returned, vkdnnConvolutionBwdDataAlgoPerf_t* results)
 {
-    return queryAlgorithm(requested, returned, results, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, [&](size_t* bytes)
+    const auto algo = vkdnn::convolutionDefaults(handle, dx, w, conv, dy).data;
+    return queryAlgorithm(requested, returned, results, algo, [&](size_t* bytes)
         {
-            return vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, w, dy, conv, dx, VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER, bytes);
+            return vkdnnGetConvolutionBackwardDataWorkspaceSize(handle, w, dy, conv, dx, algo, bytes);
         });
 }
-vkdnnStatus_t vkdnnGetConvolutionBackwardFilterAlgorithm_v7(vkdnnHandle_t handle,
+vkdnnStatus_t vkdnnGetConvolutionBackwardFilterAlgorithm(vkdnnHandle_t handle,
     vkdnnTensorDescriptor_t x, vkdnnTensorDescriptor_t dy, vkdnnConvolutionDescriptor_t conv,
     vkdnnFilterDescriptor_t dw, int requested, int* returned, vkdnnConvolutionBwdFilterAlgoPerf_t* results)
 {
-    return queryAlgorithm(requested, returned, results, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, [&](size_t* bytes)
+    auto algo = vkdnn::convolutionDefaults(handle, x, dw, conv, dy).filter;
+    if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH)
+    {
+        size_t workspace = 0;
+        if (vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, x, dy, conv, dw, algo, &workspace) == VKDNN_STATUS_NOT_SUPPORTED)
         {
-            return vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, x, dy, conv, dw, VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER, bytes);
+            algo = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER;
+        }
+    }
+    return queryAlgorithm(requested, returned, results, algo, [&](size_t* bytes)
+        {
+            return vkdnnGetConvolutionBackwardFilterWorkspaceSize(handle, x, dy, conv, dw, algo, bytes);
         });
 }

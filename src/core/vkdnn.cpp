@@ -96,6 +96,13 @@ static constexpr uint32_t activationExtendedBackwardSpirv64[] =
 #include "activation_extended_backward_index64_spv.inc"
     ;
 static constexpr vkdnn::ShaderBinary activationExtendedBackwardSpirv[] = { activationExtendedBackwardSpirv32, activationExtendedBackwardSpirv64 };
+static constexpr uint32_t activationExtendedBackwardBfloat16Spirv32[] =
+#include "activation_extended_backward_bf16_spv.inc"
+    ;
+static constexpr uint32_t activationExtendedBackwardBfloat16Spirv64[] =
+#include "activation_extended_backward_bf16_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary activationExtendedBackwardBfloat16Spirv[] = { activationExtendedBackwardBfloat16Spirv32, activationExtendedBackwardBfloat16Spirv64 };
 static constexpr uint32_t activationExtendedBackwardPairSpirv32[] =
 #include "activation_extended_backward_pair_spv.inc"
     ;
@@ -3096,7 +3103,7 @@ static bool useExtendedActivationVectors(uint32_t mode, uint32_t count, uint32_t
         && ((count | offsets) & 3u) == 0 && alpha != 0;
 }
 
-static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vkdnnMemory_t* buffers, const ActivationBackwardParams& params)
+static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vkdnnMemory_t* buffers, const ActivationBackwardParams& params, bool packed = false)
 {
     struct Push
     {
@@ -3106,6 +3113,12 @@ static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vk
         params.nan == VKDNN_PROPAGATE_NAN ? 1u : 0u, params.alpha, params.beta, params.activationCoef };
     const auto& limits = context->properties.limits;
     const uint32_t spec = params.mode;
+    if (packed)
+    {
+        const uint32_t groups = (push.count - 1) / 64 + 1;
+        const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 3, activationExtendedBackwardBfloat16Spirv, &push, sizeof(push), x, (groups - 1) / x + 1, spec);
+    }
     const bool largeGroup = params.mode == VKDNN_ACTIVATION_ELU || params.mode == VKDNN_ACTIVATION_CLIPPED_RELU || params.mode == VKDNN_ACTIVATION_RELU || params.mode == VKDNN_ACTIVATION_SILU || params.mode == VKDNN_ACTIVATION_HARDSWISH;
     constexpr uint32_t wideLanes = 512;
     uint32_t wideGroups = (push.count - 1u) / wideLanes + 1u;
@@ -3129,8 +3142,19 @@ static vkdnnError_t dispatchExtendedActivationBackward(ContextHandle context, vk
 }
 
 vkdnnError_t vkdnn::activationBackwardBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y,
-    vkdnnMemory_t dy, vkdnnMemory_t dx, const ActivationBackwardParams& params)
+    vkdnnMemory_t dy, vkdnnMemory_t dx, const ActivationBackwardParams& params, bool packed)
 {
+    if (packed)
+    {
+        vkdnnMemory_t buffers[] = { x, dy, dx };
+        auto derivative = params;
+        if (params.mode == ACT_SIGMOID || params.mode == ACT_TANH)
+        {
+            buffers[0] = y;
+            derivative.xOffset = params.yOffset;
+        }
+        return dispatchExtendedActivationBackward(context, buffers, derivative, true);
+    }
     // Sigmoid and tanh differentiate the saved, unscaled forward output.
     if ((params.mode == VKDNN_ACTIVATION_SIGMOID || params.mode == VKDNN_ACTIVATION_TANH)
         && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd
@@ -3645,6 +3669,24 @@ static constexpr uint32_t scalarSoftmaxBackwardSpirv64[] =
     ;
 static constexpr vkdnn::ShaderBinary scalarSoftmaxBackwardSpirv[] = { scalarSoftmaxBackwardSpirv32, scalarSoftmaxBackwardSpirv64 };
 
+vkdnnError_t vkdnn::bf16SoftmaxGradientBuffers(ContextHandle context, vkdnnMemory_t y, vkdnnMemory_t dy, vkdnnMemory_t dx, const ConvolutionParams& params)
+{
+    if (!context->softmaxSubgroupSupported) { return vkdnnErrorNotSupported; }
+    static constexpr uint32_t code32[] =
+#include "softmax_gradient_bf16_spv.inc"
+        ;
+    static constexpr uint32_t code64[] =
+#include "softmax_gradient_bf16_index64_spv.inc"
+        ;
+    static constexpr ShaderBinary code[] = { code32, code64 };
+    vkdnnMemory_t buffers[] = { y, dy, dx };
+    const uint32_t pairs = params.n / 2;
+    const uint32_t groups = (pairs - 1) / 4 + 1;
+    const uint32_t gx = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+    uint32_t push[] = { pairs, params.aOffset, params.bOffset, params.cOffset };
+    return dispatchBuffers(context, buffers, 3, code, push, sizeof(push), gx, (groups - 1) / gx + 1, params.count / params.n);
+}
+
 static constexpr uint32_t softmaxLanes = 32, softmaxRowsPerGroup = 8, softmaxRegistersPerLane = 8;
 static constexpr uint32_t softmaxVectorWidth = 4;
 
@@ -3761,10 +3803,29 @@ static vkdnnError_t dispatchExtendedActivationForward(ContextHandle context, vkd
     return dispatchBuffers(context, buffers, 2, activationExtendedForwardSpirv, &push, sizeof(push), groupsX, groupsY, spec);
 }
 
-vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const ComputeParams& params)
+vkdnnError_t vkdnn::computeBuffers(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const ComputeParams& params, bool packedActivation)
 {
     vkdnnMemory_t buffers[] = { x, y };
     const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    if (packedActivation)
+    {
+        static constexpr uint32_t code32[] =
+#include "activation_unary_bf16_spv.inc"
+            ;
+        static constexpr uint32_t code64[] =
+#include "activation_unary_bf16_index64_spv.inc"
+            ;
+        static constexpr ShaderBinary code[] = { code32, code64 };
+        // runtimeCompute counts offsets in 32-bit words, with two BF16 pairs per invocation.
+        struct Push
+        {
+            uint32_t count, src, dst, nan;
+            float coef;
+        } push{ params.count / 4, params.xOffset / 2, params.yOffset / 2, params.nan, params.activationCoef };
+        const uint32_t groups = (push.count - 1) / 128 + 1;
+        const uint32_t gx = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, buffers, 2, code, &push, sizeof(push), gx, (groups - 1) / gx + 1, params.mode);
+    }
     const bool amdPair = vendor == DeviceVendor::Amd && (params.mode == VKDNN_ACTIVATION_ABS || params.mode == VKDNN_ACTIVATION_HARDSIGMOID || params.mode == VKDNN_ACTIVATION_TANH || params.mode == VKDNN_ACTIVATION_SIGMOID || params.mode == VKDNN_ACTIVATION_HARDSWISH);
     if (params.op == COMPUTE_ACTIVATION_FORWARD && (vendor == DeviceVendor::Amd || vendor == DeviceVendor::Nvidia) && context->preserveFloat32
         && (amdPair
@@ -10400,7 +10461,7 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
     if (params.op == CONV_OP_SOFTMAX_BACKWARD)
     {
         groups = params.n;
-        if (params.mode == VKDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING) { groups *= params.h * params.w; }
+        if (params.mode == VKDNN_SOFTMAX_MODE_CHANNEL) { groups *= params.h * params.w; }
         uint32_t spatial = params.h * params.w;
         const bool channel = params.mode == VKDNN_SOFTMAX_MODE_CHANNEL && spatial > 1;
         const uint32_t length = channel ? params.c : params.c * spatial;
@@ -11179,7 +11240,7 @@ vkdnnError_t vkdnn::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdn
     constexpr uint64_t partialBudget = 128ull * 1024 * 1024;
     const uint64_t elements = uint64_t(params.m) * params.n;
     if (context->bf16WorkgroupDepth && params.batches == 1 && params.k >= 2048 && params.k % panelDepth == 0
-        && (params.k >= 16384 || elements <= 16384) && elements <= uint64_t(limits.maxComputeWorkGroupCount[0]) * 32
+        && (params.k >= 8192 || (params.k >= 4096 && elements <= 65536) || elements <= 16384) && elements <= uint64_t(limits.maxComputeWorkGroupCount[0]) * 32
         && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256)
     {
         uint32_t depth = elements <= 16384 ? 256 : maxPanelDepth;
@@ -11216,7 +11277,8 @@ vkdnnError_t vkdnn::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdn
             if (reserved != vkdnnErrorNotSupported) { return reserved; }
         }
     }
-    const bool cooperative = context->bf16CooperativeSupported && params.k >= 16 && params.m >= 32 && params.n >= 32;
+    const uint32_t minimumExtent = context->bf16WorkgroupDepth ? 16 : 32;
+    const bool cooperative = context->bf16CooperativeSupported && params.k >= 16 && params.m >= minimumExtent && params.n >= minimumExtent;
     if (!cooperative && (limits.maxComputeWorkGroupInvocations < 256 || limits.maxComputeWorkGroupSize[0] < 16 || limits.maxComputeWorkGroupSize[1] < 16 || limits.maxComputeSharedMemorySize < 2 * 16 * 17 * sizeof(float)))
     {
         return vkdnnErrorNotSupported;

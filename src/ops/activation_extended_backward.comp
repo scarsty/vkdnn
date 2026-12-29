@@ -12,9 +12,16 @@ layout(local_size_x = 128) in;
 layout(local_size_x = 64) in;
 #endif
 layout(constant_id = 0) const uint mode = ACT_SIGMOID;
+#ifdef PACKED_BFLOAT16
+#include "bfloat16.glsl"
+layout(set = 0, binding = 0, std430) readonly buffer Input { uvec2 x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { uvec2 dy[]; };
+layout(set = 0, binding = 2, std430) buffer Output { uvec2 dst[]; };
+#else
 layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { vec4 dy[]; };
 layout(set = 0, binding = 2, std430) buffer Output { vec4 dst[]; };
+#endif
 layout(push_constant) uniform Params
 {
     uint count, xOffset, dyOffset, dstOffset, nan;
@@ -34,6 +41,12 @@ vec4 evaluate(vec4 v)
 {
     if (mode == ACT_SIGMOID) { return v * (one - v); }
     if (mode == ACT_TANH) { return one - v * v; }
+    if (mode == ACT_GELU)
+    {
+        vec4 z = 0.7978845608 * (v + 0.044715 * v * v * v);
+        vec4 t = tanh(z);
+        return 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608 * (1.0 + 3.0 * 0.044715 * v * v);
+    }
     if (mode == ACT_GELU_ERF) { return vec4(geluNormal(v.x, true), geluNormal(v.y, true), geluNormal(v.z, true), geluNormal(v.w, true)); }
     bvec4 bad = nanBits(v);
 #ifdef ACTIVATION_BACKWARD_PAIR
@@ -116,6 +129,11 @@ void processVector(uint i)
         return;
     }
 #endif
+#ifdef PACKED_BFLOAT16
+    vec4 value = evaluate(unpackBfloat16(x[VKDNN_INDEX(p.xOffset + i)]));
+    vec4 gradient = unpackBfloat16(dy[VKDNN_INDEX(p.dyOffset + i)]);
+    dst[VKDNN_INDEX(p.dstOffset + i)] = packBfloat16(gradient * value);
+#else
     vec4 value = evaluate(x[VKDNN_INDEX(p.xOffset + i)]);
     bvec4 bad = nanBits(value);
     const bool unitAlpha = p.alpha == 1.0;
@@ -133,6 +151,7 @@ void processVector(uint i)
         value += p.beta * prior;
     }
     dst[VKDNN_INDEX(p.dstOffset + i)] = mix(value, qnan, bad);
+#endif
 }
 
 void main()

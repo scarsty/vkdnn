@@ -35,11 +35,7 @@ uvec4 roundEven(uvec4 value, uvec4 shift)
     return (value + ((uvec4(1u) << (shift - 1u)) - 1u) + ((value >> shift) & 1u)) >> shift;
 }
 
-uvec4 narrowBf16(uvec4 bits)
-{
-    uvec4 rounded = (bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u;
-    return mix(rounded, uvec4(0x7fffu), greaterThan(bits & 0x7fffffffu, uvec4(0x7f800000u)));
-}
+#include "bfloat16.glsl"
 
 uvec4 widenHalf(uvec4 bits)
 {

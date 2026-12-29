@@ -32,5 +32,5 @@ struct Argument
     uint32_t elements = 0;
 };
 
-vkdnnError_t run(int device, Params params, const Argument (&args)[8]);
+vkdnnError_t run(int device, Params params, const Argument (&args)[8], bool packedDropout = false);
 }    //namespace vkdnn

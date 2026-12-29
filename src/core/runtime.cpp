@@ -209,7 +209,7 @@ vkdnnError_t validateTensorBuffer(int device, const void* ptr, size_t bytes, siz
         });
 }
 
-vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace)
+vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace, bool packedActivation)
 {
     VKDNN_PROFILE_SCOPE("api.compute." + std::to_string(params.op));
     vkdnnMemory_t srcMem = nullptr, dstMem = nullptr;
@@ -241,14 +241,15 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
         },
         [&](ContextHandle ctx)
         {
-            return computeBuffers(ctx, srcMem, dstMem, params);
+            return computeBuffers(ctx, srcMem, dstMem, params, packedActivation);
         });
 }
 
 vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y, const void* dy,
-    void* dx, size_t bytes, ActivationBackwardParams params)
+    void* dx, size_t bytes, ActivationBackwardParams params, bool packed)
 {
     VKDNN_PROFILE_SCOPE("api.activation_backward");
+    const size_t width = packed ? sizeof(uint16_t) : sizeof(float);
     vkdnnMemory_t mems[4]{};
     return runOnStream(
         [&](Runtime& state, StreamExec& exec)
@@ -257,7 +258,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
             Pointer output = locate(state, dx);
             if (!fits(output, bytes) || output.offset % 4) { return vkdnnErrorInvalidValue; }
             if (output.allocation->device != device) { return vkdnnErrorInvalidDevice; }
-            if ((output.offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+            if ((output.offset + bytes) / width > UINT32_MAX) { return vkdnnErrorNotSupported; }
             const void* addresses[] = { x, y, dy };
             Pointer inputs[] = { output, output, output };
             const bool adam = params.mode == ACT_BACKWARD_ADAM;
@@ -268,7 +269,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
                     inputs[i] = locate(state, addresses[i]);
                     if (!fits(inputs[i], bytes) || inputs[i].offset % 4) { return vkdnnErrorInvalidValue; }
                     if (inputs[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
-                    if ((inputs[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                    if ((inputs[i].offset + bytes) / width > UINT32_MAX) { return vkdnnErrorNotSupported; }
                     if (inputs[i].allocation == output.allocation && inputs[i].offset < output.offset + bytes
                         && output.offset < inputs[i].offset + bytes) { return vkdnnErrorNotSupported; }
                     if (adam)
@@ -280,10 +281,10 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
                     }
                 }
             }
-            params.xOffset = static_cast<uint32_t>(inputs[0].offset / 4);
-            params.yOffset = static_cast<uint32_t>(inputs[1].offset / 4);
-            params.dyOffset = static_cast<uint32_t>(inputs[2].offset / 4);
-            params.dxOffset = static_cast<uint32_t>(output.offset / 4);
+            params.xOffset = static_cast<uint32_t>(inputs[0].offset / width);
+            params.yOffset = static_cast<uint32_t>(inputs[1].offset / width);
+            params.dyOffset = static_cast<uint32_t>(inputs[2].offset / width);
+            params.dxOffset = static_cast<uint32_t>(output.offset / width);
             mems[0] = inputs[0].allocation->memory;
             mems[1] = inputs[1].allocation->memory;
             mems[2] = inputs[2].allocation->memory;
@@ -293,7 +294,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
         },
         [&](ContextHandle ctx)
         {
-            return activationBackwardBuffers(ctx, mems[0], mems[1], mems[2], mems[3], params);
+            return activationBackwardBuffers(ctx, mems[0], mems[1], mems[2], mems[3], params, packed);
         });
 }
 
@@ -715,6 +716,13 @@ vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams& params)
             if (status != vkdnnSuccess) { return status; }
             return checkPointPanel(context, params);
         });
+}
+
+vkdnnError_t runtimeBf16SoftmaxGradient(int device, const void* y, const void* dy, void* dx, ConvolutionParams params)
+{
+    // Adjacent BF16 pairs occupy one word. runtimeProduct supplies word offsets.
+    const size_t bytes = size_t(params.count) * sizeof(uint16_t);
+    return runtimeProduct(device, y, bytes, dy, bytes, dx, bytes, params, bf16SoftmaxGradientBuffers);
 }
 
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,

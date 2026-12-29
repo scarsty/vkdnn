@@ -15,7 +15,7 @@ struct ComputeParams
     float activationCoef;
 };
 
-vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace = false);
+vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace = false, bool packedActivation = false);
 vkdnnStatus_t vkdnnActivationForwardInPlace(vkdnnHandle_t handle, vkdnnActivationDescriptor_t a, const void* alpha,
     vkdnnTensorDescriptor_t xd, const void* x, const void* beta, vkdnnTensorDescriptor_t yd, void* y);
 
@@ -27,7 +27,7 @@ struct ActivationBackwardParams
     float activationCoef;
 };
 vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y, const void* dy,
-    void* dx, size_t bytes, ActivationBackwardParams params);
+    void* dx, size_t bytes, ActivationBackwardParams params, bool packed = false);
 
 struct RmsParams
 {
@@ -158,6 +158,18 @@ enum class ConvolutionOperation : uint32_t
     Bias = CONV_OP_BIAS
 };
 
+namespace vkdnn
+{
+struct ConvolutionDefaults
+{
+    vkdnnConvolutionFwdAlgo_t forward = VKDNN_CONVOLUTION_FWD_ALGO_DIRECT;
+    vkdnnConvolutionBwdDataAlgo_t data = VKDNN_CONVOLUTION_BWD_DATA_ALGO_GATHER;
+    vkdnnConvolutionBwdFilterAlgo_t filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_GATHER;
+};
+ConvolutionDefaults convolutionDefaults(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t filter,
+    vkdnnConvolutionDescriptor_t convolution, vkdnnTensorDescriptor_t y);
+}    //namespace vkdnn
+
 struct ConvolutionParams
 {
     uint32_t count, c, h, w, k, fc, kh, kw, oh, ow;
@@ -176,6 +188,7 @@ inline bool phaseWinogradGeometry(const ConvolutionParams& p)
         && p.oh % 8 == 0 && p.ow % 16 == 0 && p.h == 2ull * p.oh && p.w == 2ull * p.ow;
 }
 }    //namespace vkdnn
+vkdnnError_t runtimeBf16SoftmaxGradient(int device, const void* y, const void* dy, void* dx, ConvolutionParams params);
 vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams&);
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,
     void* y, size_t yBytes, ConvolutionParams params, const void* extra = nullptr, size_t extraBytes = 0,

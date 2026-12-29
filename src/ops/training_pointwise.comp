@@ -20,8 +20,14 @@ layout(binding = 1, std430) buffer VectorOutput { vec4 bv[]; };
 layout(binding = 0, std430) readonly buffer A { float a[]; };
 layout(binding = 1, std430) buffer B { float b[]; };
 #if defined(TRAINING_DROPOUT_FORWARD) || defined(TRAINING_DROPOUT_BACKWARD)
+#ifdef PACKED_BFLOAT16
+#include "bfloat16.glsl"
+layout(binding = 0, std430) readonly buffer VectorInput { uvec2 av[]; };
+layout(binding = 1, std430) writeonly buffer VectorOutput { uvec2 bv[]; };
+#else
 layout(binding = 0, std430) readonly buffer VectorInput { vec4 av[]; };
 layout(binding = 1, std430) writeonly buffer VectorOutput { vec4 bv[]; };
+#endif
 #if defined(TRAINING_DROPOUT_FORWARD)
 layout(binding = 2, std430) writeonly buffer Mask { uint masks[]; };
 #else
@@ -291,6 +297,11 @@ void main()
     uint keep = masks[VKDNN_INDEX(p.offset[2] + 1 + word)];
     float scale = uintBitsToFloat(masks[VKDNN_INDEX(p.offset[2])]);
 #endif
+#ifdef PACKED_BFLOAT16
+    bvec4 enabled = notEqual(uvec4(keep) & uvec4(1, 2, 4, 8), uvec4(0));
+    vec4 inputValue = unpackBfloat16(av[VKDNN_INDEX(src / 4)]);
+    bv[VKDNN_INDEX(dst / 4)] = packBfloat16(mix(vec4(0), inputValue * scale, enabled));
+#else
     if (alignedVectors != 0 || (((src | dst) & 3) == 0 && p.count - i >= 4))
     {
         bvec4 enabled = notEqual(uvec4(keep) & uvec4(1, 2, 4, 8), uvec4(0));
@@ -305,6 +316,7 @@ void main()
             b[VKDNN_INDEX(dst + j)] = value;
         }
     }
+#endif
 }
 #else
 float lrnBase(uint base, uint channel, uint behind, uint ahead)

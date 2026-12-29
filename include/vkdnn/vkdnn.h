@@ -518,13 +518,13 @@ typedef struct vkdnnConvolutionBwdFilterAlgoPerfStruct
 VKDNN_API vkdnnStatus_t vkdnnSetConvolutionMathType(vkdnnConvolutionDescriptor_t convDesc, vkdnnMathType_t mathType);
 /* One validated local algorithm only; time is NaN (not measured), never a timing estimate.
  * Errors leave returnedAlgoCount and perfResults unchanged. Positive requestedAlgoCount required. */
-VKDNN_API vkdnnStatus_t vkdnnGetConvolutionForwardAlgorithm_v7(vkdnnHandle_t handle,
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionForwardAlgorithm(vkdnnHandle_t handle,
     vkdnnTensorDescriptor_t xDesc, vkdnnFilterDescriptor_t wDesc, vkdnnConvolutionDescriptor_t convDesc,
     vkdnnTensorDescriptor_t yDesc, int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionFwdAlgoPerf_t* perfResults);
-VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardDataAlgorithm_v7(vkdnnHandle_t handle,
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardDataAlgorithm(vkdnnHandle_t handle,
     vkdnnFilterDescriptor_t wDesc, vkdnnTensorDescriptor_t dyDesc, vkdnnConvolutionDescriptor_t convDesc,
     vkdnnTensorDescriptor_t dxDesc, int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionBwdDataAlgoPerf_t* perfResults);
-VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardFilterAlgorithm_v7(vkdnnHandle_t handle,
+VKDNN_API vkdnnStatus_t vkdnnGetConvolutionBackwardFilterAlgorithm(vkdnnHandle_t handle,
     vkdnnTensorDescriptor_t xDesc, vkdnnTensorDescriptor_t dyDesc, vkdnnConvolutionDescriptor_t convDesc,
     vkdnnFilterDescriptor_t dwDesc, int requestedAlgoCount, int* returnedAlgoCount, vkdnnConvolutionBwdFilterAlgoPerf_t* perfResults);
 /* All three Find functions execute applicable algorithms on the supplied device data each call,

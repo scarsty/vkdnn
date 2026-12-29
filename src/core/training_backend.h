@@ -102,6 +102,13 @@ static constexpr uint32_t dropoutForwardSpirv64[] =
 #include "training_dropout_forward_index64_spv.inc"
     ;
 static constexpr vkdnn::ShaderBinary dropoutForwardSpirv[] = { dropoutForwardSpirv32, dropoutForwardSpirv64 };
+static constexpr uint32_t dropoutForwardBfloat16Spirv32[] =
+#include "training_dropout_forward_bf16_spv.inc"
+    ;
+static constexpr uint32_t dropoutForwardBfloat16Spirv64[] =
+#include "training_dropout_forward_bf16_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary dropoutForwardBfloat16Spirv[] = { dropoutForwardBfloat16Spirv32, dropoutForwardBfloat16Spirv64 };
 static constexpr uint32_t dropoutBackwardSpirv32[] =
 #include "training_dropout_backward_spv.inc"
     ;
@@ -109,6 +116,13 @@ static constexpr uint32_t dropoutBackwardSpirv64[] =
 #include "training_dropout_backward_index64_spv.inc"
     ;
 static constexpr vkdnn::ShaderBinary dropoutBackwardSpirv[] = { dropoutBackwardSpirv32, dropoutBackwardSpirv64 };
+static constexpr uint32_t dropoutBackwardBfloat16Spirv32[] =
+#include "training_dropout_backward_bf16_spv.inc"
+    ;
+static constexpr uint32_t dropoutBackwardBfloat16Spirv64[] =
+#include "training_dropout_backward_bf16_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary dropoutBackwardBfloat16Spirv[] = { dropoutBackwardBfloat16Spirv32, dropoutBackwardBfloat16Spirv64 };
 static constexpr uint32_t dropoutBackward128Spirv32[] =
 #include "training_dropout_backward_128_spv.inc"
     ;
@@ -244,7 +258,7 @@ static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* m
     return stage(TRAIN_NORM_GRAD_APPLY, groups, 4);
 }
 
-vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params& p)
+vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params& p, bool packedDropout)
 {
     const auto& limits = context->properties.limits;
     const bool normalization = p.op <= GroupBackward;
@@ -523,11 +537,16 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (dropout)
     {
-        const bool wide = p.op == DropoutBackward && p.count >= 512 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
+        const bool wide = !packedDropout && p.op == DropoutBackward && p.count >= 512 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
             && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
         const uint32_t groups = (p.count - 1) / (wide ? 512 : 256) + 1;
         const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (groups - 1) / x + 1;
+        if (packedDropout)
+        {
+            const auto* shader = p.op == DropoutForward ? dropoutForwardBfloat16Spirv : dropoutBackwardBfloat16Spirv;
+            return dispatchBuffers(context, memory, bindings, shader, &p, sizeof(p), x, y);
+        }
         if (p.op == DropoutForward)
         {
             return dispatchBuffers(context, memory, bindings, dropoutForwardSpirv, &p, sizeof(p), x, y);

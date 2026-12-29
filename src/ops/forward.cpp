@@ -1,4 +1,4 @@
-#include "../core/compute_internal.h"
+#include "../core/convolution_routes.h"
 #include "../core/matrix_data_loss_internal.h"
 #include "vkdnn/vkdnn.h"
 #include <cfloat>
@@ -234,6 +234,13 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
     size_t xBytes = size_t(xd->count) * 4;
     if (p.op == COMPUTE_SET_TENSOR) { xBytes = 0; }
     if ((p.op == COMPUTE_ACTIVATION_FORWARD || p.op == COMPUTE_ELEMENTWISE) && p.alpha == 0) { xBytes = 0; }
+    if (p.op == COMPUTE_ACTIVATION_FORWARD && xd->type == VKDNN_DATA_BFLOAT16
+        && p.mode != VKDNN_ACTIVATION_SIN_STEP && p.alpha == 1 && p.beta == 0 && p.count % 4 == 0
+        && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+        && (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y)) % 8 == 0)
+    {
+        return mapStatus(runtimeCompute(handle->device, x, xBytes / 2, y, xBytes / 2, p, allowExactInPlace, true));
+    }
     const bool alias = allowExactInPlace || p.op == COMPUTE_SOFTMAX_FORWARD || p.op == COMPUTE_SOFTMAX_LOG_FORWARD || p.op == COMPUTE_POWER;
     return mapStatus(tensorCompute(handle, xd->type, { x, xBytes / sizeof(float) }, {}, {}, y, yd->count, p.beta, alias,
         [&](const void* src, const void*, const void*, void* dst)
@@ -348,6 +355,14 @@ vkdnnStatus_t executeConvolutionParams(vkdnnHandle_t handle, vkdnnDataType_t typ
         extraBytes = 0;
     }
     if (q.alpha == 0 && q.op == CONV_OP_DIRECT && q.kh == 5 && q.nan == CONV_ALGO_FORWARD_WINOGRAD) { q.nan = CONV_ALGO_DIRECT; }
+    if (type == VKDNN_DATA_BFLOAT16 && q.op == CONV_OP_SOFTMAX_BACKWARD && q.mode == VKDNN_SOFTMAX_MODE_INSTANCE
+        && q.nan == VKDNN_SOFTMAX_ACCURATE && q.alpha == 1 && q.beta == 0 && q.n % 2 == 0 && q.count / q.n <= 64
+        && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+        && (reinterpret_cast<uintptr_t>(a) | reinterpret_cast<uintptr_t>(b) | reinterpret_cast<uintptr_t>(out)) % 4 == 0)
+    {
+        const auto result = runtimeBf16SoftmaxGradient(handle->device, a, b, out, q);
+        if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
+    }
     // In NCHW each image is already a column-major spatial-by-channel matrix.
     if (type == VKDNN_DATA_BFLOAT16 && q.alpha != 0 && q.groups == 1 && q.kh == 1 && q.kw == 1
         && q.sh == 1 && q.sw == 1 && !q.ph && !q.pw
@@ -475,6 +490,55 @@ bool filterAlgorithm(vkdnnConvolutionBwdFilterAlgo_t algo, vkdnnTensorDescriptor
     return uint64_t((f->k + 3) / 4) * f->c * 3 * splits <= 65535;
 }
 }    //namespace
+
+vkdnn::ConvolutionDefaults vkdnn::convolutionDefaults(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t filter,
+    vkdnnConvolutionDescriptor_t convolution, vkdnnTensorDescriptor_t y)
+{
+    ConvolutionDefaults result;
+    // Workspace queries below validate the selected public algorithm. Never dereference unregistered descriptors.
+    guarded(handle, [&]
+        {
+            if (deviceVendorFromId(handle->vendorId) != DeviceVendor::Nvidia || convolutionOutput(convolution, x, filter, y) != VKDNN_STATUS_SUCCESS
+                || x->type != VKDNN_DATA_BFLOAT16 || convolution->mode != VKDNN_CROSS_CORRELATION || convolution->dh != 1 || convolution->dw != 1)
+            {
+                return VKDNN_STATUS_SUCCESS;
+            }
+            if (specializedConvolution(x, filter, convolution))
+            {
+                result.forward = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
+                result.data = VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED;
+                result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED;
+            }
+            else if (pointPanelGeometry(filter, convolution))
+            {
+                result.data = VKDNN_CONVOLUTION_BWD_DATA_ALGO_0;
+                if (filterAlgorithm(VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP, x, filter, convolution))
+                {
+                    result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP;
+                }
+            }
+            // Short grouped filters have few independent weights. Split long spatial reductions
+            // across workgroups when the filter has too little parallelism for gather.
+            else if (convolution->groups > 1 && uint64_t(y->n) * y->h * y->w >= 8192
+                && ((filter->h == 1 && filter->w == 1 && filter->count <= 512)
+                    || (uint64_t(filter->h) * filter->w == 3 && filter->count <= 288))
+                && filterAlgorithm(VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64, x, filter, convolution))
+            {
+                result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64;
+            }
+            else if (convolution->groups > 1 && filterAlgorithm(VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH, x, filter, convolution))
+            {
+                result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH;
+            }
+            else if (convolution->groups == 1 && convolution->sh == 2 && convolution->sw == 2
+                && filter->h == filter->w && (filter->h == 1 || filter->h == 3))
+            {
+                result.forward = VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
+            }
+            return VKDNN_STATUS_SUCCESS;
+        });
+    return result;
+}
 
 vkdnnStatus_t vkdnnGetConvolutionBackwardDataWorkspaceSize(vkdnnHandle_t handle, vkdnnFilterDescriptor_t f,
     vkdnnTensorDescriptor_t y, vkdnnConvolutionDescriptor_t p, vkdnnTensorDescriptor_t x, vkdnnConvolutionBwdDataAlgo_t algo, size_t* bytes)
@@ -1001,6 +1065,12 @@ vkdnnStatus_t vkdnnActivationBackward(vkdnnHandle_t handle, vkdnnActivationDescr
             p.nan = a->nan;
             p.activationCoef = a->coef;
             const auto count = p.alpha == 0 ? 0 : xd->count;
+            if (xd->type == VKDNN_DATA_BFLOAT16 && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+                && p.alpha == 1 && p.beta == 0 && count % 4 == 0
+                && (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y) | reinterpret_cast<uintptr_t>(dy) | reinterpret_cast<uintptr_t>(dx)) % 8 == 0)
+            {
+                return mapStatus(runtimeActivationBackward(handle->device, x, y, dy, dx, size_t(count) * sizeof(uint16_t), p, true));
+            }
             return mapStatus(tensorCompute(handle, xd->type, { x, count }, { y, count }, { dy, count }, dx, xd->count, p.beta, false,
                 [&](const void* src, const void* out, const void* grad, void* dst)
                 {
