@@ -59,6 +59,14 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
             }
         }
     }
+    auto roundBf16 = [](float value)
+    {
+        uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        return uint16_t((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+    };
+    std::vector<uint16_t> narrow(c.size());
+    std::transform(c.begin(), c.end(), narrow.begin(), roundBf16);
     auto expected = c;
     constexpr float alpha = 0.75f;
     for (int batch = 0; batch < batches; ++batch)
@@ -109,6 +117,22 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
             REQUIRE(std::abs(c[i] - expected[i]) < 1e-6f + std::abs(expected[i]) * 1e-6f);
         }
     }
+    RT(vkFree(dc));
+    RT(vkMalloc(&dc, narrow.size() * sizeof(uint16_t)));
+    RT(vkMemcpy(dc, narrow.data(), narrow.size() * sizeof(uint16_t), vkdnnMemcpyHostToDevice));
+    auto* output = static_cast<uint16_t*>(dc) + offset;
+    if (batches == 1)
+    {
+        OK(vkblasGemmEx(handle, ta, tb, m, n, k, &alpha, av, VKDNN_DATA_BFLOAT16, lda, bv, VKDNN_DATA_BFLOAT16, ldb,
+            &beta, output, VKDNN_DATA_BFLOAT16, ldc, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT));
+    }
+    else
+    {
+        OK(vkblasGemmStridedBatchedEx(handle, ta, tb, m, n, k, &alpha, av, VKDNN_DATA_BFLOAT16, lda, strideA, bv, VKDNN_DATA_BFLOAT16,
+            ldb, strideB, &beta, output, VKDNN_DATA_BFLOAT16, ldc, strideC, batches, VKBLAS_COMPUTE_32F, VKBLAS_GEMM_DEFAULT));
+    }
+    RT(vkMemcpy(narrow.data(), dc, narrow.size() * sizeof(uint16_t), vkdnnMemcpyDeviceToHost));
+    for (size_t i = 0; i < c.size(); ++i) { REQUIRE(narrow[i] == roundBf16(c[i])); }
     RT(vkFree(dc));
     RT(vkFree(db));
     RT(vkFree(da));
@@ -997,6 +1021,10 @@ int main()
     bf16Numerical(handle, VKBLAS_OP_C, VKBLAS_OP_T, 97, 65, 17, 2, true, 0.f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 53, 129, 128, 3, false, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 128, 128, 1, true, -0.0f);
+    // Full-output CPU comparisons across compact and regular cooperative tiles.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 320, 512, 192, 1, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 384, 448, 128, 1, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 704, 1024, 512, 1, true, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 128, 192, 2, true, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 127, 128, 192, 2, false, 0.25f);
     bf16LongReduction(handle, true, 2048);
@@ -1004,7 +1032,7 @@ int main()
     bf16LongReduction(handle, false, 1024);
     bf16LongReduction(handle, false, 4096);
     bf16Validation(handle);
-    std::puts("PASS: BF16 inputs, FP32 output, batched/transposed views, guards and zero-access semantics");
+    std::puts("PASS: BF16 inputs, BF16/FP32 output, batched/transposed views, guards and zero-access semantics");
     OK(vkblasDestroy(handle));
     RT(vkDeviceReset());
     std::puts("PASS: Vulkan SGEMM/Sscal and CPU reference, bounds, zero-access and lifecycle");

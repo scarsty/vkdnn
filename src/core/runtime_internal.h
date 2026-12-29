@@ -43,6 +43,7 @@ vkdnnError_t activationBackwardBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory
 bool useThinBatchedGemm(ContextHandle, const GemmParams&);
 vkdnnError_t gemmBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const GemmParams&);
 vkdnnError_t bf16GemmBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const GemmParams&);
+vkdnnError_t bf16GemmNarrowBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const GemmParams&);
 vkdnnError_t reduceBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, float*, const GemmParams&);
 vkdnnError_t checkPointPanel(ContextHandle, const ConvolutionParams&);
 vkdnnError_t convolutionBuffers(ContextHandle, vkdnnMemory_t, vkdnnMemory_t, vkdnnMemory_t, const ConvolutionParams&,

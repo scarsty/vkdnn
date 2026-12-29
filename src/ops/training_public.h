@@ -23,6 +23,38 @@ using namespace vkdnn;
 std::unordered_set<vkdnnLRNDescriptor_t> lrnDescriptors;
 std::unordered_set<vkdnnDropoutDescriptor_t> dropoutDescriptors;
 
+// BatchNorm statistics, parameters and dropout masks retain their original precision.
+vkdnnError_t runTraining(vkdnnHandle_t handle, vkdnnDataType_t type, Params p, Argument (&args)[8], unsigned output)
+{
+    const bool dropout = p.op == DropoutForward || p.op == DropoutBackward;
+    const float beta = dropout ? 0 : p.beta;
+    if (type == VKDNN_DATA_BFLOAT16)
+    {
+        for (unsigned i = 0; i <= output; ++i)
+        {
+            const auto start = reinterpret_cast<uintptr_t>(args[i].address);
+            for (unsigned j = i + 1; j < 8; ++j)
+            {
+                if (!args[j].elements) { continue; }
+                const auto other = reinterpret_cast<uintptr_t>(args[j].address);
+                const size_t width = j <= output ? sizeof(uint16_t) : sizeof(float);
+                if (dropout && j == output && start == other) { continue; }
+                if (start < other + args[j].elements * width && other < start + p.count * sizeof(uint16_t)) { return vkdnnErrorNotSupported; }
+            }
+        }
+    }
+    return tensorCompute(handle, type, { args[0].address, p.count }, { args[1].address, output > 1 ? p.count : 0 },
+        { args[2].address, output > 2 ? p.count : 0 }, const_cast<void*>(args[output].address), p.count, beta, dropout,
+        [&](const void* first, const void* second, const void* third, void* result)
+        {
+            args[0].address = first;
+            if (output > 1) { args[1].address = second; }
+            if (output > 2) { args[2].address = third; }
+            args[output].address = result;
+            return run(handle->device, p, args);
+        });
+}
+
 bool finiteFloat(double value)
 {
     return std::isfinite(value) && std::abs(value) <= (std::numeric_limits<float>::max)();
@@ -84,9 +116,9 @@ vkdnnStatus_t batchForward(vkdnnHandle_t handle, vkdnnBatchNormMode_t mode, cons
             if (savedMean) { p.flags |= 2; }
             const uint32_t running = mean ? p.owners : 0;
             const uint32_t saved = savedMean ? p.owners : 0;
-            const Argument args[8]{ { x, p.count }, { y, p.count }, { scale, p.owners }, { bias, p.owners },
+            Argument args[8]{ { x, p.count }, { y, p.count }, { scale, p.owners }, { bias, p.owners },
                 { mean, running }, { variance, running }, { savedMean, saved }, { savedInv, saved } };
-            return mapStatus(run(handle->device, p, args));
+            return mapStatus(runTraining(handle, xd->type, p, args, 1));
         });
 }
 
@@ -147,8 +179,8 @@ vkdnnStatus_t dropoutRun(vkdnnHandle_t handle, vkdnnDropoutDescriptor_t descript
                 p.counterLow = uint32_t(descriptor->next / 4);
                 p.counterHigh = uint32_t(descriptor->next >> 34);
             }
-            const Argument args[8]{ { x, p.count }, { y, p.count }, { reserve, dropoutReserveWords(p.count) } };
-            auto s = run(handle->device, p, args);
+            Argument args[8]{ { x, p.count }, { y, p.count }, { reserve, dropoutReserveWords(p.count) } };
+            auto s = runTraining(handle, xd->type, p, args, 1);
             if (!backward && s == vkdnnSuccess) { descriptor->next += p.count; }
             return mapStatus(s);
         });
@@ -194,9 +226,9 @@ vkdnnStatus_t vkdnnBatchNormalizationBackward(vkdnnHandle_t handle, vkdnnBatchNo
             p.op = BatchBackward;
             if (mean) { p.flags |= 2; }
             const uint32_t saved = mean ? p.owners : 0;
-            const Argument args[8]{ { x, p.count }, { dy, p.count }, { dx, p.count }, { scale, p.owners },
+            Argument args[8]{ { x, p.count }, { dy, p.count }, { dx, p.count }, { scale, p.owners },
                 { dscale, p.owners }, { dbias, p.owners }, { mean, saved }, { inv, saved } };
-            return mapStatus(run(handle->device, p, args));
+            return mapStatus(runTraining(handle, xd->type, p, args, 2));
         });
 }
 
@@ -285,8 +317,8 @@ vkdnnStatus_t vkdnnLRNCrossChannelForward(vkdnnHandle_t handle, vkdnnLRNDescript
             auto s = lrnParams(p, desc, mode, xd, yd, alpha, beta);
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
             p.op = LrnForward;
-            const Argument args[8]{ { x, p.count }, { y, p.count } };
-            return mapStatus(run(handle->device, p, args));
+            Argument args[8]{ { x, p.count }, { y, p.count } };
+            return mapStatus(runTraining(handle, xd->type, p, args, 1));
         });
 }
 
@@ -301,8 +333,8 @@ vkdnnStatus_t vkdnnLRNCrossChannelBackward(vkdnnHandle_t handle, vkdnnLRNDescrip
             auto s = lrnParams(p, desc, mode, xd, yd, alpha, beta);
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
             p.op = LrnBackward;
-            const Argument args[8]{ { x, p.count }, { y, p.count }, { dy, p.count }, { dx, p.count } };
-            return mapStatus(run(handle->device, p, args));
+            Argument args[8]{ { x, p.count }, { y, p.count }, { dy, p.count }, { dx, p.count } };
+            return mapStatus(runTraining(handle, xd->type, p, args, 3));
         });
 }
 

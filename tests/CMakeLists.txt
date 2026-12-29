@@ -88,6 +88,11 @@ target_compile_features(vkdnn_cnn_forward_test PRIVATE cxx_std_17)
 add_test(NAME vkdnn.cnn_forward COMMAND vkdnn_cnn_forward_test)
 set_tests_properties(vkdnn.cnn_forward PROPERTIES SKIP_RETURN_CODE 77)
 
+add_executable(vkdnn_bf16_training_test bf16_training_test.cpp)
+target_link_libraries(vkdnn_bf16_training_test PRIVATE vkdnn)
+target_compile_features(vkdnn_bf16_training_test PRIVATE cxx_std_17)
+add_test(NAME vkdnn.bf16_training COMMAND vkdnn_bf16_training_test)
+set_tests_properties(vkdnn.bf16_training PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(vkdnn_gemm_test gemm_test.cpp)
 target_link_libraries(vkdnn_gemm_test PRIVATE vkdnn)
 target_compile_features(vkdnn_gemm_test PRIVATE cxx_std_17)
@@ -132,7 +137,7 @@ target_compile_features(vkdnn_rms_backward_test PRIVATE cxx_std_17)
 add_test(NAME vkdnn.rms_backward COMMAND vkdnn_rms_backward_test)
 set_tests_properties(vkdnn.rms_backward PROPERTIES SKIP_RETURN_CODE 77)
 if(WIN32)
-    set_target_properties(vkdnn_memory_test vkdnn_device_query_test vkdnn_cnn_stub_test vkdnn_cnn_forward_test vkdnn_gemm_test vkdnn_convolution_test vkdnn_activation_backward_test PROPERTIES
+    set_target_properties(vkdnn_memory_test vkdnn_device_query_test vkdnn_cnn_stub_test vkdnn_cnn_forward_test vkdnn_gemm_test vkdnn_bf16_training_test vkdnn_convolution_test vkdnn_activation_backward_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     )
     set_target_properties(vkdnn_cnn_backward_test vkdnn_convolution_bias_chunk_test vkdnn_reverse_pool_backward_test vkdnn_rms_backward_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

@@ -39,7 +39,9 @@ const uint lanePositions = 128 / laneChannels;
 const uint tileWidth = 16, tileHeight = lanePositions / 4;
 const uint forwardSpan = 32u - 16u * uint(route == GROUP_PLANE_FORWARD_16) - 8u * uint(route == GROUP_PLANE_FORWARD_24);
 const uint outputChannels = (route == GROUP_PLANE_DX_STRIDE2 || route == GROUP_PLANE_DX_STRIDE1
-    || route == GROUP_PLANE_FORWARD_8 || route == GROUP_PLANE_DX_PAIR) ? laneChannels : forwardSpan;
+                             || route == GROUP_PLANE_FORWARD_8 || route == GROUP_PLANE_DX_PAIR) ?
+    laneChannels :
+    forwardSpan;
 // Each spatial block shares a one-pixel halo and up to 32 output filters.
 const uint rowPitch = tileWidth + 2;
 const uint plane = rowPitch * (tileHeight + 2);
@@ -119,7 +121,25 @@ void tiled()
             [[unroll]] for (uint l = 0; l < 4; ++l)
             {
                 uint r = pos + lanePositions * l, y0 = top + r / tileWidth, x0 = left + r % tileWidth;
-                if (y0 < p.h && x0 < p.w) { store(((imageGroup * outputs + dst) * p.h + y0) * p.w + x0, sums[j][l]); }
+                if (y0 >= p.h || x0 >= p.w) { continue; }
+                float sum = sums[j][l];
+                if (direction == CONVOLUTION_BACKWARD_DATA && (isnan(sum) || isinf(sum)))
+                {
+                    // Skip both padding and holes between strided gradients.
+                    sum = 0;
+                    [[dont_unroll]] for (uint ic = 0; ic < depth; ++ic)
+                    {
+                        [[dont_unroll]] for (uint tap = 0; tap < 9; ++tap)
+                        {
+                            uint row = y0 + 1 - tap / 3, col = x0 + 1 - tap % 3;
+                            if (row % p.sh != 0 || col % p.sw != 0 || row / p.sh >= p.oh || col / p.sw >= p.ow) { continue; }
+                            uint f = ((group * depth + ic) * outputs + dst) * 9 + tap;
+                            uint d = ((imageGroup * depth + ic) * p.oh + row / p.sh) * p.ow + col / p.sw;
+                            sum = fma(x[VKDNN_INDEX(p.aOffset + f)], w[VKDNN_INDEX(p.bOffset + d)], sum);
+                        }
+                    }
+                }
+                store(((imageGroup * outputs + dst) * p.h + y0) * p.w + x0, sum);
             }
         }
     }

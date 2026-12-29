@@ -409,6 +409,21 @@ vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_compact_nn_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_compact_wide_nn_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_single_wide_nn_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_static_nt_spv.inc")
 vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NT -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"

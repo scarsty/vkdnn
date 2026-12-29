@@ -20,7 +20,10 @@ layout(push_constant) uniform Parameters
     uint strideA, strideB, strideC, batches;
 }
 p;
-#ifdef VKDNN_BF16_COLUMN_PANEL
+#ifdef VKDNN_BF16_COMPACT_TILE
+#define ROWS 32
+#define COLS 32
+#elif defined(VKDNN_BF16_COLUMN_PANEL)
 #define ROWS 128
 #define COLS 144
 #elif defined(VKDNN_BF16_LARGE_TILE)

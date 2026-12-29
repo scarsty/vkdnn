@@ -222,6 +222,27 @@ static constexpr uint32_t gemmBf16WorkgroupSingleNnSpirv64[] =
 #include "gemm_bf16_workgroup_single_nn_index64_spv.inc"
     ;
 static constexpr vkdnn::ShaderBinary gemmBf16WorkgroupSingleNnSpirv[] = { gemmBf16WorkgroupSingleNnSpirv32, gemmBf16WorkgroupSingleNnSpirv64 };
+static constexpr uint32_t gemmBf16WorkgroupCompactNnSpirv32[] =
+#include "gemm_bf16_workgroup_compact_nn_spv.inc"
+    ;
+static constexpr uint32_t gemmBf16WorkgroupCompactNnSpirv64[] =
+#include "gemm_bf16_workgroup_compact_nn_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary gemmBf16WorkgroupCompactNnSpirv[] = { gemmBf16WorkgroupCompactNnSpirv32, gemmBf16WorkgroupCompactNnSpirv64 };
+static constexpr uint32_t gemmBf16WorkgroupCompactWideNnSpirv32[] =
+#include "gemm_bf16_workgroup_compact_wide_nn_spv.inc"
+    ;
+static constexpr uint32_t gemmBf16WorkgroupCompactWideNnSpirv64[] =
+#include "gemm_bf16_workgroup_compact_wide_nn_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary gemmBf16WorkgroupCompactWideNnSpirv[] = { gemmBf16WorkgroupCompactWideNnSpirv32, gemmBf16WorkgroupCompactWideNnSpirv64 };
+static constexpr uint32_t gemmBf16WorkgroupSingleWideNnSpirv32[] =
+#include "gemm_bf16_workgroup_single_wide_nn_spv.inc"
+    ;
+static constexpr uint32_t gemmBf16WorkgroupSingleWideNnSpirv64[] =
+#include "gemm_bf16_workgroup_single_wide_nn_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary gemmBf16WorkgroupSingleWideNnSpirv[] = { gemmBf16WorkgroupSingleWideNnSpirv32, gemmBf16WorkgroupSingleWideNnSpirv64 };
 static constexpr uint32_t gemmBf16WorkgroupStaticNtSpirv32[] =
 #include "gemm_bf16_workgroup_static_nt_spv.inc"
     ;
@@ -1406,6 +1427,7 @@ struct vkdnnContext
     bool bf16CooperativeSupported = false;
     uint32_t bf16WorkgroupDepth = 0;
     bool bf16ColumnPanel = false;
+    bool bf16CompactTile = false;
     bool firstDwShuffleSupported = false;
     bool waveRowShuffleSupported = false;
 
@@ -1449,6 +1471,7 @@ struct vkdnnContext
     vkdnnMemory reduction;
     vkdnnMemory_t biasPartial = nullptr;
     vkdnnMemory_t convolutionPartial = nullptr;
+    vkdnnMemory_t bf16Accumulator = nullptr;
     vkdnnMemory_t findTemporary = nullptr;
     vkdnnMemory_t gemmPartial = nullptr;
     vkdnnMemory_t batchNormPartial = nullptr;
@@ -1682,7 +1705,7 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
     }
     const bool squarePanelSpec = code == gemmTnSquarePanelSpirv;
     if (squarePanelSpec) { spec[1] = static_cast<const GemmParams*>(params)->transa; }
-    const bool singleNnSpec = code == gemmBf16WorkgroupSingleNnSpirv || code == gemmBf16WorkgroupFullPanelSpirv;
+    const bool singleNnSpec = code == gemmBf16WorkgroupCompactNnSpirv || code == gemmBf16WorkgroupCompactWideNnSpirv || code == gemmBf16WorkgroupSingleWideNnSpirv || code == gemmBf16WorkgroupSingleNnSpirv || code == gemmBf16WorkgroupFullPanelSpirv;
     if (singleNnSpec)
     {
         const auto& p = *static_cast<const GemmParams*>(params);
@@ -2160,6 +2183,9 @@ static vkdnnError_t dispatchBuffers(ContextHandle context, vkdnnMemory_t* memory
         else if (code == gemmBf16WorkgroupFullTileSpirv) { shaderName = "gemm_bf16_workgroup_full_tile"; }
         else if (code == gemmBf16WorkgroupColumnPanelSpirv) { shaderName = "gemm_bf16_workgroup_column_panel"; }
         else if (code == gemmBf16WorkgroupSingleNnSpirv) { shaderName = "gemm_bf16_workgroup_single_nn"; }
+        else if (code == gemmBf16WorkgroupCompactNnSpirv) { shaderName = "gemm_bf16_workgroup_compact_nn"; }
+        else if (code == gemmBf16WorkgroupCompactWideNnSpirv) { shaderName = "gemm_bf16_workgroup_compact_wide_nn"; }
+        else if (code == gemmBf16WorkgroupSingleWideNnSpirv) { shaderName = "gemm_bf16_workgroup_single_wide_nn"; }
         else if (code == gemmBf16WorkgroupStaticNtSpirv) { shaderName = "gemm_bf16_workgroup_static_nt"; }
         else if (code == gemmBf16WorkgroupLargeTileSpirv) { shaderName = "gemm_bf16_workgroup_large_tile"; }
         else if (code == gemmBf16WorkgroupFullPanelSpirv) { shaderName = "gemm_bf16_workgroup_full_panel"; }
@@ -8333,11 +8359,12 @@ static vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x,
             {
                 variant = GROUP_PLANE_DX_STRIDE1;
             }
-            if (routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardData) && params.sh == 2 && params.fc > 64)
-            {
-                variant = GROUP_PLANE_DX_STRIDE2_EXPANDED;
-            }
             span = 8;
+        }
+        else if (params.op == uint32_t(ConvolutionOperation::BackwardData) && params.sh == 2)
+        {
+            // The 32-channel tile must also sample the expanded gradient lattice.
+            variant = GROUP_PLANE_DX_STRIDE2_EXPANDED;
         }
         else if (params.op == uint32_t(ConvolutionOperation::Forward) && filters <= 16)
         {
@@ -11191,9 +11218,21 @@ vkdnnError_t vkdnn::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdn
     {
         // Specialize complete single-matrix tiles and leading dimensions on intermediate grids.
         const uint64_t singleGroups = uint64_t(groupsX) * columnTiles;
-        if ((code == gemmBf16WorkgroupDeepKSpirv || code == gemmBf16WorkgroupWideKSpirv) && params.batches == 1 && params.k >= 512 && singleGroups >= 176 && singleGroups <= 336)
+        if ((code == gemmBf16WorkgroupDeepKSpirv || code == gemmBf16WorkgroupWideKSpirv) && params.batches == 1 && singleGroups <= 336)
         {
-            return dispatchBuffers(context, buffers, 3, gemmBf16WorkgroupSingleNnSpirv, &params, sizeof(params), groupsX, columnTiles);
+            // Small grids expose four times as many independent cooperative tiles at 32x32.
+            // Limit full unrolling to short reductions on the new paths.
+            if (context->bf16CompactTile && singleGroups <= 64 && params.k <= 1024)
+            {
+                constexpr uint32_t compactTile = 32;
+                const auto* compact = singleGroups <= 40 ? gemmBf16WorkgroupCompactWideNnSpirv : gemmBf16WorkgroupCompactNnSpirv;
+                return dispatchBuffers(context, buffers, 3, compact, &params, sizeof(params), params.m / compactTile, params.n / compactTile);
+            }
+            if (params.k >= 512 && (singleGroups >= 176 || params.k <= 1152))
+            {
+                const auto* single = singleGroups >= 176 && params.k <= 1152 ? gemmBf16WorkgroupSingleWideNnSpirv : gemmBf16WorkgroupSingleNnSpirv;
+                return dispatchBuffers(context, buffers, 3, single, &params, sizeof(params), groupsX, columnTiles);
+            }
         }
         if (code == gemmBf16WorkgroupDeepKSpirv)
         {
@@ -11237,6 +11276,67 @@ vkdnnError_t vkdnn::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdn
         batch += slice.batches;
     }
     return vkdnnSuccess;
+}
+
+// The accumulator belongs to the stream. Only logical columns are converted:
+// padding and neighbouring halfwords may belong to other tensor views.
+vkdnnError_t vkdnn::bf16GemmNarrowBuffers(ContextHandle context, vkdnnMemory_t a, vkdnnMemory_t b, vkdnnMemory_t c, const GemmParams& params)
+{
+    auto& acc = context->bf16Accumulator;
+    const uint32_t plane = params.m * params.n;
+    const uint32_t count = plane * params.batches;
+    const size_t bytes = size_t(count) * sizeof(float);
+    if (!acc || acc->size < bytes)
+    {
+        if (acc)
+        {
+            auto status = freeMemory(context, acc);
+            if (status != vkdnnSuccess) { return status; }
+            acc = nullptr;
+        }
+        auto status = allocateMemory(context, &acc, bytes);
+        if (status != vkdnnSuccess) { return status; }
+    }
+    auto convert = [&](bool store)
+    {
+        vkdnnMemory_t io[] = { store ? acc : c, store ? c : acc };
+        auto span = [&](uint32_t wide, uint32_t packed, uint32_t length)
+        {
+            ConvertDataParams p{ length, wide, packed, VKDNN_DATA_FLOAT, VKDNN_DATA_BFLOAT16 };
+            if (!store)
+            {
+                std::swap(p.srcOffset, p.dstOffset);
+                std::swap(p.srcType, p.dstType);
+            }
+            return convertDataBuffers(context, io, p);
+        };
+        if (params.ldc == params.m && (params.batches == 1 || params.strideC == plane))
+        {
+            return span(0, params.cOffset, count);
+        }
+        const uint32_t length = params.ldc == params.m ? plane : params.m;
+        for (uint32_t batch = 0; batch < params.batches; ++batch)
+        {
+            for (uint32_t col = 0; col < plane / length; ++col)
+            {
+                auto status = span(batch * plane + col * length, params.cOffset + batch * params.strideC + col * params.ldc, length);
+                if (status != vkdnnSuccess) { return status; }
+            }
+        }
+        return vkdnnSuccess;
+    };
+    if (params.beta != 0)
+    {
+        auto status = convert(false);
+        if (status != vkdnnSuccess) { return status; }
+    }
+    auto p = params;
+    p.ldc = p.m;
+    p.strideC = plane;
+    p.cOffset = 0;
+    auto status = bf16GemmBuffers(context, a, b, acc, p);
+    if (status != vkdnnSuccess) { return status; }
+    return convert(true);
 }
 
 static bool compactSplitReduction(const GemmParams& p)
@@ -13667,7 +13767,7 @@ vkdnnError_t vkGetDeviceLuid(void* luid, int device)
     }
 }
 
-static uint32_t bf16WorkgroupDepth(VkInstance instance, VkPhysicalDevice physical, bool& columnPanel)
+static uint32_t bf16WorkgroupDepth(VkInstance instance, VkPhysicalDevice physical, bool& columnPanel, bool& compactTile)
 {
     auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV>(
         vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV"));
@@ -13689,6 +13789,10 @@ static uint32_t bf16WorkgroupDepth(VkInstance instance, VkPhysicalDevice physica
             && tile.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && tile.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR;
     };
     const bool supported = std::any_of(tiles.begin(), tiles.begin() + count, compatible);
+    compactTile = std::any_of(tiles.begin(), tiles.begin() + count, [&](const auto& tile)
+        {
+            return compatible(tile) && 32 % tile.MGranularity == 0 && 32 % tile.NGranularity == 0;
+        });
     columnPanel = cooperative.cooperativeMatrixFlexibleDimensionsMaxDimension >= 144 && std::any_of(tiles.begin(), tiles.begin() + count, [&](const auto& tile)
                       {
                           return compatible(tile) && 144 % tile.NGranularity == 0;
@@ -13906,7 +14010,7 @@ vkdnnError_t vkdnn::createContext(ContextHandle* handle, int device)
                 context->bf16CooperativeSupported = true;
                 if (workgroup.cooperativeMatrixWorkgroupScope && workgroup.cooperativeMatrixFlexibleDimensions && workgroup.cooperativeMatrixTensorAddressing)
                 {
-                    context->bf16WorkgroupDepth = bf16WorkgroupDepth(context->instance, context->physical, context->bf16ColumnPanel);
+                    context->bf16WorkgroupDepth = bf16WorkgroupDepth(context->instance, context->physical, context->bf16ColumnPanel, context->bf16CompactTile);
                 }
                 if (context->bf16WorkgroupDepth)
                 {
@@ -14052,6 +14156,7 @@ vkdnnError_t vkdnn::createStreamContext(ContextHandle primary, ContextHandle* ou
         child->bf16CooperativeSupported = primary->bf16CooperativeSupported;
         child->bf16WorkgroupDepth = primary->bf16WorkgroupDepth;
         child->bf16ColumnPanel = primary->bf16ColumnPanel;
+        child->bf16CompactTile = primary->bf16CompactTile;
         child->firstDwShuffleSupported = primary->firstDwShuffleSupported;
         child->waveRowShuffleSupported = primary->waveRowShuffleSupported;
         child->device = primary->device;
@@ -14203,6 +14308,12 @@ vkdnnError_t vkdnn::destroyContext(ContextHandle handle)
         auto status = freeMemory(handle, handle->gemmPartial);
         if (status != vkdnnSuccess) { return status; }
         handle->gemmPartial = nullptr;
+    }
+    if (handle && handle->bf16Accumulator)
+    {
+        auto status = freeMemory(handle, handle->bf16Accumulator);
+        if (status != vkdnnSuccess) { return status; }
+        handle->bf16Accumulator = nullptr;
     }
     if (handle && handle->findTemporary)
     {

@@ -8,6 +8,8 @@ vkdnn is a Vulkan-based deep learning compute library for inference and training
 
 The core compute functionality for common FP32 inference and training workloads is largely in place. It includes device queries, device memory management and data transfer, general and batched matrix multiplication (GEMM), and forward and backward operations for convolution, activation, pooling, normalization, Softmax, and local attention.
 
+## FP32
+
 The training helper subset of [other.csv](tests/other.csv) covers 16 FP32 APIs for elementwise operations, loss gradients, forward and backward reparameterization, axis reductions, gradient clipping, and optimizer updates. Both GPUs include these 95 cases, using PyTorch CUDA and PyTorch ROCm respectively. Some helpers combine multiple operations.
 
 Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS 13.4.0, cuDNN 9.20 and PyTorch 2.12.0+cu132. AMD matrix multiplication used rocBLAS 5.8.0 with MIOpen 3.6.2 for AddMM bias operations. AMD convolution and other operators used ROCm 10.1, MIOpen 3.6.1 and PyTorch 2.14.0+rocm10.1.0.
@@ -114,9 +116,101 @@ AMD convolution uses the latest three measurements per case. Each ratio divides 
 
 On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Some matrix products and AddMM gradients also miss the target. One activation case and two spatial mean cases exceeded the timing threshold. Three Softmax cases failed the numerical comparison with MIOpen. See the [AMD performance report](docs/AMD.md).
 
-## Development Roadmap
+## BF16
 
-In addition to FP32, the library now supports regular and batched matrix multiplication with BF16 inputs and FP32 accumulation and output. Current work focuses on closing the known slow cases and expanding matched tests on both GPUs. See the [matrix operations guide](docs/BLAS.md) and the [development standards](DEVELOPMENT.md) for current support and constraints.
+BF16 support covers GEMM, batched GEMM, convolution in all three directions and selected training operators with FP32 accumulation. See the [training guide](docs/CNN_OPERATORS.md) and [matrix operations guide](docs/BLAS.md).
+
+Callers supply BF16 data. Specify storage types through tensor and filter descriptors or the GEMM Ex type arguments. Linear projection uses `vkdnnLinearForwardBFloat16`. FP32 inputs retain their precision.
+
+The tables use the FP32 case lists and β settings as coverage targets. A dash means no BF16 benchmark result is available. The same three-round rules apply with BF16 numerical tolerances. Unsupported cases count toward the planned total and are reported separately. Speedup is the geometric mean of matched vkdnn FP32 time divided by BF16 time on the same GPU, including conversions inside the API.
+
+### NVIDIA RTX 5090
+
+The reference libraries are cuBLAS, cuDNN and PyTorch CUDA. In the [standalone BF16 GEMM benchmark](docs/BLAS.md#rtx-5090-实测), all 10 cases met the threshold against cuBLAS (version 130400). Three were faster in every round. The worst median ratio was 1.095×. The geometric mean speedup over vkdnn FP32 was 2.63×. These samples are separate from the full suite below.
+
+#### Convolution
+
+| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Convolution forward | 2000 | — | — | — | — | — | — | — |
+| Convolution input gradient (dX) | 2000 | — | — | — | — | — | — | — |
+| Convolution weight gradient (dW) | 2000 | — | — | — | — | — | — | — |
+| **Convolution total** | **6000** | — | — | — | — | — | — | — |
+| Shapes passing all three directions (β=0 and β=1) | 1000 | — | — | — | — | — | — | — |
+
+#### Matrix multiplication
+
+| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MM | 300 | — | — | — | — | — | — | — |
+| BMM | 300 | — | — | — | — | — | — | — |
+| AddMM | 400 | — | — | — | — | — | — | — |
+| **Matrix multiplication total** | **1000** | — | — | — | — | — | — | — |
+
+#### Other operators
+
+| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Pooling (cuDNN) | 102 | — | — | — | — | — | — | — |
+| Softmax (cuDNN) | 122 | — | — | — | — | — | — | — |
+| Normalization | 76 | — | — | — | — | — | — | — |
+| Activation | 444 | — | — | — | — | — | — | — |
+| Tensor concatenation | 26 | — | — | — | — | — | — | — |
+| Tensor transforms | 76 | — | — | — | — | — | — | — |
+| Elementwise operations | 42 | — | — | — | — | — | — | — |
+| Reduction operations | 42 | — | — | — | — | — | — | — |
+| Training helpers | 95 | — | — | — | — | — | — | — |
+| Attention | 26 | — | — | — | — | — | — | — |
+| MoE | 33 | — | — | — | — | — | — | — |
+| Embedding | 9 | — | — | — | — | — | — | — |
+| Dropout | 8 | — | — | — | — | — | — | — |
+| Losses | 13 | — | — | — | — | — | — | — |
+| Training utilities | 14 | — | — | — | — | — | — | — |
+| **Other total** | **1128** | — | — | — | — | — | — | — |
+
+### AMD RX 7900 XTX
+
+Planned BF16 references are rocBLAS / MIOpen / PyTorch ROCm.
+
+#### Convolution
+
+| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Convolution forward (β=0) | 1000 | — | — | — | — | — | — | — |
+| Convolution input gradient (dX, β=0) | 1000 | — | — | — | — | — | — | — |
+| Convolution weight gradient (dW, β=0) | 1000 | — | — | — | — | — | — | — |
+| **Convolution total** | **3000** | — | — | — | — | — | — | — |
+| Shapes passing all three directions (β=0) | 1000 | — | — | — | — | — | — | — |
+
+#### Matrix multiplication
+
+| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MM | 300 | — | — | — | — | — | — | — |
+| BMM | 300 | — | — | — | — | — | — | — |
+| AddMM | 400 | — | — | — | — | — | — | — |
+| **Matrix multiplication total** | **1000** | — | — | — | — | — | — | — |
+
+#### Other operators
+
+| Operator | Planned | Unsupported | Numerically correct | Passed | Pass rate | Faster than reference | Worst ratio | Speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Pooling (MIOpen) | 102 | — | — | — | — | — | — | — |
+| Softmax (MIOpen) | 122 | — | — | — | — | — | — | — |
+| Normalization | 76 | — | — | — | — | — | — | — |
+| Activation | 444 | — | — | — | — | — | — | — |
+| Tensor concatenation | 26 | — | — | — | — | — | — | — |
+| Tensor transforms | 76 | — | — | — | — | — | — | — |
+| Elementwise operations | 42 | — | — | — | — | — | — | — |
+| Reduction operations | 42 | — | — | — | — | — | — | — |
+| Training helpers | 95 | — | — | — | — | — | — | — |
+| Attention | 26 | — | — | — | — | — | — | — |
+| MoE | 33 | — | — | — | — | — | — | — |
+| Embedding | 9 | — | — | — | — | — | — | — |
+| Dropout | 8 | — | — | — | — | — | — | — |
+| Losses | 13 | — | — | — | — | — | — | — |
+| Training utilities | 14 | — | — | — | — | — | — | — |
+| **Other total** | **1128** | — | — | — | — | — | — | — |
 
 ## Technical Direction
 

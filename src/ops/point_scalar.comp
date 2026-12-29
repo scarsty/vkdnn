@@ -126,6 +126,54 @@ float sampleInput(uint feature, uint pos)
     }
     return x[VKDNN_INDEX(p.aOffset + (feature * inputHeightValue() + row) * inputWidthValue() + col)];
 }
+// A padded zero times a non-finite weight contaminates a whole partial.
+// Recompute only that output, preserving the original 32-tap partition.
+float validPatchSum(uint batch, uint group, uint channel, uint site, uint begin, uint end, uint step)
+{
+    uint oy = site / fixedOutputWidth, ox = site % fixedOutputWidth;
+    uint taps = p.kh * p.kw;
+    uint image = (batch * p.fc + group) * (fixedChannels / taps);
+    float sum = 0;
+    [[dont_unroll]] for (uint base = begin; base < end; base += step)
+    {
+        [[dont_unroll]] for (uint feature = base; feature < min(base + 32, end); ++feature)
+        {
+            uint tap = feature % taps;
+            uint row = oy * p.sh + tap / p.kw * p.dh - p.ph;
+            uint col = ox * p.sw + tap % p.kw * p.dw - p.pw;
+            if (row >= fixedInputHeight || col >= fixedInputWidth) { continue; }
+            uint index = ((image + feature / taps) * fixedInputHeight + row) * fixedInputWidth + col;
+            sum = fma(x[VKDNN_INDEX(p.aOffset + index)], w[VKDNN_INDEX(p.bOffset + channel * fixedChannels + feature)], sum);
+        }
+    }
+    return sum;
+}
+
+float validFilterSum(uint batch, uint group, uint channel, uint feature, uint begin, uint end, uint step, uint pitch)
+{
+    uint taps = p.kh * p.kw, tap = feature % taps, area = p.oh * p.ow;
+    float sum = 0;
+    [[dont_unroll]] for (uint offset = begin; offset < end; offset += step)
+    {
+        uint image = batch, base = offset;
+        if (variant == POINT_VARIANT_GENERAL_BATCH_DW)
+        {
+            image = offset / pitch;
+            base = offset % pitch;
+        }
+        [[dont_unroll]] for (uint site = base; site < min(base + 32, area); ++site)
+        {
+            uint row = site / p.ow * p.sh + tap / p.kw * p.dh - p.ph;
+            uint col = site % p.ow * p.sw + tap % p.kw * p.dw - p.pw;
+            if (row >= p.h || col >= p.w) { continue; }
+            uint ic = (image * p.fc + group) * (p.c / taps) + feature / taps;
+            uint index = (ic * p.h + row) * p.w + col;
+            sum = fma(x[VKDNN_INDEX(p.aOffset + index)], w[VKDNN_INDEX(p.bOffset + (image * p.k + channel) * area + site)], sum);
+        }
+    }
+    return sum;
+}
+
 vec4 readX(uint i) { return vec4(x[VKDNN_INDEX(i)], x[VKDNN_INDEX(i + 1)], x[VKDNN_INDEX(i + 2)], x[VKDNN_INDEX(i + 3)]); }
 vec4 readPlane(uint feature, uint pos)
 {
@@ -1343,17 +1391,32 @@ void main()
             }
             else if (filterGradient)
             {
-                y[VKDNN_INDEX(idx + part * p.count)] = sums[j][i];
+                float sum = sums[j][i];
+                if (spatial && (isnan(sum) || isinf(sum)))
+                {
+                    sum = validFilterSum(batch, groupIndex, col, row, begin, end, step, pitch);
+                }
+                y[VKDNN_INDEX(idx + part * p.count)] = sum;
             }
             else if (partial)
             {
                 uint comp = scattered ? i : row - min(first + r * 4, area - 4);
-                y[VKDNN_INDEX(idx + part * p.count)] = sums[j][comp];
+                float sum = sums[j][comp];
+                if (spatial && p.op == CONV_OP_DIRECT && (isnan(sum) || isinf(sum)))
+                {
+                    sum = validPatchSum(batch, groupIndex, col, row, begin, end, step);
+                }
+                y[VKDNN_INDEX(idx + part * p.count)] = sum;
             }
             else
             {
                 uint comp = scattered ? i : row - min(first + r * 4, area - 4);
-                precise float v = p.alpha * sums[j][comp];
+                float sum = sums[j][comp];
+                if (spatial && p.op == CONV_OP_DIRECT && (isnan(sum) || isinf(sum)))
+                {
+                    sum = validPatchSum(batch, groupIndex, col, row, begin, end, step);
+                }
+                precise float v = p.alpha * sum;
                 if (p.beta != 0)
                 {
                     v += p.beta * old[j][i];

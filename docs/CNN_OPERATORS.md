@@ -1,5 +1,13 @@
 # 基本 CNN 算子与接口清单
 
+## BF16 与混合精度
+
+- `vkdnnSetTensor4dDescriptor` 和 `vkdnnSetFilter4dDescriptor` 可以指定 `VKDNN_DATA_BFLOAT16`。同一次卷积的输入、滤波器、输出以及对应反向张量类型须一致。卷积计算类型和宿主 α/β 用 FP32。激活、池化、Softmax、SetTensor、AddTensor、OpTensor、卷积偏置梯度、BatchNorm、LRN 和 Dropout 同样按描述符读写。BatchNorm 参数、统计量和参数梯度保持 FP32，Dropout 掩码格式不变。
+- 调用方负责准备 BF16 输入。`vkdnnLinearForwardBFloat16` 接收 BF16 输入和权重，偏置与输出为 FP32。FP32 接口不会自动降低输入精度。
+- `BFloat16` 后缀的训练接口使用 BF16 激活和激活梯度，覆盖 LayerNorm、RMSNorm、普通及流式和区间 SDPA、专家线性层、Embedding 和 AdamW 梯度输入。权重梯度、归一化参数、注意力概率、统计量、临时工作区和 AdamW 主参数及一二阶矩用 FP32。索引和掩码沿用原接口。完整参数类型见 [vkdnn.h](../include/vkdnn/vkdnn.h)。
+- 线性投影、矩阵乘和单组无填充步长 1 的 1×1 卷积前向及输入梯度可走 BF16 GEMM。是否使用协作矩阵取决于设备和尺寸。其余路径在 GPU 上将 BF16 展开到可复用的 FP32 临时缓冲后计算，窄输出在最终写回时舍入。切换流或销毁句柄时释放临时缓冲。当前实现可能增加峰值显存和转换时间。
+- 数值回归见 [bf16_training_test.cpp](../tests/bf16_training_test.cpp) 和 [gemm_test.cpp](../tests/gemm_test.cpp)。
+
 ## 范围和状态
 
 目标是先支持类似 LeNet 的链式二维分类 CNN：卷积 → 偏置 → 激活 → 池化 → 全连接 → Softmax。目前实现 FP32 SGEMM、直接卷积、AddTensor、ReLU/Sigmoid/tanh、Pooling、Softmax 的真实 Vulkan 前向，以及激活、池化、卷积输入/权重/bias 和 Softmax 反向。新增 SetTensor 和 OpTensor ADD/MUL。组网、损失及参数更新由 cccc 等上层负责；本库不提供完整训练框架。
@@ -118,7 +126,7 @@ Debug卷积、C ABI查询、TensorView回归在Validation配置下通过，Relea
 
 ### 已实现的精确范围
 
-- `src/ops/forward.cpp` 与独立编写的 `forward.comp`：FP32 连续 NCHW、正 N/C/H/W，支持 batch。NHWC、HALF/DOUBLE 不支持；通用张量描述符按元素计数，上限为 `INT_MAX`。卷积输入、滤波器及输出各自仍限制为 `INT_MAX/4` 个元素。设备绑定与分派上限见[大张量寻址和批量分派](NOT_CONVOLUTION.md#addressing-858)。
+- `src/ops/forward.cpp` 与独立编写的 `forward.comp`：FP32 或 BF16 连续 NCHW、正 N/C/H/W，支持 batch。NHWC、HALF/DOUBLE 不支持；通用张量描述符按元素计数，上限为 `INT_MAX`。卷积输入、滤波器及输出各自仍限制为 `INT_MAX/4` 个元素。设备绑定与分派上限见[大张量寻址和批量分派](NOT_CONVOLUTION.md#addressing-858)。
 - 激活支持 `RELU`、`SIGMOID`、`TANH`、`GELU_TANH` 及下表中的模式；`IDENTITY` 仍返回 `NOT_SUPPORTED`。标准描述符接口的 alpha=0 不读取或校验输入地址，可传 NULL；beta=0 不读旧输出，二者均零写零。宿主 scalar 通过运行时桥接检查，设备 scalar 拒绝。NaN 选项仅用于 ReLU 和 Clipped ReLU：`NOT_PROPAGATE_NAN` 将输入 NaN 的前向值和局部导数视为 0，`PROPAGATE_NAN` 传播。其余模式遵循公式和下表的分支比较；Vulkan 超越函数不保证与 CUDA 位一致。
 
 | 激活模式 | 前向值 | 反向使用的局部导数 |
@@ -180,7 +188,7 @@ Debug卷积、C ABI查询、TensorView回归在Validation配置下通过，Relea
 ### 激活反向
 
 - `vkdnnActivationBackward(handle, activationDesc, alpha, yDesc, y, dyDesc, dy, xDesc, x, beta, dxDesc, dx)` 参数顺序已核对本机 CUDA 13.2 所附 cuDNN 9.14 `cudnn_ops.h`；语义参照 NVIDIA [ActivationBackward 文档](https://docs.nvidia.com/deeplearning/cudnn/backend/latest/api/cudnn-ops-library.html#cudnnactivationbackward)。传统描述符接口在 cuDNN 9.0 起 deprecated，并非 backend graph API。
-- 同步 GPU 执行 `dx = alpha * (dy * derivative) + beta * dx`。仅支持同形 FP32 连续 NCHW、正维度及 batch；继承 tensor 元素数、32 位索引、storage buffer、dispatch/push constant 上限。独立原创 `backward.comp`，复用运行时分配/锁、四 buffer dispatch、barrier/fence，无 CPU 算子实现或 ncnn 源码依赖。
+- 同步 GPU 执行 `dx = alpha * (dy * derivative) + beta * dx`。支持同形 FP32 或 BF16 连续 NCHW、正维度及 batch；继承 tensor 元素数、32 位索引、storage buffer、dispatch/push constant 上限。独立原创 `backward.comp`，复用运行时分配/锁、四 buffer dispatch、barrier/fence，无 CPU 算子实现或 ncnn 源码依赖。
 - ReLU 使用原始 x：x>0 导数为 1，否则为 0，包括 +0/-0（明确采用零点导数 0）。Sigmoid 使用 `y*(1-y)`，tanh 使用 `1-y*y`，y 必须是**未作 alpha/beta 缩放的激活输出**；不能把混合旧输出后的前向结果直接传入，也不自动反算缩放。调用方负责 x/y 对应关系，库不验证数值一致性。Sigmoid/tanh 不读取 x 的值，其他已支持激活不读取 y 的值，但 alpha 非零时仍校验全部 x/y/dy 地址。ELU/SELU 直接由 x 计算，不依赖已舍入或缩放的 y。
 - ReLU 的 x 为 NaN 时，PROPAGATE_NAN 产生 NaN；NOT_PROPAGATE_NAN 将其导数视为零。Sigmoid/tanh 的 y 为 NaN 始终传播（与当前前向一致）；dy 为 NaN、NaN scalar、beta 非零时旧 dx 为 NaN 均传播。未用于导数的输入值不影响结果。其余 Inf/零乘 Inf 等按 FP32 算术，包括零导数乘无穷 dy 可产生 NaN；不屏蔽上游梯度的异常值。
 - alpha/beta 为宿主 float；alpha=0 不读取也不校验 x/y/dy 地址，可为 NULL 或与 dx 重叠，但仍校验全部描述符及形状；beta=0 不读旧 dx，二者均零写零。输出始终须有效。实际输入必须容量足够、4 字节对齐、本设备登记分配；允许输入互相别名和同分配非重叠范围，拒绝任意实际输入与 dx 重叠（含原地）。这是有意沿用本库前向的更严格限制，**不同于 cuDNN 允许 dy==dx**，不宣称完整语义兼容。
@@ -249,7 +257,7 @@ Flatten 对连续存储通常只是形状解释，不需要独立 GPU kernel；�
 
 ### BatchNorm / GroupNorm / LRN / Dropout
 
-接口见统一公开头文件 [vkdnn.h](../include/vkdnn/vkdnn.h)。仅支持连续 FP32 NCHW；不需要 CUDA 运行时。参数和统计量支持显存分配内的四字节对齐偏移。参与同一调用的缓冲区范围不能重叠，Dropout 输入输出精确同址除外。计算遵循句柄设备的执行模式；直到完成前保留缓冲区。
+接口见统一公开头文件 [vkdnn.h](../include/vkdnn/vkdnn.h)。描述符接口支持连续 FP32 或 BF16 NCHW；不需要 CUDA 运行时。参数和统计量支持显存分配内的四字节对齐偏移。参与同一调用的缓冲区范围不能重叠，Dropout 输入输出精确同址除外。计算遵循句柄设备的执行模式；直到完成前保留缓冲区。
 
 - BatchNorm 使用 cuDNN 9.14 的描述符接口和统计量约定。Per-activation 归约 N，保存 `1×C×H×W`；Spatial 归约 N/H/W，保存 `1×C×1×1`。Spatial Persistent 等同 Spatial，不提供 cuDNN 的持久化实现。较长的 Spatial 训练及反向归约按通道分片，再合并统计量并并行回写；分片大小与张量形状无关，暂存由设备上下文管理。Spatial 推理在空间平面和输入输出偏移满足四元素对齐时可用 vec4 读写，其他情况保留标量路径。训练及反向使用总体方差；运行方差按样本方差更新。训练的运行统计和保存统计各自成对可选，反向不传保存统计时重新归约。无样本方差定义的单样本统计仅支持不更新运行统计。支持 alpha/beta 混合（反向分别用于数据和参数）。
 - GroupNorm 按样本分组，要求 `C % groups == 0`。前向保存 `N×groups` 个均值和总体逆标准差；反向读取原输入和保存统计，覆盖 dx、dscale 和 dbias，不需要保存全张量 `X_hat`。通道参数和梯度均为 C 个元素。

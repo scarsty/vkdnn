@@ -115,7 +115,7 @@ struct GemmParams
     uint32_t strideA = 0, strideB = 0, strideC = 0, batches = 0;
 };
 vkdnnError_t runtimeBf16Gemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
-    void* c, size_t cBytes, GemmParams params);
+    void* c, size_t cBytes, GemmParams params, bool narrow);
 vkdnnError_t runtimeHostScalar(const float* pointer, float& value);
 vkdnnError_t runtimeReduce(int device, const void* x, size_t xBytes, const void* y, size_t yBytes,
     float* result, GemmParams params);
@@ -191,3 +191,38 @@ struct ScopedExecutionContext
 };
 vkdnnStream_t currentExecutionStream();
 vkdnnError_t validateStreamForDevice(vkdnnStream_t stream, int device);
+
+namespace vkdnn
+{
+struct DeviceScratch
+{
+    void* data = nullptr;
+    size_t capacity = 0;
+    DeviceScratch() = default;
+    DeviceScratch(const DeviceScratch&) = delete;
+    DeviceScratch& operator=(const DeviceScratch&) = delete;
+    ~DeviceScratch() { release(); }
+
+    vkdnnError_t release()
+    {
+        if (!data) { return vkdnnSuccess; }
+        auto status = vkFree(data);
+        if (status == vkdnnSuccess)
+        {
+            data = nullptr;
+            capacity = 0;
+        }
+        return status;
+    }
+    vkdnnError_t reserve(size_t bytes)
+    {
+        if (capacity >= bytes) { return vkdnnSuccess; }
+        auto status = release();
+        if (status != vkdnnSuccess) { return status; }
+        status = vkMalloc(&data, bytes);
+        if (status == vkdnnSuccess) { capacity = bytes; }
+        return status;
+    }
+};
+}    //namespace vkdnn
+vkdnnError_t validateTensorBuffer(int device, const void* ptr, size_t bytes, size_t alignment);

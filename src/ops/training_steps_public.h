@@ -10,7 +10,67 @@ static vkdnnStatus_t submitStep(vkdnnHandle_t handle, StepParams p, const StepBu
             return mapStatus(runSteps(handle->device, p, data));
         });
 }
-static vkdnnStatus_t attentionStep(vkdnnHandle_t handle, vkdnnSdpaShape s, StepBuffers data, bool backward)
+// Only explicitly typed operands are staged. Masks, offsets, probabilities,
+// saved statistics, parameter gradients and optimizer state stay full precision.
+static vkdnnStatus_t submitBFloat16Step(vkdnnHandle_t handle, StepParams p, StepBuffers data,
+    std::initializer_list<unsigned> inputs, std::initializer_list<unsigned> outputs)
+{
+    return guarded(handle, [&]
+        {
+            std::lock_guard<std::mutex> lock(handle->workspaceMutex);
+            auto contains = [](std::initializer_list<unsigned> list, unsigned index)
+            {
+                for (auto value : list)
+                {
+                    if (index == value) { return true; }
+                }
+                return false;
+            };
+            size_t sizes[10]{};
+            for (unsigned i = 0; i < 10; ++i)
+            {
+                if (!data.count[i]) { continue; }
+                const bool narrow = contains(inputs, i) || contains(outputs, i);
+                const size_t element = narrow ? sizeof(uint16_t) : sizeof(float);
+                sizes[i] = size_t(data.count[i]) * element;
+                auto status = validateTensorBuffer(handle->device, data.address[i], sizes[i], element);
+                if (status != vkdnnSuccess) { return mapStatus(status); }
+                auto start = reinterpret_cast<uintptr_t>(data.address[i]);
+                for (unsigned j = 0; j < i; ++j)
+                {
+                    if (!sizes[j]) { continue; }
+                    auto previous = reinterpret_cast<uintptr_t>(data.address[j]);
+                    if (start < previous + sizes[j] && previous < start + sizes[i]) { return VKDNN_STATUS_BAD_PARAM; }
+                }
+            }
+            const auto original = data;
+            unsigned slot = 0;
+            for (auto list : { inputs, outputs })
+            {
+                for (auto index : list)
+                {
+                    auto& buffer = handle->buffers[slot++];
+                    auto status = buffer.reserve(size_t(data.count[index]) * sizeof(float));
+                    if (status != vkdnnSuccess) { return mapStatus(status); }
+                    data.address[index] = buffer.data;
+                    if (contains(inputs, index))
+                    {
+                        status = runtimeConvertData(handle->device, data.count[index], original.address[index], VKDNN_DATA_BFLOAT16, buffer.data, VKDNN_DATA_FLOAT);
+                        if (status != vkdnnSuccess) { return mapStatus(status); }
+                    }
+                }
+            }
+            auto result = runSteps(handle->device, p, data);
+            if (result != vkdnnSuccess) { return mapStatus(result); }
+            for (auto index : outputs)
+            {
+                result = runtimeConvertData(handle->device, data.count[index], data.address[index], VKDNN_DATA_FLOAT, const_cast<void*>(original.address[index]), VKDNN_DATA_BFLOAT16);
+                if (result != vkdnnSuccess) { return mapStatus(result); }
+            }
+            return VKDNN_STATUS_SUCCESS;
+        });
+}
+static vkdnnStatus_t attentionStep(vkdnnHandle_t handle, vkdnnSdpaShape s, StepBuffers data, bool backward, bool bf16 = false)
 {
     if (s.batch <= 0 || s.heads <= 0 || s.kvHeads <= 0 || s.heads % s.kvHeads || s.queries <= 0 || s.keys <= 0 || s.depth <= 0 || s.causal < 0 || s.causal > 1 || !std::isfinite(s.scale))
     {
@@ -39,6 +99,11 @@ static vkdnnStatus_t attentionStep(vkdnnHandle_t handle, vkdnnSdpaShape s, StepB
     }
     StepParams p{ backward ? TrainingStep::scoreGrad : TrainingStep::scores, rows, uint32_t(s.keys), uint32_t(s.depth), group, uint32_t(s.queries), uint32_t(s.causal) };
     p.scale = s.scale;
+    if (bf16)
+    {
+        if (backward) { return submitBFloat16Step(handle, p, data, { 0, 1, 2, 4 }, { 6, 7, 8 }); }
+        return submitBFloat16Step(handle, p, data, { 0, 1, 2 }, { 4 });
+    }
     return submitStep(handle, p, data);
 }
 }    //namespace vkdnn
@@ -106,7 +171,7 @@ vkdnnStatus_t vkdnnClipGradNormEx(vkdnnHandle_t h, size_t count, float* g, const
     p.scale = limit;
     return vkdnn::submitStep(h, p, { { g, norm }, { p.rows, 1 } });
 }
-vkdnnStatus_t vkdnnAdamWUpdateEx(vkdnnHandle_t h, size_t count, const float* g, float* w, float* m, float* v, float lr, float b1, float b2, float eps, float decay, uint64_t step)
+static vkdnnStatus_t adamWUpdate(vkdnnHandle_t h, size_t count, const void* g, float* w, float* m, float* v, float lr, float b1, float b2, float eps, float decay, uint64_t step, bool bf16)
 {
     if (!count || !step || !(lr >= 0 && std::isfinite(lr) && b1 >= 0 && b1 < 1 && b2 >= 0 && b2 < 1 && eps > 0 && std::isfinite(eps) && decay >= 0 && std::isfinite(decay)))
     {
@@ -124,8 +189,14 @@ vkdnnStatus_t vkdnnAdamWUpdateEx(vkdnnHandle_t h, size_t count, const float* g, 
     p.decay = decay;
     p.invFirst = float(1 / (1 - std::pow(double(b1), double(step))));
     p.invSecond = float(1 / (1 - std::pow(double(b2), double(step))));
-    return vkdnn::submitStep(h, p, { { g, w, m, v }, { p.rows, p.rows, p.rows, p.rows } });
+    vkdnn::StepBuffers data{ { g, w, m, v }, { p.rows, p.rows, p.rows, p.rows } };
+    if (bf16) { return vkdnn::submitBFloat16Step(h, p, data, { 0 }, {}); }
+    return vkdnn::submitStep(h, p, data);
 }
+vkdnnStatus_t vkdnnAdamWUpdateEx(vkdnnHandle_t h, size_t count, const float* g, float* w, float* m, float* v, float lr, float b1, float b2, float eps, float decay, uint64_t step)
+{ return adamWUpdate(h, count, g, w, m, v, lr, b1, b2, eps, decay, step, false); }
+vkdnnStatus_t vkdnnAdamWUpdateBFloat16(vkdnnHandle_t h, size_t count, const uint16_t* g, float* w, float* m, float* v, float lr, float b1, float b2, float eps, float decay, uint64_t step)
+{ return adamWUpdate(h, count, g, w, m, v, lr, b1, b2, eps, decay, step, true); }
 
 namespace vkdnn
 {
@@ -214,7 +285,7 @@ static vkdnnStatus_t reorderExperts(vkdnnHandle_t h, int tokens, int k, int widt
     p.scale = beta;
     return submitStep(h, p, { { x, map, y }, { n / divisor, slots, backward ? n / k : n } });
 }
-static vkdnnStatus_t streamingAttention(vkdnnHandle_t h, const vkdnnSdpaOptions* options, StepBuffers data, bool backward, bool ranged = false)
+static vkdnnStatus_t streamingAttention(vkdnnHandle_t h, const vkdnnSdpaOptions* options, StepBuffers data, bool backward, bool ranged = false, bool bf16 = false)
 {
     if (!options)
     {
@@ -269,6 +340,11 @@ static vkdnnStatus_t streamingAttention(vkdnnHandle_t h, const vkdnnSdpaOptions*
     p.seedHigh = uint32_t(options->seed >> 32);
     p.mask = ranged ? intervalMask : uint32_t(options->mask);
     p.heads = s.heads;
+    if (bf16)
+    {
+        if (backward) { return submitBFloat16Step(h, p, data, { 0, 1, 2, 4, 5 }, { 6, 7, 8 }); }
+        return submitBFloat16Step(h, p, data, { 0, 1, 2 }, { 4 });
+    }
     return submitStep(h, p, data);
 }
 }    //namespace vkdnn
@@ -349,7 +425,7 @@ vkdnnStatus_t vkdnnSdpaStreamingBackwardEx(vkdnnHandle_t h, const vkdnnSdpaOptio
 
 namespace vkdnn
 {
-static vkdnnStatus_t expertStep(vkdnnHandle_t h, int rows, int experts, int inputs, int outputs, int gated, StepBuffers data, bool backward)
+static vkdnnStatus_t expertStep(vkdnnHandle_t h, int rows, int experts, int inputs, int outputs, int gated, StepBuffers data, bool backward, bool bf16 = false)
 {
     if (rows <= 0 || experts <= 0 || inputs <= 0 || outputs <= 0 || (gated != 0 && gated != 1) || (!data.address[2] && experts != 1) || (!gated && (data.address[4] || data.address[5])))
     {
@@ -373,6 +449,11 @@ static vkdnnStatus_t expertStep(vkdnnHandle_t h, int rows, int experts, int inpu
     }
     // The expert shader interprets groupSize, queries and causal as expert count, gate flag and dense flag.
     StepParams p{ backward ? TrainingStep::expertDX : TrainingStep::expertLinear, uint32_t(rows), uint32_t(outputs), uint32_t(inputs), uint32_t(experts), uint32_t(gated), uint32_t(!data.address[2]) };
+    if (bf16)
+    {
+        if (backward) { return submitBFloat16Step(h, p, data, { 0, 1, 3 }, { 6 }); }
+        return submitBFloat16Step(h, p, data, { 0, 1 }, { 3 });
+    }
     return submitStep(h, p, data);
 }
 }    //namespace vkdnn
@@ -410,3 +491,28 @@ vkdnnStatus_t vkdnnSdpaRangeForwardEx(vkdnnHandle_t h, const vkdnnSdpaOptions* o
 { return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, nullptr, nullptr, nullptr, nullptr, bounds }, {}, windowHint }, false, true); }
 vkdnnStatus_t vkdnnSdpaRangeBackwardEx(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const float* q, const float* k, const float* v, const int32_t* bounds, float* stats, const float* y, const float* dy, float* dq, float* dk, float* dv)
 { return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, dy, dq, dk, dv, bounds } }, true, true); }
+
+vkdnnStatus_t vkdnnSdpaForwardBFloat16(vkdnnHandle_t h, vkdnnSdpaShape s, const uint16_t* q, const uint16_t* k, const uint16_t* v, float* probs, uint16_t* y)
+{
+    return vkdnn::attentionStep(h, s, { { q, k, v, probs, y } }, false, true);
+}
+vkdnnStatus_t vkdnnSdpaBackwardBFloat16(vkdnnHandle_t h, vkdnnSdpaShape s, const uint16_t* q, const uint16_t* k, const uint16_t* v, const float* probs, const uint16_t* dy, float* scratch, uint16_t* dq, uint16_t* dk, uint16_t* dv)
+{
+    return vkdnn::attentionStep(h, s, { { q, k, v, probs, dy, scratch, dq, dk, dv } }, true, true);
+}
+vkdnnStatus_t vkdnnSdpaStreamingForwardBFloat16(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const uint16_t* q, const uint16_t* k, const uint16_t* v, const float* mask, float* stats, uint16_t* y)
+{
+    return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, nullptr, nullptr, nullptr, nullptr, mask } }, false, false, true);
+}
+vkdnnStatus_t vkdnnSdpaStreamingBackwardBFloat16(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const uint16_t* q, const uint16_t* k, const uint16_t* v, const float* mask, float* stats, const uint16_t* y, const uint16_t* dy, uint16_t* dq, uint16_t* dk, uint16_t* dv)
+{
+    return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, dy, dq, dk, dv, mask } }, true, false, true);
+}
+vkdnnStatus_t vkdnnExpertLinearForwardBFloat16(vkdnnHandle_t h, int rows, int experts, int inputs, int outputs, int gated, const int32_t* offsets, const uint16_t* x, const uint16_t* weights, float* saved, uint16_t* y)
+{ return vkdnn::expertStep(h, rows, experts, inputs, outputs, gated, { { x, weights, offsets, y, saved } }, false, true); }
+vkdnnStatus_t vkdnnExpertLinearBackwardBFloat16(vkdnnHandle_t h, int rows, int experts, int inputs, int outputs, int gated, const int32_t* offsets, const uint16_t* x, const uint16_t* weights, const float* saved, const uint16_t* dy, float* scratch, uint16_t* dx, float* dw)
+{ return vkdnn::expertStep(h, rows, experts, inputs, outputs, gated, { { x, weights, offsets, dy, saved, scratch, dx, dw } }, true, true); }
+vkdnnStatus_t vkdnnSdpaRangeForwardBFloat16(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const uint16_t* q, const uint16_t* k, const uint16_t* v, const int32_t* bounds, uint32_t windowHint, float* stats, uint16_t* y)
+{ return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, nullptr, nullptr, nullptr, nullptr, bounds }, {}, windowHint }, false, true, true); }
+vkdnnStatus_t vkdnnSdpaRangeBackwardBFloat16(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const uint16_t* q, const uint16_t* k, const uint16_t* v, const int32_t* bounds, float* stats, const uint16_t* y, const uint16_t* dy, uint16_t* dq, uint16_t* dk, uint16_t* dv)
+{ return vkdnn::streamingAttention(h, o, { { q, k, v, stats, y, dy, dq, dk, dv, bounds } }, true, true, true); }

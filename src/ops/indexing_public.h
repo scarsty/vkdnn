@@ -4,7 +4,7 @@
 
 namespace
 {
-vkdnnStatus_t embedding(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output, bool backward, int accumulate)
+vkdnnStatus_t embedding(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output, bool backward, int accumulate, vkdnnDataType_t type = VKDNN_DATA_FLOAT)
 {
     return guarded(handle, [&]
         {
@@ -21,7 +21,12 @@ vkdnnStatus_t embedding(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorVi
             p.input[3] = weights.n;
             const void* addresses[] = { backward ? output.gradient : weights.data, ids.data, backward ? weights.gradient : output.data };
             const uint32_t sizes[] = { backward ? no : nw, ni, backward ? nw : no };
-            return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes, backward && !accumulate));
+            return mapStatus(tensorCompute(handle, type, { addresses[0], sizes[0] }, {}, {}, const_cast<void*>(addresses[2]), sizes[2], 0, false, [&](const void* src, const void*, const void*, void* dst)
+                {
+                    const void* args[] = { src, ids.data, dst };
+                    return runtimeIndexing(handle->device, p, args, sizes, backward && !accumulate);
+                },
+                backward));
         });
 }
 
@@ -81,10 +86,18 @@ vkdnnStatus_t vkdnnEmbeddingForwardEx(vkdnnHandle_t handle, vkdnnTensorView ids,
 {
     return embedding(handle, ids, weights, output, false, 0);
 }
+vkdnnStatus_t vkdnnEmbeddingForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output)
+{
+    return embedding(handle, ids, weights, output, false, 0, VKDNN_DATA_BFLOAT16);
+}
 
 vkdnnStatus_t vkdnnEmbeddingBackwardEx(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output, int accumulate)
 {
     return embedding(handle, ids, weights, output, true, accumulate);
+}
+vkdnnStatus_t vkdnnEmbeddingBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output, int accumulate)
+{
+    return embedding(handle, ids, weights, output, true, accumulate, VKDNN_DATA_BFLOAT16);
 }
 
 vkdnnStatus_t vkdnnTileForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output)

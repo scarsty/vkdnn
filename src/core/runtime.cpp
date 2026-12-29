@@ -198,6 +198,17 @@ vkdnnError_t vkSetDevice(int device)
         });
 }
 
+vkdnnError_t validateTensorBuffer(int device, const void* ptr, size_t bytes, size_t alignment)
+{
+    return guarded([&](Runtime& state)
+        {
+            const auto location = locate(state, ptr);
+            if (!fits(location, bytes) || location.offset % alignment) { return vkdnnErrorInvalidValue; }
+            if (location.allocation->device != device || device != currentDevice) { return vkdnnErrorInvalidDevice; }
+            return vkdnnSuccess;
+        });
+}
+
 vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace)
 {
     VKDNN_PROFILE_SCOPE("api.compute." + std::to_string(params.op));
@@ -573,7 +584,7 @@ vkdnnError_t runtimeHostScalar(const float* pointer, float& value)
 
 template <class Params, class Dispatch>
 vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
-    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4)
+    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4, size_t outputElementBytes = 4)
 {
     vkdnnMemory_t mems[3]{};
     return runOnStream(
@@ -581,7 +592,7 @@ vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
             Pointer output = locate(state, c);
-            if (!fits(output, cBytes) || output.offset % 4) { return vkdnnErrorInvalidValue; }
+            if (!fits(output, cBytes) || output.offset % outputElementBytes) { return vkdnnErrorInvalidValue; }
             if (output.allocation->device != device) { return vkdnnErrorInvalidDevice; }
             Pointer inputs[3] = { output, output, output };
             const void* addresses[3] = { a, b, extra };
@@ -599,12 +610,12 @@ vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void
                 if (inputs[i].allocation == output.allocation && inputs[i].offset < output.offset + cBytes
                     && output.offset < inputs[i].offset + sizes[i]) { return vkdnnErrorNotSupported; }
             }
-            if ((output.offset + cBytes) / 4 > UINT32_MAX
+            if ((output.offset + cBytes) / outputElementBytes > UINT32_MAX
                 || (inputs[0].offset + aBytes) / inputElementBytes > UINT32_MAX
                 || (inputs[1].offset + bBytes) / inputElementBytes > UINT32_MAX) { return vkdnnErrorNotSupported; }
             params.aOffset = static_cast<uint32_t>(inputs[0].offset / inputElementBytes);
             params.bOffset = static_cast<uint32_t>(inputs[1].offset / inputElementBytes);
-            params.cOffset = static_cast<uint32_t>(output.offset / 4);
+            params.cOffset = static_cast<uint32_t>(output.offset / outputElementBytes);
             mems[0] = inputs[0].allocation->memory;
             mems[1] = inputs[1].allocation->memory;
             mems[2] = output.allocation->memory;
@@ -625,9 +636,9 @@ vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b
 }
 
 vkdnnError_t runtimeBf16Gemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
-    void* c, size_t cBytes, GemmParams params)
+    void* c, size_t cBytes, GemmParams params, bool narrow)
 {
-    return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, bf16GemmBuffers, nullptr, 0, false, 2);
+    return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, narrow ? bf16GemmNarrowBuffers : bf16GemmBuffers, nullptr, 0, false, 2, narrow ? 2 : 4);
 }
 
 vkdnnError_t runtimeBatchedGemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* c, size_t cBytes, GemmParams params, uint32_t strideA, uint32_t strideB, uint32_t strideC, int batches)

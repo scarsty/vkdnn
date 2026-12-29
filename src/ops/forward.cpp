@@ -1,6 +1,8 @@
 #include "../core/compute_internal.h"
+#include "../core/matrix_data_loss_internal.h"
 #include "vkdnn/vkdnn.h"
 #include <cfloat>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <mutex>
@@ -15,10 +17,13 @@ struct vkdnnDnnContext
     bool fastFind = false;
     bool forwardTuning = true;
     vkdnnStream_t stream = nullptr;
+    std::mutex workspaceMutex;
+    vkdnn::DeviceScratch buffers[8];
 };
 struct vkdnnTensorStruct
 {
     uint32_t n = 0, c = 0, h = 0, w = 0, count = 0;
+    vkdnnDataType_t type = VKDNN_DATA_FLOAT;
 };
 struct vkdnnActivationStruct
 {
@@ -30,6 +35,7 @@ struct vkdnnActivationStruct
 struct vkdnnFilterStruct
 {
     uint32_t k = 0, c = 0, h = 0, w = 0, count = 0;
+    vkdnnDataType_t type = VKDNN_DATA_FLOAT;
 };
 struct vkdnnConvolutionStruct
 {
@@ -133,7 +139,7 @@ bool tensor(vkdnnTensorDescriptor_t t) { return tensors.count(t) && t->count; }
 bool nanOption(vkdnnNanPropagation_t n) { return n == VKDNN_NOT_PROPAGATE_NAN || n == VKDNN_PROPAGATE_NAN; }
 bool equal(vkdnnTensorDescriptor_t x, vkdnnTensorDescriptor_t y)
 {
-    return x->n == y->n && x->c == y->c && x->h == y->h && x->w == y->w;
+    return x->type == y->type && x->n == y->n && x->c == y->c && x->h == y->h && x->w == y->w;
 }
 vkdnnStatus_t mapStatus(vkdnnError_t status)
 {
@@ -148,6 +154,47 @@ vkdnnStatus_t mapStatus(vkdnnError_t status)
     default: return VKDNN_STATUS_EXECUTION_FAILED;
     }
 }
+// The descriptor API stores activations in BF16. Existing FP32 kernels operate on
+// stream-ordered temporary views. Only the final write rounds the accumulated result.
+struct TensorInput
+{
+    const void* data;
+    size_t count;
+};
+
+template <class F>
+vkdnnError_t tensorCompute(vkdnnHandle_t handle, vkdnnDataType_t type, TensorInput a, TensorInput b, TensorInput extra,
+    void* output, size_t count, float beta, bool allowAlias, F compute, bool wideOutput = false)
+{
+    if (type == VKDNN_DATA_FLOAT) { return compute(a.data, b.data, extra.data, output); }
+    auto valid = validateTensorBuffer(handle->device, output, count * (wideOutput ? sizeof(float) : sizeof(uint16_t)), wideOutput ? sizeof(float) : sizeof(uint16_t));
+    if (valid != vkdnnSuccess) { return valid; }
+    std::lock_guard<std::mutex> lock(handle->workspaceMutex);
+    const TensorInput views[] = { a, b, extra, { output, count } };
+    const uintptr_t destination = reinterpret_cast<uintptr_t>(output);
+    const size_t outputBytes = count * (wideOutput ? sizeof(float) : sizeof(uint16_t));
+    for (size_t i = 0; i < (wideOutput ? 3 : 4); ++i)
+    {
+        const auto& view = views[i];
+        if (!view.count) { continue; }
+        const uintptr_t start = reinterpret_cast<uintptr_t>(view.data);
+        if (!start || start % sizeof(uint16_t)) { return vkdnnErrorInvalidValue; }
+        if (i < 3 && start < destination + outputBytes && destination < start + view.count * sizeof(uint16_t)
+            && !(allowAlias && start == destination && view.count == count)) { return vkdnnErrorNotSupported; }
+        auto& buffer = handle->buffers[i];
+        auto allocation = buffer.reserve(view.count * sizeof(float));
+        if (allocation != vkdnnSuccess) { return allocation; }
+        if (i == 3 && beta == 0) { continue; }
+        auto status = runtimeConvertData(handle->device, view.count, view.data, type, buffer.data, VKDNN_DATA_FLOAT);
+        if (status != vkdnnSuccess) { return status; }
+    }
+    auto* buffers = handle->buffers;
+    if (wideOutput) { return compute(buffers[0].data, buffers[1].data, buffers[2].data, output); }
+    auto status = compute(buffers[0].data, buffers[1].data, buffers[2].data, buffers[3].data);
+    if (status != vkdnnSuccess) { return status; }
+    return runtimeConvertData(handle->device, count, buffers[3].data, VKDNN_DATA_FLOAT, output, type);
+}
+
 vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescriptor_t xd, const void* x,
     const void* beta, vkdnnTensorDescriptor_t yd, void* y, ComputeParams p, bool allowExactInPlace = false)
 {
@@ -156,7 +203,7 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
         return VKDNN_STATUS_NOT_INITIALIZED;
     }
     ScopedExecutionContext scope(handle->device, handle->stream);
-    if (!tensor(xd) || !tensor(yd))
+    if (!tensor(xd) || !tensor(yd) || xd->type != yd->type)
     {
         return VKDNN_STATUS_BAD_PARAM;
     }
@@ -187,7 +234,12 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
     size_t xBytes = size_t(xd->count) * 4;
     if (p.op == COMPUTE_SET_TENSOR) { xBytes = 0; }
     if ((p.op == COMPUTE_ACTIVATION_FORWARD || p.op == COMPUTE_ELEMENTWISE) && p.alpha == 0) { xBytes = 0; }
-    return mapStatus(runtimeCompute(handle->device, x, xBytes, y, size_t(yd->count) * 4, p, allowExactInPlace));
+    const bool alias = allowExactInPlace || p.op == COMPUTE_SOFTMAX_FORWARD || p.op == COMPUTE_SOFTMAX_LOG_FORWARD || p.op == COMPUTE_POWER;
+    return mapStatus(tensorCompute(handle, xd->type, { x, xBytes / sizeof(float) }, {}, {}, y, yd->count, p.beta, alias,
+        [&](const void* src, const void*, const void*, void* dst)
+        {
+            return runtimeCompute(handle->device, src, xBytes, dst, size_t(yd->count) * 4, p, allowExactInPlace);
+        }));
 }
 vkdnnStatus_t convolutionShape(vkdnnConvolutionDescriptor_t p, vkdnnTensorDescriptor_t x,
     vkdnnFilterDescriptor_t f, int& h, int& w)
@@ -228,7 +280,7 @@ vkdnnStatus_t convolutionOutput(vkdnnConvolutionDescriptor_t p, vkdnnTensorDescr
     int h, w;
     auto s = convolutionShape(p, x, f, h, w);
     if (s != VKDNN_STATUS_SUCCESS) { return s; }
-    if (!tensor(y) || y->n != x->n || y->c != f->k || y->h != uint32_t(h) || y->w != uint32_t(w))
+    if (!tensor(y) || x->type != f->type || x->type != y->type || y->n != x->n || y->c != f->k || y->h != uint32_t(h) || y->w != uint32_t(w))
     {
         return VKDNN_STATUS_BAD_PARAM;
     }
@@ -281,7 +333,7 @@ ConvolutionParams backwardParams(vkdnnTensorDescriptor_t x, vkdnnFilterDescripto
     q.mode = p->mode;
     return q;
 }
-vkdnnStatus_t backwardExecute(vkdnnHandle_t handle, const void* alpha, const void* beta,
+vkdnnStatus_t executeConvolutionParams(vkdnnHandle_t handle, vkdnnDataType_t type, const void* alpha, const void* beta,
     const void* a, size_t ab, const void* b, size_t bb, void* out, size_t bytes, ConvolutionParams q,
     const void* extra = nullptr, size_t extraBytes = 0, std::vector<std::pair<uint32_t, double>>* timings = nullptr, bool bestOnly = false)
 {
@@ -295,7 +347,51 @@ vkdnnStatus_t backwardExecute(vkdnnHandle_t handle, const void* alpha, const voi
         bb = 0;
         extraBytes = 0;
     }
-    return mapStatus(runtimeConvolution(handle->device, a, ab, b, bb, out, bytes, q, extra, extraBytes, timings, handle->fastFind, bestOnly, timings != nullptr || handle->forwardTuning));
+    if (q.alpha == 0 && q.op == CONV_OP_DIRECT && q.kh == 5 && q.nan == CONV_ALGO_FORWARD_WINOGRAD) { q.nan = CONV_ALGO_DIRECT; }
+    // In NCHW each image is already a column-major spatial-by-channel matrix.
+    if (type == VKDNN_DATA_BFLOAT16 && q.alpha != 0 && q.groups == 1 && q.kh == 1 && q.kw == 1
+        && q.sh == 1 && q.sw == 1 && !q.ph && !q.pw
+        && ((q.op == CONV_OP_DIRECT && q.nan == CONV_ALGO_DIRECT) || (q.op == CONV_OP_DX && (timings || q.nan == CONV_ALGO_DX_GATHER))))
+    {
+        const bool dx = q.op == CONV_OP_DX;
+        GemmParams product{};
+        product.m = q.h * q.w;
+        product.n = dx ? q.c : q.k;
+        product.k = dx ? q.k : q.c;
+        product.lda = product.ldc = product.m;
+        product.ldb = q.c;
+        product.transb = dx;
+        product.batches = q.n;
+        product.strideA = product.m * product.k;
+        product.strideC = product.m * product.n;
+        product.alpha = q.alpha;
+        product.beta = q.beta;
+        if (dx)
+        {
+            std::swap(a, b);
+            std::swap(ab, bb);
+        }
+        auto run = [&]
+        {
+            return runtimeBf16Gemm(handle->device, a, ab / 2, b, bb / 2, out, bytes / 2, product, true);
+        };
+        if (!timings) { return mapStatus(run()); }
+        // Find uses beta=0. Warm up the same route returned to the caller.
+        auto status = run();
+        if (status == vkdnnSuccess) { status = vkStreamSynchronize(handle->stream); }
+        if (status != vkdnnSuccess) { return mapStatus(status); }
+        auto start = std::chrono::steady_clock::now();
+        status = run();
+        if (status == vkdnnSuccess) { status = vkStreamSynchronize(handle->stream); }
+        if (status != vkdnnSuccess) { return mapStatus(status); }
+        std::chrono::duration<double, std::micro> elapsed = std::chrono::steady_clock::now() - start;
+        timings->emplace_back(dx ? CONV_ALGO_DX_GATHER : CONV_ALGO_DIRECT, elapsed.count());
+        return VKDNN_STATUS_SUCCESS;
+    }
+    return mapStatus(tensorCompute(handle, type, { a, ab / sizeof(float) }, { b, bb / sizeof(float) }, { extra, extraBytes / sizeof(float) }, out, q.count, q.beta, false, [&](const void* first, const void* second, const void* aux, void* result)
+        {
+            return runtimeConvolution(handle->device, first, ab, second, bb, result, bytes, q, aux, extraBytes, timings, handle->fastFind, bestOnly, timings != nullptr || handle->forwardTuning);
+        }));
 }
 bool groupedImage(vkdnnTensorDescriptor_t x, vkdnnFilterDescriptor_t f, vkdnnConvolutionDescriptor_t p)
 {
@@ -449,7 +545,7 @@ vkdnnStatus_t vkdnnConvolutionBackwardData(vkdnnHandle_t handle, const void* alp
             default: return VKDNN_STATUS_NOT_SUPPORTED;
             }
             q.count = x->count;
-            return backwardExecute(handle, alpha, beta, weights, size_t(f->count) * 4, dy, size_t(y->count) * 4, dx, size_t(x->count) * 4, q);
+            return executeConvolutionParams(handle, x->type, alpha, beta, weights, size_t(f->count) * 4, dy, size_t(y->count) * 4, dx, size_t(x->count) * 4, q);
         });
 }
 vkdnnStatus_t vkdnnConvolutionBackwardFilter(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescriptor_t x, const void* input,
@@ -491,7 +587,7 @@ vkdnnStatus_t vkdnnConvolutionBackwardFilter(vkdnnHandle_t handle, const void* a
             default: return VKDNN_STATUS_NOT_SUPPORTED;
             }
             q.count = f->count;
-            return backwardExecute(handle, alpha, beta, input, size_t(x->count) * 4, dy, size_t(y->count) * 4, dw, size_t(f->count) * 4, q);
+            return executeConvolutionParams(handle, x->type, alpha, beta, input, size_t(x->count) * 4, dy, size_t(y->count) * 4, dw, size_t(f->count) * 4, q);
         });
 }
 namespace
@@ -522,7 +618,7 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
             }
             const float alpha = 1, beta = 0;
             std::vector<std::pair<uint32_t, double>> timings;
-            status = backwardExecute(handle, &alpha, &beta, first, firstBytes, second, secondBytes,
+            status = executeConvolutionParams(handle, x->type, &alpha, &beta, first, firstBytes, second, secondBytes,
                 destination, size_t(parameters.count) * sizeof(float), parameters, nullptr, 0, &timings,
                 operation == ConvolutionOperation::Forward && requested == 1);
             if (status != VKDNN_STATUS_SUCCESS) { return status; }
@@ -660,7 +756,7 @@ vkdnnStatus_t vkdnnConvolutionBackwardBias(vkdnnHandle_t handle, const void* alp
 {
     return guarded(handle, [&]
         {
-            if (!tensor(y) || !tensor(b) || b->n != 1 || b->h != 1 || b->w != 1 || b->c != y->c) { return VKDNN_STATUS_BAD_PARAM; }
+            if (!tensor(y) || !tensor(b) || b->type != y->type || b->n != 1 || b->h != 1 || b->w != 1 || b->c != y->c) { return VKDNN_STATUS_BAD_PARAM; }
             ConvolutionParams q{};
             q.op = uint32_t(ConvolutionOperation::Bias);
             q.count = b->count;
@@ -668,7 +764,7 @@ vkdnnStatus_t vkdnnConvolutionBackwardBias(vkdnnHandle_t handle, const void* alp
             q.k = y->c;
             q.oh = y->h;
             q.ow = y->w;
-            return backwardExecute(handle, alpha, beta, dy, size_t(y->count) * 4, nullptr, 0, db, size_t(b->count) * 4, q);
+            return executeConvolutionParams(handle, y->type, alpha, beta, dy, size_t(y->count) * 4, nullptr, 0, db, size_t(b->count) * 4, q);
         });
 }
 vkdnnStatus_t vkdnnPoolingBackward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_t p, const void* alpha,
@@ -678,7 +774,7 @@ vkdnnStatus_t vkdnnPoolingBackward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_
     return guarded(handle, [&]
         {
             if (!pools.count(p) || !p->initialized || !tensor(x) || !tensor(y) || !tensor(dyd) || !tensor(dxd)
-                || !equal(y, dyd) || !equal(x, dxd)) { return VKDNN_STATUS_BAD_PARAM; }
+                || x->type != y->type || !equal(y, dyd) || !equal(x, dxd)) { return VKDNN_STATUS_BAD_PARAM; }
             int h, w;
             if (!outputDim(p, x, h, w) || y->n != x->n || y->c != x->c || y->h != uint32_t(h) || y->w != uint32_t(w)) { return VKDNN_STATUS_BAD_PARAM; }
             ConvolutionParams q{};
@@ -697,7 +793,7 @@ vkdnnStatus_t vkdnnPoolingBackward(vkdnnHandle_t handle, vkdnnPoolingDescriptor_
             q.mode = p->mode;
             q.nan = p->nan;
             // Recompute the winner from x; y still participates in ownership/range/alias validation.
-            return backwardExecute(handle, alpha, beta, input, size_t(x->count) * 4, dy, size_t(y->count) * 4, dx, size_t(x->count) * 4, q, output, size_t(y->count) * 4);
+            return executeConvolutionParams(handle, x->type, alpha, beta, input, size_t(x->count) * 4, dy, size_t(y->count) * 4, dx, size_t(x->count) * 4, q, output, size_t(y->count) * 4);
         });
 }
 
@@ -737,6 +833,14 @@ vkdnnStatus_t vkdnnSetStream(vkdnnHandle_t handle, vkdnnStream_t stream)
             if (!handles.count(handle)) { return VKDNN_STATUS_NOT_INITIALIZED; }
             auto s = mapStatus(validateStreamForDevice(stream, handle->device));
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
+            if (handle->stream != stream)
+            {
+                for (auto& buffer : handle->buffers)
+                {
+                    auto release = buffer.release();
+                    if (release != vkdnnSuccess) { return mapStatus(release); }
+                }
+            }
             handle->stream = stream;
             return VKDNN_STATUS_SUCCESS;
         });
@@ -792,7 +896,7 @@ vkdnnStatus_t vkdnnSetTensor4dDescriptor(vkdnnTensorDescriptor_t t, vkdnnTensorF
             {
                 return VKDNN_STATUS_BAD_PARAM;
             }
-            if (format != VKDNN_TENSOR_NCHW || type != VKDNN_DATA_FLOAT)
+            if (format != VKDNN_TENSOR_NCHW || (type != VKDNN_DATA_FLOAT && type != VKDNN_DATA_BFLOAT16))
             {
                 return VKDNN_STATUS_NOT_SUPPORTED;
             }
@@ -805,7 +909,7 @@ vkdnnStatus_t vkdnnSetTensor4dDescriptor(vkdnnTensorDescriptor_t t, vkdnnTensorF
                     return VKDNN_STATUS_NOT_SUPPORTED;
                 }
             }
-            *t = { uint32_t(n), uint32_t(c), uint32_t(h), uint32_t(w), uint32_t(count) };
+            *t = { uint32_t(n), uint32_t(c), uint32_t(h), uint32_t(w), uint32_t(count), type };
             return VKDNN_STATUS_SUCCESS;
         });
 }
@@ -896,7 +1000,12 @@ vkdnnStatus_t vkdnnActivationBackward(vkdnnHandle_t handle, vkdnnActivationDescr
             p.mode = a->mode;
             p.nan = a->nan;
             p.activationCoef = a->coef;
-            return mapStatus(runtimeActivationBackward(handle->device, x, y, dy, dx, size_t(xd->count) * 4, p));
+            const auto count = p.alpha == 0 ? 0 : xd->count;
+            return mapStatus(tensorCompute(handle, xd->type, { x, count }, { y, count }, { dy, count }, dx, xd->count, p.beta, false,
+                [&](const void* src, const void* out, const void* grad, void* dst)
+                {
+                    return runtimeActivationBackward(handle->device, src, out, grad, dst, size_t(xd->count) * 4, p);
+                }));
         });
 }
 
@@ -937,14 +1046,14 @@ vkdnnStatus_t vkdnnSetFilter4dDescriptor(vkdnnFilterDescriptor_t f, vkdnnDataTyp
     return guardedExclusive([&]
         {
             if (!filters.count(f) || k <= 0 || c <= 0 || h <= 0 || w <= 0) { return VKDNN_STATUS_BAD_PARAM; }
-            if (type != VKDNN_DATA_FLOAT || format != VKDNN_TENSOR_NCHW) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            if ((type != VKDNN_DATA_FLOAT && type != VKDNN_DATA_BFLOAT16) || format != VKDNN_TENSOR_NCHW) { return VKDNN_STATUS_NOT_SUPPORTED; }
             uint64_t count = 1;
             for (int d : { k, c, h, w })
             {
                 count *= uint32_t(d);
                 if (count > INT_MAX / 4) { return VKDNN_STATUS_NOT_SUPPORTED; }
             }
-            *f = { uint32_t(k), uint32_t(c), uint32_t(h), uint32_t(w), uint32_t(count) };
+            *f = { uint32_t(k), uint32_t(c), uint32_t(h), uint32_t(w), uint32_t(count), type };
             return VKDNN_STATUS_SUCCESS;
         });
 }
@@ -1071,10 +1180,6 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
             (void)workspace;
             (void)workspaceBytes;
             ConvolutionParams q{};
-            auto scalar = runtimeHostScalar(static_cast<const float*>(alpha), q.alpha);
-            if (scalar != vkdnnSuccess) { return mapStatus(scalar); }
-            scalar = runtimeHostScalar(static_cast<const float*>(beta), q.beta);
-            if (scalar != vkdnnSuccess) { return mapStatus(scalar); }
             q.count = y->count;
             q.n = x->n;
             q.c = x->c;
@@ -1101,16 +1206,9 @@ vkdnnStatus_t vkdnnConvolutionForward(vkdnnHandle_t handle, const void* alpha, v
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT) { q.nan = CONV_ALGO_FFT; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_FFT_TILING) { q.nan = CONV_ALGO_FUSED_TRANSFORM; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM) { q.nan = CONV_ALGO_FORWARD_PANEL_BATCH; }
-            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD && (f->h != 5 || q.alpha != 0)) { q.nan = CONV_ALGO_FORWARD_WINOGRAD; }
+            if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD) { q.nan = CONV_ALGO_FORWARD_WINOGRAD; }
             if (algo == VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED) { q.nan = CONV_ALGO_FORWARD_PANEL_WIDE; }
-            size_t xb = 0, fb = 0;
-            if (q.alpha != 0)
-            {
-                xb = size_t(x->count) * 4;
-                fb = size_t(f->count) * 4;
-            }
-            return mapStatus(runtimeConvolution(handle->device, xp, xb, fp, fb, yp, size_t(y->count) * 4, q,
-                nullptr, 0, nullptr, false, false, handle->forwardTuning));
+            return executeConvolutionParams(handle, x->type, alpha, beta, xp, size_t(x->count) * sizeof(float), fp, size_t(f->count) * sizeof(float), yp, size_t(y->count) * sizeof(float), q);
         });
 }
 vkdnnStatus_t vkdnnCreatePoolingDescriptor(vkdnnPoolingDescriptor_t* t)
@@ -1291,6 +1389,43 @@ vkdnnStatus_t vkdnnPrependTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, fl
 vkdnnStatus_t vkdnnFirstTokenForwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y) { return tokenLayout(h, x, y, nullptr, 0, 0, SpatialOperation::FirstTokenForward); }
 vkdnnStatus_t vkdnnFirstTokenBackwardEx(vkdnnHandle_t h, vkdnnTensorView x, vkdnnTensorView y, float beta) { return tokenLayout(h, x, y, nullptr, beta, 0, SpatialOperation::FirstTokenBackward); }
 
+vkdnnStatus_t vkdnnLinearForwardBFloat16(vkdnnHandle_t handle, uint32_t rows, uint32_t depth, uint32_t cols, const uint16_t* input, const uint16_t* weight, const float* bias, float* output)
+{
+    return guarded(handle, [&]
+        {
+            if (!rows || !depth || !cols)
+            {
+                return VKDNN_STATUS_BAD_PARAM;
+            }
+            if (depth > UINT32_MAX - 24 || rows > UINT32_MAX - 64 || cols > UINT32_MAX - 64 || uint64_t(rows) * depth > UINT32_MAX || uint64_t(rows) * cols > UINT32_MAX || uint64_t(cols) * depth > UINT32_MAX)
+            {
+                return VKDNN_STATUS_NOT_SUPPORTED;
+            }
+            const size_t bytes = size_t(rows) * cols * sizeof(float);
+            const size_t biasBytes = size_t(cols) * sizeof(float);
+            auto status = validateTensorBuffer(handle->device, bias, biasBytes, sizeof(float));
+            if (status != vkdnnSuccess) { return mapStatus(status); }
+            const auto dst = reinterpret_cast<uintptr_t>(output);
+            const auto src = reinterpret_cast<uintptr_t>(bias);
+            if (src < dst + bytes && dst < src + biasBytes) { return VKDNN_STATUS_NOT_SUPPORTED; }
+            GemmParams product{};
+            product.m = product.lda = product.ldc = cols;
+            product.n = rows;
+            product.k = product.ldb = depth;
+            product.alpha = 1;
+            product.batches = 1;
+            status = runtimeBf16Gemm(handle->device, weight, size_t(cols) * depth * sizeof(uint16_t),
+                input, size_t(rows) * depth * sizeof(uint16_t), output, bytes, product, false);
+            if (status != vkdnnSuccess) { return mapStatus(status); }
+            ComputeParams add{};
+            add.op = COMPUTE_ELEMENTWISE;
+            add.alpha = add.beta = 1;
+            add.count = rows * cols;
+            add.n = add.h = add.w = add.oh = add.ow = 1;
+            add.outputC = add.c = cols;
+            return mapStatus(runtimeCompute(handle->device, bias, biasBytes, output, bytes, add));
+        });
+}
 vkdnnStatus_t vkdnnLinearForwardEx(vkdnnHandle_t handle, uint32_t rows, uint32_t depth, uint32_t cols, const float* input, const float* weight, const float* bias, float* output)
 {
     return guarded(handle, [&]
@@ -1777,6 +1912,23 @@ vkdnnStatus_t vkdnnLayerNormForwardStatsEx(vkdnnHandle_t handle, int rows, int w
             return mapStatus(runtimeRms(handle->device, p, x, scale, stats, nullptr, y, nullptr, false, true, bias, true));
         });
 }
+vkdnnStatus_t vkdnnLayerNormForwardStatsBFloat16(vkdnnHandle_t handle, int rows, int width, const uint16_t* x, const float* scale, const float* bias, float epsilon, uint16_t* y, float* stats)
+{
+    return guarded(handle, [&]
+        {
+            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX || !(epsilon > 0 && std::isfinite(epsilon))) { return VKDNN_STATUS_BAD_PARAM; }
+            RmsParams p{};
+            p.rows = rows;
+            p.width = width;
+            p.epsilon = epsilon;
+            const size_t count = size_t(rows) * width;
+            return mapStatus(tensorCompute(handle, VKDNN_DATA_BFLOAT16, { x, count }, {}, {}, y, count, 0, false,
+                [&](const void* input, const void*, const void*, void* result)
+                {
+                    return runtimeRms(handle->device, p, input, scale, stats, nullptr, result, nullptr, false, true, bias, true);
+                }));
+        });
+}
 vkdnnStatus_t vkdnnLayerNormBackwardStatsEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* stats, const float* dy, float* dx, float* dscale, float* dbias)
 {
     return guarded(handle, [&]
@@ -1786,6 +1938,22 @@ vkdnnStatus_t vkdnnLayerNormBackwardStatsEx(vkdnnHandle_t handle, int rows, int 
             p.rows = rows;
             p.width = width;
             return mapStatus(runtimeRms(handle->device, p, x, scale, stats, dy, dx, dscale, true, true, dbias, true));
+        });
+}
+vkdnnStatus_t vkdnnLayerNormBackwardStatsBFloat16(vkdnnHandle_t handle, int rows, int width, const uint16_t* x, const float* scale, const float* stats, const uint16_t* dy, uint16_t* dx, float* dscale, float* dbias)
+{
+    return guarded(handle, [&]
+        {
+            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX) { return VKDNN_STATUS_BAD_PARAM; }
+            RmsParams p{};
+            p.rows = rows;
+            p.width = width;
+            const size_t count = size_t(rows) * width;
+            return mapStatus(tensorCompute(handle, VKDNN_DATA_BFLOAT16, { x, count }, { dy, count }, {}, dx, count, 0, false,
+                [&](const void* input, const void* gradient, const void*, void* result)
+                {
+                    return runtimeRms(handle->device, p, input, scale, stats, gradient, result, dscale, true, true, dbias, true);
+                }));
         });
 }
 vkdnnStatus_t vkdnnRmsNormForwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, float epsilon, float* y, float* inverse)
@@ -1800,6 +1968,23 @@ vkdnnStatus_t vkdnnRmsNormForwardEx(vkdnnHandle_t handle, int rows, int width, c
             return mapStatus(runtimeRms(handle->device, p, x, scale, nullptr, nullptr, y, inverse, false));
         });
 }
+vkdnnStatus_t vkdnnRmsNormForwardBFloat16(vkdnnHandle_t handle, int rows, int width, const uint16_t* x, const float* scale, float epsilon, uint16_t* y, float* inverse)
+{
+    return guarded(handle, [&]
+        {
+            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX || !(epsilon > 0 && std::isfinite(epsilon))) { return VKDNN_STATUS_BAD_PARAM; }
+            RmsParams p{};
+            p.rows = rows;
+            p.width = width;
+            p.epsilon = epsilon;
+            const size_t count = size_t(rows) * width;
+            return mapStatus(tensorCompute(handle, VKDNN_DATA_BFLOAT16, { x, count }, {}, {}, y, count, 0, false,
+                [&](const void* input, const void*, const void*, void* result)
+                {
+                    return runtimeRms(handle->device, p, input, scale, nullptr, nullptr, result, inverse, false);
+                }));
+        });
+}
 vkdnnStatus_t vkdnnRmsNormBackwardEx(vkdnnHandle_t handle, int rows, int width, const float* x, const float* scale, const float* inverse, const float* dy, float* dx, float* dscale)
 {
     return guarded(handle, [&]
@@ -1809,6 +1994,22 @@ vkdnnStatus_t vkdnnRmsNormBackwardEx(vkdnnHandle_t handle, int rows, int width, 
             p.rows = rows;
             p.width = width;
             return mapStatus(runtimeRms(handle->device, p, x, scale, inverse, dy, dx, dscale, true));
+        });
+}
+vkdnnStatus_t vkdnnRmsNormBackwardBFloat16(vkdnnHandle_t handle, int rows, int width, const uint16_t* x, const float* scale, const float* inverse, const uint16_t* dy, uint16_t* dx, float* dscale)
+{
+    return guarded(handle, [&]
+        {
+            if (rows <= 0 || width <= 0 || uint64_t(rows) * width > UINT32_MAX) { return VKDNN_STATUS_BAD_PARAM; }
+            RmsParams p{};
+            p.rows = rows;
+            p.width = width;
+            const size_t count = size_t(rows) * width;
+            return mapStatus(tensorCompute(handle, VKDNN_DATA_BFLOAT16, { x, count }, { dy, count }, {}, dx, count, 0, false,
+                [&](const void* input, const void* gradient, const void*, void* result)
+                {
+                    return runtimeRms(handle->device, p, input, scale, inverse, gradient, result, dscale, true);
+                }));
         });
 }
 
@@ -1948,7 +2149,7 @@ vkdnnStatus_t vkdnnOpTensor(vkdnnHandle_t handle, vkdnnOpTensorDescriptor_t d,
     return guarded(handle, [&]
         {
             if (!tensorOps.count(d) || !d->initialized || !tensor(a) || !tensor(b) || !tensor(c)
-                || !equal(a, c) || (b->n != 1 && b->n != c->n) || (b->c != 1 && b->c != c->c)
+                || !equal(a, c) || b->type != c->type || (b->n != 1 && b->n != c->n) || (b->c != 1 && b->c != c->c)
                 || (b->h != 1 && b->h != c->h) || (b->w != 1 && b->w != c->w))
             {
                 return VKDNN_STATUS_BAD_PARAM;
@@ -1972,8 +2173,13 @@ vkdnnStatus_t vkdnnOpTensor(vkdnnHandle_t handle, vkdnnOpTensorDescriptor_t d,
             p.k = c->c;
             p.oh = c->h;
             p.ow = c->w;
-            return mapStatus(runtimeConvolution(handle->device, ap, p.gamma == 0 ? 0 : size_t(a->count) * 4,
-                bp, p.delta == 0 ? 0 : size_t(b->count) * 4, cp, size_t(c->count) * 4, p));
+            const size_t ac = p.gamma == 0 ? 0 : a->count;
+            const size_t bc = p.delta == 0 ? 0 : b->count;
+            return mapStatus(tensorCompute(handle, a->type, { ap, ac }, { bp, bc }, {}, cp, c->count, p.beta, equal(b, c),
+                [&](const void* first, const void* second, const void*, void* result)
+                {
+                    return runtimeConvolution(handle->device, first, ac * sizeof(float), second, bc * sizeof(float), result, size_t(c->count) * sizeof(float), p);
+                }));
         });
 }
 vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t algo, vkdnnSoftmaxMode_t mode,
@@ -1995,10 +2201,6 @@ vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t
                 return VKDNN_STATUS_BAD_PARAM;
             }
             ConvolutionParams p{};
-            auto s = runtimeHostScalar(static_cast<const float*>(alpha), p.alpha);
-            if (s != vkdnnSuccess) { return mapStatus(s); }
-            s = runtimeHostScalar(static_cast<const float*>(beta), p.beta);
-            if (s != vkdnnSuccess) { return mapStatus(s); }
             p.op = CONV_OP_SOFTMAX_BACKWARD;
             p.n = yd->n;
             p.mode = mode;
@@ -2007,8 +2209,8 @@ vkdnnStatus_t vkdnnSoftmaxBackward(vkdnnHandle_t handle, vkdnnSoftmaxAlgorithm_t
             p.c = yd->c;
             p.h = yd->h;
             p.w = yd->w;
-            size_t bytes = p.alpha == 0 ? 0 : size_t(yd->count) * 4;
-            return mapStatus(runtimeConvolution(handle->device, y, bytes, dy, bytes, dx, size_t(dxDesc->count) * 4, p));
+            const size_t bytes = size_t(yd->count) * sizeof(float);
+            return executeConvolutionParams(handle, yd->type, alpha, beta, y, bytes, dy, bytes, dx, size_t(dxDesc->count) * 4, p);
         });
 }
 
