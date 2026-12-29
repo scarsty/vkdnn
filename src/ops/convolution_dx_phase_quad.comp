@@ -141,57 +141,154 @@ void validGroupedGradient()
         dx[VKDNN_INDEX(dst + width + 1)] = sums[j].w;
     }
 }
-// Four images share a 5x5 filter. A 3x3 gradient neighborhood covers all four stride phases.
-const uint channelTile = 4;
+// Four images share a filter. Each neighborhood covers all four stride phases.
+// Short reductions fit three input channels and four images in registers.
+const uint channelTile = 3;
 void phaseGradient()
 {
+    // Centered even-width filters have odd left padding, swapping the column phases.
+    const uint columnShift = ((kw - 1) / 2) % 2;
+    const bool validWindow = kh == 5 && oh < (height + 1) / 2;
     uint idx = gl_GlobalInvocationID.x;
     uint n = 4 * (idx / plane);
     if (n >= p.n) { return; }
     uint row = idx % plane / cols, col = idx % cols;
-    uint block = gl_WorkGroupID.y * channelTile;
+    uint originY = validWindow ? 0 : p.ph / 2;
+    uint originX = validWindow ? 0 : (p.pw + 1) / 2;
+    const uint panels = (channels + channelTile - 1) / channelTile;
+    uint group = gl_WorkGroupID.y / panels;
+    uint block = gl_WorkGroupID.y % panels * channelTile;
     precise vec4 sums[channelTile * 4];
     [[unroll]] for (uint j = 0; j < channelTile * 4; ++j) { sums[j] = vec4(0); }
     for (uint k = 0; k < filters; ++k)
     {
-        vec4 tile[9];
-        [[unroll]] for (uint i = 0; i < 9; ++i)
+        const uint rows = (kh + 1) / 2;
+        const uint columns = kw / 2 + 1;
+        vec4 tile[rows * columns];
+        [[unroll]] for (uint i = 0; i < rows * columns; ++i)
         {
-            uint y = row + 1 - i / 3, x = col + 1 - i % 3;
+            uint y = row + originY - i / columns, x = col + originX - i % columns;
             bool inside = y < oh && x < ow;
             uint offset = inside ? y * ow + x : 0;
-            uint start = p.bOffset + (n * filters + k) * oh * ow + offset;
-            uint step = filters * oh * ow;
+            if (validWindow)
+            {
+                offset = min(y, oh - 1) * ow + min(x, ow - 1);
+            }
+            uint start = p.bOffset + (n * p.k + group * filters + k) * oh * ow + offset;
+            uint step = p.k * oh * ow;
             vec4 v = vec4(dy[VKDNN_INDEX(start)], dy[VKDNN_INDEX(start + step)], dy[VKDNN_INDEX(start + 2 * step)], dy[VKDNN_INDEX(start + 3 * step)]);
             tile[i] = inside ? v : vec4(0);
         }
         [[unroll]] for (uint j = 0; j < channelTile; ++j)
         {
-            uint addr = p.aOffset + (k * channels + block + j) * 25;
-            [[unroll]] for (uint t = 0; t < 25; ++t)
+            uint addr = p.aOffset + ((group * filters + k) * channels + min(block + j, channels - 1)) * kh * kw;
+            [[unroll]] for (uint t = 0; t < kh * kw; ++t)
             {
-                uint r = t / 5, s = t % 5;
-                uint phase = r % 2 * 2 + s % 2;
-                sums[j * 4 + phase] = fma(tile[r / 2 * 3 + s / 2], vec4(weights[VKDNN_INDEX(addr + t)]), sums[j * 4 + phase]);
+                uint r = t / kw, s = t % kw;
+                uint phase = r % 2 * 2 + (s + columnShift) % 2;
+                sums[j * 4 + phase] = fma(tile[r / 2 * columns + (s + columnShift) / 2], vec4(weights[VKDNN_INDEX(addr + t)]), sums[j * 4 + phase]);
             }
         }
     }
     [[unroll]] for (uint j = 0; j < channelTile; ++j)
     {
-        uint dst = p.cOffset + ((n * channels + block + j) * height + 2 * row) * width + 2 * col;
+        if (block + j >= channels) { continue; }
+        uint dst = p.cOffset + ((n * p.c + group * channels + block + j) * height + 2 * row) * width + 2 * col;
         [[unroll]] for (uint b = 0; b < 4; ++b)
         {
             dx[VKDNN_INDEX(dst)] = sums[j * 4][b];
-            dx[VKDNN_INDEX(dst + 1)] = sums[j * 4 + 1][b];
-            dx[VKDNN_INDEX(dst + width)] = sums[j * 4 + 2][b];
-            dx[VKDNN_INDEX(dst + width + 1)] = sums[j * 4 + 3][b];
-            dst += channels * width * height;
+            if (2 * col + 1 < width) { dx[VKDNN_INDEX(dst + 1)] = sums[j * 4 + 1][b]; }
+            if (2 * row + 1 < height) { dx[VKDNN_INDEX(dst + width)] = sums[j * 4 + 2][b]; }
+            if (2 * row + 1 < height && 2 * col + 1 < width) { dx[VKDNN_INDEX(dst + width + 1)] = sums[j * 4 + 3][b]; }
+            dst += p.c * width * height;
+        }
+    }
+}
+// The four stride residues share one gradient and use disjoint filter taps.
+layout(set = 0, binding = 2, std430) buffer VectorOutput { vec4 outRows[]; };
+layout(set = 0, binding = 1, std430) readonly buffer VectorGradient { vec4 inRows[]; };
+void centeredGradient()
+{
+    const uint span = filters > 48 ? 4 : 1;
+    const uint panelChannels = 8;
+    uint site = gl_GlobalInvocationID.x * span;
+    if (site >= oh * ow) { return; }
+    const uint panels = max(1u, channels / panelChannels);
+    uint n = gl_WorkGroupID.y / panels, first = gl_WorkGroupID.y % panels * panelChannels;
+    bool right = site % ow + span < ow, below = site / ow + 1 < oh;
+    precise vec4 acc[panelChannels][span];
+    [[unroll]] for (uint i = 0; i < panelChannels; i++)
+    {
+        [[unroll]] for (uint j = 0; j < span; j++) { acc[i][j] = vec4(0); }
+    }
+    for (uint k = 0; k < filters; k++)
+    {
+        uint src = p.bOffset + (n * filters + k) * oh * ow + site;
+        float top[span + 1], bottom[span + 1];
+        if (span == 1)
+        {
+            top[0] = dy[VKDNN_INDEX(src)];
+            top[1] = right ? dy[VKDNN_INDEX(src + 1)] : 0;
+            bottom[0] = below ? dy[VKDNN_INDEX(src + ow)] : 0;
+            bottom[1] = below && right ? dy[VKDNN_INDEX(src + ow + 1)] : 0;
+        }
+        else
+        {
+            vec4 upper = inRows[VKDNN_INDEX(src / 4)];
+            vec4 lower = below ? inRows[VKDNN_INDEX((src + ow) / 4)] : vec4(0);
+            [[unroll]] for (uint j = 0; j < span; j++)
+            {
+                top[j] = upper[j];
+                bottom[j] = lower[j];
+            }
+            top[span] = right ? dy[VKDNN_INDEX(src + span)] : 0;
+            bottom[span] = below && right ? dy[VKDNN_INDEX(src + ow + span)] : 0;
+        }
+        [[unroll]] for (uint i = 0; i < panelChannels; i++)
+        {
+            uint off = p.aOffset + (k * channels + first + i) * 9;
+            [[unroll]] for (uint j = 0; j < span; j++)
+            {
+                float a = top[j], b = top[j + 1], c = bottom[j], d = bottom[j + 1];
+                acc[i][j].x = fma(a, weights[VKDNN_INDEX(off + 4)], acc[i][j].x);
+                acc[i][j].y = fma(b, weights[VKDNN_INDEX(off + 3)], acc[i][j].y);
+                acc[i][j].y = fma(a, weights[VKDNN_INDEX(off + 5)], acc[i][j].y);
+                acc[i][j].z = fma(c, weights[VKDNN_INDEX(off + 1)], acc[i][j].z);
+                acc[i][j].z = fma(a, weights[VKDNN_INDEX(off + 7)], acc[i][j].z);
+                acc[i][j].w = fma(d, weights[VKDNN_INDEX(off)], acc[i][j].w);
+                acc[i][j].w = fma(c, weights[VKDNN_INDEX(off + 2)], acc[i][j].w);
+                acc[i][j].w = fma(b, weights[VKDNN_INDEX(off + 6)], acc[i][j].w);
+                acc[i][j].w = fma(a, weights[VKDNN_INDEX(off + 8)], acc[i][j].w);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < panelChannels; i++)
+    {
+        uint base = p.cOffset + (n * channels + first + i) * height * width + (site / ow * width + site % ow) * 2;
+        if (span == 1)
+        {
+            dx[VKDNN_INDEX(base)] = acc[i][0].x;
+            dx[VKDNN_INDEX(base + 1)] = acc[i][0].y;
+            dx[VKDNN_INDEX(base + width)] = acc[i][0].z;
+            dx[VKDNN_INDEX(base + width + 1)] = acc[i][0].w;
+            continue;
+        }
+        [[unroll]] for (uint j = 0; j + 1 < span; j += 2)
+        {
+            uint dst = base + 2 * j;
+            outRows[VKDNN_INDEX(dst / 4)] = vec4(acc[i][j].xy, acc[i][j + 1].xy);
+            outRows[VKDNN_INDEX((dst + width) / 4)] = vec4(acc[i][j].zw, acc[i][j + 1].zw);
         }
     }
 }
 void main()
 {
-    if (kh == 5)
+    if (kh == 3 && kw == 3 && channels >= 8 && p.ph == 1 && p.pw == 1 && p.groups == 1)
+    {
+        centeredGradient();
+        return;
+    }
+    if (kh == 5 || kh == 9)
     {
         phaseGradient();
         return;

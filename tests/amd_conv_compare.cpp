@@ -291,22 +291,101 @@ bool measure(const Task& task, vkdnnHandle_t vh, miopenHandle_t handle, hipStrea
         VK(hipMemset(D, 0xff, 4ull * ys));
     }
     af();
+    // Test inputs are integer multiples of 2^-10. These products and their
+    // sums fit in the 53-bit significand for the entire convolution suite.
+    const int cg = C / g, kg = K / g;
+    auto reference = [&](int i)
+    {
+        double sum = accumulate ? initial[i] : 0.0;
+        if (dwStage)
+        {
+            int s = i % S, r = i / S % R, c = i / (S * R) % cg, k = i / (S * R * cg);
+            c += k / kg * cg;
+            for (int n = 0; n < N; ++n)
+            {
+                for (int u = 0; u < out; ++u)
+                {
+                    int h = u * st + r * dil - pad;
+                    if (h < 0 || h >= H) { continue; }
+                    for (int v = 0; v < ow; ++v)
+                    {
+                        int j = v * sw + s * dil - pw;
+                        if (j < 0 || j >= W) { continue; }
+                        sum += double(x[((n * K + k) * out + u) * ow + v]) * w[((n * C + c) * H + h) * W + j];
+                    }
+                }
+            }
+        }
+        else if (dxStage)
+        {
+            int j = i % W, h = i / W % H, c = i / (W * H) % C, n = i / (W * H * C);
+            for (int k = c / cg * kg; k < (c / cg + 1) * kg; ++k)
+            {
+                for (int r = 0; r < R; ++r)
+                {
+                    for (int s = 0; s < S; ++s)
+                    {
+                        int u = h + pad - r * dil, v = j + pw - s * dil;
+                        if (u < 0 || v < 0 || u % st || v % sw || u / st >= out || v / sw >= ow) { continue; }
+                        sum += double(x[((n * K + k) * out + u / st) * ow + v / sw]) * w[((k * cg + c % cg) * R + r) * S + s];
+                    }
+                }
+            }
+        }
+        else
+        {
+            int v = i % ow, u = i / ow % out, k = i / (ow * out) % K, n = i / (ow * out * K);
+            for (int c = 0; c < cg; ++c)
+            {
+                for (int r = 0; r < R; ++r)
+                {
+                    for (int s = 0; s < S; ++s)
+                    {
+                        int h = u * st - pad + r * dil, j = v * sw - pw + s * dil;
+                        if (h < 0 || j < 0 || h >= H || j >= W) { continue; }
+                        sum += double(x[((n * C + k / kg * cg + c) * H + h) * W + j]) * w[((k * cg + c) * R + r) * S + s];
+                    }
+                }
+            }
+        }
+        return float(sum);
+    };
     auto verify = [&]()
     {
         VK(hipDeviceSynchronize());
         VK(hipMemcpy(ref.data(), D, 4ull * ys, hipMemcpyDeviceToHost));
         size_t bad = 0;
         float err = 0;
+        size_t differences = 0, miBad = 0;
+        float vendorDifference = 0, miError = 0;
         for (int i = 0; i < ys; i++)
         {
-            float e = std::abs(y[i] - ref[i]);
-            if (!std::isfinite(e) || e != 0.0f)
+            if (std::isfinite(y[i]) && y[i] == ref[i]) { continue; }
+            ++differences;
+            if (!std::isfinite(y[i]) || !std::isfinite(ref[i]))
             {
-                bad++;
+                ++bad;
+                err = std::numeric_limits<float>::infinity();
+                continue;
             }
-            err = std::isfinite(e) ? std::max(err, e) : std::numeric_limits<float>::infinity();
+            vendorDifference = std::max(vendorDifference, std::abs(y[i] - ref[i]));
+            const float expected = reference(i);
+            if (ref[i] != expected)
+            {
+                ++miBad;
+                miError = std::max(miError, std::abs(ref[i] - expected));
+            }
+            if (y[i] != expected)
+            {
+                ++bad;
+                err = std::max(err, std::abs(y[i] - expected));
+            }
         }
-
+        if (differences)
+        {
+            printf("REFERENCE differences=%zu max_difference=%.9g mi_bad=%zu mi_error=%.9g vk_bad=%zu vk_error=%.9g\n",
+                differences, vendorDifference, miBad, miError, bad, err);
+        }
         printf("CHECK %zu %d %.9g\n", bad, ys, err);
         return bad == 0;
     };

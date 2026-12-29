@@ -58,9 +58,59 @@ void validRowQuad()
     }
 }
 
+// Stage each input row once for four adjacent outputs and eight filters.
+void slidingStrip()
+{
+    const uint strip = (ow + 3) / 4;
+    uint id = gl_WorkGroupID.y * 128 + gl_LocalInvocationIndex;
+    uint n = id / (strip * oh);
+    if (n >= p.n) { return; }
+    uint row = id / strip % oh, col = id % strip * 4;
+    uint first = gl_WorkGroupID.x * 8;
+    uint group = first / filters;
+    precise vec4 sums[8];
+    [[unroll]] for (uint k = 0; k < 8; k++) { sums[k] = vec4(0); }
+    for (uint c = 0; c < channels; c++)
+    {
+        [[dont_unroll]] for (uint r = 0; r < kh; r++)
+        {
+            uint yy = row * strideY + r - p.ph;
+            if (yy >= height) { continue; }
+            uint at = p.aOffset + (((n * p.groups + group) * channels + c) * height + yy) * width;
+            float d[kw + 3 * strideX];
+            [[unroll]] for (uint i = 0; i < kw + 3 * strideX; i++)
+            {
+                uint xx = col * strideX + i - p.pw;
+                d[i] = xx < width ? x[VKDNN_INDEX(at + xx)] : 0;
+            }
+            [[unroll]] for (uint j = 0; j < kw; j++)
+            {
+                vec4 a = vec4(d[j], d[j + strideX], d[j + 2 * strideX], d[j + 3 * strideX]);
+                [[unroll]] for (uint k = 0; k < 8; k++)
+                {
+                    uint w = p.bOffset + (((first + k) * channels + c) * kh + r) * kw + j;
+                    sums[k] = fma(a, vec4(weights[VKDNN_INDEX(w)]), sums[k]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint k = 0; k < 8; k++)
+    {
+        uint dst = p.cOffset + ((n * p.k + first + k) * oh + row) * ow + col;
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            if (col + j < ow) { y[VKDNN_INDEX(dst + j)] = sums[k][j]; }
+        }
+    }
+}
 void main()
 {
-    if (strideX == 1 && strideY == 1 && filters == 32 && ow % 4 == 0)
+    if (kh != 5 || kw != 5 || (strideX == 2 && channels <= 24))
+    {
+        slidingStrip();
+        return;
+    }
+    if (strideX == 1 && strideY == 1 && ow % 4 == 0)
     {
         validRowQuad();
         return;

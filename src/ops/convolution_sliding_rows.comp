@@ -1,0 +1,129 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Filter { float kernel[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Input { float samples[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+#extension GL_EXT_control_flow_attributes : require
+layout(constant_id = 0) const uint width = 1;
+layout(constant_id = 1) const uint height = 1;
+layout(constant_id = 2) const uint ow = 1;
+layout(constant_id = 3) const uint oh = 1;
+layout(constant_id = 4) const uint channels = 1;
+layout(constant_id = 5) const uint filters = 1;
+layout(constant_id = 6) const uint strideY = 1;
+layout(constant_id = 7) const uint strideX = 1;
+layout(constant_id = 8) const uint operation = CONV_OP_DIRECT;
+layout(constant_id = 9) const uint kh = 1;
+layout(constant_id = 10) const uint kw = 1;
+
+void main()
+{
+    const uint panel = 4, lines = 2;
+    uint lane = gl_GlobalInvocationID.x;
+    const bool dx = operation == CONV_OP_DX;
+    const uint depth = dx ? filters : channels, outputs = dx ? channels : filters;
+    const uint panels = (outputs + panel - 1) / panel;
+    uint row = lane / ((ow + 3) / 4) * lines, column = lane % ((ow + 3) / 4) * 4;
+    if (row >= oh) { return; }
+    uint batch = gl_WorkGroupID.y / panels, base = gl_WorkGroupID.y % panels * panel;
+    precise vec4 acc[panel][lines];
+    [[unroll]] for (uint k = 0; k < panel; ++k)
+    {
+        [[unroll]] for (uint j = 0; j < lines; ++j) { acc[k][j] = vec4(0); }
+    }
+    bool generalRows = kh != 3;
+    if (ow != width) { generalRows = true; }
+    if (width % 4 != 0) { generalRows = true; }
+    if (height % 2 != 0) { generalRows = true; }
+    if (channels > 24) { generalRows = true; }
+    if (dx) { generalRows = false; }
+    if (generalRows)
+    {
+        // A single input row contributes to both output rows. Mask the last strip.
+        for (uint c = 0; c < channels; ++c)
+        {
+            [[unroll]] for (uint r = 0; r < kh + 1; ++r)
+            {
+                uint yy = row + r - p.ph;
+                uint a = p.bOffset + ((batch * channels + c) * height + min(yy, height - 1)) * width;
+                float strip[8];
+                [[unroll]] for (uint i = 0; i < kw + 3; ++i)
+                {
+                    uint xx = column + i - p.pw;
+                    float v = samples[VKDNN_INDEX(a + min(xx, width - 1))];
+                    strip[i] = (yy < height && xx < width) ? v : 0;
+                }
+                [[unroll]] for (uint k = 0; k < panel; ++k)
+                {
+                    uint b = p.aOffset + (min(base + k, outputs - 1) * channels + c) * kh * kw;
+                    [[unroll]] for (uint i = 0; i < kw; ++i)
+                    {
+                        vec4 values = vec4(strip[i], strip[i + 1], strip[i + 2], strip[i + 3]);
+                        if (r < kh) { acc[k][0] = fma(values, vec4(kernel[VKDNN_INDEX(b + r * kw + i)]), acc[k][0]); }
+                        if (r > 0) { acc[k][1] = fma(values, vec4(kernel[VKDNN_INDEX(b + (r - 1) * kw + i)]), acc[k][1]); }
+                    }
+                }
+            }
+        }
+    }
+    else
+    {
+        // Reverse the taps and transpose channel indices for the input gradient.
+        for (uint c = 0; c < depth; ++c)
+        {
+            vec4 left[lines + 2], middle[lines + 2], right[lines + 2];
+            [[unroll]] for (uint j = 0; j < lines + 2; ++j)
+            {
+                uint yy = row + j - 1;
+                uint a = p.bOffset + ((batch * depth + c) * height + min(yy, height - 1)) * width + column;
+                vec4 v = vec4(samples[VKDNN_INDEX(a)], samples[VKDNN_INDEX(a + 1)], samples[VKDNN_INDEX(a + 2)], samples[VKDNN_INDEX(a + 3)]);
+                float lo = column > 0 ? samples[VKDNN_INDEX(a - 1)] : 0;
+                float hi = column + 4 < width ? samples[VKDNN_INDEX(a + 4)] : 0;
+                middle[j] = yy < height ? v : vec4(0);
+                left[j] = yy < height ? vec4(lo, v.xyz) : vec4(0);
+                right[j] = yy < height ? vec4(v.yzw, hi) : vec4(0);
+            }
+            [[unroll]] for (uint k = 0; k < panel; ++k)
+            {
+                [[unroll]] for (uint r = 0; r < 3; ++r)
+                {
+                    uint outChannel = min(base + k, outputs - 1);
+                    uint b = p.aOffset + ((outChannel * channels + c) * 3 + r) * 3;
+                    if (dx) { b = p.aOffset + ((c * channels + outChannel) * 3 + 2 - r) * 3; }
+                    [[unroll]] for (uint j = 0; j < lines; ++j)
+                    {
+                        acc[k][j] = fma(left[j + r], vec4(kernel[VKDNN_INDEX(b + (dx ? 2 : 0))]), acc[k][j]);
+                        acc[k][j] = fma(middle[j + r], vec4(kernel[VKDNN_INDEX(b + 1)]), acc[k][j]);
+                        acc[k][j] = fma(right[j + r], vec4(kernel[VKDNN_INDEX(b + (dx ? 0 : 2))]), acc[k][j]);
+                    }
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint k = 0; k < panel; ++k)
+    {
+        [[unroll]] for (uint j = 0; j < lines; ++j)
+        {
+            if (base + k >= outputs || row + j >= oh) { continue; }
+            uint dst = p.cOffset + ((batch * outputs + base + k) * oh + row + j) * ow + column;
+            [[unroll]] for (uint q = 0; q < 4; ++q)
+            {
+                if (column + q < ow) { y[VKDNN_INDEX(dst + q)] = acc[k][j][q]; }
+            }
+        }
+    }
+}

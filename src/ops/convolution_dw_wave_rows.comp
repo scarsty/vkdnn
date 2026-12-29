@@ -76,10 +76,14 @@ void main()
             if (pitch != width) { index = (i / (height * width) * rows + i / width % height + ph) * pitch + i % width + pw; }
             samples[index] = value;
         }
+        // Share gradient loads across filters when multiple output planes fit in one wave.
+        const uint packed = min(8u, 64u / area);
+        const uint loads = (8u + packed - 1) / packed;
         float cache[8];
-        [[unroll]] for (uint t = 0; t < 8; ++t)
+        [[unroll]] for (uint q = 0; q < loads; q++)
         {
-            cache[t] = gradient[VKDNN_INDEX(p.bOffset + (n * filters + firstFilter + filterLane + t * 2) * area + min(row, area - 1))];
+            uint idx = min(7u, q * packed + row / area);
+            cache[q] = gradient[VKDNN_INDEX(p.bOffset + (n * filters + firstFilter + filterLane + idx * 2) * area + row % area)];
         }
         barrier();
         for (uint r = 0; r < oh; ++r)
@@ -96,7 +100,7 @@ void main()
                     vec4 g;
                     [[unroll]] for (uint k = 0; k < 4; ++k)
                     {
-                        g[k] = subgroupShuffle(cache[h + k * 2], r * ow + col);
+                        g[k] = subgroupShuffle(cache[(h + k * 2) / packed], (h + k * 2) % packed * area + r * ow + col);
                     }
                     [[unroll]] for (uint j = 0; j < kw; ++j)
                     {

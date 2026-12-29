@@ -591,6 +591,21 @@ void padPlane()
     y[VKDNN_INDEX(plane * pitch * height + at)] = v;
 }
 
+// Two sampled gradients expand to four columns in each of two adjacent rows.
+layout(set = 0, binding = 2, std430) buffer PackedOutput { vec4 packedRows[]; };
+void expandDepthwiseRows()
+{
+    uint pair = gl_GlobalInvocationID.x;
+    uint plane = gl_WorkGroupID.y;
+    const uint pitch = max(1u, fixedInputWidth / 4);
+    const uint pairs = pitch * fixedOutputHeight;
+    if (pair >= pairs) { return; }
+    uint src = p.bOffset + (plane * pairs + pair) * 2;
+    vec2 grad = vec2(w[VKDNN_INDEX(src)], w[VKDNN_INDEX(src + 1)]) * x[VKDNN_INDEX(p.aOffset + plane % fixedChannels)];
+    uint dst = p.cOffset / 4 + plane * pairs * 2 + pair + pair / pitch * pitch;
+    packedRows[VKDNN_INDEX(dst)] = vec4(grad.x, 0, grad.y, 0);
+    packedRows[VKDNN_INDEX(dst + pitch)] = vec4(0);
+}
 void expandDepthwise()
 {
     const uint area = fixedOutputWidth * fixedOutputHeight;
@@ -835,6 +850,11 @@ void pointGradientStrip()
 }
 void main()
 {
+    if (variant == POINT_VARIANT_DEPTHWISE_EXPAND_ROWS)
+    {
+        expandDepthwiseRows();
+        return;
+    }
     if (variant == POINT_VARIANT_SCALAR_VECTOR)
     {
         pointGradientStrip();
@@ -1044,12 +1064,14 @@ void main()
     const uint patchWidth = ((fixedGroupDepth >> 4) & 15) + 1;
     const uint patchSize = patchHeight * patchWidth;
     uvec4 origins, rows, inputCols;
-    if (batchForward && (validWindow || maskedWindow))
+    bool useOrigins = batchForward;
+    if (variant == POINT_VARIANT_GENERAL_FORWARD && (patchHeight == 1 || patchWidth == 1)) { useOrigins = true; }
+    if (useOrigins && (validWindow || maskedWindow))
     {
         [[unroll]] for (uint l = 0; l < 4; ++l)
         {
             uint site = min(first + r + l * 16, m - 1);
-            uint image = site / area * groupCount + groupIndex;
+            uint image = (batchForward ? site / area : batch) * groupCount + groupIndex;
             uint row = site % area / fixedOutputWidth * fixedStride;
             uint col = site % fixedOutputWidth * (fixedGroupDepth >> 16);
             rows[l] = row - padY;
@@ -1079,14 +1101,14 @@ void main()
                     if (forward)
                     {
                         uint plane = (batch * groupCount + groupIndex) * depth + base + k;
-                        if (batchForward && validWindow)
+                        if (useOrigins && validWindow)
                         {
                             uint tap = (base + k) % patchSize;
                             uint channel = (base + k) / patchSize;
                             uint at = (channel * fixedInputHeight + tap / patchWidth) * fixedInputWidth + tap % patchWidth;
                             [[unroll]] for (uint l = 0; l < 4; ++l) { v[l] = x[VKDNN_INDEX(origins[l] + at)]; }
                         }
-                        else if (batchForward && maskedWindow)
+                        else if (useOrigins && maskedWindow)
                         {
                             uint tap = (base + k) % patchSize;
                             uint channel = (base + k) / patchSize;
@@ -1147,6 +1169,36 @@ void main()
             uint k = base + bk * 4;
             uint slot = group ^ bk;
             vec4 u[4], v[4];
+            // Four consecutive taps share input pixels across four adjacent output sites.
+            // The host enables this path for valid unit-stride dW windows only.
+            bool overlap = validWindow && variant == POINT_VARIANT_GENERAL_DW;
+            bool reuse = overlap && k + 3 < depth && first + group * 4 < fixedChannels;
+            if (reuse)
+            {
+                uint feature = (batch * groupCount + groupIndex) * fixedChannels + first + group * 4;
+                uint tap = feature % patchSize;
+                uint row = k / fixedOutputWidth, col = k % fixedOutputWidth;
+                if (col + 3 < fixedOutputWidth)
+                {
+                    uint at = p.aOffset + ((feature / patchSize * fixedInputHeight + row + tap / patchWidth) * fixedInputWidth + col + tap % patchWidth);
+                    u[0] = readX(at);
+                    u[1] = vec4(u[0].yzw, x[VKDNN_INDEX(at + 4)]);
+                    if (patchWidth == 2)
+                    {
+                        u[2] = readX(at + fixedInputWidth);
+                        u[3] = vec4(u[2].yzw, x[VKDNN_INDEX(at + fixedInputWidth + 4)]);
+                    }
+                    else
+                    {
+                        u[2] = vec4(u[1].yzw, x[VKDNN_INDEX(at + 5)]);
+                        u[3] = vec4(u[2].yzw, x[VKDNN_INDEX(at + 6)]);
+                    }
+                }
+                else
+                {
+                    [[unroll]] for (uint j = 0; j < 4; j++) { u[j] = readPlane(feature + j, k); }
+                }
+            }
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
                 uint ch = group * 4 + j;
@@ -1157,14 +1209,14 @@ void main()
                     idx += batch * filtersValue() * area;
                 }
                 v[j] = vec4(0);
-                u[j] = vec4(0);
+                if (!reuse) { u[j] = vec4(0); }
                 if (variant == POINT_VARIANT_SPATIAL_POINT || aligned || k + 3 < depth)
                 {
                     if (aligned || variant == POINT_VARIANT_ALIGNED_DW || second + ch < stop)
                     {
                         v[j] = readW(idx);
                     }
-                    if (variant == POINT_VARIANT_ALIGNED_DW || (filterGradient && first + ch < channelsValue()))
+                    if (variant == POINT_VARIANT_ALIGNED_DW || (filterGradient && !reuse && first + ch < channelsValue()))
                     {
                         u[j] = readPlane((batch * groupCount + groupIndex) * channelsValue() + first + ch, k);
                     }

@@ -35,11 +35,69 @@ const uint pitch = width + 2 * pw;
 const uint paddedSize = pitch * (height + 2 * ph);
 const uint taps = kh * kw;
 const uint rows = (taps + 15) / 16;
-const uint planes = area <= 80 ? 2 : 1;
+// Keep short batches and shallow strips on single planes to fill more workgroups.
+const bool pairedStrip = area <= 144 && batches >= 16 && channels >= 16;
+const uint planes = area <= 80 || pairedStrip ? 2 : 1;
 shared float imageData[planes * paddedSize];
-const uint span = area > 80 ? 64 : area;
+const bool strip = area > 80 && area <= 144;
+const uint span = strip ? 32 : area;
+const uint activeFilters = strip && filters <= 24 ? 24 : 32;
+const uint gradientPitch = strip ? span + 1 : span;
 const bool groupedStrip = area > 144;
-shared float gradTile[groupedStrip ? 36 : 32][groupedStrip ? ow : span];
+const bool smallGroup = groupedStrip && ph > 0;
+const uint tileFilters = groupedStrip ? 36 : 32;
+const uint tilePitch = groupedStrip ? ow : gradientPitch;
+shared float gradTile[smallGroup ? 8 : tileFilters][smallGroup ? area : tilePitch];
+
+// One lane per tap reuses the padded input across the entire filter group.
+void groupedPlane()
+{
+    uint tap = gl_LocalInvocationIndex;
+    uint channel = gl_WorkGroupID.x;
+    uint part = gl_WorkGroupID.y % p.groups;
+    uint count = filters / (channels / p.fc);
+    uint start = channel / p.fc * count;
+    uint first = part * batches / p.groups, end = (part + 1) * batches / p.groups;
+    precise float sums[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = 0; }
+    for (uint n = first; n < end; ++n)
+    {
+        for (uint i = tap; i < paddedSize; i += 128)
+        {
+            uint iy = i / pitch - ph, ix = i % pitch - pw;
+            float v = 0;
+            if (iy < height && ix < width) { v = x[VKDNN_INDEX(p.aOffset + ((n * channels + channel) * height + iy) * width + ix)]; }
+            imageData[i] = v;
+        }
+        for (uint i = tap; i < 8 * area; i += 128)
+        {
+            uint f = start + i / area;
+            gradTile[i / area][i % area] = f < start + count ? gradient[VKDNN_INDEX(p.bOffset + (n * filters + f) * area + i % area)] : 0;
+        }
+        barrier();
+        uint origin = min(tap, taps - 1) / kw * pitch + min(tap, taps - 1) % kw;
+        for (uint row = 0; row < oh; ++row)
+        {
+            [[unroll]] for (uint col = 0; col < ow; ++col)
+            {
+                float a = imageData[origin + row * pitch + col];
+                [[unroll]] for (uint j = 0; j < 8; ++j)
+                {
+                    sums[j] = fma(a, gradTile[j][row * ow + col], sums[j]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        uint f = start + j;
+        if (tap < taps && f < start + count)
+        {
+            y[VKDNN_INDEX(part * p.count + (f * p.fc + channel % p.fc) * taps + tap)] = sums[j];
+        }
+    }
+}
 
 // Reuse one input plane across all filters of a small group. A single
 // gradient row per iteration keeps the inner loop free of spatial division.
@@ -114,6 +172,11 @@ void groupedRows()
 // of filter taps and four output channels over a contiguous batch slice.
 void main()
 {
+    if (smallGroup)
+    {
+        groupedPlane();
+        return;
+    }
     if (groupedStrip)
     {
         groupedRows();
@@ -172,7 +235,7 @@ void main()
         }
         for (uint base = 0; base < area; base += span)
         {
-            for (uint i = lane; i < 32 * span; i += 128)
+            for (uint i = lane; i < activeFilters * span; i += 128)
             {
                 uint f = start + i / span;
                 float g = 0;
@@ -186,7 +249,8 @@ void main()
             for (uint site = 0; site < span && base + site < area; ++site)
             {
                 uint origin = ((base + site) / ow) * p.sh * pitch + (base + site) % ow * p.sw;
-                vec4 g = vec4(gradTile[c][site], gradTile[c + 8][site], gradTile[c + 16][site], gradTile[c + 24][site]);
+                vec4 g = vec4(gradTile[c][site], gradTile[c + 8][site], gradTile[c + 16][site], 0);
+                if (activeFilters == 32) { g.w = gradTile[c + 24][site]; }
                 [[unroll]] for (uint j = 0; j < rows * planes; ++j)
                 {
                     uint tap = min(r + (j % rows) * 16, taps - 1);
@@ -200,7 +264,7 @@ void main()
     [[unroll]] for (uint j = 0; j < rows * planes; ++j)
     {
         uint tap = r + (j % rows) * 16;
-        [[unroll]] for (uint i = 0; i < 4; ++i)
+        [[unroll]] for (uint i = 0; i < activeFilters / 8; ++i)
         {
             uint f = start + c + 8 * i;
             if (channel + j / rows < channels && tap < taps && f < filters)

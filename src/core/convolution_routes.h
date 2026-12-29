@@ -39,6 +39,51 @@ struct ConvolutionRoutes
     }
     bool dense() const { return panel() && p.groups == 1 && p.fc == p.c && p.dh == 1 && p.dw == 1; }
     bool unitStride() const { return p.sh == 1 && p.sw == 1; }
+    // A zero slice count leaves the existing candidates in place. One slice
+    // writes the inverse transform directly, larger counts need a merge.
+    uint32_t amdForwardTransformSlices() const
+    {
+        if (vendor != DeviceVendor::Amd || p.op != uint32_t(ConvolutionOperation::Forward) || !dense()
+            || p.alpha != 1 || p.beta != 0 || p.k < 12 || p.k > 512 || p.c < 3 || p.c > 512) { return 0; }
+        const auto small = std::min(p.kh, p.kw);
+        const auto large = std::max(p.kh, p.kw);
+        if (small < 3 || large > 11) { return 0; }
+        const uint64_t area = uint64_t(p.h) * p.w;
+        if (p.sh == 2 && p.sw == 2)
+        {
+            // Four stride phases share the output grid. Split short channel
+            // panels only when the batch can amortize the filter transform.
+            const uint64_t sites = uint64_t(p.n) * p.oh * p.ow;
+            const bool shallow = p.c <= 6 && p.k >= 48 && p.k <= 64 && small >= 5 && sites >= 4096;
+            const bool contracting = p.n >= 32 && p.c >= 24 && p.c <= 48 && p.k <= 32 && p.k < p.c && area <= 1024 && sites >= 4096;
+            const bool wide = small >= 7 && p.n >= 64 && area <= 512 && p.c <= 96 && (p.k >= 64 || p.c <= 32);
+            if (shallow || contracting || wide) { return 6; }
+            if (small >= 4 && p.c <= 16 && p.k >= 128 && p.n >= 16) { return 1; }
+            if (small >= 4 && p.kh != p.kw && p.c >= 32 && p.k >= 80 && area <= 16384)
+            {
+                return p.kh == 4 ? 2 : 6;
+            }
+            return 0;
+        }
+        if (!unitStride()) { return 0; }
+        if (large == 3 && p.ph == 1 && p.pw == 1)
+        {
+            if (area <= 256 && p.c >= 96 && p.k <= 256 && p.n >= 8) { return 6; }
+            if (p.n <= 2 && p.c >= 48 && (p.k <= 32 || (area <= 1024 && p.k >= 128))) { return 1; }
+        }
+        // Short planes leave too few independent output tiles for long reductions.
+        if (p.n >= 16 && area <= 512)
+        {
+            if (large >= 4 && large <= 5 && p.c >= 16 && p.c <= 128 && p.k >= 24 && p.k <= 64) { return 6; }
+            if (small == 7 && large == 7 && p.c >= 64 && p.k >= 64) { return 6; }
+        }
+        if (p.n <= 2 && area >= 2048 && small >= 5 && large <= 6)
+        {
+            if (p.c <= 16 && p.k >= 128) { return 1; }
+            if (p.c >= 48 && p.c <= 112 && p.k >= 40 && p.k <= 96) { return 4; }
+        }
+        return 0;
+    }
     bool workgroup(uint32_t sharedBytes) const
     {
         return limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeSharedMemorySize >= sharedBytes;

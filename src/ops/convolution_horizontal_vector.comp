@@ -34,21 +34,201 @@ const uint columns = strideX == 2 ? 3 : 4;
 const uint filterBlock = strideX == 2 ? 6 : 8;
 const uint samples = kw + (columns - 1) * strideX;
 
+// A four-column dX strip reuses six gradient samples for all three taps.
+void horizontalGradient()
+{
+    uint site = gl_GlobalInvocationID.x * 4;
+    if (site >= width * height) { return; }
+    uint n = gl_WorkGroupID.y / (max(1u, channels / 8)), c = gl_WorkGroupID.y % (max(1u, channels / 8)) * 8;
+    uint row = site / width, col = site % width;
+    precise vec4 acc[8];
+    [[unroll]] for (uint i = 0; i < 8; i++) { acc[i] = vec4(0); }
+    for (uint k = 0; k < filters; k++)
+    {
+        float d[6];
+        [[unroll]] for (uint j = 0; j < 6; j++)
+        {
+            uint xx = col + j - 2;
+            d[j] = 0;
+            if (xx < ow) { d[j] = weights[VKDNN_INDEX(p.bOffset + ((n * filters + k) * oh + row) * ow + xx)]; }
+        }
+        [[unroll]] for (uint i = 0; i < 8; i++)
+        {
+            uint off = p.aOffset + ((k * channels + c + i) * 3);
+            [[unroll]] for (uint j = 0; j < 3; j++)
+            {
+                acc[i] = fma(vec4(d[2 - j], d[3 - j], d[4 - j], d[5 - j]), vec4(x[VKDNN_INDEX(off + j)]), acc[i]);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        uint dst = p.cOffset + (n * channels + c + i) * height * width + site;
+        [[unroll]] for (uint j = 0; j < 4; j++) { y[VKDNN_INDEX(dst + j)] = acc[i][j]; }
+    }
+}
+void verticalGroup()
+{
+    const bool dx = operation == CONVOLUTION_BACKWARD_DATA;
+    const uint inputs = dx ? filters : channels;
+    const uint outputs = dx ? channels : filters;
+    const uint panels = max(1u, outputs / 8);
+    uint site = gl_GlobalInvocationID.x * 4;
+    if (site >= width * height) { return; }
+    uint plane = gl_WorkGroupID.y / panels;
+    uint group = plane % p.groups;
+    uint first = gl_WorkGroupID.y % panels * 8;
+    precise vec4 acc[8];
+    [[unroll]] for (uint i = 0; i < 8; i++) { acc[i] = vec4(0); }
+    for (uint c = 0; c < inputs; c++)
+    {
+        [[unroll]] for (uint tap = 0; tap < kh; tap++)
+        {
+            uint pos = site + (tap - kh / 2) * width;
+            vec4 sampleValue = vec4(0);
+            if (pos < width * height)
+            {
+                uint src = (plane * inputs + c) * width * height + pos;
+                [[unroll]] for (uint j = 0; j < 4; j++)
+                {
+                    if (dx) { sampleValue[j] = weights[VKDNN_INDEX(p.bOffset + src + j)]; }
+                    else
+                    {
+                        sampleValue[j] = x[VKDNN_INDEX(p.aOffset + src + j)];
+                    }
+                }
+            }
+            [[unroll]] for (uint i = 0; i < 8; i++)
+            {
+                uint off = group * filters * channels * kh;
+                float coeff;
+                if (dx) { coeff = x[VKDNN_INDEX(p.aOffset + off + (c * channels + first + i) * kh + kh - 1 - tap)]; }
+                else
+                {
+                    coeff = weights[VKDNN_INDEX(p.bOffset + off + ((first + i) * channels + c) * kh + tap)];
+                }
+                acc[i] = fma(sampleValue, vec4(coeff), acc[i]);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 8; i++)
+    {
+        uint dst = p.cOffset + (plane * outputs + first + i) * width * height + site;
+        [[unroll]] for (uint j = 0; j < 4; j++) { y[VKDNN_INDEX(dst + j)] = acc[i][j]; }
+    }
+}
+
+void verticalValid()
+{
+    const uint blockSize = 8;
+    const uint panels = (filters + blockSize - 1) / blockSize;
+    uint site = gl_GlobalInvocationID.x * 4;
+    if (site >= ow * oh) { return; }
+    // Slide the last load back into the plane and store only its new lanes.
+    uint start = min(site, ow * oh - 4);
+    uint plane = gl_WorkGroupID.y / panels;
+    uint group = plane % p.groups;
+    uint first = gl_WorkGroupID.y % panels * blockSize;
+    precise vec4 acc[blockSize];
+    [[unroll]] for (uint i = 0; i < blockSize; i++) { acc[i] = vec4(0); }
+    for (uint c = 0; c < channels; c++)
+    {
+        [[unroll]] for (uint tap = 0; tap < kh; tap++)
+        {
+            uint src = p.aOffset + (plane * channels + c) * width * height + start + tap * width;
+            vec4 sampleValue = vec4(0);
+            [[unroll]] for (uint j = 0; j < 4; j++)
+            {
+                sampleValue[j] = x[VKDNN_INDEX(src + j)];
+            }
+            [[unroll]] for (uint i = 0; i < blockSize; i++)
+            {
+                uint outputChannel = group * filters + min(first + i, filters - 1);
+                float coeff = weights[VKDNN_INDEX(p.bOffset + (outputChannel * channels + c) * kh + tap)];
+                acc[i] = fma(sampleValue, vec4(coeff), acc[i]);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < blockSize; i++)
+    {
+        uint dst = p.cOffset + (plane * filters + first + i) * ow * oh + site;
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            if (first + i < filters && site + j < ow * oh) { y[VKDNN_INDEX(dst + j)] = acc[i][j + site - start]; }
+        }
+    }
+}
+
+void sampledRow()
+{
+    uint site = gl_GlobalInvocationID.x;
+    if (site >= ow * oh) { return; }
+    uint n = gl_WorkGroupID.y;
+    uint src = p.aOffset + n * channels * width * height + (site / ow * width + site % ow) * 2;
+    precise float sums[filters];
+    [[unroll]] for (uint k = 0; k < filters; k++) { sums[k] = 0; }
+    for (uint c = 0; c < channels; c++)
+    {
+        [[unroll]] for (uint tap = 0; tap < kw; tap++)
+        {
+            float v = x[VKDNN_INDEX(src + c * width * height + tap)];
+            [[unroll]] for (uint k = 0; k < filters; k++)
+            {
+                float coeff = weights[VKDNN_INDEX(p.bOffset + (k * channels + c) * kw + tap)];
+                sums[k] = fma(v, coeff, sums[k]);
+            }
+        }
+    }
+    [[unroll]] for (uint k = 0; k < filters; k++)
+    {
+        uint dst = p.cOffset + (n * filters + k) * ow * oh + site;
+        y[VKDNN_INDEX(dst)] = sums[k];
+    }
+}
+
 void main()
 {
+    if (kh == 1 && strideX == 2 && strideY == 2 && filters <= 32)
+    {
+        sampledRow();
+        return;
+    }
+    if (kw == 1 && kh >= 6)
+    {
+        verticalValid();
+        return;
+    }
+    if (kw == 1)
+    {
+        verticalGroup();
+        return;
+    }
+    if (operation == CONVOLUTION_BACKWARD_DATA)
+    {
+        horizontalGradient();
+        return;
+    }
     uint site = gl_GlobalInvocationID.x * columns;
     if (site >= ow * oh)
     {
         return;
     }
     uint n = gl_WorkGroupID.y / (filters / filterBlock), k = gl_WorkGroupID.y % (filters / filterBlock) * filterBlock;
+    uint part = 0;
+    uint parts = 1;
+    if (strideX == 1 && strideY == 1)
+    {
+        parts = gl_NumWorkGroups.y / (p.n * (filters / filterBlock));
+        part = n / p.n;
+        n %= p.n;
+    }
     uint row = site / ow * strideY, col = site % ow;
     precise vec4 acc[filterBlock];
     [[unroll]] for (uint i = 0; i < filterBlock; i++)
     {
         acc[i] = vec4(0);
     }
-    for (uint c = 0; c < channels; c++)
+    for (uint c = part; c < channels; c += parts)
     {
         float d[samples];
         [[unroll]] for (uint t = 0; t < samples; t++)
@@ -73,7 +253,7 @@ void main()
     }
     [[unroll]] for (uint i = 0; i < filterBlock; i++)
     {
-        uint dst = p.cOffset + (n * filters + k + i) * oh * ow + site;
+        uint dst = p.cOffset + part * p.count + (n * filters + k + i) * oh * ow + site;
         y[VKDNN_INDEX(dst)] = acc[i].x;
         y[VKDNN_INDEX(dst + 1)] = acc[i].y;
         y[VKDNN_INDEX(dst + 2)] = acc[i].z;

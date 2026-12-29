@@ -51,11 +51,21 @@ void smallOutput()
     uint across = (ow + columns - 1) / columns;
     uint x0 = gl_WorkGroupID.x % across * columns;
     uint y0 = gl_WorkGroupID.x / across * rows;
+    // The Y grid repeats the image groups for each channel slice.
+    uint images = p.n * p.groups;
+    uint parts = 1;
+    uint part = 0;
     uint ng = gl_WorkGroupID.y;
+    if (narrowRows)
+    {
+        parts = gl_NumWorkGroups.y / images;
+        part = gl_WorkGroupID.y / images;
+        ng = gl_WorkGroupID.y % images;
+    }
     uint first = (ng % p.groups) * filters;
     uint base = (lane % (rows * columns)) / columns * strideY * patchPitch + lane % columns * strideX;
     precise vec4 sum = vec4(0);
-    for (uint c = 0; c < channels; ++c)
+    for (uint c = part; c < channels; c += parts)
     {
         for (uint i = lane; i < patchPitch * ((rows - 1) * strideY + kh); i += 64)
         {
@@ -89,7 +99,7 @@ void smallOutput()
     {
         for (uint k = 0; k < filters; ++k)
         {
-            y[VKDNN_INDEX(p.cOffset + ((ng * filters + k) * oh + row) * ow + col)] = sum[k];
+            y[VKDNN_INDEX(p.cOffset + part * p.count + ((ng * filters + k) * oh + row) * ow + col)] = sum[k];
         }
     }
 }

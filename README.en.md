@@ -14,7 +14,7 @@ Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS
 
 Both GPUs used the convolution shape list in [conv1000.csv](tests/conv1000.csv) across all three directions. The RTX 5090 ran both β=0 (overwrite) and β=1 (accumulate) for every shape, totaling 6,000 cases. For the RX 7900 XTX table, all 1,000 shapes with β=0 in all three directions are counted, totaling 3,000 cases. The AMD run used only β=0 because MIOpen 3.6.1 supports only β=0 for 2D convolution.
 
-Each case must pass numerical checks in all three rounds. Each of the three time ratios must be at most 1.10 for a case to pass. The worst ratio is the largest per-case median among numerically valid cases in the row. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. A shape counts only if every tested combination meets the column criterion.
+Each case must pass numerical checks in all three rounds. Each of the three time ratios must be at most 1.10 for a case to pass. The worst ratio is the largest per-case median among numerically valid cases in the row. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. For elements that differ from MIOpen, VKDNN must exactly match a CPU reference accumulated in FP64 and rounded to FP32. A shape counts only if every tested combination meets the column criterion.
 
 The [matrix suite](tests/matrix.csv) covers 1,000 cases, with 300 MM, 300 BMM and 400 AddMM cases. In [other.csv](tests/other.csv), `group` matches the table rows and `suite` identifies 888 base cases (`base`), 95 training helpers (`training_helpers`) and 145 network and training cases (`network`).
 
@@ -72,11 +72,11 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 
 | Operator | Cases | Passed | Pass rate | Faster than reference | Worst ratio |
 |---|---:|---:|---:|---:|---:|
-| Convolution forward (β=0) | 1000 | 809 | 80.9% | 775 (77.5%) | 1.60× |
-| Convolution input gradient (dX, β=0) | 1000 | 863 | 86.3% | 835 (83.5%) | 1.59× |
-| Convolution weight gradient (dW, β=0) | 1000 | 939 | 93.9% | 928 (92.8%) | 1.59× |
-| **Convolution total** | **3000** | **2611** | **87.0%** | **2538 (84.6%)** | **1.60×** |
-| Shapes passing all three directions (β=0) | 1000 | 744 | 74.4% | 709 (70.9%) | 1.60× |
+| Convolution forward (β=0) | 1000 | 916 | 91.6% | 856 (85.6%) | 1.53× |
+| Convolution input gradient (dX, β=0) | 1000 | 906 | 90.6% | 861 (86.1%) | 1.53× |
+| Convolution weight gradient (dW, β=0) | 1000 | 971 | 97.1% | 959 (95.9%) | 1.38× |
+| **Convolution total** | **3000** | **2793** | **93.1%** | **2676 (89.2%)** | **1.53×** |
+| Shapes passing all three directions (β=0) | 1000 | 856 | 85.6% | 789 (78.9%) | 1.53× |
 
 #### Matrix multiplication
 
@@ -110,7 +110,7 @@ The RTX 5090 convolution table uses the latest three measurements for each case.
 
 Pooling and Softmax (including LogSoftmax) use MIOpen directly. The remaining 904 cases use PyTorch ROCm.
 
-AMD convolution uses a fixed minimum valid MIOpen time per case, retaining existing historical baselines. Matrix multiplication uses rocBLAS.
+AMD convolution uses the latest three measurements per case. Each ratio divides VKDNN time by MIOpen time from the same round. Matrix multiplication uses rocBLAS.
 
 On the RX 7900 XTX, forward convolutions and input gradients remain the main bottlenecks, especially with large square kernels and rectangular kernels with different strides on each axis. Some matrix products and AddMM gradients also miss the target. One activation case and two spatial mean cases exceeded the timing threshold. Three Softmax cases failed the numerical comparison with MIOpen. See the [AMD performance report](docs/AMD.md).
 

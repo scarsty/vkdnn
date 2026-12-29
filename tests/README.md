@@ -15,3 +15,11 @@ the matching CUDA or ROCm reference process for each list.
 
 `expand_conv.py nvidia` emits both beta values. `expand_conv.py amd` emits
 the beta-zero cases used by the AMD comparison.
+
+For AMD convolution, `amd_conv_compare.cpp` checks outputs before and after
+timing. Finite values that differ from MIOpen are checked against a direct
+CPU convolution accumulated in FP64 and rounded once to FP32. The generated
+inputs are multiples of 2^-10, so FP64 can represent the products and sums
+exactly for these shapes. `REFERENCE` reports the original differences and
+each implementation's errors separately. `CHECK` requires zero VKDNN errors
+and rejects non-finite outputs from either implementation.

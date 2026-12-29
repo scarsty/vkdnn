@@ -1,0 +1,111 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Gradient { float gradient[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+#extension GL_EXT_control_flow_attributes : require
+layout(constant_id = 0) const uint width = 1;
+layout(constant_id = 1) const uint height = 1;
+layout(constant_id = 2) const uint ow = 1;
+layout(constant_id = 3) const uint oh = 1;
+layout(constant_id = 4) const uint channels = 1;
+layout(constant_id = 5) const uint filters = 1;
+layout(constant_id = 6) const uint ph = 0;
+layout(constant_id = 7) const uint pw = 0;
+layout(constant_id = 8) const uint batches = 1;
+layout(constant_id = 9) const uint kh = 1;
+layout(constant_id = 10) const uint kw = 1;
+
+const uint area = ow * oh;
+const uint taps = kh * kw;
+
+// A workgroup accumulates 128 input taps by up to 48 output filters.
+// Each of the 128 lanes owns eight taps and six filters.
+shared vec4 pixels[16][32];
+shared vec4 grads[16][12];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint channel = gl_WorkGroupID.x * 128;
+    uint part = gl_WorkGroupID.y / (channels / p.fc);
+    uint group = gl_WorkGroupID.y % (channels / p.fc);
+    uint count = filters / (channels / p.fc);
+    uint n = part % batches;
+    uint segment = part / batches;
+    uint step = p.groups / batches * 16;
+    uint r = lane % 16, c = lane / 16;
+    precise vec4 sums[6][2];
+    [[unroll]] for (uint k = 0; k < 6; k++)
+    {
+        sums[k][0] = vec4(0);
+        sums[k][1] = vec4(0);
+    }
+    uint col = lane % 4 * 4;
+    uint panel = lane / 4;
+    uint feature = channel + panel * 4;
+    for (uint base = segment * 16; base < area; base += step)
+    {
+        vec4 u[4], v[4];
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint ft = feature + j;
+            uint tap = ft % taps;
+            uint ch = (n * channels + group * p.fc + ft / taps);
+            uint f = group * count + panel * 4 + j;
+            u[j] = vec4(0);
+            v[j] = vec4(0);
+            [[unroll]] for (uint l = 0; l < 4; l++)
+            {
+                uint site = base + col + l;
+                uint y0 = site / ow + tap / kw - ph, x0 = site % ow + tap % kw - pw;
+                bool live = site < area && ft < p.fc * taps && y0 < height && x0 < width;
+                uint at = live ? (ch * height + y0) * width + x0 : 0;
+                float v0 = x[VKDNN_INDEX(p.aOffset + at)];
+                u[j][l] = live ? v0 : 0;
+                if (panel < 12 && panel * 4 + j < count && site < area) { v[j][l] = gradient[VKDNN_INDEX(p.bOffset + (n * filters + f) * area + site)]; }
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            pixels[col + j][panel ^ (col / 4)] = vec4(u[0][j], u[1][j], u[2][j], u[3][j]);
+            if (panel < 12) { grads[col + j][panel ^ (col / 4)] = vec4(v[0][j], v[1][j], v[2][j], v[3][j]); }
+        }
+        barrier();
+        [[unroll]] for (uint j = 0; j < 16; j++)
+        {
+            vec4 a = pixels[j][r ^ (j / 4)], b = pixels[j][(r + 16) ^ (j / 4)];
+            vec4 g = grads[j][c ^ (j / 4)], h = grads[j][(8 + c / 2) ^ (j / 4)];
+            vec2 z = c % 2 == 0 ? h.xy : h.zw;
+            [[unroll]] for (uint k = 0; k < 6; k++)
+            {
+                float v0 = k < 4 ? g[k & 3] : z[k & 1];
+                sums[k][0] = fma(a, vec4(v0), sums[k][0]);
+                sums[k][1] = fma(b, vec4(v0), sums[k][1]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint k = 0; k < 6; k++)
+    {
+        uint f = group * count + (k < 4 ? c * 4 + k : 32 + c * 2 + k - 4);
+        [[unroll]] for (uint j = 0; j < 8; j++)
+        {
+            uint ft = channel + r * 4 + j % 4 + j / 4 * 64;
+            if (f < (group + 1) * count && ft < p.fc * taps) { y[VKDNN_INDEX(part * p.count + f * p.fc * taps + ft)] = sums[k][j / 4][j % 4]; }
+        }
+    }
+}

@@ -15,11 +15,35 @@ p;
 
 // A panel holds 16 transform components for eight channels and 32 tiles or filters.
 #ifdef VKDNN_STREAM_FILTER
+#if defined(WINOGRAD_TRIPLETS) || defined(WINOGRAD_SAMPLED)
+layout(constant_id = 1) const uint filterSide = 0;
+const uint imagesPerGrid = 1;
+#else
 layout(constant_id = 1) const uint imagesPerGrid = 1;
+#endif
 shared float buf[4096];
 #else
 shared float buf[8192];
 #endif
+layout(binding = 3) buffer Parts { float partial[]; };
+#if defined(WINOGRAD_TRIPLETS) || defined(WINOGRAD_SAMPLED)
+// Square filters can specialize the tap and channel addressing.
+layout(constant_id = 2) const uint specializedChannels = 0;
+#endif
+// AMD can specialize the geometry of a transform. Other pipelines use the push constants.
+layout(constant_id = 3) const uint fixedInputHeight = 0;
+layout(constant_id = 4) const uint fixedInputWidth = 0;
+layout(constant_id = 5) const uint fixedOutputHeight = 0;
+layout(constant_id = 6) const uint fixedOutputWidth = 0;
+layout(constant_id = 7) const uint fixedImageDepth = 0;
+layout(constant_id = 8) const uint fixedOutputChannels = 0;
+layout(constant_id = 9) const uint fixedGroupCount = 0;
+layout(constant_id = 10) const uint fixedKernelHeight = 0;
+layout(constant_id = 11) const uint fixedKernelWidth = 0;
+layout(constant_id = 12) const uint fixedInputChannels = 0;
+layout(constant_id = 13) const uint fixedSliceCount = 0;
+uint inputHeight, inputWidth, outputHeight, outputWidth, imageDepth, outputChannels, groupCount, kernelHeight, kernelWidth, inputChannels, sliceCount;
+
 vec4 F(vec4 v) { return vec4(v.x - v.z, v.y + v.z, v.z - v.y, v.y - v.w); }
 #ifdef WINOGRAD_PAIRS
 const uint outputSide = 3;
@@ -27,7 +51,8 @@ const uint outputSide = 3;
 // Pair taps two positions apart, interleaving even and odd origins.
 uvec2 pairOrigin(uint pair)
 {
-    uint columns = (p.kw + 3) / 4 + (p.kw + 2) / 4;
+    uint taps = filterSide != 0 ? filterSide : kernelWidth;
+    uint columns = (taps + 3) / 4 + (taps + 2) / 4;
     uvec2 cell = uvec2(pair % columns, pair / columns);
     return (cell / 2) * 4 + cell % 2;
 }
@@ -41,13 +66,15 @@ vec4 G(vec2 v) { return vec4(v.x, (v.x + v.y) * .5, (v.x - v.y) * .5, v.y); }
 vec3 H(vec4 v) { return vec3(v.x + v.y + v.z, v.y - v.z, v.y + v.z - v.w); }
 uint pairWeight(uint ic, uint oc, uint tap)
 {
-    uint area = p.kh * p.kw;
-    if (p.nan == WINOGRAD_WEIGHTS_DX) { return (ic * p.k + oc) * area + area - 1 - tap; }
-    return (oc * p.fc + ic) * area + tap;
+    uint area = kernelHeight * kernelWidth;
+    if (p.nan == WINOGRAD_WEIGHTS_DX) { return (ic * outputChannels + oc) * area + area - 1 - tap; }
+    return (oc * inputChannels + ic) * area + tap;
 }
 #else
 const uint outputSide = 2;
-#ifdef WINOGRAD_TRIPLETS
+#if defined(WINOGRAD_TRIPLETS) && defined(WINOGRAD_PHASE)
+const uint spacing = 2;
+#elif defined(WINOGRAD_TRIPLETS)
 const uint spacing = 1;
 #endif
 vec4 G(vec3 v) { return vec4(v.x, (v.x + v.y + v.z) * .5, (v.x - v.y + v.z) * .5, v.z); }
@@ -58,12 +85,12 @@ float directValue(uint b, uint outCh, uint row, uint column)
 {
     precise float t = 0;
 #if defined(WINOGRAD_PAIRS) || defined(WINOGRAD_TRIPLETS)
-    [[dont_unroll]] for (uint ic = 0; ic < p.fc; ic++)
+    [[dont_unroll]] for (uint ic = 0; ic < inputChannels; ic++)
     {
-        [[dont_unroll]] for (uint tap = 0; tap < p.kh * p.kw; tap++)
+        [[dont_unroll]] for (uint tap = 0; tap < kernelHeight * kernelWidth; tap++)
         {
-            uint yy = row + tap / p.kw * p.dh - p.ph, xx = column + tap % p.kw * p.dw - p.pw;
-#ifdef WINOGRAD_SAMPLED
+            uint yy = row + tap / kernelWidth * p.dh - p.ph, xx = column + tap % kernelWidth * p.dw - p.pw;
+#if defined(WINOGRAD_SAMPLED) || defined(WINOGRAD_INTERLEAVED)
             yy += row;
             xx += column;
 #else
@@ -71,38 +98,37 @@ float directValue(uint b, uint outCh, uint row, uint column)
             yy /= spacing;
             xx /= spacing;
 #endif
-            if (yy < p.h && xx < p.w)
+            if (yy < inputHeight && xx < inputWidth)
             {
 #ifdef WINOGRAD_TRIPLETS
-                uint at = p.nan == WINOGRAD_WEIGHTS_DX ? (ic * p.k + outCh + 1) * p.kh * p.kw - 1 - tap : (outCh * p.fc + ic) * p.kh * p.kw + tap;
+                uint at = p.nan == WINOGRAD_WEIGHTS_DX ? (ic * outputChannels + outCh + 1) * kernelHeight * kernelWidth - 1 - tap : (outCh * inputChannels + ic) * kernelHeight * kernelWidth + tap;
 #else
                 uint at = pairWeight(ic, outCh, tap);
 #endif
 #ifdef WINOGRAD_GROUPED_PAIRS
-                at += b % p.groups * p.fc * p.k * p.kh * p.kw;
+                at += b % groupCount * inputChannels * outputChannels * kernelHeight * kernelWidth;
 #endif
-                t += src[VKDNN_INDEX(p.aOffset + ((b * p.fc + ic) * p.h + yy) * p.w + xx)] * w[VKDNN_INDEX(p.bOffset + at)];
+                t += src[VKDNN_INDEX(p.aOffset + ((b * inputChannels + ic) * inputHeight + yy) * inputWidth + xx)] * w[VKDNN_INDEX(p.bOffset + at)];
             }
         }
     }
 #else
-    [[dont_unroll]] for (uint ic = 0; ic < p.c; ic++)
+    [[dont_unroll]] for (uint ic = 0; ic < imageDepth; ic++)
     {
         [[dont_unroll]] for (uint tap = 0; tap < 9; tap++)
         {
             uint yy = row + tap / 3 * p.dh - p.ph, xx = column + tap % 3 * p.dw - p.pw;
-            if (yy < p.h && xx < p.w)
+            if (yy < inputHeight && xx < inputWidth)
             {
-                uint at = p.nan == WINOGRAD_WEIGHTS_DX ? (ic * p.k + outCh) * 9 + 8 - tap : (outCh * p.c + ic) * 9 + tap;
-                t += src[VKDNN_INDEX(p.aOffset + ((b * p.c + ic) * p.h + yy) * p.w + xx)] * w[VKDNN_INDEX(p.bOffset + (path == NARROW_PATH_GROUP_FORWARD ? b % p.groups * p.c * p.k * 9 : 0) + at)];
+                uint at = p.nan == WINOGRAD_WEIGHTS_DX ? (ic * outputChannels + outCh) * 9 + 8 - tap : (outCh * imageDepth + ic) * 9 + tap;
+                t += src[VKDNN_INDEX(p.aOffset + ((b * imageDepth + ic) * inputHeight + yy) * inputWidth + xx)] * w[VKDNN_INDEX(p.bOffset + (path == NARROW_PATH_GROUP_FORWARD ? b % groupCount * imageDepth * outputChannels * 9 : 0) + at)];
             }
         }
     }
 #endif
     return t;
 }
-// Paths 5/6 fold groups into the batch. Path 8 emits channel slices, merged by path 7.
-// Paths 1/2 use 32 filters per workgroup. Paths 3/4 use 16 and flatten the tile grid.
+// Grouped paths fold groups into the batch. Slim panels use 16 filters and flatten the tile grid.
 const bool slim = SLIM_TILE;
 #ifdef VKDNN_EXTENDED_FILTER
 const uint width = 36;
@@ -110,28 +136,57 @@ const uint width = 36;
 const uint width = slim ? 16 : 32;
 #endif
 
-layout(binding = 3) buffer Parts { float partial[]; };
-#ifdef WINOGRAD_TRIPLETS
-// Nonzero only for centered 7x7 grouped input gradients.
-layout(constant_id = 2) const uint gradientDepth = 0;
+#ifdef WINOGRAD_SINGLE_PANEL
+layout(binding = 0, std430) readonly buffer InputPairs { vec2 middle[]; };
+layout(binding = 2, std430) buffer OutputPairs { vec2 pairedResult[]; };
 #endif
 void main()
 {
-    uint filterChannels = p.fc, transformDepth = p.c, filterWidth = p.kw, filterHeight = p.kh;
+    inputHeight = fixedInputHeight != 0 ? fixedInputHeight : p.h;
+    inputWidth = fixedInputHeight != 0 ? fixedInputWidth : p.w;
+    outputHeight = fixedInputHeight != 0 ? fixedOutputHeight : p.oh;
+    outputWidth = fixedInputHeight != 0 ? fixedOutputWidth : p.ow;
+    imageDepth = fixedInputHeight != 0 ? fixedImageDepth : p.c;
+    outputChannels = fixedInputHeight != 0 ? fixedOutputChannels : p.k;
+    groupCount = fixedInputHeight != 0 ? fixedGroupCount : p.groups;
+    kernelHeight = fixedInputHeight != 0 ? fixedKernelHeight : p.kh;
+    kernelWidth = fixedInputHeight != 0 ? fixedKernelWidth : p.kw;
+    inputChannels = fixedInputHeight != 0 ? fixedInputChannels : p.fc;
+    sliceCount = fixedInputHeight != 0 ? fixedSliceCount : p.sh;
+
+    uint filterChannels = inputChannels, transformDepth = imageDepth, filterWidth = kernelWidth, filterHeight = kernelHeight;
     uint weightDirection = p.nan, padX = p.pw, padY = p.ph;
-#ifdef WINOGRAD_TRIPLETS
-    if (gradientDepth != 0)
+#ifdef WINOGRAD_SAMPLED
+    if (filterSide != 0)
     {
-        filterChannels = gradientDepth;
-        filterWidth = 7;
-        filterHeight = 7;
-        padX = 3;
-        padY = 3;
-        transformDepth = 9 * gradientDepth;
-        weightDirection = WINOGRAD_WEIGHTS_DX;
+        filterChannels = specializedChannels;
+        filterWidth = filterSide;
+        filterHeight = filterSide;
+        const uint pairsPerSide = (filterSide + 3) / 4 + (filterSide + 2) / 4;
+        transformDepth = pairsPerSide * pairsPerSide * specializedChannels;
     }
 #endif
-    uint l = gl_LocalInvocationID.x, blocks = (p.k + width - 1) / width;
+#ifdef WINOGRAD_TRIPLETS
+    if (filterSide != 0)
+    {
+        filterChannels = specializedChannels;
+        filterWidth = filterSide;
+        filterHeight = filterSide;
+        // Unsplit valid gradients use the reversed padding supplied by the host.
+        if (path == NARROW_PATH_SLICED)
+        {
+            padX = filterSide / 2;
+            padY = filterSide / 2;
+        }
+#ifdef WINOGRAD_PHASE
+        const uint blocksPerSide = 1;
+#else
+        const uint blocksPerSide = (filterSide + 2) / 3;
+#endif
+        transformDepth = blocksPerSide * blocksPerSide * specializedChannels;
+    }
+#endif
+    uint l = gl_LocalInvocationID.x, blocks = (outputChannels + width - 1) / width;
     if (path == NARROW_PATH_MERGE)
     {
         uint pos = gl_WorkGroupID.x * 256 + l;
@@ -140,16 +195,16 @@ void main()
             return;
         }
         float sum = 0;
-        for (uint j = 0; j < p.sh; j++)
+        for (uint j = 0; j < sliceCount; j++)
         {
             sum += partial[VKDNN_INDEX(p.sw + j * p.count + pos)];
         }
         if (isnan(sum) || isinf(sum))
         {
 #ifdef WINOGRAD_GROUPED_PAIRS
-            sum = directValue(pos / (p.k * p.ow * p.oh), pos / (p.ow * p.oh) % p.k, pos / p.ow % p.oh, pos % p.ow);
+            sum = directValue(pos / (outputChannels * outputWidth * outputHeight), pos / (outputWidth * outputHeight) % outputChannels, pos / outputWidth % outputHeight, pos % outputWidth);
 #else
-            sum = directValue(pos / (p.k * p.w * p.h), pos / (p.w * p.h) % p.k, pos / p.w % p.h, pos % p.w);
+            sum = directValue(pos / (outputChannels * inputWidth * inputHeight), pos / (inputWidth * inputHeight) % outputChannels, pos / inputWidth % inputHeight, pos % inputWidth);
 #endif
         }
         precise float val = p.alpha * sum;
@@ -179,7 +234,7 @@ void main()
             group = inputCh / stride;
             inputCh %= stride;
         }
-        if (group >= p.groups || inputCh >= stride)
+        if (group >= groupCount || inputCh >= stride)
         {
             return;
         }
@@ -211,9 +266,9 @@ void main()
         {
             vec2 v = vec2(0);
 #ifdef WINOGRAD_PHASE_COLUMNS
-            if (outCh < width && inputCh < transformDepth)
+            if (outCh % (width / 2) < outputChannels && inputCh < transformDepth)
 #else
-            if (outCh < p.k && inputCh < transformDepth)
+            if (outCh < outputChannels && inputCh < transformDepth)
 #endif
             {
                 [[unroll]] for (uint i = 0; i < 2; i++)
@@ -226,7 +281,7 @@ void main()
                         uint at = pairWeight(inputCh % filterChannels, outCh, (firstY + j * spacing) * filterWidth + firstX + i * spacing);
 #endif
 #ifdef WINOGRAD_GROUPED_PAIRS
-                        at += group * filterChannels * p.k * filterHeight * filterWidth;
+                        at += group * filterChannels * outputChannels * filterHeight * filterWidth;
 #endif
                         v[i] = w[VKDNN_INDEX(p.bOffset + at)];
                     }
@@ -245,22 +300,49 @@ void main()
 #ifdef WINOGRAD_TRIPLETS
                 // Partition the rectangle into disjoint 3x3 subfilters for each 2x2 output tile.
                 uint block = inputCh / filterChannels;
+#ifdef WINOGRAD_INTERLEAVED
+#ifdef WINOGRAD_WIDE_PHASES
+                // Each 6x6 region contributes four zero-padded 3x3 filters.
+                uint across = (filterWidth + 5) / 6 + (filterWidth + 4) / 6;
+                uint row = block / across, col = block % across;
+                uint y = row / 2 * 6 + row % 2 + j * 2, x = col / 2 * 6 + col % 2 + i * 2;
+#else
+                uint y = block / 2 + j * 2, x = block % 2 + i * 2;
+#endif
+#elif defined(WINOGRAD_PHASE)
+#ifdef WINOGRAD_PHASE_COLUMNS
+                uint across = (filterWidth + 5) / 6;
+                uint y = block / across * 6 + group + j * 2, x = block % across * 6 + outCh / (width / 2) + i * 2;
+#else
+                uint y = group / 2 + j * 2, x = group % 2 + i * 2;
+#endif
+#else
                 uint y = block / ((filterWidth + 2) / 3) * 3 + j, x = block % ((filterWidth + 2) / 3) * 3 + i;
-                if (outCh < p.k && inputCh < transformDepth && y < filterHeight && x < filterWidth)
+#endif
+#ifdef WINOGRAD_PHASE_COLUMNS
+                uint filterIndex = outCh % (width / 2);
+#else
+                uint filterIndex = outCh;
+#endif
+                if (filterIndex < outputChannels && inputCh < transformDepth && y < filterHeight && x < filterWidth)
                 {
                     uint address = ((outCh * filterChannels + inputCh % filterChannels) * filterHeight + y) * filterWidth + x;
                     if (weightDirection == WINOGRAD_WEIGHTS_DX)
                     {
-                        address = ((inputCh % filterChannels) * p.k + outCh) * (filterHeight * filterWidth) + (filterHeight - 1 - y) * filterWidth + (filterWidth - 1 - x);
+                        address = ((inputCh % filterChannels) * outputChannels + filterIndex) * (filterHeight * filterWidth) + (filterHeight - 1 - y) * filterWidth + (filterWidth - 1 - x);
                     }
-                    v[i] = w[VKDNN_INDEX(p.bOffset + group * filterChannels * p.k * filterHeight * filterWidth + address)];
+#ifdef WINOGRAD_PHASE
+                    v[i] = w[VKDNN_INDEX(p.bOffset + address)];
+#else
+                    v[i] = w[VKDNN_INDEX(p.bOffset + group * filterChannels * outputChannels * filterHeight * filterWidth + address)];
+#endif
                 }
 #else
                 uint tap = j * 3 + i;
-                if (outCh < p.k && inputCh < transformDepth)
+                if (outCh < outputChannels && inputCh < transformDepth)
                 {
-                    uint address = weightDirection == WINOGRAD_WEIGHTS_DX ? (inputCh * p.k + outCh) * 9 + 8 - tap : (outCh * transformDepth + inputCh) * 9 + tap;
-                    v[i] = w[VKDNN_INDEX(p.bOffset + group * transformDepth * p.k * 9 + address)];
+                    uint address = weightDirection == WINOGRAD_WEIGHTS_DX ? (inputCh * outputChannels + outCh) * 9 + 8 - tap : (outCh * transformDepth + inputCh) * 9 + tap;
+                    v[i] = w[VKDNN_INDEX(p.bOffset + group * transformDepth * outputChannels * 9 + address)];
                 }
 #endif
             }
@@ -280,7 +362,7 @@ void main()
 #ifdef VKDNN_EXTENDED_FILTER
                 // Keep the first 32 weights aligned and store one extra vector per component after them.
                 uint offset = outCh % width;
-                uint tail = p.groups * blocks * 16 * stride * 32;
+                uint tail = groupCount * blocks * 16 * stride * 32;
                 uint dstIndex = offset < 32 ? at * 32 + offset : tail + at * 4 + offset - 32;
                 partial[VKDNN_INDEX(dstIndex)] = column[i];
 #else
@@ -304,20 +386,20 @@ void main()
     if (path == NARROW_PATH_SLICED)
     {
 #ifdef WINOGRAD_GROUPED_PAIRS
-        slice = b / p.groups;
-        b %= p.groups;
+        slice = b / groupCount;
+        b %= groupCount;
 #else
         slice = b / p.n;
         b %= p.n;
 #endif
-        step = 8 * p.sh;
+        step = 8 * sliceCount;
     }
     uint tile = gl_WorkGroupID.x * 32 + l % 32;
     uint tx = 0, ty = 0;
     if (fullTile)
     {
-        tx = gl_WorkGroupID.x % (p.w / 16) * 16;
-        ty = gl_WorkGroupID.x / (p.w / 16) * 8;
+        tx = gl_WorkGroupID.x % (inputWidth / 16) * 16;
+        ty = gl_WorkGroupID.x / (inputWidth / 16) * 8;
     }
     uint s = l % 32, dx = tx + s % 8 * 2, dy = ty + s / 8 * 2;
     if (path == NARROW_PATH_GROUP_FORWARD)
@@ -326,14 +408,14 @@ void main()
         // Consecutive images share a filter group. Keep the last partial wave in bounds.
         if (imagesPerGrid > 1)
         {
-            uint perImage = ((p.ow + 1) / 2) * ((p.oh + 1) / 2);
+            uint perImage = ((outputWidth + 1) / 2) * ((outputHeight + 1) / 2);
             uint imageIndex = tile / perImage;
-            b += min(imageIndex, imagesPerGrid - 1) * p.groups;
+            b += min(imageIndex, imagesPerGrid - 1) * groupCount;
             tile = imageIndex < imagesPerGrid ? tile % perImage : perImage;
         }
 #endif
-        dx = tile % ((p.ow + outputSide - 1) / outputSide) * outputSide;
-        dy = tile / ((p.ow + outputSide - 1) / outputSide) * outputSide;
+        dx = tile % ((outputWidth + outputSide - 1) / outputSide) * outputSide;
+        dy = tile / ((outputWidth + outputSide - 1) / outputSide) * outputSide;
     }
 #ifdef WINOGRAD_PHASE
 #ifdef WINOGRAD_PHASE_COLUMNS
@@ -341,8 +423,13 @@ void main()
 #else
     uint phase = b % 4;
 #endif
-    uint across = (p.ow + 5) / 6;
-    uint tilesPerImage = across * ((p.oh + 5) / 6);
+#ifdef WINOGRAD_PHASE_COLUMNS
+    // With even reversed padding the odd taps start one column before the image.
+    uint across = (outputWidth + outputSide * 2 - padX % 2) / (outputSide * 2);
+#else
+    uint across = (outputWidth + outputSide * 2 - 1) / (outputSide * 2);
+#endif
+    uint tilesPerImage = across * ((outputHeight + outputSide * 2 - 1) / (outputSide * 2));
     uint imageIndex = tile / tilesPerImage;
 #ifdef WINOGRAD_PHASE_COLUMNS
     b += min(imageIndex, p.n - 1) * 2;
@@ -351,14 +438,14 @@ void main()
 #endif
     tile = imageIndex < p.n ? tile % tilesPerImage : tilesPerImage;
     stepX = stepY = spacing;
-    dx = tile % across * 6 + (padX - phase % spacing) % spacing;
-    dy = tile / across * 6 + (padY - phase / spacing) % spacing;
+    dx = tile % across * (outputSide * 2) + (padX - phase % spacing) % spacing;
+    dy = tile / across * (outputSide * 2) + (padY - phase / spacing) % spacing;
 #elif defined(WINOGRAD_SAMPLED) || defined(WINOGRAD_PACKED)
-    uint across = (p.ow + outputSide - 1) / outputSide;
-    uint tilesPerImage = across * ((p.oh + outputSide - 1) / outputSide);
+    uint across = (outputWidth + outputSide - 1) / outputSide;
+    uint tilesPerImage = across * ((outputHeight + outputSide - 1) / outputSide);
     uint imageIndex = tile / tilesPerImage;
 #ifdef WINOGRAD_GROUPED_PAIRS
-    b += min(imageIndex, p.n - 1) * p.groups;
+    b += min(imageIndex, p.n - 1) * groupCount;
 #else
     b = min(imageIndex, p.n - 1);
 #endif
@@ -371,7 +458,7 @@ void main()
     {
 #ifndef WINOGRAD_GROUPED_PAIRS
         // Each transform stays within one residue class on both dilated axes.
-        uint pitch = (p.w + 2 * p.dw - 1) / (2 * p.dw) * p.dw;
+        uint pitch = (inputWidth + 2 * p.dw - 1) / (2 * p.dw) * p.dw;
         uint sx = tile % pitch, sy = tile / pitch;
         dx = sx / p.dw * 2 * p.dw + sx % p.dw;
         dy = sy / p.dh * 2 * p.dh + sy % p.dh;
@@ -390,7 +477,7 @@ void main()
         acc[j][0] = vec4(0);
         acc[j][1] = vec4(0);
     }
-#ifdef WINOGRAD_PHASE
+#if defined(WINOGRAD_PHASE) && defined(WINOGRAD_PAIRS)
     // Odd filters have fewer pairs on the second residue of each axis.
     uint pairCols = (filterWidth + 3 - phase % 2) / 4;
     uint pairRows = (filterHeight + 3 - phase / 2) / 4;
@@ -434,14 +521,29 @@ void main()
             [[unroll]] for (uint i = 0; i < 4; i++)
             {
                 uint row = sy + j * sampleStep, xx = sx + i * sampleStep;
-                uint safe = ((imageBase + ic % filterChannels) * p.h + min(row, p.h - 1)) * p.w + min(xx, p.w - 1);
+                uint safe = ((imageBase + ic % filterChannels) * inputHeight + min(row, inputHeight - 1)) * inputWidth + min(xx, inputWidth - 1);
                 float sampleVal = src[VKDNN_INDEX(p.aOffset + safe)];
-                v[i] = ic < depth && row < p.h && xx < p.w ? sampleVal : 0;
+                v[i] = ic < depth && row < inputHeight && xx < inputWidth ? sampleVal : 0;
             }
             tmp[j] = F(v);
         }
 #else
         mat4 tmp;
+#ifdef WINOGRAD_SINGLE_PANEL
+        // The host guarantees even rows, aligned pairs and a complete grid.
+        uint imageOffset = p.aOffset + (b * transformDepth + ic) * inputHeight * inputWidth;
+        [[unroll]] for (uint j = 0; j < 4; j++)
+        {
+            uint yy = dy + j - 1;
+            uint start = imageOffset + min(yy, inputHeight - 1) * inputWidth + dx;
+            float left = src[VKDNN_INDEX(start - min(dx, 1u))];
+            float right = src[VKDNN_INDEX(start + min(2u, inputWidth - 1 - dx))];
+            vec2 mid = middle[VKDNN_INDEX(start / 2)];
+            vec4 v = vec4(dx > 0 ? left : 0, mid, dx + 2 < inputWidth ? right : 0);
+            tmp[j] = yy < inputHeight ? F(v) : vec4(0);
+        }
+#else
+
         [[unroll]] for (uint j = 0; j < 4; j++)
         {
             uint row = dy + j * stepY - padY;
@@ -450,18 +552,49 @@ void main()
             {
                 uint xx = dx + i * stepX - padX;
 #ifdef WINOGRAD_TRIPLETS
-                uint yy = row + ic / filterChannels / ((filterWidth + 2) / 3) * 3;
-                xx += ic / filterChannels % ((filterWidth + 2) / 3) * 3;
-                uint safe = ((b * filterChannels + ic % filterChannels) * p.h + min(yy, p.h - 1)) * p.w + min(xx, p.w - 1);
+                uint yy = row;
+                uint channel = ic;
+                if (filterSide != 3)
+                {
+                    uint block = ic / filterChannels;
+#ifdef WINOGRAD_INTERLEAVED
+#ifdef WINOGRAD_WIDE_PHASES
+                    uint across = (filterWidth + 5) / 6 + (filterWidth + 4) / 6;
+                    uint by = block / across, bx = block % across;
+                    yy += dy + j + by / 2 * 6 + by % 2;
+                    xx += dx + i + bx / 2 * 6 + bx % 2;
+#else
+                    yy += dy + j + block / 2;
+                    xx += dx + i + block % 2;
+#endif
+#elif defined(WINOGRAD_PHASE)
+                    uint across = (filterWidth + 5) / 6;
+                    yy = uint(int(yy + phase / 2) / 2) + block / across * 3;
+                    xx = uint(int(xx + phase % 2) / 2) + block % across * 3;
+#else
+                    yy += block / ((filterWidth + 2) / 3) * 3;
+                    xx += block % ((filterWidth + 2) / 3) * 3;
+#endif
+                    channel %= filterChannels;
+                }
+#ifdef WINOGRAD_PHASE_COLUMNS
+                uint image = b / 2;
+#elif defined(WINOGRAD_PHASE)
+                uint image = b / 4;
+#else
+                uint image = b;
+#endif
+                uint safe = ((image * filterChannels + min(channel, filterChannels - 1)) * inputHeight + min(yy, inputHeight - 1)) * inputWidth + min(xx, inputWidth - 1);
 #else
                 uint yy = row;
-                uint safe = ((b * transformDepth + min(ic, transformDepth - 1)) * p.h + min(row, p.h - 1)) * p.w + min(xx, p.w - 1);
+                uint safe = ((b * transformDepth + min(ic, transformDepth - 1)) * inputHeight + min(row, inputHeight - 1)) * inputWidth + min(xx, inputWidth - 1);
 #endif
                 float sampleVal = src[VKDNN_INDEX(p.aOffset + safe)];
-                v[i] = ic < transformDepth && yy < p.h && xx < p.w ? sampleVal : 0;
+                v[i] = ic < transformDepth && yy < inputHeight && xx < inputWidth ? sampleVal : 0;
             }
             tmp[j] = F(v);
         }
+#endif
 #endif
         tmp = transpose(tmp);
         [[unroll]] for (uint j = 0; j < 4; j++)
@@ -477,7 +610,7 @@ void main()
             else
             {
 #ifndef VKDNN_STREAM_FILTER
-                vec4 fil = weight[VKDNN_INDEX(((ic + (path == NARROW_PATH_GROUP_FORWARD ? b % p.groups * ((transformDepth + 7) / 8) * 8 : 0)) * blocks + oc) * 128 + j * 32 + s)];
+                vec4 fil = weight[VKDNN_INDEX(((ic + (path == NARROW_PATH_GROUP_FORWARD ? b % groupCount * ((transformDepth + 7) / 8) * 8 : 0)) * blocks + oc) * 128 + j * 32 + s)];
 #endif
                 [[unroll]] for (uint i = 0; i < 4; i++)
                 {
@@ -497,7 +630,7 @@ void main()
                 uint inputCh = base + z / 64;
 #ifdef WINOGRAD_GROUPED_PAIRS
                 // Packed images retain the group index even across an image boundary.
-                inputCh += b % p.groups * ((transformDepth + 7) / 8 * 8);
+                inputCh += b % groupCount * ((transformDepth + 7) / 8 * 8);
 #endif
                 vec4 fil = weight[VKDNN_INDEX((inputCh * blocks + oc) * 64 + z % 64)];
                 [[unroll]] for (uint i = 0; i < 4; i++)
@@ -533,8 +666,28 @@ void main()
 #ifdef WINOGRAD_GROUPED_PAIRS
             if (path == NARROW_PATH_SLICED) { activeChannels = 8u; }
 #endif
-            [[dont_unroll]] for (uint chunk = 0; chunk < activeChannels; chunk += 4)
-            [[unroll]] for (uint t = 0; t < 4; t++)
+#ifdef WINOGRAD_SAMPLED
+            const uint chunkSize = filterSide != 0 ? 2 : 4;
+#elif defined(WINOGRAD_TRIPLETS)
+// Short coefficient batches reduce live registers during sliced reductions.
+#ifdef WINOGRAD_PHASE_COLUMNS
+            const uint chunkSize = 4;
+#elif defined(WINOGRAD_PHASE)
+            const uint chunkSize = 2;
+#else
+#ifdef WINOGRAD_SINGLE_PANEL
+            const uint chunkSize = 2;
+#else
+            const uint chunkSize = path == NARROW_PATH_SLICED ? 2u : 4u;
+#endif
+#endif
+#elif defined(WINOGRAD_PAIRS) && !defined(WINOGRAD_PACKED) && !defined(WINOGRAD_PHASE)
+            const uint chunkSize = 2;
+#else
+            const uint chunkSize = 4;
+#endif
+            [[dont_unroll]] for (uint chunk = 0; chunk < activeChannels; chunk += chunkSize)
+            [[unroll]] for (uint t = 0; t < chunkSize; t++)
             {
                 uint k = chunk + t;
 #else
@@ -548,12 +701,12 @@ void main()
                 vec4 av1 = vec4(buf[a1], buf[a1 + 1u], buf[a1 + 2u], buf[a1 + 3u]);
 #ifdef VKDNN_STREAM_FILTER
                 uint stride = ((transformDepth + 7) / 8) * 8;
-                uint at = (((b % p.groups * blocks + oc) * 16 + part) * stride + base + k) * 8 + col * 2;
+                uint at = (((b % groupCount * blocks + oc) * 16 + part) * stride + base + k) * 8 + col * 2;
                 vec4 bv0 = weight[VKDNN_INDEX(at)];
                 vec4 bv1 = weight[VKDNN_INDEX(at + 1)];
 #ifdef VKDNN_EXTENDED_FILTER
                 // Each column of lanes takes one more coefficient from the ninth vector.
-                uint tail = p.groups * blocks * 16 * stride * 8;
+                uint tail = groupCount * blocks * 16 * stride * 8;
                 float extra = weight[VKDNN_INDEX(tail + at / 8)][col];
                 acc[8][0] = fma(av0, vec4(extra), acc[8][0]);
                 acc[8][1] = fma(av1, vec4(extra), acc[8][1]);
@@ -671,14 +824,23 @@ void main()
 #else
                 vec2 z = H(a[j]);
 #endif
+#ifdef WINOGRAD_SINGLE_PANEL
+                uint addr = p.cOffset + ((b * outputChannels + outCh) * outputHeight + dy + j) * outputWidth + dx;
+                if (any(isnan(z)) || any(isinf(z)))
+                {
+                    z.x = directValue(b, outCh, dy + j, dx);
+                    z.y = directValue(b, outCh, dy + j, dx + 1);
+                }
+                pairedResult[VKDNN_INDEX(addr / 2)] = z;
+#else
                 [[unroll]] for (uint i = 0; i < outputSide; i++)
                 {
+                    uint outputColumn = dx + i * stepX;
 #ifdef WINOGRAD_PHASE_COLUMNS
-                    uint addr = p.cOffset + ((b * p.k + outCh) * p.oh + dy + j * stepY) * p.ow + dx + i * stepX - panelChannel / (width / 2);
-#else
-                    uint addr = p.cOffset + ((b * p.k + outCh) * p.oh + dy + j * stepY) * p.ow + dx + i * stepX;
+                    outputColumn -= panelChannel / (width / 2);
 #endif
-                    if (outCh < p.k && (fullTile || (dx + i * stepX < p.ow && dy + j * stepY < p.oh)))
+                    uint addr = p.cOffset + ((b * outputChannels + outCh) * outputHeight + dy + j * stepY) * outputWidth + outputColumn;
+                    if (outCh < outputChannels && (fullTile || (outputColumn < outputWidth && dy + j * stepY < outputHeight)))
                     {
                         if (path == NARROW_PATH_SLICED)
                         {
@@ -687,11 +849,7 @@ void main()
                         }
                         if ((floatBitsToUint(z[i]) & 0x7fffffffu) >= 0x7f800000u)
                         {
-#ifdef WINOGRAD_PHASE_COLUMNS
-                            z[i] = directValue(b, outCh, dy + j * stepY, dx + i * stepX - panelChannel / (width / 2));
-#else
-                            z[i] = directValue(b, outCh, dy + j * stepY, dx + i * stepX);
-#endif
+                            z[i] = directValue(b, outCh, dy + j * stepY, outputColumn);
                         }
                         precise float val = p.alpha * z[i];
                         if (p.beta != 0)
@@ -701,6 +859,7 @@ void main()
                         dst[VKDNN_INDEX(addr)] = val;
                     }
                 }
+#endif
             }
         }
         barrier();
