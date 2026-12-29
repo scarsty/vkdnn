@@ -1,0 +1,71 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) buffer Joined { uint16_t joined[]; };
+layout(binding = 1, std430) buffer First { uint16_t a[]; };
+layout(binding = 2, std430) buffer Second { uint16_t b[]; };
+layout(binding = 3, std430) buffer Third { uint16_t c[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, widthA, widthB, widthC, batches, width, joinedWidth, offsets[4];
+    float beta;
+}
+p;
+uint addGradient(uint bits, uint previous)
+{
+    float value = uintBitsToFloat(bits << 16) + p.beta * uintBitsToFloat(previous << 16);
+    return narrowBf16(uvec4(floatBitsToUint(value))).x;
+}
+void main()
+{
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 128 + gl_LocalInvocationIndex;
+    if (i >= p.count) { return; }
+    uint row = i / p.width;
+    uint pos = i % p.width;
+    uint j = p.offsets[0] + row * p.joinedWidth + pos;
+    bool backward = p.op == SPATIAL_CONCAT_BACKWARD;
+    uint bits = 0;
+    if (backward) { bits = uint(joined[VKDNN_INDEX(j)]); }
+    if (pos < p.widthA)
+    {
+        uint at = p.offsets[1] + row * p.widthA + pos;
+        if (backward)
+        {
+            if (p.beta != 0) { bits = addGradient(bits, uint(a[VKDNN_INDEX(at)])); }
+            a[VKDNN_INDEX(at)] = uint16_t(bits);
+        }
+        else
+        {
+            joined[VKDNN_INDEX(j)] = a[VKDNN_INDEX(at)];
+        }
+    }
+    else if (pos < p.widthA + p.widthB)
+    {
+        uint at = p.offsets[2] + row * p.widthB + pos - p.widthA;
+        if (backward)
+        {
+            if (p.beta != 0) { bits = addGradient(bits, uint(b[VKDNN_INDEX(at)])); }
+            b[VKDNN_INDEX(at)] = uint16_t(bits);
+        }
+        else
+        {
+            joined[VKDNN_INDEX(j)] = b[VKDNN_INDEX(at)];
+        }
+    }
+    else
+    {
+        uint at = p.offsets[3] + row * p.widthC + pos - p.widthA - p.widthB;
+        if (backward)
+        {
+            if (p.beta != 0) { bits = addGradient(bits, uint(c[VKDNN_INDEX(at)])); }
+            c[VKDNN_INDEX(at)] = uint16_t(bits);
+        }
+        else
+        {
+            joined[VKDNN_INDEX(j)] = c[VKDNN_INDEX(at)];
+        }
+    }
+}

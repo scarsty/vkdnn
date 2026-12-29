@@ -12,17 +12,32 @@ layout(local_size_x = 128) in;
 layout(binding = 0) readonly buffer MatrixA { bfloat16_t a[]; };
 layout(binding = 1) readonly buffer MatrixB { bfloat16_t b[]; };
 layout(binding = 2) buffer MatrixC { float c[]; };
+#ifdef VKDNN_BF16_BIAS
+layout(binding = 3) readonly buffer Bias { float bias[]; };
+#ifdef VKDNN_BF16_COMPACT_TILE
+shared float tailBias[32];
+#endif
+#endif
 layout(push_constant) uniform Parameters
 {
     uint m, n, k, lda, ldb, ldc, transa, transb;
     uint aOffset, bOffset, cOffset;
     float alpha, beta;
     uint strideA, strideB, strideC, batches;
+#ifdef VKDNN_BF16_BIAS
+    uint biasOffset;
+#endif
 }
 p;
 #ifdef VKDNN_BF16_COMPACT_TILE
 #define ROWS 32
 #define COLS 32
+#elif defined(VKDNN_BF16_RECTANGULAR_TILE)
+#define ROWS 64
+#define COLS 32
+#elif defined(VKDNN_BF16_SHORT_PANEL)
+#define ROWS 32
+#define COLS 112
 #elif defined(VKDNN_BF16_COLUMN_PANEL)
 #define ROWS 128
 #define COLS 144
@@ -62,6 +77,16 @@ layout(constant_id = 5) const uint leadingC = 64;
 #define leadingC p.ldc
 #endif
 
+#if !defined(VKDNN_BF16_STATIC_NN) && !defined(VKDNN_BF16_STATIC_NT)
+layout(constant_id = 0) const uint transposeA = 0;
+layout(constant_id = 1) const uint transposeB = 0;
+layout(constant_id = 2) const uint partitions = 1;
+layout(constant_id = 3) const bool offsetSlices = false;
+#else
+const bool offsetSlices = false;
+#define transposeA p.transa
+#define transposeB p.transb
+#endif
 void main()
 {
 #ifdef VKDNN_BF16_SINGLE_NN
@@ -72,20 +97,39 @@ void main()
     uint batch = gl_WorkGroupID.y / columnTiles;
     uint row = gl_WorkGroupID.x * ROWS, col = (gl_WorkGroupID.y % columnTiles) * COLS;
 #endif
+    uint first = 0, step = DEPTH;
+    uint outputPlane = batch;
+#if !defined(VKDNN_BF16_STATIC_NN) && !defined(VKDNN_BF16_STATIC_NT)
+    // Write a contiguous stack of partial matrices for all batches in each partition.
+    if (partitions > 1)
+    {
+        first = (batch / p.batches) * DEPTH;
+        step *= partitions;
+        batch %= p.batches;
+    }
+#endif
     uint aBase = p.aOffset + batch * p.strideA, bBase = p.bOffset + batch * p.strideB;
-    uint cBase = p.cOffset + batch * p.strideC;
+    uint cBase = p.cOffset + outputPlane * p.strideC;
+    // Tensor bases must be 16-byte aligned. Include the leading elements in
+    // the clamped width and skip them in the slice, preserving the row pitch.
+    uint prefixA = offsetSlices ? aBase % 8 : 0;
+    uint prefixB = offsetSlices ? bBase % 8 : 0;
+    uint prefixC = offsetSlices ? cBase % 4 : 0;
+    aBase -= prefixA;
+    bBase -= prefixB;
+    cBase -= prefixC;
     tensorLayoutNV<2, CLAMP> aLayout = createTensorLayoutNV(2, CLAMP);
     tensorLayoutNV<2, CLAMP> bLayout = createTensorLayoutNV(2, CLAMP);
     tensorLayoutNV<2, CLAMP> cLayout = createTensorLayoutNV(2, CLAMP);
-    aLayout = setTensorLayoutDimensionNV(aLayout, reduction, rows);
-    bLayout = setTensorLayoutDimensionNV(bLayout, columns, reduction);
+    aLayout = setTensorLayoutDimensionNV(aLayout, reduction, rows + prefixA);
+    bLayout = setTensorLayoutDimensionNV(bLayout, columns, reduction + prefixB);
 #ifdef VKDNN_BF16_STATIC_NT
-    bLayout = setTensorLayoutDimensionNV(bLayout, reduction, columns);
+    bLayout = setTensorLayoutDimensionNV(bLayout, reduction, columns + prefixB);
 #elif !defined(VKDNN_BF16_STATIC_NN)
-    if (p.transa != 0) { aLayout = setTensorLayoutDimensionNV(aLayout, rows, reduction); }
-    if (p.transb != 0) { bLayout = setTensorLayoutDimensionNV(bLayout, reduction, columns); }
+    if (transposeA != 0) { aLayout = setTensorLayoutDimensionNV(aLayout, rows, reduction + prefixA); }
+    if (transposeB != 0) { bLayout = setTensorLayoutDimensionNV(bLayout, reduction, columns + prefixB); }
 #endif
-    cLayout = setTensorLayoutDimensionNV(cLayout, columns, rows);
+    cLayout = setTensorLayoutDimensionNV(cLayout, columns, rows + prefixC);
     aLayout = setTensorLayoutStrideNV(aLayout, leadingA, 1);
     bLayout = setTensorLayoutStrideNV(bLayout, leadingB, 1);
     cLayout = setTensorLayoutStrideNV(cLayout, leadingC, 1);
@@ -94,37 +138,56 @@ void main()
 #if defined(VKDNN_BF16_SINGLE_NN) || defined(VKDNN_BF16_LARGE_TILE) || defined(VKDNN_BF16_STATIC_NT) || defined(VKDNN_BF16_COLUMN_PANEL)
     [[unroll]]
 #endif
-    for (uint start = 0; start < reduction; start += DEPTH)
+    for (uint start = first; start < reduction; start += step)
     {
         TYPE_A aTile;
         TYPE_B bTile;
 #ifdef VKDNN_BF16_STATIC_NT
-        coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
-        coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
+        coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row + prefixA, ROWS), transpose);
+        coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, start, DEPTH, col + prefixB, COLS));
 #elif defined(VKDNN_BF16_STATIC_NN)
-        coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
-        coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
+        coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row + prefixA, ROWS), transpose);
+        coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, col, COLS, start + prefixB, DEPTH), transpose);
 #else
-        if (p.transa == 0)
+        if (transposeA == 0)
         {
-            coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row, ROWS), transpose);
+            coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, start, DEPTH, row + prefixA, ROWS), transpose);
         }
         else
         {
-            coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, row, ROWS, start, DEPTH));
+            coopMatLoadTensorNV(aTile, a, VKDNN_INDEX(aBase), sliceTensorLayoutNV(aLayout, row, ROWS, start + prefixA, DEPTH));
         }
-        if (p.transb == 0)
+        if (transposeB == 0)
         {
-            coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, col, COLS, start, DEPTH), transpose);
+            coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, col, COLS, start + prefixB, DEPTH), transpose);
         }
         else
         {
-            coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, start, DEPTH, col, COLS));
+            coopMatLoadTensorNV(bTile, b, VKDNN_INDEX(bBase), sliceTensorLayoutNV(bLayout, start, DEPTH, col + prefixB, COLS));
         }
 #endif
         sum = coopMatMulAdd(aTile, bTile, sum);
     }
-    cLayout = sliceTensorLayoutNV(cLayout, col, COLS, row, ROWS);
+    cLayout = sliceTensorLayoutNV(cLayout, col, COLS, row + prefixC, ROWS);
+#ifdef VKDNN_BF16_BIAS
+    // Every column of the output tile uses the same contiguous feature bias.
+    TYPE_C broadcastBias;
+#ifdef VKDNN_BF16_COMPACT_TILE
+    // Pad the final feature vector before broadcasting it across the tile.
+    uint lane = gl_LocalInvocationIndex;
+    if (lane < ROWS)
+    {
+        float v = 0;
+        if (row + lane < rows) { v = bias[VKDNN_INDEX(p.biasOffset + row + lane)]; }
+        tailBias[lane] = v;
+    }
+    barrier();
+    coopMatLoad(broadcastBias, tailBias, 0u, 0u, gl_CooperativeMatrixLayoutColumnMajor);
+#else
+    coopMatLoad(broadcastBias, bias, VKDNN_INDEX(p.biasOffset + row), 0u, gl_CooperativeMatrixLayoutColumnMajor);
+#endif
+    TYPE_C result = sum + broadcastBias;
+#else
     TYPE_C result = sum * p.alpha;
     if (p.beta != 0.0)
     {
@@ -132,5 +195,6 @@ void main()
         coopMatLoadTensorNV(previous, c, VKDNN_INDEX(cBase), cLayout, transpose);
         result = result + previous * p.beta;
     }
+#endif
     coopMatStoreTensorNV(result, c, VKDNN_INDEX(cBase), cLayout, transpose);
 }

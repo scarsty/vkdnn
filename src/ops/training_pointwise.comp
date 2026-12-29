@@ -22,6 +22,11 @@ layout(binding = 1, std430) buffer B { float b[]; };
 #if defined(TRAINING_DROPOUT_FORWARD) || defined(TRAINING_DROPOUT_BACKWARD)
 #ifdef PACKED_BFLOAT16
 #include "bfloat16.glsl"
+#ifdef TRAINING_DROPOUT_BACKWARD
+layout(constant_id = 1) const bool wideBf16 = false;
+layout(binding = 0, std430) readonly buffer WideInput { uvec4 wordsIn[]; };
+layout(binding = 1, std430) writeonly buffer WideOutput { uvec4 wordsOut[]; };
+#endif
 layout(binding = 0, std430) readonly buffer VectorInput { uvec2 av[]; };
 layout(binding = 1, std430) writeonly buffer VectorOutput { uvec2 bv[]; };
 #else
@@ -285,6 +290,21 @@ void main()
 {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint word = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+#if defined(TRAINING_DROPOUT_BACKWARD) && defined(PACKED_BFLOAT16)
+    if (wideBf16)
+    {
+        if (word >= p.count / 8) { return; }
+        uint a = masks[VKDNN_INDEX(p.offset[2] + 1 + word * 2)];
+        uint b = masks[VKDNN_INDEX(p.offset[2] + 2 + word * 2)];
+        float factor = uintBitsToFloat(masks[VKDNN_INDEX(p.offset[2])]);
+        uvec4 values = wordsIn[VKDNN_INDEX(p.offset[0] / 8 + word)];
+        uvec4 bits = uvec4(1, 2, 4, 8);
+        vec4 first = mix(vec4(0), unpackBfloat16(values.xy) * factor, notEqual(bits & a, uvec4(0)));
+        vec4 second = mix(vec4(0), unpackBfloat16(values.zw) * factor, notEqual(bits & b, uvec4(0)));
+        wordsOut[VKDNN_INDEX(p.offset[1] / 8 + word)] = uvec4(packBfloat16(first), packBfloat16(second));
+        return;
+    }
+#endif
     if (word > (p.count - 1) / 4) { return; }
     uint i = word * 4;
     uint src = p.offset[0] + i, dst = p.offset[1] + i;

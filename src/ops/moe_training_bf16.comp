@@ -1,0 +1,158 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint op = TRAIN_OP_GATE;
+layout(constant_id = 1) const uint slots = 1;
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 1, std430) readonly buffer Weights { uint16_t w[]; };
+layout(binding = 1, std430) readonly buffer Indices { int ids[]; };
+layout(binding = 2, std430) readonly buffer Other { uint16_t z[]; };
+layout(binding = 2, std430) writeonly buffer Scratch { float partial[]; };
+layout(binding = 3, std430) buffer Output { uint16_t y[]; };
+layout(push_constant) uniform Params
+{
+    uint operation, rows, width, dim, divisor, queries, causal, ao, bo, co, od;
+    float beta, coefficient;
+}
+p;
+float inputAt(uint i) { return uintBitsToFloat(uint(x[VKDNN_INDEX(p.ao + i)]) << 16); }
+float weightAt(uint i) { return uintBitsToFloat(uint(w[VKDNN_INDEX(p.bo + i)]) << 16); }
+float otherAt(uint i) { return uintBitsToFloat(uint(z[VKDNN_INDEX(p.co + i)]) << 16); }
+uint idAt(uint i) { return uint(ids[VKDNN_INDEX(p.bo + i)]); }
+void writeAt(uint i, float a)
+{
+    uint j = p.od + i;
+    if (op != TRAIN_OP_GATE && op != TRAIN_OP_COMBINE && p.beta != 0)
+    {
+        a += p.beta * uintBitsToFloat(uint(y[VKDNN_INDEX(j)]) << 16);
+    }
+    y[VKDNN_INDEX(j)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(a))).x);
+}
+void gate(uint row, uint lane)
+{
+    uint first = row * slots, base = row * p.dim;
+    if (op == TRAIN_OP_GATE)
+    {
+        float peak = uintBitsToFloat(0xff800000u);
+        for (uint j = lane; j < slots; j += 32)
+        {
+            uint id = idAt(first + j);
+            if (id < p.dim) { peak = max(peak, inputAt(base + id)); }
+        }
+        peak = subgroupMax(peak);
+        float sum = 0;
+        for (uint j = lane; j < slots; j += 32)
+        {
+            uint id = idAt(first + j);
+            if (id < p.dim) { sum += exp(inputAt(base + id) - peak); }
+        }
+        sum = subgroupAdd(sum);
+        for (uint j = lane; j < slots; j += 32)
+        {
+            uint id = idAt(first + j);
+            float value = 0;
+            if (id < p.dim && sum > 0) { value = exp(inputAt(base + id) - peak) / sum; }
+            writeAt(first + j, value);
+        }
+        return;
+    }
+    float mean = 0;
+    for (uint j = lane; j < slots; j += 32)
+    {
+        if (idAt(first + j) < p.dim) { mean += inputAt(first + j) * otherAt(first + j); }
+    }
+    mean = subgroupAdd(mean);
+    for (uint i = lane; i < p.dim; i += 32)
+    {
+        float result = 0;
+        for (uint j = 0; j < slots; ++j)
+        {
+            if (idAt(first + j) == i) { result += inputAt(first + j) * (otherAt(first + j) - mean); }
+        }
+        writeAt(base + i, result);
+    }
+}
+void balance(uint row, uint lane)
+{
+    uint base = row * slots;
+    float peak = uintBitsToFloat(0xff800000u);
+    for (uint i = lane; i < slots; i += 32) { peak = max(peak, inputAt(base + i)); }
+    peak = subgroupMax(peak);
+    float sum = 0, weighted = 0;
+    for (uint i = lane; i < slots; i += 32)
+    {
+        float value = exp(inputAt(base + i) - peak);
+        sum += value;
+        weighted += value * float(idAt(i + 1) - idAt(i));
+    }
+    sum = subgroupAdd(sum);
+    float mean = subgroupAdd(weighted) / sum;
+    float factor = p.coefficient * float(slots) / (float(p.rows) * float(p.rows) * float(p.dim));
+    if (lane == 0) { partial[VKDNN_INDEX(p.co + row)] = mean * factor; }
+    for (uint i = lane; i < slots; i += 32)
+    {
+        float count = float(idAt(i + 1) - idAt(i));
+        writeAt(base + i, factor * (count - mean) * exp(inputAt(base + i) - peak) / sum);
+    }
+}
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint row = group * 4 + gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    if (op == TRAIN_OP_WEIGHT_GRAD)
+    {
+        if (row >= p.rows * slots) { return; }
+        float sum = 0;
+        for (uint j = lane; j < p.dim; j += 32) { sum += inputAt(row * p.dim + j) * otherAt(row / slots * p.dim + j); }
+        sum = subgroupAdd(sum);
+        if (lane == 0) { writeAt(row, sum); }
+        return;
+    }
+    if (op == TRAIN_OP_GATE || op == TRAIN_OP_GATE_GRAD || op == TRAIN_OP_BALANCE)
+    {
+        if (row >= p.rows) { return; }
+        if (op == TRAIN_OP_BALANCE) { balance(row, lane); }
+        else
+        {
+            gate(row, lane);
+        }
+        return;
+    }
+    uint span = op == TRAIN_OP_DISPATCH_GRAD ? slots : 1;
+    if (group >= p.rows / span) { return; }
+    uint first = group * slots;
+    for (uint i = gl_LocalInvocationIndex; i < p.dim; i += 128)
+    {
+        uint index = group * p.dim + i;
+        float sum = 0;
+        if (op == TRAIN_OP_REORDER || op == TRAIN_OP_DISPATCH_GRAD)
+        {
+            for (uint j = 0; j < span; ++j)
+            {
+                uint id = idAt(group * span + j);
+                if (id < p.rows) { sum += inputAt(id / p.divisor * p.dim + i); }
+            }
+        }
+        else if (op == TRAIN_OP_COMBINE)
+        {
+            for (uint j = 0; j < slots; ++j) { sum += weightAt(first + j) * inputAt((first + j) * p.dim + i); }
+            if (p.divisor != 0) { sum += otherAt(index); }
+        }
+        else if (op == TRAIN_OP_EXPERT_GRAD)
+        {
+            float dy = inputAt(index);
+            for (uint j = 0; j < slots; ++j) { writeAt((first + j) * p.dim + i, dy * weightAt(first + j)); }
+            continue;
+        }
+        else
+        {
+            sum = inputAt(index);
+        }
+        writeAt(index, sum);
+    }
+}

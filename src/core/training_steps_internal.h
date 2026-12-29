@@ -76,6 +76,8 @@ enum class TrainingStep : uint32_t
     expertPanelShort = TRAIN_OP_EXPERT_PANEL_SHORT,
     expertPanelWideDX = TRAIN_OP_EXPERT_PANEL_WIDE_DX,
     addBroadcastGrad = TRAIN_OP_ADD_BROADCAST_GRAD,
+    adam = TRAIN_OP_ADAM,
+    addBroadcast = TRAIN_OP_ADD_BROADCAST,
 };
 static constexpr uint32_t intervalMask = 6;
 struct StepParams
@@ -94,6 +96,10 @@ struct StepBuffers
     uint32_t count[10];
     uint32_t windowHint = 0;
 };
-vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data);
+vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool directBf16 = false);
+vkdnnError_t dispatchShortAttentionBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p);
+vkdnnError_t dispatchExpertBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p);
+vkdnnError_t dispatchMoeBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups);
+vkdnnError_t dispatchBf16Step(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p);
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles = nullptr);
 }    //namespace vkdnn

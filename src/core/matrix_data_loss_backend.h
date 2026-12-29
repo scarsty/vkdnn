@@ -128,9 +128,21 @@ vkdnnError_t convertDataBuffers(ContextHandle context, vkdnnMemory_t* memory, co
     return dispatchMatrixDataLoss(context, memory, 2, convertDataSpirv, &p, sizeof(p), jobs);
 }
 
-vkdnnError_t crossEntropyBuffers(ContextHandle context, vkdnnMemory_t* memory, const CrossEntropyParams& p)
+vkdnnError_t crossEntropyBuffers(ContextHandle context, vkdnnMemory_t* memory, const CrossEntropyParams& p, bool bf16)
 {
     if (!context->preserveFloat32) { return vkdnnErrorNotSupported; }
+    if (bf16)
+    {
+        if (!context->bf16CooperativeSupported) { return vkdnnErrorNotSupported; }
+        static constexpr uint32_t bf32[] =
+#include "cross_entropy_bf16_spv.inc"
+            ;
+        static constexpr uint32_t bf64[] =
+#include "cross_entropy_bf16_index64_spv.inc"
+            ;
+        static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
+        return dispatchMatrixDataLoss(context, memory, 3, narrow, &p, sizeof(p), p.count);
+    }
     constexpr uint32_t width = 4;
     const uint32_t jobs = p.count / width;
     // A tiny nonzero bias may cancel to a subnormal and uses the scalar slow path.

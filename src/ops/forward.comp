@@ -1,11 +1,13 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "gelu.glsl"
+#ifdef BF16_STORAGE
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#endif
 #include "indexing.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 64) in;
-layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
-layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
 layout(push_constant) uniform Params
 {
     uint op, count, n, c, h, w, oh, ow, kh, kw, ph, pw, sh, sw, mode, nan;
@@ -15,10 +17,52 @@ layout(push_constant) uniform Params
     float activationCoef;
 }
 p;
+bool isNanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+float realPower(float base, float e)
+{
+    if (e == 0 || base == 1) { return 1; }
+    if (isNanBits(base) || isNanBits(e)) { return uintBitsToFloat(0x7fc00000u); }
+    float m = abs(base);
+    if (isinf(e))
+    {
+        if (m == 1) { return 1; }
+        if ((m > 1) == (e > 0)) { return uintBitsToFloat(0x7f800000u); }
+        return 0;
+    }
+    bool odd = abs(e) < 16777216 && mod(abs(e), 2.0) == 1;
+    bool negative = (floatBitsToUint(base) >> 31) != 0;
+    float result;
+    if (m == 0 || isinf(m))
+    {
+        result = 0;
+        if ((m == 0) == (e < 0)) { result = uintBitsToFloat(0x7f800000u); }
+    }
+    else
+    {
+        if (negative && trunc(e) != e) { return uintBitsToFloat(0x7fc00000u); }
+        result = pow(m, e);
+    }
+    return negative && odd ? -result : result;
+}
+#ifdef BF16_STORAGE
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 1, std430) writeonly buffer Output { uint16_t y[]; };
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (p.count - 1) / 64) { return; }
+    uint i = group * 64 + gl_LocalInvocationIndex;
+    if (i >= p.count) { return; }
+    float v = uintBitsToFloat(uint(x[VKDNN_INDEX(p.xOffset + i)]) << 16);
+    float value = realPower(v + p.beta, p.alpha);
+    y[VKDNN_INDEX(p.yOffset + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x);
+}
+#else
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) buffer Output { float y[]; };
 shared float reduction[64];
 shared uint invalid[64];
 float loadX(uint i) { return x[VKDNN_INDEX(p.xOffset + i)]; }
-bool isNanBits(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
 void storeY(uint i, float v)
 {
     if (isNanBits(v))
@@ -265,32 +309,6 @@ void activation(uint i)
     v = max(v, 0.0);
     if (bad) { v = uintBitsToFloat(0x7fc00000u); }
     storeY(i, v);
-}
-float realPower(float base, float e)
-{
-    if (e == 0 || base == 1) { return 1; }
-    if (isNanBits(base) || isNanBits(e)) { return uintBitsToFloat(0x7fc00000u); }
-    float m = abs(base);
-    if (isinf(e))
-    {
-        if (m == 1) { return 1; }
-        if ((m > 1) == (e > 0)) { return uintBitsToFloat(0x7f800000u); }
-        return 0;
-    }
-    bool odd = abs(e) < 16777216 && mod(abs(e), 2.0) == 1;
-    bool negative = (floatBitsToUint(base) >> 31) != 0;
-    float result;
-    if (m == 0 || isinf(m))
-    {
-        result = 0;
-        if ((m == 0) == (e < 0)) { result = uintBitsToFloat(0x7f800000u); }
-    }
-    else
-    {
-        if (negative && trunc(e) != e) { return uintBitsToFloat(0x7fc00000u); }
-        result = pow(m, e);
-    }
-    return negative && odd ? -result : result;
 }
 layout(binding = 1, std430) buffer BlockOutput { vec2 py2[]; };
 layout(constant_id = 0) const uint vectorMode = POWER_VECTOR_SCALAR;
@@ -722,3 +740,4 @@ void main()
         storeY(i, v);
     }
 }
+#endif

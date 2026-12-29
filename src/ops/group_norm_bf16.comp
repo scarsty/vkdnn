@@ -1,0 +1,124 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x = 256) in;
+layout(binding = 0, std430) readonly buffer A { uint16_t a[]; };
+layout(binding = 1, std430) buffer B { uint16_t y[]; };
+layout(binding = 2, std430) readonly buffer C { float c[]; };
+layout(binding = 2, std430) writeonly buffer Gradient { uint16_t dx[]; };
+layout(binding = 3, std430) readonly buffer D { float d[]; };
+layout(binding = 4, std430) buffer E { float e[]; };
+layout(binding = 5, std430) buffer F { float f[]; };
+layout(binding = 6, std430) buffer G { float g[]; };
+layout(binding = 7, std430) buffer H { float h[]; };
+layout(push_constant) uniform Params
+{
+    uint op, count, channels, spatial, owners, inner, activation, flags, offset[8];
+    float alpha, beta, alphaParam, betaParam, epsilon, factor, lrnAlpha, lrnBeta;
+    uint seedLow, seedHigh, counterLow, counterHigh;
+}
+p;
+
+layout(constant_id = 0) const uint op = TRAIN_OPERATION_GROUP_FORWARD;
+layout(constant_id = 1) const uint inner = 1;
+layout(constant_id = 2) const uint plane = 1;
+float loadX(uint i) { return uintBitsToFloat(uint(a[VKDNN_INDEX(p.offset[0] + i)]) << 16); }
+uint encode(float x) { return narrowBf16(uvec4(floatBitsToUint(x))).x; }
+shared vec2 scratch[256];
+
+vec2 reducePair(vec2 value, uint lane)
+{
+    scratch[lane] = value;
+    barrier();
+    for (uint step = 128; step > 0; step >>= 1)
+    {
+        if (lane < step) { scratch[lane] += scratch[lane + step]; }
+        barrier();
+    }
+    vec2 result = scratch[0];
+    barrier();
+    return result;
+}
+
+uint channel(uint i) { return (i / plane) % p.channels; }
+void groupForward(uint k, uint lane)
+{
+    vec2 stats = vec2(0);
+    for (uint j = lane; j < inner; j += 256) { stats.x += loadX(k * inner + j); }
+    stats = reducePair(stats, lane) / float(inner);
+    for (uint j = lane; j < inner; j += 256)
+    {
+        float v = loadX(k * inner + j) - stats.x;
+        stats.y += v * v;
+    }
+    stats.y = reducePair(stats, lane).y;
+    float inv = inversesqrt(stats.y / float(inner) + p.epsilon);
+    if (lane == 0)
+    {
+        e[VKDNN_INDEX(p.offset[4] + k)] = stats.x;
+        f[VKDNN_INDEX(p.offset[5] + k)] = inv;
+    }
+    for (uint j = lane; j < inner; j += 256)
+    {
+        uint i = k * inner + j, ch = channel(i);
+        float xhat = (loadX(i) - stats.x) * inv;
+        y[VKDNN_INDEX(p.offset[1] + i)] = uint16_t(encode(c[VKDNN_INDEX(p.offset[2] + ch)] * xhat + d[VKDNN_INDEX(p.offset[3] + ch)]));
+    }
+}
+
+void groupBackwardParam(uint ch, uint lane)
+{
+    vec2 sum = vec2(0.0);
+    uint samples = p.count / p.channels;
+    for (uint j = lane; j < samples; j += 256)
+    {
+        uint i = ((j / plane) * p.channels + ch) * plane + j % plane;
+        uint k = i / inner;
+        float xhat = (loadX(i) - g[VKDNN_INDEX(p.offset[6] + k)]) * h[VKDNN_INDEX(p.offset[7] + k)];
+        float dy = uintBitsToFloat(uint(y[VKDNN_INDEX(p.offset[1] + i)]) << 16);
+        sum += vec2(dy * xhat, dy);
+    }
+    sum = reducePair(sum, lane);
+    if (lane == 0)
+    {
+        e[VKDNN_INDEX(p.offset[4] + ch)] = sum.x;
+        f[VKDNN_INDEX(p.offset[5] + ch)] = sum.y;
+    }
+}
+
+void groupBackwardData(uint k, uint lane)
+{
+    float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
+    vec2 sum = vec2(0.0);
+    for (uint j = lane; j < inner; j += 256)
+    {
+        uint i = k * inner + j;
+        float xhat = (loadX(i) - mean) * inv;
+        float grad = uintBitsToFloat(uint(y[VKDNN_INDEX(p.offset[1] + i)]) << 16) * d[VKDNN_INDEX(p.offset[3] + channel(i))];
+        sum += vec2(grad * xhat, grad);
+    }
+    sum = reducePair(sum, lane) / float(inner);
+    for (uint j = lane; j < inner; j += 256)
+    {
+        uint i = k * inner + j;
+        float xhat = (loadX(i) - mean) * inv;
+        float grad = uintBitsToFloat(uint(y[VKDNN_INDEX(p.offset[1] + i)]) << 16) * d[VKDNN_INDEX(p.offset[3] + channel(i))];
+        dx[VKDNN_INDEX(p.offset[2] + i)] = uint16_t(encode(inv * (grad - sum.y - xhat * sum.x)));
+    }
+}
+
+void main()
+{
+    uint owner = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (owner >= p.owners) { return; }
+    uint lane = gl_LocalInvocationIndex;
+    if (op == TRAIN_OPERATION_GROUP_FORWARD) { groupForward(owner, lane); }
+    else if (owner < p.channels) { groupBackwardParam(owner, lane); }
+    else
+    {
+        groupBackwardData(owner - p.channels, lane);
+    }
+}

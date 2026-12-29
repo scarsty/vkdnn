@@ -126,49 +126,49 @@ The tables use the FP32 case lists and β settings as coverage targets. A dash m
 
 ### NVIDIA RTX 5090
 
-References are cuBLAS 13.4, cuDNN 9.20 and PyTorch 2.12.0+cu132. Convolution uses vkdnn static queries and cuDNN v7 queries. MM, BMM and AddMM matrix gradients use cuBLAS with 24 output samples per case per round. AddMM forward and bias gradients use PyTorch CUDA. Both speedup columns show vkdnn first and the reference library in parentheses. Each compares BF16 with its own FP32 baseline. Reference timings used live submissions for FP32 and CUDA Graph replay for BF16, which can inflate speedups for short operations. Speedups use historical FP32 timings from the same GPU, matched by shape, direction and β where applicable. The paired sets contain 5,822 convolutions, 1,000 matrix operations and 752 other cases.
+References are cuBLAS 13.4, cuDNN 9.20 and PyTorch 2.12.0+cu132. Convolution uses vkdnn static queries and cuDNN v7 queries. Each cuDNN query starts with Tensor Core math enabled and runs the selected algorithm with the math mode returned for that direction. MM, BMM and AddMM matrix gradients use cuBLAS with 24 output samples per case per round. AddMM forward and bias gradients use PyTorch CUDA. Both speedup columns show vkdnn first and the reference library in parentheses. Each compares BF16 with its own FP32 baseline. Reference timings used live submissions for FP32 and CUDA Graph replay for BF16, which can inflate speedups for short operations. Speedups use historical FP32 timings from the same GPU, matched by shape, direction and β where applicable. The paired sets contain 5,909 convolutions, 1,000 matrix operations and 1120 other cases.
 
-Pass rates use the full list. Unsupported cases and numerical mismatches count against the rate. The numerical column counts agreement with the reference in all three rounds. All 178 convolution mismatches matched the independent CPU FP64 result exactly after rounding to BF16 on recheck. They remain excluded from performance passes. [Benchmark details](docs/BLAS.md#rtx-5090-实测)
+Pass rates use the full list. Unsupported cases and numerical mismatches count against the rate. The numerical column counts agreement with the reference in all three rounds. All 91 convolution mismatches matched the independent CPU FP64 result exactly after rounding to BF16 on recheck. Six PReLU slope gradients exceeded the PyTorch tolerance. The FP32 accumulations in vkdnn matched an independent FP64 reference, while PyTorch matched a reduction of products rounded to BF16. One bilinear interpolation backward case and one GroupNorm backward case also exceeded the PyTorch tolerance. Against CPU FP64, the former matched exactly after BF16 rounding and the latter had a maximum absolute scale gradient error of 1.53×10⁻⁵. All mismatches remain excluded from performance passes. [Benchmark details](docs/BLAS.md#rtx-5090-实测)
 
 #### Convolution
 
 | Operator | Planned | Numerical passes | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Convolution forward | 2000 | 1996 | 377 (18.85%) | 305 (15.25%) | 9.056× | 0.62× (2.23×) | 0.74× (1.93×) |
-| Convolution input gradient (dX) | 2000 | 1910 | 840 (42.00%) | 715 (35.75%) | 6.493× | 0.64× (1.67×) | 0.74× (0.90×) |
-| Convolution weight gradient (dW) | 2000 | 1916 | 752 (37.60%) | 713 (35.65%) | 8.638× | 0.62× (1.27×) | 0.66× (0.57×) |
-| **Convolution total** | **6000** | **5822** | **1969 (32.82%)** | **1733 (28.88%)** | **9.056×** | **0.62× (1.69×)** | **0.71× (0.88×)** |
-| Shapes passing all three directions (β=0 and β=1) | 1000 | 917 | 41 (4.10%) | 22 (2.20%) | — | — | — |
+| Convolution forward | 2000 | 1996 | 1447 (72.35%) | 1236 (61.80%) | 2.610× | 1.14× (2.24×) | 1.34× (1.94×) |
+| Convolution input gradient (dX) | 2000 | 1986 | 1415 (70.75%) | 1287 (64.35%) | 2.882× | 0.99× (1.84×) | 1.07× (1.18×) |
+| Convolution weight gradient (dW) | 2000 | 1927 | 1408 (70.40%) | 1282 (64.10%) | 2.463× | 1.19× (1.80×) | 1.22× (1.29×) |
+| **Convolution total** | **6000** | **5909** | **4270 (71.17%)** | **3805 (63.42%)** | **2.882×** | **1.10× (1.95×)** | **1.20× (1.38×)** |
+| Shapes passing all three directions (β=0 and β=1) | 1000 | 955 | 450 (45.00%) | 331 (33.10%) | — | — | — |
 
 #### Matrix multiplication
 
 | Operator | Planned | Numerical passes | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MM | 300 | 300 | 113 (37.67%) | 89 (29.67%) | 6.825× | 1.14× (3.01×) | 2.48× (3.09×) |
-| BMM | 300 | 300 | 138 (46.00%) | 92 (30.67%) | 7.120× | 1.42× (2.97×) | 1.47× (2.24×) |
-| AddMM | 400 | 400 | 81 (20.25%) | 60 (15.00%) | 8.973× | 0.94× (2.36×) | 1.74× (2.63×) |
-| **Matrix multiplication total** | **1000** | **1000** | **332 (33.20%)** | **241 (24.10%)** | **8.973×** | **1.13× (2.72×)** | **1.82× (2.67×)** |
+| MM | 300 | 300 | 200 (66.67%) | 164 (54.67%) | 1.879× | 1.63× (3.00×) | 2.72× (3.09×) |
+| BMM | 300 | 300 | 257 (85.67%) | 216 (72.00%) | 1.962× | 1.96× (2.96×) | 2.11× (2.24×) |
+| AddMM | 400 | 400 | 242 (60.50%) | 208 (52.00%) | 1.926× | 1.70× (2.37×) | 2.41× (2.64×) |
+| **Matrix multiplication total** | **1000** | **1000** | **699 (69.90%)** | **588 (58.80%)** | **1.962×** | **1.75× (2.72×)** | **2.44× (2.67×)** |
 
 #### Other operators
 
 | Operator | Planned | Numerical passes | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Pooling (cuDNN) | 102 | 102 | 4 (3.92%) | 4 (3.92%) | 7.951× | 0.33× (2.04×) | 0.36× (1.52×) |
-| Softmax (cuDNN) | 122 | 122 | 39 (31.97%) | 35 (28.69%) | 8.443× | 0.38× (2.16×) | 0.42× (1.44×) |
-| Normalization | 76 | 72 | 7 (9.21%) | 7 (9.21%) | 5.455× | 0.43× (1.40×) | 0.48× (1.76×) |
-| Activation | 444 | 384 | 267 (60.14%) | 218 (49.10%) | 1.963× | 1.12× (3.37×) | 1.30× (2.70×) |
-| Tensor concatenation | 26 | 0 | 0 (0.00%) | 0 (0.00%) | — | — | — |
-| Tensor transforms | 76 | 0 | 0 (0.00%) | 0 (0.00%) | — | — | — |
-| Elementwise operations | 42 | 21 | 0 (0.00%) | 0 (0.00%) | 4.378× | 0.33× (3.23×) | 0.38× (2.44×) |
-| Reduction operations | 42 | 0 | 0 (0.00%) | 0 (0.00%) | — | — | — |
-| Training helpers | 95 | 5 | 5 (5.26%) | 5 (5.26%) | 0.581× | 0.70× (0.71×) | 0.83× (0.56×) |
-| Attention | 26 | 20 | 10 (38.46%) | 10 (38.46%) | 2.374× | 0.71× (1.25×) | 0.75× (1.15×) |
-| MoE | 33 | 6 | 0 (0.00%) | 0 (0.00%) | 3.874× | 0.60× (2.12×) | 0.62× (2.06×) |
-| Embedding | 9 | 9 | 6 (66.67%) | 6 (66.67%) | 6.120× | 0.53× (0.83×) | 0.53× (0.79×) |
-| Dropout | 8 | 8 | 4 (50.00%) | 2 (25.00%) | 2.299× | 0.96× (1.40×) | 0.93× (1.55×) |
-| Losses | 13 | 0 | 0 (0.00%) | 0 (0.00%) | — | — | — |
-| Training utilities | 14 | 3 | 0 (0.00%) | 0 (0.00%) | 1.839× | 1.08× (1.69×) | 1.35× (2.30×) |
-| **Other total** | **1128** | **752** | **342 (30.32%)** | **287 (25.44%)** | **8.443×** | **0.68× (2.51×)** | **0.55× (1.75×)** |
+| Pooling (cuDNN) | 102 | 102 | 92 (90.20%) | 81 (79.41%) | 1.604× | 1.07× (2.06×) | 1.23× (1.54×) |
+| Softmax (cuDNN) | 122 | 122 | 100 (81.97%) | 76 (62.30%) | 1.304× | 1.20× (2.13×) | 1.52× (1.43×) |
+| Normalization | 76 | 75 | 64 (84.21%) | 63 (82.89%) | 1.954× | 1.44× (1.38×) | 1.98× (1.75×) |
+| Activation | 444 | 438 | 422 (95.05%) | 369 (83.11%) | 1.223× | 1.26× (3.32×) | 1.50× (2.67×) |
+| Tensor concatenation | 26 | 26 | 26 (100.00%) | 26 (100.00%) | 0.705× | 2.12× (1.76×) | 3.62× (2.00×) |
+| Tensor transforms | 76 | 75 | 67 (88.16%) | 64 (84.21%) | 1.765× | 1.41× (1.38×) | 1.38× (1.25×) |
+| Elementwise operations | 42 | 42 | 42 (100.00%) | 40 (95.24%) | 1.084× | 1.36× (2.07×) | 1.55× (1.56×) |
+| Reduction operations | 42 | 42 | 31 (73.81%) | 27 (64.29%) | 1.836× | 1.11× (3.95×) | 1.43× (3.91×) |
+| Training helpers | 95 | 95 | 79 (83.16%) | 71 (74.74%) | 1.654× | 1.07× (1.12×) | 1.37× (1.04×) |
+| Attention | 26 | 26 | 16 (61.54%) | 16 (61.54%) | 1.710× | 0.81× (1.15×) | 0.82× (1.10×) |
+| MoE | 33 | 33 | 26 (78.79%) | 25 (75.76%) | 1.402× | 1.21× (1.18×) | 1.18× (1.13×) |
+| Embedding | 9 | 9 | 8 (88.89%) | 7 (77.78%) | 1.291× | 0.79× (0.86×) | 0.74× (0.80×) |
+| Dropout | 8 | 8 | 5 (62.50%) | 2 (25.00%) | 1.473× | 1.11× (1.39×) | 1.14× (1.53×) |
+| Losses | 13 | 13 | 13 (100.00%) | 12 (92.31%) | 1.075× | 0.94× (1.17×) | 0.85× (1.31×) |
+| Training utilities | 14 | 14 | 10 (71.43%) | 10 (71.43%) | 1.839× | 1.27× (1.37×) | 1.39× (1.59×) |
+| **Other total** | **1128** | **1120** | **1001 (88.74%)** | **889 (78.81%)** | **1.954×** | **1.22× (2.17×)** | **1.57× (1.64×)** |
 
 ### AMD RX 7900 XTX
 
@@ -176,7 +176,7 @@ Planned BF16 references are rocBLAS / MIOpen / PyTorch ROCm.
 
 #### Convolution
 
-| Operator | Planned | Numerically correct | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
+| Operator | Planned | Numerical passes | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Convolution forward (β=0) | 1000 | — | — | — | — | — | — |
 | Convolution input gradient (dX, β=0) | 1000 | — | — | — | — | — | — |
@@ -186,7 +186,7 @@ Planned BF16 references are rocBLAS / MIOpen / PyTorch ROCm.
 
 #### Matrix multiplication
 
-| Operator | Planned | Numerically correct | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
+| Operator | Planned | Numerical passes | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | MM | 300 | — | — | — | — | — | — |
 | BMM | 300 | — | — | — | — | — | — |
@@ -195,7 +195,7 @@ Planned BF16 references are rocBLAS / MIOpen / PyTorch ROCm.
 
 #### Other operators
 
-| Operator | Planned | Numerically correct | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
+| Operator | Planned | Numerical passes | Passed | Faster than reference | Worst ratio | Geometric mean vs FP32 | Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Pooling (MIOpen) | 102 | — | — | — | — | — | — |
 | Softmax (MIOpen) | 122 | — | — | — | — | — | — |

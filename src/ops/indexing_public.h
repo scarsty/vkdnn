@@ -21,6 +21,11 @@ vkdnnStatus_t embedding(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorVi
             p.input[3] = weights.n;
             const void* addresses[] = { backward ? output.gradient : weights.data, ids.data, backward ? weights.gradient : output.data };
             const uint32_t sizes[] = { backward ? no : nw, ni, backward ? nw : no };
+            if (!backward && type == VKDNN_DATA_BFLOAT16)
+            {
+                const auto status = runtimeIndexing(handle->device, p, addresses, sizes, false, true);
+                if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
+            }
             return mapStatus(tensorCompute(handle, type, { addresses[0], sizes[0] }, {}, {}, const_cast<void*>(addresses[2]), sizes[2], 0, false, [&](const void* src, const void*, const void*, void* dst)
                 {
                     const void* args[] = { src, ids.data, dst };
@@ -30,7 +35,7 @@ vkdnnStatus_t embedding(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorVi
         });
 }
 
-vkdnnStatus_t repeatTensor(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, bool backward, bool nearest, float value)
+vkdnnStatus_t repeatTensor(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, bool backward, bool nearest, float value, bool bf16 = false)
 {
     return guarded(handle, [&]
         {
@@ -58,7 +63,7 @@ vkdnnStatus_t repeatTensor(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTen
             p.value = value;
             const void* addresses[] = { backward ? output.gradient : input.data, nullptr, backward ? input.gradient : output.data };
             const uint32_t sizes[] = { backward ? no : ni, 0, p.count };
-            return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes));
+            return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes, false, bf16));
         });
 }
 }    //namespace
@@ -79,6 +84,24 @@ vkdnnStatus_t vkdnnCausalMaskEx(vkdnnHandle_t handle, vkdnnTensorView scores, in
             const void* addresses[] = { nullptr, nullptr, scores.data };
             const uint32_t sizes[] = { 0, 0, count };
             return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes));
+        });
+}
+vkdnnStatus_t vkdnnCausalMaskBFloat16(vkdnnHandle_t handle, vkdnnTensorView scores, int positionOffset, float maskedValue)
+{
+    return guarded(handle, [&]
+        {
+            const auto count = viewCount(scores);
+            if (!count || scores.c != 1) { return VKDNN_STATUS_BAD_PARAM; }
+            IndexingParams p{};
+            p.op = IndexingParams::Mask;
+            p.count = count;
+            p.input[0] = scores.w;
+            p.input[1] = scores.h;
+            p.argument = positionOffset;
+            p.value = maskedValue;
+            const void* addresses[] = { nullptr, nullptr, scores.data };
+            const uint32_t sizes[] = { 0, 0, count };
+            return mapStatus(runtimeIndexing(handle->device, p, addresses, sizes, false, true));
         });
 }
 
@@ -104,20 +127,36 @@ vkdnnStatus_t vkdnnTileForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vk
 {
     return repeatTensor(handle, input, output, false, false, 0);
 }
+vkdnnStatus_t vkdnnTileForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output)
+{
+    return repeatTensor(handle, input, output, false, false, 0, true);
+}
 
 vkdnnStatus_t vkdnnTileBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int accumulate)
 {
     return repeatTensor(handle, input, output, true, false, accumulate != 0 ? 1.0f : 0.0f);
+}
+vkdnnStatus_t vkdnnTileBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int accumulate)
+{
+    return repeatTensor(handle, input, output, true, false, accumulate != 0 ? 1.0f : 0.0f, true);
 }
 
 vkdnnStatus_t vkdnnNearestUpsampleForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output)
 {
     return repeatTensor(handle, input, output, false, true, 0);
 }
+vkdnnStatus_t vkdnnNearestUpsampleForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output)
+{
+    return repeatTensor(handle, input, output, false, true, 0, true);
+}
 
 vkdnnStatus_t vkdnnNearestUpsampleBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta)
 {
     return repeatTensor(handle, input, output, true, true, beta);
+}
+vkdnnStatus_t vkdnnNearestUpsampleBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta)
+{
+    return repeatTensor(handle, input, output, true, true, beta, true);
 }
 
 namespace

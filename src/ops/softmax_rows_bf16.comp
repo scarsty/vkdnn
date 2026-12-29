@@ -1,0 +1,242 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 1, std430) readonly buffer Gradient { uint16_t dy[]; };
+layout(binding = 2, std430) writeonly buffer Output { uint16_t y[]; };
+
+layout(constant_id = 0) const uint width = 32;
+layout(constant_id = 1) const uint stride = 1;
+layout(constant_id = 2) const bool backward = false;
+layout(constant_id = 3) const bool logarithmic = false;
+layout(binding = 0, std430) readonly buffer PairInput { uint wordsX[]; };
+layout(binding = 1, std430) readonly buffer PairGradient { uint wordsDy[]; };
+layout(binding = 2, std430) writeonly buffer PairOutput { uint wordsY[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, a, b, c;
+    bool paired;
+}
+p;
+
+float readX(uint i) { return uintBitsToFloat(uint(x[VKDNN_INDEX(p.a + i)]) << 16); }
+float readGrad(uint i) { return uintBitsToFloat(uint(dy[VKDNN_INDEX(p.b + i)]) << 16); }
+void writeOut(uint i, float v) { y[VKDNN_INDEX(p.c + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(v))).x); }
+
+// Two consecutive rows occupy exactly width packed words, including odd widths.
+void shortRows(uint group)
+{
+    uint pair = group * 4 + gl_SubgroupID;
+    if (pair >= p.rows / 2) { return; }
+    uint lane = gl_SubgroupInvocationID;
+    uint start = pair * width + lane;
+    uvec2 words = uvec2(0), grad = uvec2(0);
+    for (uint i = 0; i < 2; i++)
+    {
+        if (lane + i * 32 < width)
+        {
+            words[i] = wordsX[VKDNN_INDEX(p.a / 2 + start + i * 32)];
+            if (backward) { grad[i] = wordsDy[VKDNN_INDEX(p.b / 2 + start + i * 32)]; }
+        }
+    }
+    vec4 v = unpackBfloat16(words);
+    vec4 dyValue = unpackBfloat16(grad);
+    uvec4 col = uvec4(lane * 2) + uvec4(0, 1, 64, 65);
+    bvec4 second = greaterThanEqual(col, uvec4(width));
+    bvec4 valid = lessThan(col, uvec4(width * 2));
+    vec4 terms;
+    if (backward) { terms = logarithmic ? dyValue : dyValue * v; }
+    else
+    {
+        vec4 empty = vec4(uintBitsToFloat(0xff800000u));
+        vec4 firstRow = mix(v, empty, second);
+        vec4 secondRow = mix(empty, mix(empty, v, valid), second);
+        vec2 peak = subgroupMax(vec2(max(max(firstRow.x, firstRow.y), max(firstRow.z, firstRow.w)), max(max(secondRow.x, secondRow.y), max(secondRow.z, secondRow.w))));
+        v -= mix(vec4(peak.x), vec4(peak.y), second);
+        terms = mix(vec4(0), exp(v), valid);
+    }
+    vec2 sum = subgroupAdd(vec2(dot(mix(terms, vec4(0), second), vec4(1)), dot(mix(vec4(0), terms, second), vec4(1))));
+    vec4 total = mix(vec4(sum.x), vec4(sum.y), second);
+    vec4 outputValue;
+    if (backward) { outputValue = logarithmic ? dyValue - exp(v) * total : v * (dyValue - total); }
+    else
+    {
+        outputValue = logarithmic ? v - log(total) : terms / total;
+    }
+    uvec2 result = packBfloat16(outputValue);
+    if (lane < width) { wordsY[VKDNN_INDEX(p.c / 2 + start)] = result.x; }
+    if (lane + 32 < width) { wordsY[VKDNN_INDEX(p.c / 2 + start + 32)] = result.y; }
+}
+// Split the channel axis over eight lanes per pixel to bound register usage.
+shared float scratch[128];
+void channelTile(uint group)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint row = group * 16 + lane % 16;
+    uint base = row / stride * width * stride + row % stride;
+    float value[32], grad[32];
+    float peak = uintBitsToFloat(0xff800000u), sum = 0;
+    for (uint k = 0; k < (width + 7) / 8; ++k)
+    {
+        uint j = k * 8 + lane / 16;
+        float v = uintBitsToFloat(0xff800000u);
+        if (row < p.rows && j < width)
+        {
+            uint at = base + j * stride;
+            v = readX(at);
+            if (backward)
+            {
+                grad[k] = readGrad(at);
+                sum += logarithmic ? grad[k] : grad[k] * v;
+            }
+        }
+        value[k] = v;
+        peak = max(peak, v);
+    }
+    if (!backward)
+    {
+        scratch[lane] = peak;
+        barrier();
+        for (uint i = 0; i < 128; i += 16) { peak = max(peak, scratch[i + lane % 16]); }
+        barrier();
+        for (uint k = 0; k < (width + 7) / 8; ++k)
+        {
+            float u = value[k] - peak;
+            float e = exp(u);
+            sum += e;
+            value[k] = logarithmic ? u : e;
+        }
+    }
+    scratch[lane] = sum;
+    barrier();
+    if (row >= p.rows) { return; }
+    sum = 0;
+    for (uint i = 0; i < 128; i += 16) { sum += scratch[i + lane % 16]; }
+    for (uint k = 0; k < (width + 7) / 8; ++k)
+    {
+        uint j = k * 8 + lane / 16;
+        if (j >= width) { continue; }
+        float v = value[k];
+        if (backward) { v = logarithmic ? grad[k] - exp(v) * sum : v * (grad[k] - sum); }
+        else
+        {
+            v = logarithmic ? v - log(sum) : v / sum;
+        }
+        writeOut(base + j * stride, v);
+    }
+}
+// Each lane owns a packed pair. Odd-width rows keep their first or last scalar separate.
+void packedGradient(uint group)
+{
+    uint row = group * 4 + gl_SubgroupID;
+    if (row >= p.rows) { return; }
+    uint lane = gl_SubgroupInvocationID, base = row * width;
+    uint start = (base + 1) / 2;
+    vec2 v[8], grad[8], dotPair = vec2(0);
+    for (uint k = 0; k < (width / 2 + 31) / 32; ++k)
+    {
+        uint j = k * 32 + lane;
+        if (j < width / 2)
+        {
+            v[k] = unpackBfloat16(uvec2(wordsX[VKDNN_INDEX(p.a / 2 + start + j)], 0)).xy;
+            grad[k] = unpackBfloat16(uvec2(wordsDy[VKDNN_INDEX(p.b / 2 + start + j)], 0)).xy;
+            dotPair += logarithmic ? grad[k] : v[k] * grad[k];
+        }
+    }
+    bool extra = width % 2 != 0 && lane == 0;
+    uint pos = base + ((base & 1u) == 0 ? width - 1 : 0);
+    float last = 0, g = 0;
+    if (extra)
+    {
+        last = readX(pos);
+        g = readGrad(pos);
+        dotPair.x += logarithmic ? g : last * g;
+    }
+    float sum = subgroupAdd(dotPair.x + dotPair.y);
+    if (extra) { writeOut(pos, logarithmic ? g - exp(last) * sum : last * (g - sum)); }
+    for (uint k = 0; k < (width / 2 + 31) / 32; ++k)
+    {
+        uint j = k * 32 + lane;
+        if (j < width / 2)
+        {
+            vec2 outPair = logarithmic ? grad[k] - exp(v[k]) * sum : v[k] * (grad[k] - sum);
+            wordsY[VKDNN_INDEX(p.c / 2 + start + j)] = packBfloat16(vec4(outPair, 0, 0)).x;
+        }
+    }
+}
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (backward && stride == 1 && width > 64 && width <= 512 && ((p.a | p.b | p.c) & 1u) == 0)
+    {
+        packedGradient(group);
+        return;
+    }
+    if (stride >= 16 && width > 64 && width <= 256)
+    {
+        channelTile(group);
+        return;
+    }
+    if (stride == 1 && width <= 64 && p.paired)
+    {
+        shortRows(group);
+        return;
+    }
+    // Adjacent invocations cover adjacent pixels for short NCHW channel reductions.
+    bool spatial = stride > 1 && width <= 128;
+    uint row = spatial ? group * 128 + gl_LocalInvocationIndex : group * 4 + gl_SubgroupID;
+    if (row >= p.rows) { return; }
+    uint base = (row / stride) * width * stride + row % stride;
+    uint first = spatial ? 0 : gl_SubgroupInvocationID;
+    uint step = spatial ? 1 : 32;
+    float values[128], gradients[128];
+    float peak = uintBitsToFloat(0xff800000u), sum = 0;
+    for (uint k = 0; k < (width + step - 1) / step; k++)
+    {
+        uint j = first + k * step;
+        float v = uintBitsToFloat(0xff800000u);
+        if (j < width)
+        {
+            v = readX(base + j * stride);
+            if (backward)
+            {
+                float g = readGrad(base + j * stride);
+                gradients[k] = g;
+                sum += logarithmic ? g : g * v;
+            }
+        }
+        values[k] = v;
+        peak = max(peak, v);
+    }
+    if (!backward)
+    {
+        if (!spatial) { peak = subgroupMax(peak); }
+        for (uint k = 0; k < (width + step - 1) / step; k++)
+        {
+            float u = values[k] - peak;
+            float e = exp(u);
+            sum += e;
+            values[k] = logarithmic ? u : e;
+        }
+    }
+    if (!spatial) { sum = subgroupAdd(sum); }
+    for (uint k = 0; k < (width + step - 1) / step; k++)
+    {
+        uint j = first + k * step;
+        if (j < width)
+        {
+            float v = values[k];
+            if (backward) { v = logarithmic ? gradients[k] - exp(v) * sum : v * (gradients[k] - sum); }
+            else
+            {
+                v = logarithmic ? v - log(sum) : v / sum;
+            }
+            writeOut(base + j * stride, v);
+        }
+    }
+}

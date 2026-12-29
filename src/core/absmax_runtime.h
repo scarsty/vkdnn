@@ -2,17 +2,18 @@
 
 #include "absmax_internal.h"
 
-vkdnnError_t runtimeAbsMax(int device, int rows, int columns, const float* x, float* y)
+vkdnnError_t runtimeAbsMax(int device, int rows, int columns, const void* x, void* y, bool bf16)
 {
     if (rows <= 0 || columns <= 0) { return vkdnnErrorInvalidValue; }
     const uint64_t count = uint64_t(rows) * uint64_t(columns);
     if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
-    const size_t bytes = size_t(count) * sizeof(float);
+    const size_t width = bf16 ? sizeof(uint16_t) : sizeof(float);
+    const size_t bytes = size_t(count) * width;
     return runtimeProduct(device, x, bytes, nullptr, 0, y, bytes, GemmParams{}, [&](auto context, auto input, auto, auto output, const auto& offsets)
         {
-            return absMaxDispatch(context, input, output, { uint32_t(rows), uint32_t(columns), 1, offsets.aOffset, offsets.cOffset, 0 });
+            return absMaxDispatch(context, input, output, { uint32_t(rows), uint32_t(columns), 1, offsets.aOffset, offsets.cOffset, 0 }, bf16);
         },
-        nullptr, 0, true);
+        nullptr, 0, true, width, width);
 }
 
 vkdnnError_t runtimeIsamax(int device, int n, const float* x, int incx, int* result)

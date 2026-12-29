@@ -1,0 +1,323 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 1, std430) readonly buffer Gradient { uint16_t dy[]; };
+layout(binding = 2, std430) writeonly buffer Output { uint16_t y[]; };
+
+layout(constant_id = 0) const uint width = 1;
+layout(constant_id = 1) const uint kh = 1;
+layout(constant_id = 2) const uint kw = 1;
+layout(constant_id = 3) const uint forwardWidth = 0;
+layout(binding = 0, std430) readonly buffer PackedInput { uint pairs[]; };
+layout(binding = 2, std430) writeonly buffer PackedOutput { uint packedOut[]; };
+layout(push_constant) uniform Params
+{
+    uint jobs, a, b, c, height, oh, ow, ph, pw, sh, sw, mode;
+    bool paired, wholePlane, averagePair;
+}
+p;
+
+float readX(uint i) { return uintBitsToFloat(uint(x[VKDNN_INDEX(p.a + i)]) << 16); }
+float readGrad(uint i) { return uintBitsToFloat(uint(dy[VKDNN_INDEX(p.b + i)]) << 16); }
+void writeOut(uint i, float v) { y[VKDNN_INDEX(p.c + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(v))).x); }
+
+// Each 16 by 8 input tile needs at most (16+6) by (8+6) overlapping windows.
+shared uint winners[22 * 14];
+shared float grads[22 * 14];
+
+// A compact stride-two plane fits entirely in shared memory. Each invocation
+// owns a horizontal input pair and gathers both gradients from the same halo.
+void planeGradient(uint plane)
+{
+    if (plane >= p.jobs / (width * p.height)) { return; }
+    const uint cols = width / 2;
+    uint windows = cols * p.oh;
+    uint base = plane * width * p.height;
+    for (uint j = gl_LocalInvocationIndex; j < windows; j += 128)
+    {
+        uint left = j % cols * 2 - kw / 2, top = j / cols * 2 - kh / 2;
+        float best = uintBitsToFloat(0xff800000u);
+        uint winner = 0xffffffffu;
+        for (uint a = 0; a < kh; a++)
+        {
+            for (uint b = 0; b < kw; b++)
+            {
+                uint xx = left + b, yy = top + a;
+                if (xx < width && yy < p.height)
+                {
+                    uint at = yy * width + xx;
+                    float v = readX(base + at);
+                    bool take = !isnan(v) && (winner == 0xffffffffu || v > best);
+                    best = take ? v : best;
+                    winner = take ? at : winner;
+                }
+            }
+        }
+        winners[j] = winner;
+        grads[j] = readGrad(plane * windows + j);
+    }
+    barrier();
+    // A centered 3x3 window at stride two only shares its right and bottom
+    // edges. Gather four input gradients from at most four winning windows.
+    if (kh == 3 && kw == 3)
+    {
+        for (uint j = gl_LocalInvocationIndex; j < windows; j += 128)
+        {
+            uint pair = j + j / cols * cols;
+            uvec4 indices = pair * 2 + uvec4(0, 1, width, width + 1);
+            vec4 g = mix(vec4(0), vec4(grads[j]), equal(indices, uvec4(winners[j])));
+            bool right = j % cols + 1 < cols;
+            bool bottom = j + cols < windows;
+            if (right)
+            {
+                g.yw += mix(vec2(0), vec2(grads[j + 1]), equal(indices.yw, uvec2(winners[j + 1])));
+            }
+            if (bottom)
+            {
+                g.zw += mix(vec2(0), vec2(grads[j + cols]), equal(indices.zw, uvec2(winners[j + cols])));
+                if (right && winners[j + cols + 1] == indices.w) { g.w += grads[j + cols + 1]; }
+            }
+            uint outPair = (p.c + base) / 2 + pair;
+            uvec2 words = packBfloat16(g);
+            packedOut[VKDNN_INDEX(outPair)] = words.x;
+            packedOut[VKDNN_INDEX(outPair + cols)] = words.y;
+        }
+        return;
+    }
+    for (uint pair = gl_LocalInvocationIndex; pair < windows * 2; pair += 128)
+    {
+        uint row = pair / cols, col = pair % cols;
+        vec2 sum = vec2(0);
+        for (uint a = 0; a <= (kh / 2 + 1) / 2 + kh / 4; a++)
+        {
+            uint oy = row / 2 + a - kh / 4;
+            if (oy >= p.oh) { continue; }
+            for (uint b = 0; b <= (kw / 2 + 1) / 2 + kw / 4; b++)
+            {
+                uint ox = col + b - kw / 4;
+                if (ox >= cols) { continue; }
+                uint j = oy * cols + ox;
+                sum += mix(vec2(0), vec2(grads[j]), equal(uvec2(winners[j]), uvec2(pair * 2) + uvec2(0, 1)));
+            }
+        }
+        packedOut[VKDNN_INDEX((p.c + base) / 2 + pair)] = packBfloat16(vec4(sum, 0, 0)).x;
+    }
+}
+void overlapGradient(uint group)
+{
+    uint tilesX = (width + 15) / 16, tilesY = (p.height + 7) / 8;
+    uint plane = group / (tilesX * tilesY);
+    if (plane >= p.jobs / (width * p.height)) { return; }
+    uint x0 = group % tilesX * 16, y0 = group / tilesX % tilesY * 8;
+    uint firstX = (max(x0 + p.pw + 1, kw) - kw + p.sw - 1) / p.sw;
+    uint firstY = (max(y0 + p.ph + 1, kh) - kh + p.sh - 1) / p.sh;
+    uint endX = min(p.ow, (x0 + 15 + p.pw) / p.sw + 1);
+    uint endY = min(p.oh, (y0 + 7 + p.ph) / p.sh + 1);
+    if (firstX >= endX || firstY >= endY)
+    {
+        uint x = x0 + gl_LocalInvocationIndex % 16, ypos = y0 + gl_LocalInvocationIndex / 16;
+        if (x < width && ypos < p.height) { writeOut((plane * p.height + ypos) * width + x, 0); }
+        return;
+    }
+    uint columns = endX - firstX;
+    for (uint j = gl_LocalInvocationIndex; j < columns * (endY - firstY); j += 128)
+    {
+        uint ox = firstX + j % columns, oy = firstY + j / columns;
+        uint top = oy * p.sh - p.ph, left = ox * p.sw - p.pw;
+        uint winner = 0xffffffffu;
+        float best = uintBitsToFloat(0xff800000u);
+        for (uint a = 0; a < kh; ++a)
+        {
+            for (uint b = 0; b < kw; ++b)
+            {
+                uint x = left + b, ypos = top + a;
+                if (x < width && ypos < p.height)
+                {
+                    uint at = (plane * p.height + ypos) * width + x;
+                    float v = readX(at);
+                    bool take = !isnan(v) && (winner == 0xffffffffu || v > best);
+                    winner = take ? at : winner;
+                    best = take ? v : best;
+                }
+            }
+        }
+        winners[j] = winner;
+        grads[j] = readGrad((plane * p.oh + oy) * p.ow + ox);
+    }
+    barrier();
+    uint x = x0 + gl_LocalInvocationIndex % 16, ypos = y0 + gl_LocalInvocationIndex / 16;
+    if (x >= width || ypos >= p.height) { return; }
+    uint at = (plane * p.height + ypos) * width + x;
+    float sum = 0;
+    uint startX = (max(x + p.pw + 1, kw) - kw + p.sw - 1) / p.sw;
+    uint startY = (max(ypos + p.ph + 1, kh) - kh + p.sh - 1) / p.sh;
+    for (uint oy = startY; oy < min(endY, (ypos + p.ph) / p.sh + 1); oy++)
+    {
+        for (uint ox = startX; ox < min(endX, (x + p.pw) / p.sw + 1); ox++)
+        {
+            uint j = (oy - firstY) * columns + ox - firstX;
+            if (winners[j] == at) { sum += grads[j]; }
+        }
+    }
+    writeOut(at, sum);
+}
+// The two adjacent inputs share most of their contributing output windows.
+void averageGradientPair(uint pair)
+{
+    uint col = pair * 2 % width, row = pair * 2 / width % p.height;
+    uint plane = pair * 2 / (width * p.height);
+    vec2 sum = vec2(0);
+    for (uint a = 0; a < kh; a++)
+    {
+        uint centerY = row + a - kh / 2;
+        if (centerY >= p.height || (p.sh == 2 && (centerY & 1u) != 0)) { continue; }
+        uint oy = p.sh == 2 ? centerY / 2 : centerY;
+        uint validH = min(p.height, centerY + kh / 2 + 1) - max(centerY, kh / 2) + kh / 2;
+        for (uint b = 0; b <= kw; b++)
+        {
+            uint centerX = col + b - kw / 2;
+            if (centerX >= width || (p.sw == 2 && (centerX & 1u) != 0)) { continue; }
+            uint ox = p.sw == 2 ? centerX / 2 : centerX;
+            uint validW = min(width, centerX + kw / 2 + 1) - max(centerX, kw / 2) + kw / 2;
+            uint denom = p.mode == POOL_AVERAGE_EXCLUDE_PADDING ? validW * validH : kw * kh;
+            float value = readGrad((plane * p.oh + oy) * p.ow + ox) / denom;
+            if (b < kw) { sum.x += value; }
+            if (b > 0) { sum.y += value; }
+        }
+    }
+    packedOut[VKDNN_INDEX(p.c / 2 + pair)] = packBfloat16(vec4(sum, 0, 0)).x;
+}
+// The forward pass reads one window per result. Specialize the row pitch so
+// neighboring invocations can compute their input column without division.
+void forwardWindow(uint i)
+{
+    if (p.paired)
+    {
+        uint at = p.a / 2 + i + i / (width / 2) * (width / 2);
+        vec4 v = unpackBfloat16(uvec2(pairs[VKDNN_INDEX(at)], pairs[VKDNN_INDEX(at + width / 2)]));
+        if (p.mode == POOL_MAXIMUM)
+        {
+            v = mix(v, vec4(uintBitsToFloat(0xff800000u)), isnan(v));
+            float best = max(max(v.x, v.y), max(v.z, v.w));
+            y[VKDNN_INDEX(p.c + i)] = uint16_t(floatBitsToUint(best) >> 16);
+        }
+        else
+        {
+            v = mix(v, vec4(0), isnan(v));
+            writeOut(i, (v.x + v.y + v.z + v.w) * 0.25);
+        }
+        return;
+    }
+    const uint pitch = max(forwardWidth, 1u);
+    uint line = i / pitch, plane = line / p.oh;
+    uint left = i % pitch * p.sw - p.pw;
+    uint top = (line - plane * p.oh) * p.sh - p.ph;
+    bool maximum = p.mode == POOL_MAXIMUM;
+    float result = maximum ? uintBitsToFloat(0xff800000u) : 0.0;
+    uint valid = 0;
+    for (uint a = 0; a < kh; ++a)
+    {
+        uint row = top + a;
+        if (row >= p.height) { continue; }
+        for (uint b = 0; b < kw; ++b)
+        {
+            uint col = left + b;
+            if (col >= width) { continue; }
+            ++valid;
+            float value = readX((plane * p.height + row) * width + col);
+            if (!isnan(value)) { result = maximum ? max(result, value) : result + value; }
+        }
+    }
+    if (!maximum) { result /= p.mode == POOL_AVERAGE_EXCLUDE_PADDING ? valid : kh * kw; }
+    writeOut(i, result);
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (forwardWidth != 0)
+    {
+        uint index = group * 128 + gl_LocalInvocationIndex;
+        if (index < p.jobs) { forwardWindow(index); }
+        return;
+    }
+    if (p.wholePlane)
+    {
+        planeGradient(group);
+        return;
+    }
+    if (!p.paired && p.mode == POOL_MAXIMUM)
+    {
+        overlapGradient(group);
+        return;
+    }
+    if (group > (p.jobs - 1) / 128) { return; }
+    uint i = group * 128 + gl_LocalInvocationIndex;
+    if (i >= p.jobs) { return; }
+    if (p.averagePair)
+    {
+        averageGradientPair(i);
+        return;
+    }
+    bool maximum = p.mode == POOL_MAXIMUM;
+    if (p.paired)
+    {
+        uint at = i + i / (width / 2) * (width / 2);
+        vec4 v = vec4(0);
+        if (maximum)
+        {
+            v = unpackBfloat16(uvec2(pairs[VKDNN_INDEX(p.a / 2 + at)], pairs[VKDNN_INDEX(p.a / 2 + at + width / 2)]));
+        }
+        float best = uintBitsToFloat(0xff800000u);
+        uint winner = 4;
+
+        for (uint k = 0; k < 4; k++)
+        {
+            if (!isnan(v[k]))
+            {
+                if (winner == 4 || v[k] > best)
+                {
+                    best = v[k];
+                    winner = k;
+                }
+            }
+        }
+        float g = readGrad(i);
+        vec4 grad = vec4(g * 0.25);
+        if (maximum)
+        {
+            grad = vec4(0);
+            if (winner < 4) { grad[winner] = g; }
+        }
+        uvec2 words = packBfloat16(grad);
+        packedOut[VKDNN_INDEX(p.c / 2 + at)] = words.x;
+        packedOut[VKDNN_INDEX(p.c / 2 + at + width / 2)] = words.y;
+        return;
+    }
+    uint plane = i / (width * p.height), row = i / width % p.height, col = i % width;
+    uint x0 = (max(col + p.pw + 1, kw) - kw + p.sw - 1) / p.sw;
+    uint y0 = (max(row + p.ph + 1, kh) - kh + p.sh - 1) / p.sh;
+    uint x1 = min(p.ow, (col + p.pw) / p.sw + 1);
+    uint y1 = min(p.oh, (row + p.ph) / p.sh + 1);
+    float sum = 0;
+    for (uint oy = y0; oy < y1; oy++)
+    {
+        for (uint ox = x0; ox < x1; ox++)
+        {
+            int left = int(ox * p.sw) - int(p.pw), top = int(oy * p.sh) - int(p.ph);
+            uint denom = kh * kw;
+            if (p.mode == POOL_AVERAGE_EXCLUDE_PADDING)
+            {
+                denom = uint(min(left + int(kw), int(width)) - max(left, 0)) * uint(min(top + int(kh), int(p.height)) - max(top, 0));
+            }
+            sum += readGrad((plane * p.oh + oy) * p.ow + ox) / denom;
+        }
+    }
+    writeOut(i, sum);
+}

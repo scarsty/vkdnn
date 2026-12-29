@@ -19,3 +19,12 @@ vkdnnStatus_t vkdnnCrossEntropyForwardEx(vkdnnHandle_t handle, size_t count, con
             return mapStatus(runtimeCrossEntropy(handle->device, count, prediction, target, output, p));
         });
 }
+vkdnnStatus_t vkdnnCrossEntropyForwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* prediction, const uint16_t* target, uint16_t* output, float bias, float scale, int binary)
+{
+    return guarded(handle, [&]
+        {
+            if (binary != 0 && binary != 1) { return VKDNN_STATUS_BAD_PARAM; }
+            CrossEntropyParams p{ 0, 0, 0, 0, uint32_t(binary), bias, scale };
+            return mapStatus(runtimeCrossEntropy(handle->device, count, prediction, target, output, p, true));
+        });
+}

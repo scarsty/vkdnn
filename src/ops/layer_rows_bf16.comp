@@ -1,0 +1,153 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint width = 32;
+layout(constant_id = 1) const uint stage = LAYER_STAGE_FORWARD;
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 0, std430) readonly buffer PartialInput { vec2 partials[]; };
+layout(binding = 1, std430) readonly buffer Weights { float scale[]; };
+layout(binding = 2, std430) writeonly buffer Output { uint16_t y[]; };
+layout(binding = 3, std430) writeonly buffer ScaleGrad { float dw[]; };
+layout(binding = 3, std430) writeonly buffer PartialOutput { vec2 sums[]; };
+layout(binding = 4, std430) buffer Stats { float stats[]; };
+layout(binding = 5, std430) readonly buffer Upstream { uint16_t dy[]; };
+layout(binding = 6, std430) buffer Bias { float bias[]; };
+layout(push_constant) uniform Params
+{
+    uint rows, cols, backward, off[7];
+    float epsilon;
+    uint saved;
+}
+p;
+float readX(uint i) { return uintBitsToFloat(uint(x[VKDNN_INDEX(p.off[0] + i)]) << 16); }
+float readDy(uint i) { return uintBitsToFloat(uint(dy[VKDNN_INDEX(p.off[5] + i)]) << 16); }
+shared vec2 sharedSum[128];
+float rowSum(float v)
+{
+    float part = subgroupAdd(v);
+    if (gl_SubgroupInvocationID == 0) { sharedSum[gl_SubgroupID].x = part; }
+    barrier();
+    float result = sharedSum[0].x + sharedSum[1].x + sharedSum[2].x + sharedSum[3].x;
+    barrier();
+    return result;
+}
+void wideForward(uint row, uint lane)
+{
+    if (row >= p.rows) { return; }
+    float values[16];
+    float avg = 0;
+    for (uint k = 0; k < width / 128; k++)
+    {
+        values[k] = readX(row * width + lane + k * 128);
+        avg += values[k];
+    }
+    avg = rowSum(avg) / width;
+    float sq = 0;
+    for (uint k = 0; k < width / 128; k++)
+    {
+        values[k] -= avg;
+        sq += values[k] * values[k];
+    }
+    float inv = inversesqrt(rowSum(sq) / width + p.epsilon);
+    if (lane == 0)
+    {
+        stats[VKDNN_INDEX(p.off[4] + row)] = inv;
+        stats[VKDNN_INDEX(p.off[4] + p.rows + row)] = avg;
+    }
+    for (uint k = 0; k < width / 128; k++)
+    {
+        uint j = lane + k * 128;
+        float v = values[k] * inv * scale[VKDNN_INDEX(p.off[1] + j)] + bias[VKDNN_INDEX(p.off[6] + j)];
+        y[VKDNN_INDEX(p.off[2] + row * width + j)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(v))).x);
+    }
+}
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    if (stage == LAYER_STAGE_FORWARD && width >= 512 && width % 128 == 0)
+    {
+        wideForward(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x, lane);
+        return;
+    }
+    if (stage == LAYER_STAGE_PARTIAL_PARAMETERS)
+    {
+        uint part = gl_WorkGroupID.x, col = gl_WorkGroupID.y * 32 + lane % 32;
+        vec2 sum = vec2(0);
+        for (uint r = part * 128 + lane / 32; r < min(p.rows, part * 128 + 128); r += 4)
+        {
+            uint i = r * width + col;
+            float v = (readX(i) - stats[VKDNN_INDEX(p.off[4] + p.rows + r)]) * stats[VKDNN_INDEX(p.off[4] + r)];
+            float g = readDy(i);
+            sum += vec2(v * g, g);
+        }
+        sharedSum[lane] = sum;
+        barrier();
+        if (lane < 32) { sums[VKDNN_INDEX(part * width + col)] = sum + sharedSum[lane + 32] + sharedSum[lane + 64] + sharedSum[lane + 96]; }
+        return;
+    }
+    if (stage == LAYER_STAGE_MERGE_PARAMETERS)
+    {
+        uint col = gl_GlobalInvocationID.x;
+        if (col >= width) { return; }
+        vec2 total = vec2(0);
+        for (uint r = 0; r < (p.rows + 127) / 128; r++) { total += partials[VKDNN_INDEX(r * width + col)]; }
+        dw[VKDNN_INDEX(p.off[3] + col)] = total.x;
+        bias[VKDNN_INDEX(p.off[6] + col)] = total.y;
+        return;
+    }
+    uint row = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 4 + gl_SubgroupID;
+    if (row >= p.rows) { return; }
+    uint base = row * width;
+    lane = gl_SubgroupInvocationID;
+    float values[64], gradients[64];
+    float avg = 0, inv = 0;
+    if (stage == LAYER_STAGE_FORWARD)
+    {
+        for (uint k = 0; k < width / 32; k++)
+        {
+            values[k] = readX(base + lane + k * 32);
+            avg += values[k];
+        }
+        avg = subgroupAdd(avg) / width;
+        float sq = 0;
+        for (uint k = 0; k < width / 32; k++)
+        {
+            values[k] -= avg;
+            sq += values[k] * values[k];
+        }
+        inv = inversesqrt(subgroupAdd(sq) / width + p.epsilon);
+        if (lane == 0)
+        {
+            stats[VKDNN_INDEX(p.off[4] + row)] = inv;
+            stats[VKDNN_INDEX(p.off[4] + p.rows + row)] = avg;
+        }
+        for (uint k = 0; k < width / 32; k++)
+        {
+            uint j = lane + k * 32;
+            float v = values[k] * inv * scale[VKDNN_INDEX(p.off[1] + j)] + bias[VKDNN_INDEX(p.off[6] + j)];
+            y[VKDNN_INDEX(p.off[2] + base + j)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(v))).x);
+        }
+        return;
+    }
+    avg = stats[VKDNN_INDEX(p.off[4] + p.rows + row)];
+    inv = stats[VKDNN_INDEX(p.off[4] + row)];
+    vec2 sum = vec2(0);
+    for (uint k = 0; k < width / 32; k++)
+    {
+        uint j = lane + k * 32;
+        values[k] = (readX(base + j) - avg) * inv;
+        gradients[k] = readDy(base + j) * scale[VKDNN_INDEX(p.off[1] + j)];
+        sum += vec2(gradients[k], values[k] * gradients[k]);
+    }
+    sum = subgroupAdd(sum) / width;
+    for (uint k = 0; k < width / 32; k++)
+    {
+        float v = inv * (gradients[k] - sum.x - values[k] * sum.y);
+        y[VKDNN_INDEX(p.off[2] + base + lane + k * 32)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(v))).x);
+    }
+}

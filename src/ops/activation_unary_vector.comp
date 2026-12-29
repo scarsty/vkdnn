@@ -1,5 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef NATIVE_BFLOAT16
+#extension GL_EXT_bfloat16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#endif
 #include "activation_codes.glsl"
 #include "indexing.glsl"
 #include "shader_constants.h"
@@ -7,10 +11,23 @@
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint mode = ACT_SIGMOID;
 #ifdef PACKED_BFLOAT16
+#ifdef NATIVE_BFLOAT16
+struct Pair
+{
+    bf16vec4 lo, hi;
+};
+layout(binding = 0, std430) readonly buffer NativeInput { Pair x[]; };
+layout(binding = 1, std430) writeonly buffer NativeOutput { Pair y[]; };
+#include "gelu.glsl"
+#else
 #include "bfloat16.glsl"
+layout(constant_id = 1) const bool wideBf16 = false;
+layout(binding = 0, std430) readonly buffer WideInput { uvec4 wordsIn[]; };
+layout(binding = 1, std430) writeonly buffer WideOutput { uvec4 wordsOut[]; };
 #include "gelu.glsl"
 layout(binding = 0, std430) readonly buffer Input { uvec2 x[]; };
 layout(binding = 1, std430) writeonly buffer Output { uvec2 y[]; };
+#endif
 #else
 layout(binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(binding = 1, std430) writeonly buffer Output { vec4 y[]; };
@@ -97,7 +114,18 @@ void main()
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
-#ifdef PACKED_BFLOAT16
+#ifdef NATIVE_BFLOAT16
+    Pair v = x[VKDNN_INDEX(p.xOffset + i)];
+    y[VKDNN_INDEX(p.yOffset + i)] = Pair(bf16vec4(evaluate(vec4(v.lo))), bf16vec4(evaluate(vec4(v.hi))));
+#elif defined(PACKED_BFLOAT16)
+    if (wideBf16)
+    {
+        uvec4 words = wordsIn[VKDNN_INDEX(p.xOffset + i)];
+        vec4 first = evaluate(unpackBfloat16(words.xy));
+        vec4 second = evaluate(unpackBfloat16(words.zw));
+        wordsOut[VKDNN_INDEX(p.yOffset + i)] = uvec4(packBfloat16(first), packBfloat16(second));
+        return;
+    }
     vec4 v = unpackBfloat16(x[VKDNN_INDEX(p.xOffset + i)]);
     y[VKDNN_INDEX(p.yOffset + i)] = packBfloat16(evaluate(v));
 #else

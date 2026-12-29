@@ -237,8 +237,8 @@ vkdnnStatus_t vkdnnBatchNormalizationBackward(vkdnnHandle_t handle, vkdnnBatchNo
         });
 }
 
-vkdnnStatus_t vkdnnGroupNormForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
-    int groups, float epsilon, const float* scale, const float* bias, float* mean, float* inv)
+static vkdnnStatus_t groupNormForward(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
+    int groups, float epsilon, const float* scale, const float* bias, float* mean, float* inv, bool bf16)
 {
     return guarded(handle, [&]
         {
@@ -249,12 +249,22 @@ vkdnnStatus_t vkdnnGroupNormForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, v
             p.op = GroupForward;
             p.epsilon = epsilon;
             const Argument args[8]{ { x.data, p.count }, { y.data, p.count }, { scale, p.channels }, { bias, p.channels }, { mean, p.owners }, { inv, p.owners } };
-            return mapStatus(run(handle->device, p, args));
+            return mapStatus(run(handle->device, p, args, bf16));
         });
 }
+vkdnnStatus_t vkdnnGroupNormForwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
+    int groups, float epsilon, const float* scale, const float* bias, float* mean, float* inv)
+{
+    return groupNormForward(handle, x, y, groups, epsilon, scale, bias, mean, inv, false);
+}
+vkdnnStatus_t vkdnnGroupNormForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
+    int groups, float epsilon, const float* scale, const float* bias, float* mean, float* inv)
+{
+    return groupNormForward(handle, x, y, groups, epsilon, scale, bias, mean, inv, true);
+}
 
-vkdnnStatus_t vkdnnGroupNormBackwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
-    int groups, const float* scale, const float* mean, const float* inv, float* dscale, float* dbias)
+static vkdnnStatus_t groupNormBackward(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
+    int groups, const float* scale, const float* mean, const float* inv, float* dscale, float* dbias, bool bf16)
 {
     return guarded(handle, [&]
         {
@@ -266,8 +276,18 @@ vkdnnStatus_t vkdnnGroupNormBackwardEx(vkdnnHandle_t handle, vkdnnTensorView x, 
             p.op = GroupBackward;
             const Argument args[8]{ { x.data, p.count }, { y.gradient, p.count }, { x.gradient, p.count }, { scale, p.channels },
                 { dscale, p.channels }, { dbias, p.channels }, { mean, stats }, { inv, stats } };
-            return mapStatus(run(handle->device, p, args));
+            return mapStatus(run(handle->device, p, args, bf16));
         });
+}
+vkdnnStatus_t vkdnnGroupNormBackwardEx(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
+    int groups, const float* scale, const float* mean, const float* inv, float* dscale, float* dbias)
+{
+    return groupNormBackward(handle, x, y, groups, scale, mean, inv, dscale, dbias, false);
+}
+vkdnnStatus_t vkdnnGroupNormBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView x, vkdnnTensorView y,
+    int groups, const float* scale, const float* mean, const float* inv, float* dscale, float* dbias)
+{
+    return groupNormBackward(handle, x, y, groups, scale, mean, inv, dscale, dbias, true);
 }
 
 vkdnnStatus_t vkdnnCreateLRNDescriptor(vkdnnLRNDescriptor_t* desc)

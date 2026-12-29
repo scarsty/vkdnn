@@ -15,7 +15,7 @@ struct ComputeParams
     float activationCoef;
 };
 
-vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace = false, bool packedActivation = false);
+vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace = false, bool bf16Storage = false);
 vkdnnStatus_t vkdnnActivationForwardInPlace(vkdnnHandle_t handle, vkdnnActivationDescriptor_t a, const void* alpha,
     vkdnnTensorDescriptor_t xd, const void* x, const void* beta, vkdnnTensorDescriptor_t yd, void* y);
 
@@ -105,8 +105,8 @@ struct SpatialParams
     uint32_t op, count, w, h, c, n, position, interleaved, offset[4];
     float beta, betaCls, epsilon;
 };
-vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams params);
-vkdnnError_t runtimeRms(int device, RmsParams params, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer = false, const void* extra = nullptr, bool stats = false);
+vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams params, bool bf16 = false);
+vkdnnError_t runtimeRms(int device, RmsParams params, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer = false, const void* extra = nullptr, bool stats = false, bool bf16 = false);
 struct GemmParams
 {
     uint32_t m, n, k, lda, ldb, ldc, transa, transb;
@@ -114,6 +114,7 @@ struct GemmParams
     float alpha, beta;
     uint32_t strideA = 0, strideB = 0, strideC = 0, batches = 0;
 };
+vkdnnError_t runtimeBf16Linear(int device, const uint16_t* weight, const uint16_t* input, float* output, const float* bias, GemmParams params);
 vkdnnError_t runtimeBf16Gemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
     void* c, size_t cBytes, GemmParams params, bool narrow);
 vkdnnError_t runtimeHostScalar(const float* pointer, float& value);
@@ -188,6 +189,9 @@ inline bool phaseWinogradGeometry(const ConvolutionParams& p)
         && p.oh % 8 == 0 && p.ow % 16 == 0 && p.h == 2ull * p.oh && p.w == 2ull * p.ow;
 }
 }    //namespace vkdnn
+vkdnnError_t runtimeTensorConvBf16(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* out, size_t outBytes, ConvolutionParams p);
+vkdnnError_t runtimeBf16Reduction(int device, const void* x, const void* dy, void* out, const void* saved, ConvolutionParams params, bool backward);
+vkdnnError_t runtimeBf16SpatialMean(int device, const void* x, const void* dy, void* out, const void* saved, uint32_t count, uint32_t plane, bool backward);
 vkdnnError_t runtimeBf16SoftmaxGradient(int device, const void* y, const void* dy, void* dx, ConvolutionParams params);
 vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams&);
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,

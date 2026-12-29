@@ -47,10 +47,27 @@ static constexpr vkdnn::ShaderBinary basicTrainingRmsPropVec4Spirv[] = { basicTr
 
 namespace vkdnn
 {
-vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory, const BasicTrainingParams& p)
+vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory, const BasicTrainingParams& p, bool bf16)
 {
     constexpr uint32_t lanes = 128;
     const auto& limits = context->properties.limits;
+    if (bf16)
+    {
+        if (!context->bf16CooperativeSupported || limits.maxPerStageDescriptorStorageBuffers < 5 || limits.maxDescriptorSetStorageBuffers < 5 || limits.maxPerStageResources < 5) { return vkdnnErrorNotSupported; }
+        static constexpr uint32_t code32[] =
+#include "basic_training_bf16_spv.inc"
+            ;
+        static constexpr uint32_t code64[] =
+#include "basic_training_bf16_index64_spv.inc"
+            ;
+        static constexpr ShaderBinary code[] = { code32, code64 };
+        const bool vector = (p.op == BasicTrainingOp::maximum || p.op == BasicTrainingOp::addNumber)
+            && ((p.count | p.offset[0] | p.offset[1] | p.offset[2]) % 4 == 0);
+        const uint32_t elements = vector ? 4 : 1;
+        const uint32_t groups = (p.count / elements - 1) / lanes + 1;
+        const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, memory, 5, code, &p, sizeof(p), x, (groups - 1) / x + 1, static_cast<uint32_t>(p.op), nullptr, elements);
+    }
     if (context->preserveFloat32 && (p.count % 4 == 0)
         && limits.maxComputeWorkGroupSize[0] >= lanes && limits.maxComputeWorkGroupInvocations >= lanes)
     {

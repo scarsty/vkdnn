@@ -1,0 +1,156 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+#include "shader_constants.h"
+
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer First { uint16_t a[]; };
+layout(set = 0, binding = 1, std430) buffer Second { uint16_t b[]; };
+layout(set = 0, binding = 2, std430) buffer Third { uint16_t c[]; };
+layout(set = 0, binding = 3, std430) buffer Fourth { uint16_t d[]; };
+layout(set = 0, binding = 4, std430) buffer Fifth { uint16_t e[]; };
+layout(binding = 1, std430) buffer GradientState { float gradientSquareState[]; };
+layout(binding = 2, std430) buffer UpdateState { float updateSquareState[]; };
+
+layout(binding = 0, std430) readonly buffer InputVector { uvec2 firstWords[]; };
+layout(binding = 1, std430) buffer SecondVector { uvec2 secondWords[]; };
+layout(binding = 2, std430) writeonly buffer OutputVector { uvec2 outputWords[]; };
+layout(constant_id = 1) const uint elementsPerThread = 1;
+
+layout(push_constant) uniform Params
+{
+    uint op, count, offset[5], flags;
+    float alpha, beta, gamma;
+}
+p;
+
+bool nanBits(float value) { return (floatBitsToUint(value) & 0x7fffffffu) > 0x7f800000u; }
+bool orderedGreater(float a, float b) { return !nanBits(a) && !nanBits(b) && a > b; }
+float thresholdSign(float value, float magnitude, float threshold)
+{
+    if (orderedGreater(value, threshold)) { return magnitude; }
+    if (orderedGreater(-threshold, value)) { return -magnitude; }
+    return 0.0;
+}
+
+layout(constant_id = 0) const uint operation = BASIC_TRAINING_SIGN;
+float expandBits(uint bits)
+{
+    return uintBitsToFloat(bits << 16);
+}
+
+uint roundedBits(float value)
+{
+    return narrowBf16(uvec4(floatBitsToUint(value))).x;
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (p.count - 1u) / 128u) { return; }
+    uint i = group * 128u + gl_LocalInvocationID.x;
+    if (elementsPerThread == 4)
+    {
+        if (i >= p.count / 4) { return; }
+        uvec2 x = firstWords[VKDNN_INDEX(p.offset[0] / 4 + i)];
+        uint j = p.offset[1] / 4 + i;
+        if (operation == BASIC_TRAINING_ADD_NUMBER)
+        {
+            secondWords[VKDNN_INDEX(j)] = packBfloat16(p.alpha + unpackBfloat16(x) * p.beta);
+        }
+        else
+        {
+            uvec2 y = secondWords[VKDNN_INDEX(j)];
+            bvec4 pick = greaterThan(unpackBfloat16(x), unpackBfloat16(y));
+            uvec2 mask = mix(uvec2(0), uvec2(0xffffu), pick.xz) | mix(uvec2(0), uvec2(0xffff0000u), pick.yw);
+            outputWords[VKDNN_INDEX(p.offset[2] / 4 + i)] = (x & mask) | (y & ~mask);
+        }
+        return;
+    }
+    if (i >= p.count) { return; }
+    uint ai = p.offset[0] + i, bi = p.offset[1] + i, ci = p.offset[2] + i, di = p.offset[3] + i;
+    uint ei = p.offset[4] + i;
+    if (operation == BASIC_TRAINING_MAXIMUM_BACKWARD)
+    {
+        float first = expandBits(uint(a[VKDNN_INDEX(ai)])), outputValue = expandBits(uint(b[VKDNN_INDEX(bi)]));
+        bool pickFirst = !nanBits(first) && !nanBits(outputValue) && first == outputValue;
+        float dy = p.alpha * expandBits(uint(c[VKDNN_INDEX(ci)]));
+        float dx1 = p.beta * expandBits(uint(d[VKDNN_INDEX(di)]));
+        if (pickFirst) { dx1 = dy + dx1; }
+        // When both operands are the same Matrix, CUDA updates their common gradient in operand order.
+        float dx2 = p.gamma * (((p.flags & 32u) != 0u) ? dx1 : expandBits(uint(e[VKDNN_INDEX(ei)])));
+        if (!pickFirst) { dx2 = dy + dx2; }
+        if ((p.flags & 32u) == 0u) { d[VKDNN_INDEX(di)] = uint16_t(roundedBits(dx1)); }
+        e[VKDNN_INDEX(ei)] = uint16_t(roundedBits(dx2));
+    }
+    else if (operation == BASIC_TRAINING_REPARAM_BACKWARD)
+    {
+        bool mean = (p.flags & 8u) != 0u;
+        bool variance = (p.flags & 16u) != 0u;
+        bool sharedGrad = (p.flags & 32u) != 0u;
+        float dy = expandBits(uint(c[VKDNN_INDEX(ci)]));
+        float dMean = 0.0;
+        if (mean)
+        {
+            dMean = expandBits(uint(d[VKDNN_INDEX(di)])) + p.alpha * dy;
+            if (!sharedGrad) { d[VKDNN_INDEX(di)] = uint16_t(roundedBits(dMean)); }
+        }
+        if (variance)
+        {
+            float oldValue = sharedGrad ? dMean : expandBits(uint(e[VKDNN_INDEX(ei)]));
+            e[VKDNN_INDEX(ei)] = uint16_t(roundedBits(oldValue + p.beta * dy * exp(expandBits(uint(a[VKDNN_INDEX(ai)])) * 0.5) * 0.5 * expandBits(uint(b[VKDNN_INDEX(bi)]))));
+        }
+    }
+    if (operation == BASIC_TRAINING_MAXIMUM_BACKWARD || operation == BASIC_TRAINING_REPARAM_BACKWARD) { return; }
+    float first = expandBits(uint(a[VKDNN_INDEX(ai)]));
+    switch (operation)
+    {
+    case BASIC_TRAINING_SIGN: b[VKDNN_INDEX(bi)] = uint16_t(roundedBits(thresholdSign(first, p.alpha, p.beta))); break;
+    case BASIC_TRAINING_DIVIDE: c[VKDNN_INDEX(ci)] = uint16_t(roundedBits(p.gamma * (first + p.alpha) / (expandBits(uint(b[VKDNN_INDEX(bi)])) + p.beta))); break;
+    case BASIC_TRAINING_ADD_NUMBER: b[VKDNN_INDEX(bi)] = uint16_t(roundedBits(p.alpha + first * p.beta)); break;
+    case BASIC_TRAINING_MAXIMUM:
+    {
+        float second = expandBits(uint(b[VKDNN_INDEX(bi)]));
+        c[VKDNN_INDEX(ci)] = uint16_t(roundedBits(orderedGreater(first, second) ? first : second));
+        break;
+    }
+    case BASIC_TRAINING_ZERO_LIMIT:
+    {
+        float second = expandBits(uint(b[VKDNN_INDEX(bi)]));
+        c[VKDNN_INDEX(ci)] = uint16_t(roundedBits(orderedGreater(second, p.alpha) ? 0.0 : first - second));
+        break;
+    }
+    case BASIC_TRAINING_L1_BACKWARD:
+    {
+        float oldGradient = expandBits(uint(c[VKDNN_INDEX(ci)]));
+        c[VKDNN_INDEX(ci)] = uint16_t(roundedBits(nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * thresholdSign(first - expandBits(uint(b[VKDNN_INDEX(bi)])), 1.0, 0.0)));
+        break;
+    }
+    case BASIC_TRAINING_KL_BACKWARD:
+    {
+        float oldGradient = expandBits(uint(b[VKDNN_INDEX(bi)]));
+        b[VKDNN_INDEX(bi)] = uint16_t(roundedBits(nanBits(oldGradient) ? oldGradient : p.beta * oldGradient + p.alpha * 0.5 * (exp(first) - 1.0)));
+        break;
+    }
+    case BASIC_TRAINING_ADA_DELTA:
+    {
+        float oldUpdateSquare = updateSquareState[VKDNN_INDEX(ci)];
+        float gradientSquare = gradientSquareState[VKDNN_INDEX(bi)] * p.alpha + first * first * (1.0 - p.alpha);
+        float update = first * sqrt((oldUpdateSquare + p.beta) / (gradientSquare + p.beta));
+        gradientSquareState[VKDNN_INDEX(bi)] = gradientSquare;
+        updateSquareState[VKDNN_INDEX(ci)] = oldUpdateSquare * p.alpha + update * update * (1.0 - p.alpha);
+        d[VKDNN_INDEX(di)] = uint16_t(roundedBits(update));
+        break;
+    }
+    case BASIC_TRAINING_RMS_PROP:
+    {
+        float gradientSquare = gradientSquareState[VKDNN_INDEX(bi)] * p.alpha + first * first * (1.0 - p.alpha);
+        gradientSquareState[VKDNN_INDEX(bi)] = gradientSquare;
+        c[VKDNN_INDEX(ci)] = uint16_t(roundedBits(first / sqrt(gradientSquare + p.beta)));
+        break;
+    }
+    case BASIC_TRAINING_REPARAM_FORWARD: d[VKDNN_INDEX(di)] = uint16_t(roundedBits(first + exp(expandBits(uint(b[VKDNN_INDEX(bi)])) * 0.5) * expandBits(uint(c[VKDNN_INDEX(ci)])))); break;
+    }
+}

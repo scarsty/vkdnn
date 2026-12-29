@@ -1,0 +1,250 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_EXT_bfloat16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+#include "bfloat16.glsl"
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint op = CONV_OP_DIRECT;
+layout(constant_id = 1) const uint stride = 1;
+layout(constant_id = 2) const bool scalar = false;
+layout(constant_id = 3) const bool offsetSlices = false;
+layout(binding = 0) readonly buffer First { bfloat16_t a[]; };
+layout(binding = 1) readonly buffer Second { bfloat16_t b[]; };
+layout(binding = 2, std430) buffer Output { uint16_t y[]; };
+layout(binding = 3, std430) buffer Scratch { float partials[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, ao, bo, co;
+    float alpha, beta;
+    uint operation, n, algorithm;
+    float gamma, delta;
+    uint parts;
+}
+p;
+shared float tile[1024];
+shared bfloat16_t panel[1024];
+void store(uint i, float value)
+{
+    if (p.beta != 0) { value += p.beta * uintBitsToFloat(uint(y[VKDNN_INDEX(p.co + i)]) << 16); }
+    y[VKDNN_INDEX(p.co + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x);
+}
+uint pixel(uint i)
+{
+    if (stride == 1) { return i; }
+    return (i / p.ow * p.w + i % p.ow) * stride;
+}
+void small(uint block)
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint area = p.h * p.w, plane = p.oh * p.ow, kg = p.k / p.groups;
+    if (op == CONV_OP_FILTER)
+    {
+        uint i = block / p.parts, part = block % p.parts;
+        if (i >= p.count) { return; }
+        uint c = i / p.fc / kg * p.fc + i % p.fc, k = i / p.fc;
+        float sum = 0;
+        for (uint j = part * 128 + lane; j < p.n * plane; j += p.parts * 128)
+        {
+            uint batch = j / plane;
+            sum += float(a[VKDNN_INDEX(p.ao + (batch * p.c + c) * area + pixel(j % plane))]) * float(b[VKDNN_INDEX(p.bo + (batch * p.k + k) * plane + j % plane)]);
+        }
+        sum = subgroupAdd(sum);
+        if (gl_SubgroupInvocationID == 0) { tile[gl_SubgroupID] = sum; }
+        barrier();
+        if (lane == 0)
+        {
+            sum = tile[0] + tile[1] + tile[2] + tile[3];
+            if (p.parts == 1) { store(i, sum * p.alpha); }
+            else
+            {
+                partials[VKDNN_INDEX(part * p.count + i)] = sum;
+            }
+        }
+        return;
+    }
+    uint i = block * 128 + lane;
+    if (i >= p.count) { return; }
+    float sum = 0;
+    if (op == CONV_OP_DIRECT)
+    {
+        uint channel = i / plane % p.k;
+        uint base = (i / plane / p.k * p.c + channel / kg * p.fc) * area + pixel(i % plane);
+        for (uint j = 0; j < p.fc; j++) { sum += float(a[VKDNN_INDEX(p.ao + base + j * area)]) * float(b[VKDNN_INDEX(p.bo + channel * p.fc + j)]); }
+    }
+    else
+    {
+        uint channel = i / area % p.c;
+        uint row = i / area / p.c * p.k + channel / p.fc * kg;
+        uint h = i % area / p.w, w = i % p.w;
+        if (h % stride == 0 && w % stride == 0)
+        {
+            for (uint j = 0; j < kg; j++)
+            {
+                sum += float(a[VKDNN_INDEX(p.ao + (channel / p.fc * kg + j) * p.fc + channel % p.fc)]) * float(b[VKDNN_INDEX(p.bo + (row + j) * plane + h / stride * p.ow + w / stride)]);
+            }
+        }
+    }
+    store(i, sum * p.alpha);
+}
+void main()
+{
+    uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationIndex;
+    if (op == CONV_OP_PARTIAL_REDUCE)
+    {
+        if (p.parts >= 64)
+        {
+            uint i = block * 8 + lane % 8;
+            float sum = 0;
+            if (i < p.count)
+            {
+                for (uint j = lane / 8; j < p.parts; j += 16) { sum += partials[VKDNN_INDEX(j * p.count + i)]; }
+            }
+            tile[lane] = sum;
+            barrier();
+            if (lane < 8 && i < p.count)
+            {
+                for (uint j = 8; j < 128; j += 8) { sum += tile[lane + j]; }
+                store(i, sum * p.alpha);
+            }
+            return;
+        }
+        uint i = block * 128 + lane;
+        if (i >= p.count) { return; }
+        float sum = 0;
+        for (uint j = 0; j < p.parts; j++) { sum += partials[VKDNN_INDEX(j * p.count + i)]; }
+        store(i, sum * p.alpha);
+        return;
+    }
+    if (scalar)
+    {
+        small(block);
+        return;
+    }
+    bool dw = op == CONV_OP_FILTER, dx = op == CONV_OP_DX;
+    uint area = p.h * p.w, plane = p.oh * p.ow, kg = p.k / p.groups;
+    uint rows = dx ? p.fc : kg, cols = dw ? p.fc : plane;
+    uint tilesX = (cols + 31) / 32, tilesY = (rows + 31) / 32;
+    uint part = block % p.parts;
+    block /= p.parts;
+    uint col = block % tilesX * 32, row = block / tilesX % tilesY * 32;
+    uint image = block / tilesX / tilesY;
+    uint group = image % p.groups, batch = image / p.groups;
+    if (batch >= (dw ? 1 : p.n)) { return; }
+    uint chunks = (plane + 31) / 32;
+    uint depth = dx ? kg : p.fc;
+    uint count = dw ? p.n * chunks : (depth + 31) / 32;
+    uint weight = group * kg * p.fc;
+    uint weightPrefix = offsetSlices ? weight % 8 : 0;
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> weights = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    weights = setTensorLayoutDimensionNV(weights, kg, p.fc + weightPrefix);
+    weights = setTensorLayoutStrideNV(weights, p.fc, 1);
+    tensorViewNV<2, false, 1, 0> trans = createTensorViewNV(2, false, 1, 0);
+    coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>(0.0);
+    for (uint chunk = part; chunk < count; chunk += p.parts)
+    {
+        uint n = dw ? chunk / chunks : batch;
+        uint k = dw ? chunk % chunks * 32 : chunk * 32;
+        uint xbase = p.ao + (n * p.c + group * p.fc) * area;
+        uint dybase = p.bo + (n * p.k + group * kg) * plane;
+        // Keep the NV tensor base aligned even for odd image strides.
+        uint inputPrefix = offsetSlices ? xbase % 8 : 0;
+        uint outputPrefix = offsetSlices ? dybase % 8 : 0;
+        tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> inputs = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+        tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> outputs = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+        inputs = setTensorLayoutDimensionNV(inputs, p.fc, area + inputPrefix);
+        inputs = setTensorLayoutStrideNV(inputs, area, 1);
+        outputs = setTensorLayoutDimensionNV(outputs, kg, plane + outputPrefix);
+        outputs = setTensorLayoutStrideNV(outputs, plane, 1);
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseA> lhs;
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB> rhs;
+        if (dw)
+        {
+            coopMatLoadTensorNV(lhs, b, VKDNN_INDEX(dybase - outputPrefix), sliceTensorLayoutNV(outputs, row, 32, k + outputPrefix, 32));
+        }
+        else if (dx)
+        {
+            coopMatLoadTensorNV(lhs, a, VKDNN_INDEX(p.ao + weight - weightPrefix), sliceTensorLayoutNV(weights, k, 32, row + weightPrefix, 32), trans);
+        }
+        else
+        {
+            coopMatLoadTensorNV(lhs, b, VKDNN_INDEX(p.bo + weight - weightPrefix), sliceTensorLayoutNV(weights, row, 32, k + weightPrefix, 32));
+        }
+        if (dx)
+        {
+            coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(dybase - outputPrefix), sliceTensorLayoutNV(outputs, k, 32, col + outputPrefix, 32));
+        }
+        else if (stride == 1)
+        {
+            if (dw) { coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(xbase - inputPrefix), sliceTensorLayoutNV(inputs, col, 32, k + inputPrefix, 32), trans); }
+            else
+            {
+                coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(xbase - inputPrefix), sliceTensorLayoutNV(inputs, k, 32, col + inputPrefix, 32));
+            }
+        }
+        else
+        {
+            uint pos = (dw ? k : col) + lane % 32;
+            uint src = xbase + pixel(pos);
+            for (uint i = lane; i < 1024; i += 128)
+            {
+                uint channel = (dw ? col : k) + i / 32;
+                bfloat16_t value = bfloat16_t(0.0);
+                if (channel < p.fc && pos < plane) { value = a[VKDNN_INDEX(src + channel * area)]; }
+                panel[i] = value;
+            }
+            barrier();
+            if (dw) { coopMatLoad(rhs, panel, 0u, 32u, gl_CooperativeMatrixLayoutColumnMajor); }
+            else
+            {
+                coopMatLoad(rhs, panel, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+            }
+            barrier();
+        }
+        sum = coopMatMulAdd(lhs, rhs, sum);
+    }
+    coopMatStore(sum, tile, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    for (uint i = lane; i < 1024; i += 128)
+    {
+        uint r = row + i / 32, j = col + i % 32;
+        if (r >= rows || j >= cols) { continue; }
+        float v = tile[i];
+        if (dw)
+        {
+            uint at = weight + r * p.fc + j;
+            if (p.parts == 1) { store(at, p.alpha * v); }
+            else
+            {
+                partials[VKDNN_INDEX(part * p.count + at)] = v;
+            }
+        }
+        else if (dx)
+        {
+            uint at = ((batch * p.c + group * p.fc + r) * area) + pixel(j);
+            store(at, p.alpha * v);
+            if (stride == 2)
+            {
+                bool right = j % p.ow * 2 + 1 < p.w;
+                if (right) { store(at + 1, 0); }
+                if (j / p.ow * 2 + 1 < p.h)
+                {
+                    store(at + p.w, 0);
+                    if (right) { store(at + p.w + 1, 0); }
+                }
+            }
+        }
+        else
+        {
+            store((batch * p.k + group * kg + r) * plane + j, p.alpha * v);
+        }
+    }
+}

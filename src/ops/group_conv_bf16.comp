@@ -1,0 +1,279 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+
+#extension GL_EXT_bfloat16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+#include "bfloat16.glsl"
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint op = CONV_OP_DIRECT;
+layout(constant_id = 1) const uint kh = 3;
+layout(constant_id = 2) const uint kw = 3;
+layout(constant_id = 3) const uint outputWidth = 1;
+layout(binding = 0) readonly buffer First { bfloat16_t a[]; };
+layout(binding = 1) readonly buffer Second { bfloat16_t b[]; };
+layout(binding = 2, std430) buffer Output { uint16_t y[]; };
+layout(binding = 3, std430) buffer Scratch { float partials[]; };
+layout(binding = 3, std430) writeonly buffer Packed { bfloat16_t patches[]; };
+layout(binding = 3, std430) writeonly buffer PackedVectors { uvec2 patchPairs[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, ao, bo, co;
+    float alpha, beta;
+    uint operation, n, algorithm;
+    float gamma, delta;
+    uint parts;
+}
+p;
+shared float tile[4];
+shared float taps[16 * 4];
+
+void store(uint i, float value)
+{
+    if (p.beta != 0) { value += p.beta * uintBitsToFloat(uint(y[VKDNN_INDEX(p.co + i)]) << 16); }
+    y[VKDNN_INDEX(p.co + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x);
+}
+
+void main()
+{
+    uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationIndex;
+    uint area = p.h * p.w, plane = p.oh * p.ow, kg = p.k / p.groups;
+    uint depth = p.fc * kh * kw;
+    if (op == CONV_OP_TRANSFORM)
+    {
+        // Make the input channels contiguous for the transposed filter product.
+        uint i = block * 128 + lane;
+        uint pitch = (kg + 31) / 32 * 32;
+        uint channels = (p.fc + 31) / 32 * 32;
+        uint stride = channels * kh * kw;
+        if (i >= p.groups * pitch * stride) { return; }
+        uint t = i % (kh * kw), c = i / (kh * kw) % channels, k = i / stride;
+        uint source = (k / pitch * kg + k % pitch) * depth + i % stride;
+        uint base = p.operation == CONV_OP_DIRECT ? p.bo : p.ao;
+        patches[VKDNN_INDEX((k / pitch * kh * kw + t) * pitch * channels + k % pitch * channels + c)] = k % pitch < kg && c < p.fc ? a[VKDNN_INDEX(base + source)] : bfloat16_t(0.0);
+        return;
+    }
+    if (op == CONV_OP_EXPANDED || op == CONV_OP_FOLD_OUTPUT)
+    {
+        uint i = block * 128 + lane, sites = p.n * plane;
+        if (op == CONV_OP_FOLD_OUTPUT)
+        {
+            if (i >= p.count) { return; }
+            uint pitch = (p.count + 3) / 4 * 4;
+            uint src = i;
+            if (p.operation == CONV_OP_DIRECT)
+            {
+                src = i / plane % p.k * sites + i / plane / p.k * plane + i % plane;
+            }
+            float value = partials[VKDNN_INDEX(src)];
+            for (uint part = 1; part < p.parts; ++part) { value += partials[VKDNN_INDEX(part * pitch + src)]; }
+            store(i, p.alpha * value);
+            return;
+        }
+        // A vector can cross one image boundary. Pad only the end of the entire batch.
+        if (plane >= 4)
+        {
+            uint pitch = (sites + 3) / 4 * 4;
+            uint t = i * 4 / pitch, site = i * 4 - t * pitch;
+            if (t >= depth + p.k || (p.operation == CONV_OP_DIRECT && t >= depth)) { return; }
+            uint n = site / plane, pos = site - n * plane;
+            uvec4 bits = uvec4(0);
+            if (t < depth)
+            {
+                uint base = p.ao + (n * p.c + t / (kh * kw)) * area;
+                uint y0 = t / kw % kh * p.dh - p.ph, x0 = t % kw * p.dw - p.pw;
+                for (uint j = 0; j < 4; ++j)
+                {
+                    bool next = pos + j >= plane;
+                    uint pixel = pos + j - (next ? plane : 0);
+                    uint h = pixel / outputWidth * p.sh + y0;
+                    uint w = pixel % outputWidth * p.sw + x0;
+                    uint image = base + (next ? p.c * area : 0);
+                    if (site + j < sites && h < p.h && w < p.w) { bits[j] = floatBitsToUint(float(a[VKDNN_INDEX(image + h * p.w + w)])) >> 16; }
+                }
+            }
+            else
+            {
+                uint base = p.bo + (n * p.k + t - depth) * plane + pos;
+                for (uint j = 0; j < 4; ++j)
+                {
+                    uint skip = pos + j >= plane ? (p.k - 1) * plane : 0;
+                    if (site + j < sites) { bits[j] = floatBitsToUint(float(b[VKDNN_INDEX(base + j + skip)])) >> 16; }
+                }
+            }
+            patchPairs[VKDNN_INDEX((p.count + 3) / 4 * 2 * p.parts + i)] = bits.xz | (bits.yw << 16);
+            return;
+        }
+        uint t = i / sites, n = (i - t * sites) / plane, pos = i - t * sites - n * plane;
+        if (t >= depth + p.k || (p.operation == CONV_OP_DIRECT && t >= depth)) { return; }
+        bfloat16_t v = bfloat16_t(0);
+        if (t < depth)
+        {
+            uint h = pos / outputWidth * p.sh + t / kw % kh * p.dh - p.ph;
+            uint w = pos % outputWidth * p.sw + t % kw * p.dw - p.pw;
+            if (h < p.h && w < p.w) { v = a[VKDNN_INDEX(p.ao + (n * p.c + t / (kh * kw)) * area + h * p.w + w)]; }
+        }
+        else
+        {
+            v = b[VKDNN_INDEX(p.bo + (n * p.k + t - depth) * plane + pos)];
+        }
+        patches[VKDNN_INDEX((p.count + 3) / 4 * 8 * p.parts + i)] = v;
+        return;
+    }
+    float sum = 0;
+    if (op == CONV_OP_FILTER)
+    {
+        uint i = block / p.parts, part = block % p.parts;
+        if (kg == 1 && kh * kw <= 16)
+        {
+            if (i >= p.c) { return; }
+            uint channel = i / p.fc;
+            float sums[16];
+            for (uint t = 0; t < kh * kw; ++t) { sums[t] = 0; }
+            for (uint j = part * 128 + lane; j < p.n * plane; j += p.parts * 128)
+            {
+                uint n = j / plane, pos = j % plane;
+                uint image = n * p.c + i;
+                float dy = float(b[VKDNN_INDEX(p.bo + (n * p.k + channel) * plane + pos)]);
+                uint h0 = pos / p.ow * p.sh - p.ph, w0 = pos % p.ow * p.sw - p.pw;
+                for (uint t = 0; t < kh * kw; ++t)
+                {
+                    uint h = h0 + t / kw * p.dh, w = w0 + t % kw * p.dw;
+                    if (h < p.h && w < p.w) { sums[t] += dy * float(a[VKDNN_INDEX(p.ao + image * area + h * p.w + w)]); }
+                }
+            }
+            for (uint t = 0; t < kh * kw; ++t)
+            {
+                float v = subgroupAdd(sums[t]);
+                if (gl_SubgroupInvocationID == 0) { taps[t * 4 + gl_SubgroupID] = v; }
+            }
+            barrier();
+            if (lane < kh * kw)
+            {
+                uint at = i * kh * kw + lane, base = lane * 4;
+                float value = taps[base] + taps[base + 1] + taps[base + 2] + taps[base + 3];
+                if (p.parts == 1) { store(at, value * p.alpha); }
+                else
+                {
+                    partials[VKDNN_INDEX(part * p.count + at)] = value;
+                }
+            }
+            return;
+        }
+        if (i >= p.count) { return; }
+        uint k = i / depth, c = k / kg * p.fc + i / (kh * kw) % p.fc;
+        uint y0 = i / kw % kh * p.dh - p.ph, x0 = i % kw * p.dw - p.pw;
+        for (uint j = part * 128 + lane; j < p.n * plane; j += p.parts * 128)
+        {
+            uint n = j / plane, pos = j % plane;
+            uint h = pos / p.ow * p.sh + y0, w = pos % p.ow * p.sw + x0;
+            if (h < p.h && w < p.w)
+            {
+                sum += float(a[VKDNN_INDEX(p.ao + (n * p.c + c) * area + h * p.w + w)]) * float(b[VKDNN_INDEX(p.bo + (n * p.k + k) * plane + pos)]);
+            }
+        }
+        sum = subgroupAdd(sum);
+        if (gl_SubgroupInvocationID == 0) { tile[gl_SubgroupID] = sum; }
+        barrier();
+        if (lane == 0)
+        {
+            sum = tile[0] + tile[1] + tile[2] + tile[3];
+            if (p.parts == 1) { store(i, p.alpha * sum); }
+            else
+            {
+                partials[VKDNN_INDEX(part * p.count + i)] = sum;
+            }
+        }
+        return;
+    }
+    uint i = block * 128 + lane;
+    if (i >= p.count) { return; }
+    if (op == CONV_OP_DIRECT)
+    {
+        uint k = i / plane % p.k;
+        uint base = (i / plane / p.k * p.c + k / kg * p.fc) * area;
+        uint h0 = i % plane / p.ow * p.sh - p.ph, w0 = i % p.ow * p.sw - p.pw;
+        for (uint c = 0; c < p.fc; c++)
+        {
+            for (uint j = 0; j < kh * kw; j++)
+            {
+                uint h = h0 + j / kw * p.dh, w = w0 + j % kw * p.dw;
+                if (h < p.h && w < p.w)
+                {
+                    sum += float(a[VKDNN_INDEX(p.ao + base + c * area + h * p.w + w)]) * float(b[VKDNN_INDEX(p.bo + k * depth + c * kh * kw + j)]);
+                }
+            }
+        }
+    }
+    else
+    {
+        uint c = i / area % p.c;
+        uint base = (i / area / p.c * p.k + c / p.fc * kg) * plane;
+        uint h0 = i % area / p.w + p.ph, w0 = i % p.w + p.pw;
+        if (op == CONV_OP_DX_SPLIT || op == CONV_OP_DX_FOLD_STRIDED)
+        {
+            // Only taps of the same parity overlap this input pixel at stride two.
+            uint first = c / p.fc * kg * depth + c % p.fc * kh * kw;
+            for (uint u = 0; u < (kh + 1) / 2; ++u)
+            {
+                uint r = 2 * u + (h0 & 1u), h = h0 / 2 - u;
+                if (r >= kh || h >= p.oh) { continue; }
+                for (uint v = 0; v < (kw + 1) / 2; ++v)
+                {
+                    uint s = 2 * v + (w0 & 1u), w = w0 / 2 - v;
+                    if (s >= kw || w >= p.ow) { continue; }
+                    if (op == CONV_OP_DX_FOLD_STRIDED)
+                    {
+                        uint at = (i / area * kh * kw + r * kw + s) * plane + h * p.ow + w;
+                        sum += partials[VKDNN_INDEX(at)];
+                        continue;
+                    }
+                    for (uint k = 0; k < kg; ++k)
+                    {
+                        float filterValue = float(a[VKDNN_INDEX(p.ao + first + k * depth + r * kw + s)]);
+                        float gradient = float(b[VKDNN_INDEX(p.bo + base + k * plane + h * p.ow + w)]);
+                        sum += filterValue * gradient;
+                    }
+                }
+            }
+            store(i, p.alpha * sum);
+            return;
+        }
+        for (uint j = 0; j < kh * kw; j++)
+        {
+            uint h = h0 - j / kw * p.dh, w = w0 - j % kw * p.dw;
+            if (h > h0 || w > w0) { continue; }
+            if (p.sh == 2 && p.sw == 2)
+            {
+                if (((h | w) & 1u) != 0) { continue; }
+                h >>= 1;
+                w >>= 1;
+            }
+            else if (p.sh != 1 || p.sw != 1)
+            {
+                if (h % p.sh != 0 || w % p.sw != 0) { continue; }
+                h /= p.sh;
+                w /= p.sw;
+            }
+            if (h >= p.oh || w >= p.ow) { continue; }
+            if (op == CONV_OP_FOLD)
+            {
+                uint at = (i / area * kh * kw + j) * plane + h * p.ow + w;
+                sum += partials[VKDNN_INDEX(at)];
+                continue;
+            }
+            for (uint k = 0; k < kg; k++)
+            {
+                uint weight = (c / p.fc * kg + k) * depth + c % p.fc * kh * kw + j;
+                sum += float(a[VKDNN_INDEX(p.ao + weight)]) * float(b[VKDNN_INDEX(p.bo + base + k * plane + h * p.ow + w)]);
+            }
+        }
+    }
+    store(i, p.alpha * sum);
+}

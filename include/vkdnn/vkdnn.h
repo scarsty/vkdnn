@@ -608,6 +608,7 @@ VKDNN_API vkdnnStatus_t vkdnnApsBackwardEx(vkdnnHandle_t, vkdnnTensorView image,
 /* [N,1,T,D], even D; tables [positions,D/2]. Flags are 0 or 1.
  * Transpose rotates incoming gradients with the same position offset. */
 VKDNN_API vkdnnStatus_t vkdnnRopeEx(vkdnnHandle_t, vkdnnTensorView input, vkdnnTensorView output, const float* cosTable, const float* sinTable, int position, int interleaved, int transpose);
+VKDNN_API vkdnnStatus_t vkdnnRopeBFloat16(vkdnnHandle_t, vkdnnTensorView input, vkdnnTensorView output, const float* cosTable, const float* sinTable, int position, int interleaved, int transpose);
 typedef enum vkdnnBlockLayout
 {
     VKDNN_SPACE_TO_DEPTH = 0,
@@ -661,12 +662,18 @@ VKDNN_API vkdnnStatus_t vkdnnSpatialTfSamplerBackwardEx(vkdnnHandle_t, vkdnnTens
 VKDNN_API vkdnnStatus_t vkdnnWindowMaskEx(vkdnnHandle_t handle, vkdnnTensorView labels, vkdnnTensorView mask, float maskedValue);
 /* Dense FP32 NCHW, disjoint storage. One slope per channel or one shared slope.
  * Backward uses the slope at zero and accumulates beta times the destination. */
+/* BF16 activations and data gradients. Slopes and slope gradients are FP32. */
+VKDNN_API vkdnnStatus_t vkdnnPReluForwardBFloat16(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y);
+VKDNN_API vkdnnStatus_t vkdnnPReluBackwardDataBFloat16(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta);
+VKDNN_API vkdnnStatus_t vkdnnPReluBackwardSlopeBFloat16(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta);
 VKDNN_API vkdnnStatus_t vkdnnPReluForwardEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y);
 VKDNN_API vkdnnStatus_t vkdnnPReluBackwardDataEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta);
 VKDNN_API vkdnnStatus_t vkdnnPReluBackwardSlopeEx(vkdnnHandle_t, vkdnnTensorView x, vkdnnTensorView slope, vkdnnTensorView y, float beta);
 /* Bilinear resize uses half-pixel coordinates without antialiasing. */
 VKDNN_API vkdnnStatus_t vkdnnBilinearForwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded);
+VKDNN_API vkdnnStatus_t vkdnnBilinearForwardBFloat16(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded);
 VKDNN_API vkdnnStatus_t vkdnnBilinearBackwardEx(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded, float beta);
+VKDNN_API vkdnnStatus_t vkdnnBilinearBackwardBFloat16(vkdnnHandle_t, vkdnnTensorView image, vkdnnTensorView expanded, float beta);
 /* FP32 dense [B,C,H,W], boxes [B,1,R,4] (x1,y1,x2,y2), output [B*R,C,K,K].
  * One aligned sample per bin with CCCC CUDA boundary semantics. Backward adds
  * output.gradient into features.gradient; it does not clear it or differentiate boxes. */
@@ -675,11 +682,16 @@ VKDNN_API vkdnnStatus_t vkdnnRoiAlignBackwardEx(vkdnnHandle_t handle, vkdnnTenso
 /* FP32 [N,1,T,D]. Prepend broadcasts one shared D-vector. Either gradient
  * output of prepend backward may be null (but not both). */
 VKDNN_API vkdnnStatus_t vkdnnPrependTokenForwardEx(vkdnnHandle_t, vkdnnTensorView tokens, const float* cls, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnPrependTokenForwardBFloat16(vkdnnHandle_t, vkdnnTensorView tokens, const float* cls, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnPrependTokenBackwardEx(vkdnnHandle_t, vkdnnTensorView tokens, float* dcls, vkdnnTensorView output, float betaTokens, float betaCls);
+VKDNN_API vkdnnStatus_t vkdnnPrependTokenBackwardBFloat16(vkdnnHandle_t, vkdnnTensorView tokens, float* dcls, vkdnnTensorView output, float betaTokens, float betaCls);
 VKDNN_API vkdnnStatus_t vkdnnFirstTokenForwardEx(vkdnnHandle_t, vkdnnTensorView tokens, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnFirstTokenForwardBFloat16(vkdnnHandle_t, vkdnnTensorView tokens, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnFirstTokenBackwardEx(vkdnnHandle_t, vkdnnTensorView tokens, vkdnnTensorView output, float beta);
+VKDNN_API vkdnnStatus_t vkdnnFirstTokenBackwardBFloat16(vkdnnHandle_t, vkdnnTensorView tokens, vkdnnTensorView output, float beta);
 /* FP32 pow(input + bias, exponent); exact in-place is supported. */
 VKDNN_API vkdnnStatus_t vkdnnElementPowEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float exponent, float bias);
+VKDNN_API vkdnnStatus_t vkdnnElementPowBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float exponent, float bias);
 /* Row-major FP32 output[rows,cols] = input[rows,depth] * weight[depth,cols] + bias[cols].
  * All four device ranges must be disjoint. */
 /* Row-major BF16 input and weight, FP32 bias, accumulation and output. */
@@ -692,23 +704,33 @@ VKDNN_API vkdnnStatus_t vkdnnLinearForwardEx(vkdnnHandle_t handle, uint32_t rows
  * All ignored returns NaN loss and zero contribution. Out-of-range nonignored
  * labels give NaN loss and NaN gradients at those positions. */
 VKDNN_API vkdnnStatus_t vkdnnL1LossMeanForwardEx(vkdnnHandle_t handle, size_t count, const float* prediction, const float* target, float* loss);
+VKDNN_API vkdnnStatus_t vkdnnL1LossMeanForwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* prediction, const uint16_t* target, float* loss);
 VKDNN_API vkdnnStatus_t vkdnnIndexedCrossEntropyForwardEx(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, float* lossAndCount);
+VKDNN_API vkdnnStatus_t vkdnnIndexedCrossEntropyForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, float* lossAndCount);
 VKDNN_API vkdnnStatus_t vkdnnIndexedCrossEntropyBackwardEx(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, const float* lossAndCount, float scale, float beta);
+VKDNN_API vkdnnStatus_t vkdnnIndexedCrossEntropyBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView logits, const int32_t* labels, int32_t ignoreIndex, const float* lossAndCount, float scale, float beta);
 /* Symmetric reflection padding without repeating edge pixels.
  * Each padding width is half the difference in the corresponding view extent,
  * and must be smaller than that input extent. Active FP32 ranges must be disjoint.
  * Backward gathers output.gradient and adds beta times the old input.gradient. */
 VKDNN_API vkdnnStatus_t vkdnnReflectPadForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnReflectPadForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnReflectPadBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta);
+VKDNN_API vkdnnStatus_t vkdnnReflectPadBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta);
 /* Concatenate 2 to 32 disjoint dense FP32 NCHW views on the channel axis.
  * Forward uses data pointers. Backward splits output.gradient and adds beta
  * times the previous input gradients. All active ranges must be disjoint. */
+/* BF16 input, output and gradients. Nonzero beta uses FP32 accumulation. */
+VKDNN_API vkdnnStatus_t vkdnnConcatChannelsForwardBFloat16(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnConcatChannelsBackwardBFloat16(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output, float beta);
 VKDNN_API vkdnnStatus_t vkdnnConcatChannelsForwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnConcatChannelsBackwardEx(vkdnnHandle_t handle, int count, const vkdnnTensorView* inputs, vkdnnTensorView output, float beta);
 /* Dense, disjoint FP32 views. Blocks must tile the image. Patch output is
  * [N,1,tokens,C*block*block]; space-to-depth is [N,C*block*block,H/block,W/block]. */
 VKDNN_API vkdnnStatus_t vkdnnBlockLayoutForwardEx(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout);
+VKDNN_API vkdnnStatus_t vkdnnBlockLayoutForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout);
 VKDNN_API vkdnnStatus_t vkdnnBlockLayoutBackwardEx(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout, float beta);
+VKDNN_API vkdnnStatus_t vkdnnBlockLayoutBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView image, vkdnnTensorView packed, int block, vkdnnBlockLayout layout, float beta);
 /* Output W,H,C,N axes taken from input W,H,C,N numbered 0..3. Use the
  * inverse permutation and swapped views to transform gradients. */
 VKDNN_API vkdnnStatus_t vkdnnPermute4dEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int wAxis, int hAxis, int cAxis, int nAxis, float beta);
@@ -716,6 +738,7 @@ VKDNN_API vkdnnStatus_t vkdnnPermute4dEx(vkdnnHandle_t handle, vkdnnTensorView i
 /* Dense row-major FP32, rank 1..6. Host dimensions and output-to-input
  * axes are outermost first, with zero-based axes. Buffers cannot overlap.
  * y = permute(x) + beta * y. Use inverse axes and output dimensions for dx. */
+VKDNN_API vkdnnStatus_t vkdnnPermuteNdBFloat16(vkdnnHandle_t handle, int rank, const int* dimensions, const int* axes, const uint16_t* x, uint16_t* y, float beta);
 VKDNN_API vkdnnStatus_t vkdnnPermuteNdEx(vkdnnHandle_t handle, int rank, const int* dimensions, const int* axes, const float* x, float* y, float beta);
 
 /* Dense FP32/FP16/BF16 conversion, rounding to nearest even when narrowing.
@@ -726,10 +749,12 @@ VKDNN_API vkdnnStatus_t vkdnnConvertDataEx(vkdnnHandle_t handle, size_t count, c
  * binary=1: -scale * (target*log(prediction+bias) + (1-target)*log(1-prediction+bias)).
  * No clipping or zero-target masking. Output may exactly alias either input. */
 VKDNN_API vkdnnStatus_t vkdnnCrossEntropyForwardEx(vkdnnHandle_t handle, size_t count, const float* prediction, const float* target, float* output, float bias, float scale, int binary);
+VKDNN_API vkdnnStatus_t vkdnnCrossEntropyForwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* prediction, const uint16_t* target, uint16_t* output, float bias, float scale, int binary);
 
 /* CCCC indexing extensions. All views are dense FP32; written ranges must not overlap any input. */
 /* In-place [N,1,Q,K] replacement where k - q > positionOffset. */
 VKDNN_API vkdnnStatus_t vkdnnCausalMaskEx(vkdnnHandle_t handle, vkdnnTensorView scores, int positionOffset, float maskedValue);
+VKDNN_API vkdnnStatus_t vkdnnCausalMaskBFloat16(vkdnnHandle_t handle, vkdnnTensorView scores, int positionOffset, float maskedValue);
 /* IDs [N,1,1,T], weights [V,1,1,D], output [N,1,T,D]. IDs truncate toward zero;
  * invalid indices yield zero output and contribute no gradient. Duplicate IDs add to the same
  * row in unspecified order. Backward clears all weight gradients unless accumulate is nonzero. */
@@ -738,7 +763,9 @@ VKDNN_API vkdnnStatus_t vkdnnEmbeddingBackwardEx(vkdnnHandle_t handle, vkdnnTens
 /* Tile repeats every NCHW axis by the indicated integer ratio of the view sizes.
  * Backward sums copies, adding to the existing gradient only if accumulate is nonzero. */
 VKDNN_API vkdnnStatus_t vkdnnTileForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnTileForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnTileBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int accumulate);
+VKDNN_API vkdnnStatus_t vkdnnTileBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, int accumulate);
 /* One dispatch per branch. The device IDs are integral FP32 values, one per batch sample.
  * Forward leaves unmatched samples untouched. Backward scales all prior branch gradients by beta
  * and adds the output gradient to matched samples. beta=0 ignores prior gradients. */
@@ -767,7 +794,9 @@ VKDNN_API vkdnnStatus_t vkdnnRouteSelectPairEx(vkdnnHandle_t handle, vkdnnTensor
 /* Nearest upsampling repeats each element over a rectangular spatial block; N and C are unchanged.
  * Backward sums each block and adds beta times the prior input gradient (ignored for beta=0). */
 VKDNN_API vkdnnStatus_t vkdnnNearestUpsampleForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
+VKDNN_API vkdnnStatus_t vkdnnNearestUpsampleForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnNearestUpsampleBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta);
+VKDNN_API vkdnnStatus_t vkdnnNearestUpsampleBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output, float beta);
 
 VKDNN_API vkdnnStatus_t vkdnnActivationForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
     vkdnnActivationKind activation, float alpha, float beta);
@@ -896,6 +925,30 @@ VKDNN_API vkdnnStatus_t vkdnnSdpaRangeBackwardEx(vkdnnHandle_t h, const vkdnnSdp
 /* BF16 tensor data and activation gradients. Embedding IDs, accumulated
  * weight gradients, normalization parameters/statistics and AdamW master
  * parameters and moments stay FP32. AdamW takes a BF16 gradient. */
+/* Direct BF16 training operations. Tensor storage is BF16, reductions use FP32.
+ * Norm and nonfinite flag are device scalars. Buffers must be disjoint. */
+VKDNN_API vkdnnStatus_t vkdnnAddBroadcastBackwardBFloat16(vkdnnHandle_t h, int batch, int channels, int width, int inner, const uint16_t* dy, uint16_t* dx, uint16_t* db);
+VKDNN_API vkdnnStatus_t vkdnnReduceAxisBFloat16(vkdnnHandle_t h, vkdnnReduceTensorOp_t op, int outer, int width, int inner, const uint16_t* x, uint16_t* y);
+VKDNN_API vkdnnStatus_t vkdnnClipGradNormBFloat16(vkdnnHandle_t h, size_t count, uint16_t* g, const float* norm, float limit);
+VKDNN_API vkdnnStatus_t vkdnnUnscaleCheckBFloat16(vkdnnHandle_t h, size_t count, uint16_t* g, float inverse, int32_t* flag);
+VKDNN_API vkdnnStatus_t vkdnnAccumulateGradBFloat16(vkdnnHandle_t h, size_t count, const uint16_t* x, uint16_t* y, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnSwiGLUForwardBFloat16(vkdnnHandle_t h, int count, const uint16_t* pairs, uint16_t* output);
+VKDNN_API vkdnnStatus_t vkdnnSwiGLUBackwardBFloat16(vkdnnHandle_t h, int count, const uint16_t* pairs, const uint16_t* dy, uint16_t* dPairs);
+
+/* The gradient and update contain BF16 elements. Both Adam moments remain FP32. */
+VKDNN_API vkdnnStatus_t vkdnnAdamUpdateBFloat16(vkdnnHandle_t h, vkdnnTensorView gradient, vkdnnTensorView firstMoment,
+    vkdnnTensorView secondMoment, vkdnnTensorView update, float b1, float b2, float eps, float step);
+/* BF16 expert activations, gate weights and gradients. Maps are int32.
+ * Balance loss and its scratch space remain FP32. Use MoePlanEx for integer routing. */
+VKDNN_API vkdnnStatus_t vkdnnMoeReorderBFloat16(vkdnnHandle_t h, int t, int k, int width, int divisor, const int32_t* map, const uint16_t* x, uint16_t* y, float beta);
+VKDNN_API vkdnnStatus_t vkdnnMoeDispatchBackwardBFloat16(vkdnnHandle_t h, int t, int k, int width, const int32_t* map, const uint16_t* x, uint16_t* y, float beta);
+VKDNN_API vkdnnStatus_t vkdnnMoeGateForwardBFloat16(vkdnnHandle_t h, int tokens, int experts, int k, const uint16_t* x, const int32_t* ids, uint16_t* weights);
+VKDNN_API vkdnnStatus_t vkdnnMoeGateBackwardBFloat16(vkdnnHandle_t h, int tokens, int experts, int k, const uint16_t* weights, const int32_t* ids, const uint16_t* dy, uint16_t* dx, float beta);
+VKDNN_API vkdnnStatus_t vkdnnMoeCombineForwardBFloat16(vkdnnHandle_t h, int tokens, int k, int width, const uint16_t* x, const uint16_t* weights, const uint16_t* shared, uint16_t* y);
+VKDNN_API vkdnnStatus_t vkdnnMoeCombineBackwardBFloat16(vkdnnHandle_t h, int tokens, int k, int width, const uint16_t* x, const uint16_t* weights, const uint16_t* dy, uint16_t* dx, uint16_t* dw, uint16_t* ds, float beta);
+VKDNN_API vkdnnStatus_t vkdnnMoeBalanceLossBFloat16(vkdnnHandle_t h, int tokens, int experts, int k, const uint16_t* logits, const int32_t* offsets, float coefficient, float* scratch, float* loss, uint16_t* dx, float beta);
+VKDNN_API vkdnnStatus_t vkdnnSelectBlocksBFloat16(vkdnnHandle_t h, int rows, int blocks, int k, const uint16_t* scores, int32_t* indices);
+
 VKDNN_API vkdnnStatus_t vkdnnAdamWUpdateBFloat16(vkdnnHandle_t h, size_t count, const uint16_t* g, float* w, float* m, float* v, float lr, float b1, float b2, float eps, float decay, uint64_t step);
 VKDNN_API vkdnnStatus_t vkdnnEmbeddingForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output);
 VKDNN_API vkdnnStatus_t vkdnnEmbeddingBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView ids, vkdnnTensorView weights, vkdnnTensorView output, int accumulate);
@@ -959,6 +1012,24 @@ VKDNN_API vkdnnStatus_t vkdnnReparamForwardEx(vkdnnHandle_t handle, size_t count
     const float* noise, float* output);
 VKDNN_API vkdnnStatus_t vkdnnReparamBackwardEx(vkdnnHandle_t handle, size_t count, const float* logVariance, const float* noise, const float* dy,
     float* dMean, float* dLogVariance, float alphaMean, float alphaLogVariance);
+
+/* Same formulas, overlap rules and element counts as the flat Ex operations above.
+ * BF16 storage with FP32 arithmetic and FP32 running squares. Requires 16-bit storage enabled on the device. */
+VKDNN_API vkdnnStatus_t vkdnnSignBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* a, uint16_t* output, float magnitude, float threshold);
+VKDNN_API vkdnnStatus_t vkdnnElementDivBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* a, const uint16_t* b, uint16_t* output, float biasA, float biasB, float scale);
+VKDNN_API vkdnnStatus_t vkdnnAddNumberBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* a, uint16_t* output, float number, float scale);
+VKDNN_API vkdnnStatus_t vkdnnMatrixMaxBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* a, const uint16_t* b, uint16_t* output);
+VKDNN_API vkdnnStatus_t vkdnnMatrixMaxBackwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* a, const uint16_t* output, const uint16_t* dy,
+    uint16_t* da, uint16_t* db, float betaA, float betaB, float alpha);
+VKDNN_API vkdnnStatus_t vkdnnZeroLimitBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* a, const uint16_t* b, uint16_t* output, float threshold);
+VKDNN_API vkdnnStatus_t vkdnnL1LossBackwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* prediction, const uint16_t* target, uint16_t* gradient, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnKlLvBackwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* logVariance, uint16_t* gradient, float alpha, float beta);
+VKDNN_API vkdnnStatus_t vkdnnAdaDeltaUpdateBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* gradient, float* meanGradientSquared, float* meanUpdateSquared,
+    uint16_t* update, float rho, float epsilon);
+VKDNN_API vkdnnStatus_t vkdnnRmsPropUpdateBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* gradient, float* meanGradientSquared, uint16_t* update, float rho, float epsilon);
+VKDNN_API vkdnnStatus_t vkdnnReparamForwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* mean, const uint16_t* logVariance, const uint16_t* noise, uint16_t* output);
+VKDNN_API vkdnnStatus_t vkdnnReparamBackwardBFloat16(vkdnnHandle_t handle, size_t count, const uint16_t* logVariance, const uint16_t* noise, const uint16_t* dy,
+    uint16_t* dMean, uint16_t* dLogVariance, float alphaMean, float alphaLogVariance);
 
 VKDNN_API vkdnnStatus_t vkdnnConvolutionForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView weights,
     vkdnnTensorView output, int strideH, int strideW, int padH, int padW, float alpha, float beta, vkdnnConvolutionFwdAlgo_t algorithm);
@@ -1050,7 +1121,11 @@ VKDNN_API vkdnnStatus_t vkdnnMoeBackward(vkdnnHandle_t handle, vkdnnMoeKind kind
  * beta applied once; partial overlaps and output/input overlap are unsupported.
  * Keep device storage live until completion. No index derivative. */
 VKDNN_API vkdnnStatus_t vkdnnLocalAttentionForward(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView indices, vkdnnTensorView bias, vkdnnTensorView y, int heads, void* workspace, size_t bytes);
+/* BF16 Q/K/V, output and their gradients. FP32 indices, bias and bias gradient.
+ * Backward additionally needs tokens * width FP32 scratch elements for scatter. */
+VKDNN_API vkdnnStatus_t vkdnnLocalAttentionForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView indices, vkdnnTensorView bias, vkdnnTensorView y, int heads, void* workspace, size_t bytes);
 VKDNN_API vkdnnStatus_t vkdnnLocalAttentionBackward(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView indices, vkdnnTensorView bias, vkdnnTensorView y, int heads, float betaQ, float betaK, float betaV, float betaBias, void* workspace, size_t bytes);
+VKDNN_API vkdnnStatus_t vkdnnLocalAttentionBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView q, vkdnnTensorView k, vkdnnTensorView v, vkdnnTensorView indices, vkdnnTensorView bias, vkdnnTensorView y, int heads, float betaQ, float betaK, float betaV, float betaBias, void* workspace, size_t bytes);
 
 /* Synchronous FP32 index of maximum magnitude. x is an aligned runtime view;
  * result is a HOST pointer and receives a one-based logical index (not a byte
@@ -1064,6 +1139,7 @@ VKDNN_API vkblasStatus_t vkblasIsamax(vkblasHandle_t handle, int n, const float*
  * x and y are aligned runtime views on the handle device. Exact in-place is
  * supported; partial overlap is not. Completion follows vkSetExecutionMode. */
 VKDNN_API vkdnnStatus_t vkdnnAbsMaxForwardEx(vkdnnHandle_t handle, int rows, int columns, const float* x, float* y);
+VKDNN_API vkdnnStatus_t vkdnnAbsMaxForwardBFloat16(vkdnnHandle_t handle, int rows, int columns, const uint16_t* x, uint16_t* y);
 
 /* All training primitives here use dense FP32 NCHW. Device ranges must be
  * disjoint except for exact in-place Dropout. SPATIAL_PERSISTENT has the same
@@ -1101,7 +1177,11 @@ VKDNN_API vkdnnStatus_t vkdnnBatchNormalizationBackward(vkdnnHandle_t handle, vk
  * input.gradient and the C-element dscale/dbias. Preserve input for backward. */
 VKDNN_API vkdnnStatus_t vkdnnGroupNormForwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
     int groups, float epsilon, const float* scale, const float* bias, float* saveMean, float* saveInvStd);
+VKDNN_API vkdnnStatus_t vkdnnGroupNormForwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    int groups, float epsilon, const float* scale, const float* bias, float* saveMean, float* saveInvStd);
 VKDNN_API vkdnnStatus_t vkdnnGroupNormBackwardEx(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
+    int groups, const float* scale, const float* saveMean, const float* saveInvStd, float* dscale, float* dbias);
+VKDNN_API vkdnnStatus_t vkdnnGroupNormBackwardBFloat16(vkdnnHandle_t handle, vkdnnTensorView input, vkdnnTensorView output,
     int groups, const float* scale, const float* saveMean, const float* saveInvStd, float* dscale, float* dbias);
 
 typedef struct vkdnnLRNStruct* vkdnnLRNDescriptor_t;

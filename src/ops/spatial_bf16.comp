@@ -1,0 +1,131 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint op = SPATIAL_ROPE_FORWARD;
+layout(constant_id = 1) const uint width = 1;
+layout(constant_id = 2) const uint height = 1;
+layout(binding = 0, std430) readonly buffer Input { uint16_t src[]; };
+layout(binding = 1, std430) buffer Output { uint16_t dst[]; };
+layout(binding = 2, std430) buffer Table { float tab[]; };
+layout(binding = 3, std430) readonly buffer Sine { float sn[]; };
+layout(push_constant) uniform Params
+{
+    uint operation, count, w, h, c, n, position, interleaved, offsets[4];
+    float beta, betaCls, epsilon;
+}
+p;
+float loadAt(uint i) { return uintBitsToFloat(uint(src[VKDNN_INDEX(p.offsets[0] + i)]) << 16); }
+void storeAt(uint i, float value)
+{
+    uint j = p.offsets[1] + i;
+    if (p.beta != 0) { value += p.beta * uintBitsToFloat(uint(dst[VKDNN_INDEX(j)]) << 16); }
+    dst[VKDNN_INDEX(j)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x);
+}
+uint reflectPos(uint x, uint pad, uint size)
+{
+    uint a = uint(abs(int(x) - int(pad)));
+    return a < size ? a : (size - 1) * 2 - a;
+}
+float coordinate(uint pos, uint extent, uint outSize)
+{
+    return clamp((float(pos) + 0.5) * (float(extent) / float(outSize)) - 0.5, 0.0, float(extent - 1));
+}
+void main()
+{
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 128 + gl_LocalInvocationIndex;
+    if (i >= p.count) { return; }
+    if (op == SPATIAL_ROPE_FORWARD || op == SPATIAL_ROPE_BACKWARD)
+    {
+        uint row = i / (width / 2), col = i % (width / 2);
+        uint at = (row % height + p.position) * (width / 2) + col;
+        uint left = row * width + col, right = left + width / 2;
+        if (p.interleaved != 0)
+        {
+            left = i * 2;
+            right = left + 1;
+        }
+        float cs = tab[VKDNN_INDEX(p.offsets[2] + at)], s = sn[VKDNN_INDEX(p.offsets[3] + at)];
+        if (op == SPATIAL_ROPE_BACKWARD) { s = -s; }
+        float a = loadAt(left), b = loadAt(right);
+        storeAt(left, a * cs - b * s);
+        storeAt(right, a * s + b * cs);
+        return;
+    }
+    if (op >= SPATIAL_PREPEND_TOKEN_FORWARD && op <= SPATIAL_FIRST_TOKEN_BACKWARD)
+    {
+        uint row = i / width, col = i % width;
+        if (op == SPATIAL_FIRST_TOKEN_FORWARD) { storeAt(i, loadAt(row * height * width + col)); }
+        if (op == SPATIAL_FIRST_TOKEN_BACKWARD) { storeAt(i, row % height == 0 ? loadAt(row / height * width + col) : 0); }
+        if (op == SPATIAL_PREPEND_TOKEN_FORWARD)
+        {
+            if (row % (height + 1) == 0) { storeAt(i, tab[VKDNN_INDEX(p.offsets[2] + col)]); }
+            else
+            {
+                storeAt(i, loadAt((row - row / (height + 1) - 1) * width + col));
+            }
+        }
+        if (op == SPATIAL_PREPEND_TOKEN_BACKWARD)
+        {
+            if (p.position != 0) { storeAt(i, loadAt((row + row / height + 1) * width + col)); }
+            if (p.interleaved != 0 && row == 0)
+            {
+                uint at = p.offsets[2] + col;
+                float sum = 0;
+                for (uint b = 0; b < p.n; ++b) { sum += loadAt(b * (height + 1) * width + col); }
+                if (p.betaCls != 0) { sum += p.betaCls * tab[VKDNN_INDEX(at)]; }
+                tab[VKDNN_INDEX(at)] = sum;
+            }
+        }
+        return;
+    }
+    bool back = op == SPATIAL_REFLECT_PAD_BACKWARD || op == SPATIAL_BILINEAR_BACKWARD;
+    uint w = back ? width : p.c, h = back ? height : p.n;
+    uint x = i % w, y = i / w % h, plane = i / (w * h);
+    if (op == SPATIAL_REFLECT_PAD_FORWARD || op == SPATIAL_REFLECT_PAD_BACKWARD)
+    {
+        uint px = (p.c - width) / 2, py = (p.n - height) / 2;
+        if (!back)
+        {
+            storeAt(i, loadAt((plane * height + reflectPos(y, py, height)) * width + reflectPos(x, px, width)));
+            return;
+        }
+        uint xs[3] = uint[3](px + x, px - x, px + 2 * (width - 1) - x);
+        uint ys[3] = uint[3](py + y, py - y, py + 2 * (height - 1) - y);
+        float sum = 0;
+        for (uint v = 0; v < 3; ++v)
+        {
+            if (ys[v] >= p.n || (v > 0 && ys[v] == ys[0])) { continue; }
+            for (uint u = 0; u < 3; ++u)
+            {
+                if (xs[u] < p.c && (u == 0 || xs[u] != xs[0])) { sum += loadAt((plane * p.n + ys[v]) * p.c + xs[u]); }
+            }
+        }
+        storeAt(i, sum);
+        return;
+    }
+    if (!back)
+    {
+        float u = coordinate(x, width, p.c), v = coordinate(y, height, p.n);
+        uint l = uint(u), r = min(l + 1, width - 1);
+        uint top = (plane * height + uint(v)) * width, bottom = (plane * height + min(uint(v) + 1, height - 1)) * width;
+        storeAt(i, mix(mix(loadAt(top + l), loadAt(top + r), fract(u)), mix(loadAt(bottom + l), loadAt(bottom + r), fract(u)), fract(v)));
+        return;
+    }
+    vec2 scale = vec2(p.c, p.n) / vec2(width, height);
+    uvec2 first = uvec2(max(vec2(0), floor((vec2(x, y) - 0.5) * scale - 0.5)));
+    uvec2 last = uvec2(min(vec2(p.c, p.n), ceil((vec2(x, y) + 1.5) * scale - 0.5)));
+    float sum = 0;
+    for (uint v = first.y; v < last.y; ++v)
+    {
+        float wy = max(0.0, 1.0 - abs(coordinate(v, height, p.n) - float(y)));
+        for (uint u = first.x; u < last.x; ++u)
+        {
+            float wx = max(0.0, 1.0 - abs(coordinate(u, width, p.c) - float(x)));
+            if (wx * wy > 0) { sum += wx * wy * loadAt((plane * p.n + v) * p.c + u); }
+        }
+    }
+    storeAt(i, sum);
+}

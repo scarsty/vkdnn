@@ -12,11 +12,19 @@ static constexpr vkdnn::ShaderBinary absMaxSpirv[] = { absMaxSpirv32, absMaxSpir
 
 namespace vkdnn
 {
-vkdnnError_t absMaxDispatch(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const AbsMaxParams& params)
+vkdnnError_t absMaxDispatch(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t y, const AbsMaxParams& params, bool bf16)
 {
     vkdnnMemory_t buffers[] = { x, y };
     const uint32_t groupsX = std::min(params.columns, context->properties.limits.maxComputeWorkGroupCount[0]);
-    return dispatchBuffers(context, buffers, 2, absMaxSpirv, &params, sizeof(params), groupsX,
+    if (bf16 && !context->bf16CooperativeSupported) { return vkdnnErrorNotSupported; }
+    static constexpr uint32_t bf32[] =
+#include "absmax_bf16_spv.inc"
+        ;
+    static constexpr uint32_t bf64[] =
+#include "absmax_bf16_index64_spv.inc"
+        ;
+    static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
+    return dispatchBuffers(context, buffers, 2, bf16 ? narrow : absMaxSpirv, &params, sizeof(params), groupsX,
         (params.columns - 1) / groupsX + 1);
 }
 

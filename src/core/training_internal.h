@@ -1,7 +1,7 @@
 #pragma once
 
-#include "vkdnn/vkdnn.h"
 #include "../ops/shader_constants.h"
+#include "vkdnn/vkdnn.h"
 
 namespace vkdnn
 {
@@ -32,5 +32,5 @@ struct Argument
     uint32_t elements = 0;
 };
 
-vkdnnError_t run(int device, Params params, const Argument (&args)[8], bool packedDropout = false);
+vkdnnError_t run(int device, Params params, const Argument (&args)[8], bool bf16Storage = false);
 }    //namespace vkdnn

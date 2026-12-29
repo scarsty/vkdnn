@@ -1,10 +1,18 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef BF16_STORAGE
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#endif
 #include "indexing.glsl"
 #include "shader_constants.h"
 
 layout(local_size_x = 128) in;
-#ifdef CROSS_ENTROPY_ALIGNED
+#ifdef BF16_STORAGE
+layout(binding = 0, std430) readonly buffer Prediction { uint16_t prediction[]; };
+layout(binding = 1, std430) readonly buffer Target { uint16_t target[]; };
+layout(binding = 2, std430) writeonly buffer Output { uint16_t outputValue[]; };
+#elif defined(CROSS_ENTROPY_ALIGNED)
 layout(set = 0, binding = 0, std430) readonly buffer Prediction { vec4 prediction[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Target { vec4 target[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Output { vec4 outputValue[]; };
@@ -119,6 +127,12 @@ void main()
     if (group > (p.count - 1u) / 128u) { return; }
     const uint i = group * 128u + gl_LocalInvocationID.x;
     if (i >= p.count) { return; }
+#ifdef BF16_STORAGE
+    float x = uintBitsToFloat(uint(prediction[VKDNN_INDEX(p.predictionOffset + i)]) << 16);
+    float y = uintBitsToFloat(uint(target[VKDNN_INDEX(p.targetOffset + i)]) << 16);
+    float loss = p.binary != 0 ? binaryCrossEntropy(x, y) : crossEntropy(x, y);
+    outputValue[VKDNN_INDEX(p.outputOffset + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(loss))).x);
+#else
     const float x = prediction[VKDNN_INDEX(p.predictionOffset + i)];
     const float y = target[VKDNN_INDEX(p.targetOffset + i)];
     if (p.binary != 0u) { outputValue[VKDNN_INDEX(p.outputOffset + i)] = binaryCrossEntropy(x, y); }
@@ -126,5 +140,6 @@ void main()
     {
         outputValue[VKDNN_INDEX(p.outputOffset + i)] = crossEntropy(x, y);
     }
+#endif
 #endif
 }

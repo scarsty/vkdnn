@@ -1,10 +1,26 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef BF16_STORAGE
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#endif
 #include "indexing.glsl"
 #include "shader_constants.h"
 layout(local_size_x = 128) in;
+#ifdef BF16_STORAGE
+layout(binding = 0, std430) readonly buffer Values { uint16_t x[]; };
+layout(binding = 1, std430) readonly buffer L1Target { uint16_t l1[]; };
+layout(binding = 2, std430) buffer Gradient { uint16_t grad[]; };
+float loadValue(uint i) { return uintBitsToFloat(uint(x[VKDNN_INDEX(i)]) << 16); }
+float loadTarget(uint i) { return uintBitsToFloat(uint(l1[VKDNN_INDEX(i)]) << 16); }
+#else
 layout(binding = 0, std430) readonly buffer Values { float x[]; };
+float loadValue(uint i) { return x[VKDNN_INDEX(i)]; }
+#endif
 layout(binding = 1, std430) readonly buffer Targets { uint target[]; };
+#ifndef BF16_STORAGE
+float loadTarget(uint i) { return uintBitsToFloat(target[VKDNN_INDEX(i)]); }
+#endif
 layout(binding = 2, std430) buffer Output { float y[]; };
 layout(binding = 3, std430) buffer Workspace { float temp[]; };
 layout(push_constant) uniform Params
@@ -33,11 +49,17 @@ vec2 sumGroup(vec2 value, uint lane)
 }
 void gradient(uint index, float value)
 {
+#ifdef BF16_STORAGE
+    uint i = p.off[2] + index;
+    if (p.beta != 0) { value += p.beta * uintBitsToFloat(uint(grad[VKDNN_INDEX(i)]) << 16); }
+    grad[VKDNN_INDEX(i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x);
+#else
     if (p.beta != 0)
     {
         value += p.beta * y[VKDNN_INDEX(p.off[2] + index)];
     }
     y[VKDNN_INDEX(p.off[2] + index)] = value;
+#endif
 }
 void main()
 {
@@ -75,7 +97,7 @@ void main()
         uint stride = gl_NumWorkGroups.x * 128;
         for (uint i = group * 128 + lane; i < p.count;)
         {
-            sum.x += abs(x[VKDNN_INDEX(p.off[0] + i)] - uintBitsToFloat(target[VKDNN_INDEX(p.off[1] + i)]));
+            sum.x += abs(loadValue(p.off[0] + i) - loadTarget(p.off[1] + i));
             if (stride >= p.count - i)
             {
                 break;
@@ -113,7 +135,7 @@ void main()
             float peak = uintBitsToFloat(0xff800000u);
             for (uint j = first; j < p.c; j += inc)
             {
-                peak = max(peak, x[VKDNN_INDEX(p.off[0] + base + j * p.w)]);
+                peak = max(peak, loadValue(p.off[0] + base + j * p.w));
             }
             if (mode == LOSS_INDEXED_CHANNEL_REDUCTION)
             {
@@ -133,7 +155,7 @@ void main()
             float total = 0;
             for (uint j = first; j < p.c; j += inc)
             {
-                total += exp(x[VKDNN_INDEX(p.off[0] + base + j * p.w)] - peak);
+                total += exp(loadValue(p.off[0] + base + j * p.w) - peak);
             }
             if (mode == LOSS_INDEXED_CHANNEL_REDUCTION)
             {
@@ -147,7 +169,7 @@ void main()
                     float v = 0;
                     if (!ignore)
                     {
-                        v = label < p.c ? (exp(x[VKDNN_INDEX(p.off[0] + i)] - peak) / total - float(j == label)) * factor : uintBitsToFloat(0x7fc00000u);
+                        v = label < p.c ? (exp(loadValue(p.off[0] + i) - peak) / total - float(j == label)) * factor : uintBitsToFloat(0x7fc00000u);
                     }
                     gradient(i, v);
                 }
@@ -157,7 +179,7 @@ void main()
                 float loss = uintBitsToFloat(0x7fc00000u);
                 if (label < p.c)
                 {
-                    loss = (peak - x[VKDNN_INDEX(p.off[0] + base + label * p.w)]) + log(total);
+                    loss = (peak - loadValue(p.off[0] + base + label * p.w)) + log(total);
                 }
                 sum += vec2(loss, 1);
             }

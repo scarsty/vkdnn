@@ -1,0 +1,108 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint op = INDEX_MASK;
+layout(constant_id = 1) const uint width = 1;
+layout(constant_id = 2) const uint height = 1;
+layout(binding = 0, std430) readonly buffer Input { uint16_t src[]; };
+layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
+layout(binding = 2, std430) buffer Output { uint16_t dst[]; };
+layout(binding = 0, std430) readonly buffer PackedInput { uvec4 packedSrc[]; };
+layout(binding = 2, std430) writeonly buffer PackedOutput { uvec4 packedDst[]; };
+layout(binding = 2, std430) writeonly buffer Pairs { uint pairs[]; };
+layout(push_constant) uniform Params
+{
+    uint operation, count, srcOffset, idsOffset, dstOffset;
+    uint iw, ih, ic, batch, ow, oh, oc, ob;
+    int argument;
+    float value;
+}
+p;
+float readInput(uint i) { return uintBitsToFloat(uint(src[VKDNN_INDEX(p.srcOffset + i)]) << 16); }
+uint encode(float value) { return narrowBf16(uvec4(floatBitsToUint(value))).x; }
+void main()
+{
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (group > (p.count - 1) / 128) { return; }
+    uint i = group * 128 + gl_LocalInvocationIndex;
+    if (i >= p.count) { return; }
+    uint j = p.dstOffset + i;
+    if (op == INDEX_MASK)
+    {
+        if (int(i % width) - int(i / width % height) > p.argument) { dst[VKDNN_INDEX(j)] = uint16_t(encode(p.value)); }
+        return;
+    }
+    if (op == INDEX_EMBED_FORWARD)
+    {
+        // Embedding uses the second specialization dimension for elements per load.
+        if (i >= p.count / height) { return; }
+        float id = ids[VKDNN_INDEX(p.idsOffset + i / (width / height))];
+        uint row = p.batch;
+        if (id > -1 && id < 2147483648.0) { row = uint(int(id)); }
+        if (height == 8)
+        {
+            uvec4 block = uvec4(0);
+            if (row < p.batch) { block = packedSrc[VKDNN_INDEX(p.srcOffset / 8 + row * (width / 8) + i % (width / 8))]; }
+            packedDst[VKDNN_INDEX(p.dstOffset / 8 + i)] = block;
+            return;
+        }
+        uint bits = 0;
+        if (row < p.batch) { bits = uint(src[VKDNN_INDEX(p.srcOffset + row * width + i % width)]); }
+        dst[VKDNN_INDEX(j)] = uint16_t(bits);
+        return;
+    }
+    uint sx = p.ow / width, sy = p.oh / height;
+    if (op == INDEX_NEAREST_FORWARD && sx == 2 && sy == 2 && p.dstOffset % 2 == 0)
+    {
+        if (i >= p.count / 4) { return; }
+        uint bits = uint(src[VKDNN_INDEX(p.srcOffset + i)]);
+        uint at = p.dstOffset / 2 + i + (i / width) * width;
+        pairs[VKDNN_INDEX(at)] = bits | (bits << 16);
+        pairs[VKDNN_INDEX(at + width)] = bits | (bits << 16);
+        return;
+    }
+    if (op == INDEX_NEAREST_FORWARD || op == INDEX_TILE_FORWARD)
+    {
+        uint x = i % p.ow, y = i / p.ow % p.oh, plane = i / (p.ow * p.oh);
+        uint at;
+        if (op == INDEX_NEAREST_FORWARD) { at = (plane * height + y / sy) * width + x / sx; }
+        else
+        {
+            at = ((plane / p.oc % p.batch * p.ic + plane % p.oc % p.ic) * height + y % height) * width + x % width;
+        }
+        dst[VKDNN_INDEX(j)] = src[VKDNN_INDEX(p.srcOffset + at)];
+        return;
+    }
+    uint x = i % width, y = i / width % height, plane = i / (width * height);
+    float sum = 0;
+    if (op == INDEX_NEAREST_BACKWARD)
+    {
+        uint base = (plane * p.oh + y * sy) * p.ow + x * sx;
+        for (uint h = 0; h < sy; ++h)
+        {
+            for (uint w = 0; w < sx; ++w) { sum += readInput(base + h * p.ow + w); }
+        }
+    }
+    else
+    {
+        for (uint n = 0; n < p.ob / p.batch; ++n)
+        {
+            for (uint c = 0; c < p.oc / p.ic; ++c)
+            {
+                for (uint h = 0; h < sy; ++h)
+                {
+                    for (uint w = 0; w < sx; ++w)
+                    {
+                        uint nc = (plane / p.ic + n * p.batch) * p.oc + plane % p.ic + c * p.ic;
+                        sum += readInput(((nc * p.oh + y + h * height) * p.ow + x + w * width));
+                    }
+                }
+            }
+        }
+    }
+    if (p.value != 0) { sum += p.value * uintBitsToFloat(uint(dst[VKDNN_INDEX(j)]) << 16); }
+    dst[VKDNN_INDEX(j)] = uint16_t(encode(sum));
+}

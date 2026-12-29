@@ -5,6 +5,9 @@
 layout(local_size_x = 256) in;
 layout(binding = 0) readonly buffer Partial { float partial[]; };
 layout(binding = 1) buffer MatrixC { float c[]; };
+#ifdef VKDNN_BF16_BIAS
+layout(binding = 2) readonly buffer Bias { float bias[]; };
+#endif
 layout(push_constant) uniform Parameters
 {
     uint m, n, k, lda, ldb, ldc, mode, parts;
@@ -95,6 +98,9 @@ void main()
             if (row >= p.m) { return; }
             uint dst = p.cOffset + row + pos / p.lda * p.ldc;
             float result = p.alpha * dot(a + b, vec4(1));
+#ifdef VKDNN_BF16_BIAS
+            result += bias[VKDNN_INDEX(p.bOffset + row)];
+#endif
             if (p.beta != 0) { result += p.beta * c[VKDNN_INDEX(dst)]; }
             c[VKDNN_INDEX(dst)] = result;
         }

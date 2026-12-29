@@ -67,6 +67,81 @@ constexpr uint32_t tiledRoute(TrainingStep op)
     }
 }
 
+vkdnnError_t dispatchShortAttentionBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p)
+{
+    if (!context->bf16CooperativeSupported || !context->softmaxSubgroupSupported || deviceVendorFromId(context->properties.vendorID) != DeviceVendor::Nvidia) { return vkdnnErrorNotSupported; }
+    static constexpr uint32_t bf32[] =
+#include "attention_short_bf16_spv.inc"
+        ;
+    static constexpr uint32_t bf64[] =
+#include "attention_short_bf16_index64_spv.inc"
+        ;
+    static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
+
+    const uint32_t gx = std::min(p.rows, context->properties.limits.maxComputeWorkGroupCount[0]);
+    return dispatchBuffers(context, buffers, 5, narrow, &p, sizeof(p), gx, (p.rows - 1) / gx + 1, p.width, nullptr, p.inner);
+}
+vkdnnError_t dispatchExpertBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p)
+{
+    if (!context->bf16WorkgroupDepth || context->properties.limits.maxComputeSharedMemorySize < 64 * 64 * sizeof(float)) { return vkdnnErrorNotSupported; }
+    static constexpr uint32_t bf32[] =
+#include "expert_linear_bf16_spv.inc"
+        ;
+    static constexpr uint32_t bf64[] =
+#include "expert_linear_bf16_index64_spv.inc"
+        ;
+    static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
+
+    const bool dw = p.op == TrainingStep::expertDW;
+    const uint32_t columns = p.op == TrainingStep::expertLinear ? p.width : p.inner;
+    const uint32_t groups = dw ? p.groupSize * (p.width / 64) : p.rows / 64 + p.groupSize;
+    const auto& limits = context->properties.limits;
+    if (groups > limits.maxComputeWorkGroupCount[0] || columns / 64 > limits.maxComputeWorkGroupCount[1]) { return vkdnnErrorNotSupported; }
+    return dispatchBuffers(context, buffers, 4, narrow, &p, sizeof(p), groups, columns / 64, uint32_t(p.op), nullptr, p.inner, p.width);
+}
+vkdnnError_t dispatchMoeBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups)
+{
+    if (!context->bf16CooperativeSupported || !context->softmaxSubgroupSupported) { return vkdnnErrorNotSupported; }
+    static constexpr uint32_t code32[] =
+#include "moe_training_bf16_spv.inc"
+        ;
+    static constexpr uint32_t code64[] =
+#include "moe_training_bf16_index64_spv.inc"
+        ;
+    static constexpr ShaderBinary code[] = { code32, code64 };
+    if (p.op == TrainingStep::gate || p.op == TrainingStep::gateGrad || p.op == TrainingStep::balance || p.op == TrainingStep::weightGrad)
+    {
+        groups = (groups - 1) / 4 + 1;
+    }
+    const uint32_t gx = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+    return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, static_cast<uint32_t>(p.op), nullptr, p.width);
+}
+
+vkdnnError_t dispatchBf16Step(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p)
+{
+    if (!context->bf16CooperativeSupported || !context->softmaxSubgroupSupported) { return vkdnnErrorNotSupported; }
+    static constexpr uint32_t code32[] =
+#include "training_steps_bf16_spv.inc"
+        ;
+    static constexpr uint32_t code64[] =
+#include "training_steps_bf16_index64_spv.inc"
+        ;
+    static constexpr ShaderBinary code[] = { code32, code64 };
+    const uint32_t count = p.op == TrainingStep::addBroadcastGrad ? p.groupSize * p.inner : p.rows;
+    uint32_t perGroup = 128;
+    if (p.op <= TrainingStep::norm && p.inner == 1) { perGroup = 4; }
+    if (p.op == TrainingStep::addBroadcastGrad && p.rows * p.width >= 32)
+    {
+        perGroup = count >= 8192 ? 16 : 4;
+    }
+    if (p.op == TrainingStep::addBroadcast && ((p.rows | p.offset[0] | p.offset[2]) % 4 == 0)) { perGroup *= 4; }
+    if (p.op == TrainingStep::accumulate && ((p.rows | p.offset[0] | p.offset[1]) % 4 == 0)) { perGroup *= 4; }
+    if (p.op == TrainingStep::swiglu && p.offset[0] % 8 == 0 && (p.rows | p.offset[1]) % 4 == 0) { perGroup *= 4; }
+    const uint32_t groups = (count - 1) / perGroup + 1;
+    const uint32_t gx = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
+    return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, static_cast<uint32_t>(p.op), nullptr, perGroup, p.op == TrainingStep::addBroadcast ? p.inner : p.width);
+}
+
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles)
 {
     static constexpr ShaderBinary code[] = { trainingSteps32, trainingSteps64 };

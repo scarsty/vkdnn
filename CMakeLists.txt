@@ -394,6 +394,21 @@ vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=128 -DVKDNN_BF16_STATIC_NN -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_bias_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_bias_compact_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_merge_bias_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_BF16_BIAS -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_merge.comp" -o "${output}"
+    DEPENDS src/ops/gemm_merge.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_full_tile_spv.inc")
 vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
@@ -409,6 +424,21 @@ vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_warp_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_warp.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_warp.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_tail_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_rect_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_RECTANGULAR_TILE -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_compact_nn_spv.inc")
 vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
@@ -422,6 +452,11 @@ target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_single_wide_nn_spv.inc")
 vkdnn_shader("${output}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
+    DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${output}")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_short_panel_spv.inc")
+vkdnn_shader("${output}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -DVKDNN_K_TILE=64 -DVKDNN_BF16_SHORT_PANEL -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/gemm_bf16_workgroup.comp" -o "${output}"
     DEPENDS src/ops/gemm_bf16_workgroup.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${output}")
 set(output "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_bf16_workgroup_static_nt_spv.inc")

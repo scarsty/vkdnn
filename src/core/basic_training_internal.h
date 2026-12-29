@@ -27,4 +27,4 @@ struct BasicTrainingParams
 };
 
 vkdnnError_t runtimeBasicTraining(int device, size_t count, BasicTrainingParams params, const void* const* addresses,
-    uint32_t inputs, uint32_t outputs, uint32_t inPlaceOutputs = 0, bool sharedOutputs = false);
+    uint32_t inputs, uint32_t outputs, uint32_t inPlaceOutputs = 0, bool sharedOutputs = false, bool bf16 = false);

@@ -77,8 +77,9 @@ vkdnnError_t runtimeConvertData(int device, size_t count, const void* src, vkdnn
     return sameNoOp ? vkdnnSuccess : status;
 }
 
-vkdnnError_t runtimeCrossEntropy(int device, size_t count, const float* prediction, const float* target, float* output, CrossEntropyParams p)
+vkdnnError_t runtimeCrossEntropy(int device, size_t count, const void* prediction, const void* target, void* output, CrossEntropyParams p, bool bf16)
 {
+    const size_t width = bf16 ? sizeof(uint16_t) : sizeof(float);
     if (!count)
     {
         return guarded([&](Runtime&)
@@ -86,19 +87,19 @@ vkdnnError_t runtimeCrossEntropy(int device, size_t count, const float* predicti
                 return device != currentDevice ? vkdnnErrorInvalidDevice : vkdnnSuccess;
             });
     }
-    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(float)) { return vkdnnErrorNotSupported; }
+    if (count > UINT32_MAX || count > SIZE_MAX / width) { return vkdnnErrorNotSupported; }
     vkdnnMemory_t buffers[3]{};
     return runOnStream(
         [&](Runtime& state, StreamExec& exec)
         {
             if (device != currentDevice) { return vkdnnErrorInvalidDevice; }
-            const size_t bytes = count * sizeof(float);
+            const size_t bytes = count * width;
             Pointer pointers[]{ locate(state, prediction), locate(state, target), locate(state, output) };
             for (const auto& view : pointers)
             {
-                if (!fits(view, bytes) || view.offset % sizeof(float)) { return vkdnnErrorInvalidValue; }
+                if (!fits(view, bytes) || view.offset % width) { return vkdnnErrorInvalidValue; }
                 if (view.allocation->device != device) { return vkdnnErrorInvalidDevice; }
-                if (view.offset / sizeof(float) > uint64_t(UINT32_MAX) + 1 - count) { return vkdnnErrorNotSupported; }
+                if (view.offset / width > uint64_t(UINT32_MAX) + 1 - count) { return vkdnnErrorNotSupported; }
             }
             const auto& to = pointers[2];
             for (int i = 0; i < 2; ++i)
@@ -107,9 +108,9 @@ vkdnnError_t runtimeCrossEntropy(int device, size_t count, const float* predicti
                 if (to.allocation == from.allocation && to.offset != from.offset && to.offset < from.offset + bytes && from.offset < to.offset + bytes) { return vkdnnErrorNotSupported; }
             }
             p.count = uint32_t(count);
-            p.predictionOffset = uint32_t(pointers[0].offset / sizeof(float));
-            p.targetOffset = uint32_t(pointers[1].offset / sizeof(float));
-            p.outputOffset = uint32_t(to.offset / sizeof(float));
+            p.predictionOffset = uint32_t(pointers[0].offset / width);
+            p.targetOffset = uint32_t(pointers[1].offset / width);
+            p.outputOffset = uint32_t(to.offset / width);
             buffers[0] = pointers[0].allocation->memory;
             buffers[1] = pointers[1].allocation->memory;
             buffers[2] = to.allocation->memory;
@@ -118,6 +119,6 @@ vkdnnError_t runtimeCrossEntropy(int device, size_t count, const float* predicti
         },
         [&](ContextHandle ctx)
         {
-            return crossEntropyBuffers(ctx, buffers, p);
+            return crossEntropyBuffers(ctx, buffers, p, bf16);
         });
 }

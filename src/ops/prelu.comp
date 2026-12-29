@@ -4,19 +4,42 @@
 #include "shader_constants.h"
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint mode = PRELU_ROUTE_SCALAR_FORWARD;
+#ifdef PRELU_BF16
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 1, std430) buffer Output { uint16_t y[]; };
+layout(binding = 0, std430) readonly buffer Input4 { uvec2 x4[]; };
+layout(binding = 1, std430) buffer Output4 { uvec2 y4[]; };
+layout(binding = 3, std430) readonly buffer Gradient4 { uvec2 dy4[]; };
+layout(binding = 3, std430) readonly buffer Gradient { uint16_t dy[]; };
+#else
 layout(binding = 0, std430) readonly buffer Input { float x[]; };
 layout(binding = 1, std430) buffer Output { float y[]; };
 layout(binding = 0, std430) readonly buffer Input4 { vec4 x4[]; };
 layout(binding = 1, std430) buffer Output4 { vec4 y4[]; };
 layout(binding = 3, std430) readonly buffer Gradient4 { vec4 dy4[]; };
-layout(binding = 2, std430) buffer Slope { float slope[]; };
 layout(binding = 3, std430) readonly buffer Gradient { float dy[]; };
+#endif
+layout(binding = 1, std430) buffer SlopeGradient { float dw[]; };
+layout(binding = 2, std430) buffer Slope { float slope[]; };
 layout(push_constant) uniform Params
 {
     uint op, count, area, h, channels, n, position, interleaved, offsets[4];
     float beta, betaCls, epsilon;
 }
 p;
+#ifdef PRELU_BF16
+#define decodeVector(value) unpackBfloat16(value)
+#define encodeVector(value) packBfloat16(value)
+#define decodeScalar(value) uintBitsToFloat(uint(value) << 16)
+#define encodeScalar(value) uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x)
+#else
+#define decodeVector(value) (value)
+#define encodeVector(value) (value)
+#define decodeScalar(value) (value)
+#define encodeScalar(value) (value)
+#endif
 shared float partial[128];
 void main()
 {
@@ -26,13 +49,13 @@ void main()
     {
         uint j = group * 128 + lane;
         if (j >= p.count / 4) { return; }
-        vec4 v = x4[VKDNN_INDEX(p.offsets[0] / 4 + j)];
+        vec4 v = decodeVector(x4[VKDNN_INDEX(p.offsets[0] / 4 + j)]);
         float a = slope[VKDNN_INDEX(p.offsets[2] + j / (p.area / 4) % p.channels)];
         vec4 r = mix(a * v, v, greaterThan(v, vec4(0)));
-        if (mode == PRELU_ROUTE_VECTOR_BACKWARD) { r = dy4[VKDNN_INDEX(p.offsets[3] / 4 + j)] * mix(vec4(a), vec4(1), greaterThan(v, vec4(0))); }
+        if (mode == PRELU_ROUTE_VECTOR_BACKWARD) { r = decodeVector(dy4[VKDNN_INDEX(p.offsets[3] / 4 + j)]) * mix(vec4(a), vec4(1), greaterThan(v, vec4(0))); }
         uint dst = p.offsets[1] / 4 + j;
-        if (p.beta != 0) { r += p.beta * y4[VKDNN_INDEX(dst)]; }
-        y4[VKDNN_INDEX(dst)] = r;
+        if (p.beta != 0) { r += p.beta * decodeVector(y4[VKDNN_INDEX(dst)]); }
+        y4[VKDNN_INDEX(dst)] = encodeVector(r);
         return;
     }
     if (mode >= PRELU_ROUTE_SLOPE_GRADIENT)
@@ -59,8 +82,8 @@ void main()
             for (uint j = begin + lane; j < end; j += 128)
             {
                 uint idx = j + (channel + j / width * (p.channels - 1)) * width;
-                float v = x[VKDNN_INDEX(p.offsets[0] + idx)];
-                if (v <= 0) { sum += v * dy[VKDNN_INDEX(p.offsets[3] + idx)]; }
+                float v = decodeScalar(x[VKDNN_INDEX(p.offsets[0] + idx)]);
+                if (v <= 0) { sum += v * decodeScalar(dy[VKDNN_INDEX(p.offsets[3] + idx)]); }
             }
         }
         partial[lane] = sum;
@@ -78,17 +101,17 @@ void main()
         }
         uint dst = p.offsets[1] + group;
         sum = partial[0];
-        if (p.beta != 0) { sum += p.beta * y[VKDNN_INDEX(dst)]; }
-        y[VKDNN_INDEX(dst)] = sum;
+        if (p.beta != 0) { sum += p.beta * dw[VKDNN_INDEX(dst)]; }
+        dw[VKDNN_INDEX(dst)] = sum;
         return;
     }
     uint i = group * 128 + lane;
     if (i >= p.count) { return; }
-    float v = x[VKDNN_INDEX(p.offsets[0] + i)];
+    float v = decodeScalar(x[VKDNN_INDEX(p.offsets[0] + i)]);
     float a = slope[VKDNN_INDEX(p.offsets[2] + i / p.area % p.channels)];
     float result = v > 0 ? v : a * v;
-    if (mode == PRELU_ROUTE_SCALAR_BACKWARD) { result = dy[VKDNN_INDEX(p.offsets[3] + i)] * (v > 0 ? 1 : a); }
+    if (mode == PRELU_ROUTE_SCALAR_BACKWARD) { result = decodeScalar(dy[VKDNN_INDEX(p.offsets[3] + i)]) * (v > 0 ? 1 : a); }
     uint dst = p.offsets[1] + i;
-    if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(dst)]; }
-    y[VKDNN_INDEX(dst)] = result;
+    if (p.beta != 0) { result += p.beta * decodeScalar(y[VKDNN_INDEX(dst)]); }
+    y[VKDNN_INDEX(dst)] = encodeScalar(result);
 }

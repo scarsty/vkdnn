@@ -90,9 +90,31 @@ NearestForwardPairDivisor nearestForwardPairDivisor(uint32_t divisor)
 
 namespace vkdnn
 {
-vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const IndexingParams& p, uint32_t clearElements)
+vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const IndexingParams& p, uint32_t clearElements, bool bf16)
 {
     const auto limit = ctx->properties.limits.maxComputeWorkGroupCount[0];
+    if (bf16)
+    {
+        if (!ctx->bf16CooperativeSupported) { return vkdnnErrorNotSupported; }
+        static constexpr uint32_t code32[] =
+#include "indexing_bf16_spv.inc"
+            ;
+        static constexpr uint32_t code64[] =
+#include "indexing_bf16_index64_spv.inc"
+            ;
+        static constexpr ShaderBinary code[] = { code32, code64 };
+        uint32_t jobs = p.count;
+        uint32_t height = p.input[1];
+        if (p.op == IndexingParams::EmbedForward)
+        {
+            height = ((p.input[0] | p.offset[0] | p.offset[2]) & 7u) == 0 ? 8 : 1;
+            jobs /= height;
+        }
+        if (p.op == IndexingParams::NearestForward && p.output[0] == 2 * p.input[0] && p.output[1] == 2 * p.input[1] && p.offset[2] % 2 == 0) { jobs /= 4; }
+        const uint32_t groups = (jobs - 1) / 128 + 1;
+        const uint32_t gx = std::min(groups, limit);
+        return dispatchBuffers(ctx, memory, 3, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, p.op, nullptr, p.input[0], height);
+    }
     if ((p.op == IndexingParams::TileForward || (p.op == IndexingParams::TileBackward && p.value == 0)) && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia
         && ((p.offset[0] | p.offset[2] | p.input[0]) & 3u) == 0)
     {

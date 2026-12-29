@@ -43,9 +43,38 @@
     <VkDnnShader Include="training_lrn_backward_tile" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_LRN_BACKWARD_TILE" />
     <VkDnnShader Include="training_dropout_forward_bf16" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_FORWARD -DPACKED_BFLOAT16" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="training_dropout_backward_bf16" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_BACKWARD -DPACKED_BFLOAT16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="point_conv_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="implicit_conv_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="group_conv_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="expert_linear_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="bias_rows_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="gemm_bf16_warp" TargetEnv="vulkan1.3" Flags="-O" />
+    <VkDnnShader Include="gemm_bf16_workgroup_tail" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE" />
+    <VkDnnShader Include="gemm_bf16_workgroup_rect" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_RECTANGULAR_TILE" />
+    <VkDnnShader Include="attention_short_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="layer_rows_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="pooling_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="softmax_rows_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="group_norm_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="local_attention_bf16" Source="ops\local_attention.comp" Flags="-O -DBF16_STORAGE" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="loss_mean_bf16" Source="ops\loss_mean.comp" Flags="-O -DBF16_STORAGE" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="cross_entropy_bf16" Source="ops\cross_entropy.comp" Flags="-O -DBF16_STORAGE" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="absmax_bf16" Source="ops\absmax.comp" Flags="-O -DBF16_STORAGE" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="forward_bf16" Source="ops\forward.comp" Flags="-O -DBF16_STORAGE" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="prelu_bf16" Source="ops\prelu.comp" Flags="-O -DPRELU_BF16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="concat_channels_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="permute_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="indexing_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="spatial_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="moe_training_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="training_steps_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="basic_training_bf16" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="spatial_mean_bf16" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="softmax_gradient_bf16" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="activation_unary_bf16" Source="ops\activation_unary_vector.comp" Flags="-O -DPACKED_BFLOAT16" ExtraInputs="ops\bfloat16.glsl;ops\activation_codes.glsl;ops\gelu.glsl" />
+    <VkDnnShader Include="activation_unary_native_bf16" Source="ops\activation_unary_vector.comp" Flags="-O -DPACKED_BFLOAT16 -DNATIVE_BFLOAT16" ExtraInputs="ops\bfloat16.glsl;ops\activation_codes.glsl;ops\gelu.glsl" />
     <VkDnnShader Include="activation_extended_backward_bf16" Source="ops\activation_extended_backward.comp" Flags="-O -DPACKED_BFLOAT16" ExtraInputs="ops\bfloat16.glsl;ops\activation_codes.glsl;ops\gelu.glsl" />
+    <VkDnnShader Include="activation_extended_backward_native_bf16" Source="ops\activation_extended_backward.comp" Flags="-O -DPACKED_BFLOAT16 -DNATIVE_BFLOAT16" ExtraInputs="ops\bfloat16.glsl;ops\activation_codes.glsl;ops\gelu.glsl" />
     <VkDnnShader Include="training_dropout_forward" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_FORWARD" />
     <VkDnnShader Include="training_dropout_backward" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_BACKWARD" />
     <VkDnnShader Include="training_dropout_backward_128" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_BACKWARD -DTRAINING_DROPOUT_BACKWARD_128" />
@@ -62,12 +91,16 @@
     <VkDnnShader Include="gemm_bf16_workgroup_k64" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64" />
     <VkDnnShader Include="gemm_bf16_workgroup_k128" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128" />
     <VkDnnShader Include="gemm_bf16_workgroup_static_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128 -DVKDNN_BF16_STATIC_NN" />
+    <VkDnnShader Include="gemm_bf16_workgroup_bias" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS" />
+    <VkDnnShader Include="gemm_bf16_workgroup_bias_compact" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS" />
+    <VkDnnShader Include="gemm_merge_bias" Source="ops\gemm_merge.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_BF16_BIAS" />
     <VkDnnShader Include="gemm_bf16_workgroup_full_tile" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16_workgroup_column_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_COLUMN_PANEL" />
     <VkDnnShader Include="gemm_bf16_workgroup_single_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16_workgroup_compact_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16_workgroup_compact_wide_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16_workgroup_single_wide_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_short_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_SHORT_PANEL -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN" />
     <VkDnnShader Include="gemm_bf16_workgroup_static_nt" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NT" />
     <VkDnnShader Include="gemm_bf16_workgroup_large_tile" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16_workgroup_full_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />

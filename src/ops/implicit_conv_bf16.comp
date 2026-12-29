@@ -1,0 +1,319 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_EXT_bfloat16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+#include "bfloat16.glsl"
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint kh = 3;
+layout(constant_id = 1) const uint kw = 3;
+layout(constant_id = 2) const uint op = CONV_OP_DIRECT;
+layout(constant_id = 3) const bool offsetSlices = false;
+const bool wideFilter = op == CONV_OP_DW_PANEL || op == CONV_OP_DW_PANEL_WIDE;
+const uint rowTile = op == CONV_OP_DW_PANEL_WIDE ? 96u : (32u + uint(wideFilter || op == CONV_OP_DIRECT_TILE) * 32u);
+const bool filterGradient = op == CONV_OP_FILTER || wideFilter;
+const bool phases = op == CONV_OP_DX_SPLIT;
+const bool inputGradient = op == CONV_OP_DX || phases;
+layout(binding = 0) readonly buffer First { bfloat16_t a[]; };
+layout(binding = 1) readonly buffer Second { bfloat16_t b[]; };
+layout(binding = 2, std430) buffer Output { uint16_t y[]; };
+layout(binding = 3, std430) buffer Scratch { float partials[]; };
+layout(binding = 3) readonly buffer Packed { bfloat16_t filters[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, ao, bo, co;
+    float alpha, beta;
+    uint operation, n, algorithm;
+    float gamma, delta;
+    uint parts;
+}
+p;
+shared float tile[rowTile * 32];
+shared bfloat16_t panel[1024];
+shared bfloat16_t gradients[rowTile * 32];
+void store(uint i, float value)
+{
+    if (p.beta != 0) { value += p.beta * uintBitsToFloat(uint(y[VKDNN_INDEX(p.co + i)]) << 16); }
+    y[VKDNN_INDEX(p.co + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x);
+}
+
+// Each spatial tile is 1 x 32 in the gradient image. At stride two a
+// separate tile covers each parity of the input. The tensor layout clamps
+// negative coordinates and both spatial tails to zero.
+void tiledInputGradient()
+{
+    uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint shiftY = op == CONV_OP_DX_SPLIT_WIDE ? p.sh - 1 : 0;
+    uint shiftX = op == CONV_OP_DX_SPLIT_WIDE ? p.sw - 1 : 0;
+    uint sy = 1u << shiftY, sx = 1u << shiftX;
+    uint phase = block & (sy * sx - 1);
+    block >>= shiftX + shiftY;
+    uint tilesX = ((p.w - 1) >> (5 + shiftX)) + 1;
+    uint tilesY = ((p.h - 1) >> shiftY) + 1;
+    uint x = block % tilesX * 32 * sx + (phase & shiftX);
+    uint y0 = block / tilesX % tilesY * sy + (phase >> shiftX);
+    block /= tilesX * tilesY;
+    uint channels = (p.fc + 31) / 32;
+    uint row = block % channels * 32, image = block / channels;
+    if (image >= p.n * p.groups) { return; }
+    uint kg = p.k / p.groups, group = image % p.groups;
+    tensorLayoutNV<4, gl_CooperativeMatrixClampModeConstantNV> outputs = createTensorLayoutNV(4, gl_CooperativeMatrixClampModeConstantNV);
+    outputs = setTensorLayoutDimensionNV(outputs, p.n * p.groups, kg, p.oh, p.ow);
+    coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>(0.0);
+    // With even dilation, only one parity has contributing taps. The other still applies beta.
+    uint parityY = (y0 + p.ph) & shiftY, parityX = (x + p.pw) & shiftX;
+    uint stepY = 1 + (p.dh & shiftY), stepX = 1 + (p.dw & shiftX);
+    bool emptyPhase = parityY >= stepY || parityX >= stepX;
+    for (uint r = parityY; !emptyPhase && r < kh; r += stepY)
+    {
+        int h = (int(y0 + p.ph) - int(r * p.dh)) >> shiftY;
+        for (uint s = parityX; s < kw; s += stepX)
+        {
+            int w = (int(x + p.pw) - int(s * p.dw)) >> shiftX;
+            for (uint k = 0; k < kg; k += 32)
+            {
+                coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseA> lhs;
+                coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB> rhs;
+                uint at = ((group * kh * kw + r * kw + s) * ((kg + 31) / 32 * 32) + k) * (channels * 32) + row;
+                coopMatLoad(lhs, filters, VKDNN_INDEX(at), channels * 32, gl_CooperativeMatrixLayoutColumnMajor);
+                coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(p.bo), sliceTensorLayoutNV(outputs, image, 1, k, 32, h, 1, w, 32));
+                sum = coopMatMulAdd(lhs, rhs, sum);
+            }
+        }
+    }
+    coopMatStore(sum, tile, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    for (uint i = gl_LocalInvocationIndex; i < 1024; i += 128)
+    {
+        uint c = row + i / 32, h = y0, w = x + i % 32 * sx;
+        if (c < p.fc && h < p.h && w < p.w) { store(((image * p.fc + c) * p.h + h) * p.w + w, p.alpha * tile[i]); }
+    }
+}
+
+// Each filter tap reuses the transposed dX panel in row-major order.
+void tiledForward()
+{
+    uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint kg = p.k / p.groups, pitch = (kg + 31) / 32 * 32;
+    uint tilesX = (p.ow + 31) / 32;
+    uint x = block % tilesX * 32, h = block / tilesX % p.oh;
+    block /= tilesX * p.oh;
+    uint row = block % (pitch / 32) * 32, image = block / (pitch / 32);
+    if (image >= p.n * p.groups) { return; }
+    tensorLayoutNV<4, gl_CooperativeMatrixClampModeConstantNV> inputs = createTensorLayoutNV(4, gl_CooperativeMatrixClampModeConstantNV);
+    inputs = setTensorLayoutDimensionNV(inputs, p.n * p.groups, p.fc, p.h, p.w);
+    coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>(0.0);
+    for (uint t = 0; t < kh * kw; ++t)
+    {
+        int iy = int(h * p.sh + t / kw * p.dh) - int(p.ph);
+        int ix = int(x + t % kw * p.dw) - int(p.pw);
+        for (uint c = 0; c < p.fc; c += 32)
+        {
+            coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseA> lhs;
+            coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB> rhs;
+            uint at = ((image % p.groups * kh * kw + t) * pitch + row) * p.fc + c;
+            coopMatLoad(lhs, filters, VKDNN_INDEX(at), p.fc, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(p.ao), sliceTensorLayoutNV(inputs, image, 1, c, 32, iy, 1, ix, 32));
+            sum = coopMatMulAdd(lhs, rhs, sum);
+        }
+    }
+    coopMatStore(sum, tile, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    for (uint i = gl_LocalInvocationIndex; i < 1024; i += 128)
+    {
+        uint k = row + i / 32, w = x + i % 32;
+        if (k < kg && w < p.ow) { store(((image * kg + k) * p.oh + h) * p.ow + w, p.alpha * tile[i]); }
+    }
+}
+
+void main()
+{
+    if (op == CONV_OP_TILED_INPUT)
+    {
+        tiledForward();
+        return;
+    }
+    if (op == CONV_OP_IMPLICIT_DX_WIDE || op == CONV_OP_DX_SPLIT_WIDE)
+    {
+        tiledInputGradient();
+        return;
+    }
+    uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint part = block % p.parts;
+    block /= p.parts;
+    uint lane = gl_LocalInvocationIndex;
+    uint area = p.h * p.w, plane = p.oh * p.ow, kg = p.k / p.groups;
+    uint rows = inputGradient ? p.fc : kg;
+    uint depth = (inputGradient ? kg : p.fc) * kh * kw;
+    uint cols = filterGradient ? depth : plane;
+    if (inputGradient) { cols = area; }
+    uint phase = block % 4, halfWidth = (p.w + 1) / 2;
+    uint firstH = (phase / 2 + p.ph) & 1u, firstW = (phase % 2 + p.pw) & 1u;
+    uint tapsW = (kw + 1 - firstW) / 2;
+    if (phases)
+    {
+        block /= 4;
+        cols = halfWidth * ((p.h + 1) / 2);
+        depth = kg * tapsW * ((kh + 1 - firstH) / 2);
+    }
+    uint tilesX = (cols + 31) / 32, tilesY = (rows + rowTile - 1) / rowTile;
+    uint col = block % tilesX * 32, row = block / tilesX % tilesY * rowTile;
+    uint image = block / tilesX / tilesY;
+    uint group = image % p.groups, batch = image / p.groups;
+    if (batch >= (filterGradient ? 1 : p.n)) { return; }
+    uint chunks = (plane + 31) / 32;
+    uint count = filterGradient ? p.n * chunks : (depth + 31) / 32;
+    // Pack several images into one reduction tile when a single plane leaves most lanes idle.
+    // Odd batch/group strides require a shifted tensor slice. Gather these
+    // rows together with the input panel so the MMA still reads aligned memory.
+    bool packImages = filterGradient && (offsetSlices || (plane < 16 && p.n > 1));
+    if (packImages) { count = (p.n * plane + 31) / 32; }
+    coopmat<float, gl_ScopeWorkgroup, rowTile, 32, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, rowTile, 32, gl_MatrixUseAccumulator>(0.0);
+    for (uint chunk = part; chunk < count; chunk += p.parts)
+    {
+        uint n = filterGradient ? chunk / chunks : batch;
+        uint k = filterGradient ? chunk % chunks * 32 : chunk * 32;
+        uint pos = (filterGradient ? k : col) + lane % 32;
+        if (packImages)
+        {
+            uint positionIndex = chunk * 32 + lane % 32;
+            n = positionIndex / plane;
+            pos = positionIndex % plane;
+        }
+        uint xbase = p.ao + (n * p.c + group * p.fc) * area;
+        uint lhsBase = p.bo + (filterGradient ? (n * p.k + group * kg) * plane : group * kg * depth);
+        uint h = pos / p.ow * p.sh - p.ph, w = pos % p.ow * p.sw - p.pw;
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, rowTile, 32, gl_MatrixUseA> lhs;
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB> rhs;
+        if (phases)
+        {
+            uint y0 = (pos / halfWidth * 2 + phase / 2 + p.ph) / 2;
+            uint x0 = (pos % halfWidth * 2 + phase % 2 + p.pw) / 2;
+            for (uint i = lane; i < 1024; i += 128)
+            {
+                uint t = k + i / 32;
+                uint tap = t / kg, channel = t % kg;
+                uint r = row + i % 32;
+                bfloat16_t weight = bfloat16_t(0);
+                if (t < depth && r < rows)
+                {
+                    uint index = (tap / tapsW * 2 + firstH) * kw + tap % tapsW * 2 + firstW;
+                    uint offset = ((group * kg + channel) * p.fc + r) * kh * kw + index;
+                    weight = a[VKDNN_INDEX(p.ao + offset)];
+                }
+                gradients[i] = weight;
+                uint h = y0 - tap / tapsW, w = x0 - tap % tapsW;
+                bfloat16_t dy = bfloat16_t(0);
+                if (t < depth && h < p.oh && w < p.ow)
+                {
+                    dy = b[VKDNN_INDEX(p.bo + (image * kg + channel) * plane + h * p.ow + w)];
+                }
+                panel[i] = dy;
+            }
+        }
+        else if (inputGradient)
+        {
+            // Contract output channels and filter taps against the output gradient.
+            uint y0 = pos / p.w + p.ph, x0 = pos % p.w + p.pw;
+            for (uint i = lane; i < 1024; i += 128)
+            {
+                uint r = row + i / 32;
+                uint t = k + i % 32;
+                bfloat16_t weight = bfloat16_t(0);
+                if (r < rows && t < depth)
+                {
+                    uint offset = ((group * kg + t / (kh * kw)) * p.fc + r) * kh * kw + t % (kh * kw);
+                    weight = a[VKDNN_INDEX(p.ao + offset)];
+                }
+                gradients[i] = weight;
+                t = k + i / 32;
+                uint h = y0 - t / kw % kh * p.dh, w = x0 - t % kw * p.dw;
+                bool valid = h <= y0 && w <= x0 && pos < area && t < depth;
+                bfloat16_t dy = bfloat16_t(0);
+                if (valid && h < p.oh && w < p.ow)
+                {
+                    uint offset = (image * kg + t / (kh * kw)) * plane + h * p.ow + w;
+                    dy = b[VKDNN_INDEX(p.bo + offset)];
+                }
+                panel[i] = dy;
+            }
+        }
+        else
+        {
+            if (!packImages)
+            {
+                uint pitch = filterGradient ? plane : depth;
+                uint prefix = offsetSlices ? lhsBase % 8 : 0;
+                tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> lhsLayout = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+                lhsLayout = setTensorLayoutDimensionNV(lhsLayout, kg, pitch + prefix);
+                lhsLayout = setTensorLayoutStrideNV(lhsLayout, pitch, 1);
+                coopMatLoadTensorNV(lhs, b, VKDNN_INDEX(lhsBase - prefix), sliceTensorLayoutNV(lhsLayout, row, rowTile, k + prefix, 32));
+            }
+            for (uint i = lane; i < 1024; i += 128)
+            {
+                uint t = (filterGradient ? col : k) + i / 32;
+                uint ih = h + t / kw % kh * p.dh, iw = w + t % kw * p.dw;
+                bfloat16_t v = bfloat16_t(0);
+                if (n < p.n && t < depth && ih < p.h && iw < p.w && pos < plane) { v = a[VKDNN_INDEX(xbase + t / (kh * kw) * area + ih * p.w + iw)]; }
+                panel[i] = v;
+                if (packImages)
+                {
+                    uint r = row + i / 32;
+                    bfloat16_t dy = bfloat16_t(0);
+                    if (n < p.n && r < kg) { dy = b[VKDNN_INDEX(lhsBase + r * plane + pos)]; }
+                    gradients[i] = dy;
+                    if (wideFilter)
+                    {
+                        dy = bfloat16_t(0);
+                        if (n < p.n && r + 32 < kg) { dy = b[VKDNN_INDEX(lhsBase + (r + 32) * plane + pos)]; }
+                        gradients[i + 1024] = dy;
+                        if (rowTile > 64)
+                        {
+                            dy = bfloat16_t(0);
+                            if (n < p.n && r + 64 < kg) { dy = b[VKDNN_INDEX(lhsBase + (r + 64) * plane + pos)]; }
+                            gradients[i + 2048] = dy;
+                        }
+                    }
+                }
+            }
+        }
+        barrier();
+        if (phases) { coopMatLoad(lhs, gradients, 0u, 32u, gl_CooperativeMatrixLayoutColumnMajor); }
+        else if (packImages || inputGradient) { coopMatLoad(lhs, gradients, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor); }
+        if (filterGradient) { coopMatLoad(rhs, panel, 0u, 32u, gl_CooperativeMatrixLayoutColumnMajor); }
+        else
+        {
+            coopMatLoad(rhs, panel, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+        }
+        barrier();
+        sum = coopMatMulAdd(lhs, rhs, sum);
+    }
+    coopMatStore(sum, tile, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    for (uint i = lane; i < rowTile * 32; i += 128)
+    {
+        uint r = row + i / 32, pos = col + i % 32;
+        if (r < rows && pos < cols)
+        {
+            uint at = (image * rows + r) * cols + pos;
+            if (phases)
+            {
+                uint h = pos / halfWidth * 2 + phase / 2, w = pos % halfWidth * 2 + phase % 2;
+                if (h >= p.h || w >= p.w) { continue; }
+                at = (image * rows + r) * area + h * p.w + w;
+            }
+            if (p.parts == 1) { store(at, p.alpha * tile[i]); }
+            else
+            {
+                partials[VKDNN_INDEX(part * p.count + at)] = tile[i];
+            }
+        }
+    }
+}

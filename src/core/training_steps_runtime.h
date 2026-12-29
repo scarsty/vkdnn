@@ -2,10 +2,29 @@
 #include "training_steps_internal.h"
 namespace vkdnn
 {
-vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
+vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool directBf16)
 {
     vkdnnMemory_t mems[10]{};
     size_t offsets[10]{};
+    using Step = TrainingStep;
+    const bool attention = directBf16 && p.op == Step::scores;
+    const bool expert = directBf16 && (p.op == Step::expertLinear || p.op == Step::expertDX);
+    const bool moe = directBf16 && (p.op == Step::gate || p.op == Step::gateGrad || p.op == Step::reorder || p.op == Step::dispatchGrad || p.op == Step::combine || p.op == Step::expertGrad || p.op == Step::balance);
+    const auto width = [&](unsigned i) -> size_t
+    {
+        if (attention) { return i == 3 ? sizeof(float) : sizeof(uint16_t); }
+        if (expert) { return i == 2 || i == 7 ? sizeof(float) : sizeof(uint16_t); }
+        if (moe)
+
+        {
+            const bool map = i == 1 && p.op != Step::combine && p.op != Step::expertGrad;
+            const bool loss = p.op == Step::balance && (i == 2 || i == 4);
+            return map || loss ? sizeof(uint32_t) : sizeof(uint16_t);
+        }
+        const bool scalar = i == 1 && (p.op == TrainingStep::clip || p.op == TrainingStep::unscale);
+        const bool moment = p.op == TrainingStep::adam && (i == 1 || i == 2);
+        return directBf16 && !scalar && !moment ? sizeof(uint16_t) : sizeof(float);
+    };
     return runOnStream(
         [&](Runtime& state, StreamExec& exec)
         {
@@ -26,7 +45,7 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 {
                     return vkdnnErrorNotSupported;
                 }
-                if (!fits(a, size_t(data.count[i]) * 4) || a.offset % 4)
+                if (!fits(a, size_t(data.count[i]) * width(i)) || a.offset % width(i))
                 {
                     return vkdnnErrorInvalidValue;
                 }
@@ -34,7 +53,7 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 {
                     return vkdnnErrorInvalidDevice;
                 }
-                if (a.offset / 4 > UINT32_MAX - data.count[i])
+                if (a.offset / width(i) > UINT32_MAX - data.count[i])
                 {
                     return vkdnnErrorNotSupported;
                 }
@@ -45,7 +64,7 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                         continue;
                     }
                     auto& b = ptr[j];
-                    if (a.allocation == b.allocation && a.offset / 4 < b.offset / 4 + data.count[j] && b.offset / 4 < a.offset / 4 + data.count[i])
+                    if (a.allocation == b.allocation && a.offset < b.offset + data.count[j] * width(j) && b.offset < a.offset + data.count[i] * width(i))
                     {
                         return vkdnnErrorInvalidValue;
                     }
@@ -58,6 +77,46 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
         },
         [&](ContextHandle ctx)
         {
+            if (attention)
+            {
+                for (unsigned i = 0; i < 4; i++) { p.offset[i] = uint32_t(offsets[i] / width(i)); }
+                if ((offsets[0] | offsets[1]) % 8) { return vkdnnErrorNotSupported; }
+                p.extra[0] = uint32_t(offsets[4] / width(4));
+                return dispatchShortAttentionBf16(ctx, mems, p);
+            }
+            if (expert)
+            {
+                auto project = [&](Step op, int a, int b, int out)
+                {
+                    StepParams stage = p;
+                    stage.op = op;
+                    int slots[] = { a, b, 2, out };
+                    vkdnnMemory_t buffers[4];
+                    for (unsigned i = 0; i < 4; i++)
+                    {
+                        buffers[i] = mems[slots[i]];
+                        stage.offset[i] = uint32_t(offsets[slots[i]] / width(slots[i]));
+                    }
+                    return dispatchExpertBf16(ctx, buffers, stage);
+                };
+                for (int i : { 0, 1, 3, 6, 7 })
+                {
+                    if (offsets[i] % 16) { return vkdnnErrorNotSupported; }
+                }
+                if (p.op == Step::expertLinear) { return project(p.op, 0, 1, 3); }
+                auto status = project(Step::expertDX, 3, 1, 6);
+                if (status != vkdnnSuccess) { return status; }
+                return project(Step::expertDW, 3, 0, 7);
+            }
+            if (directBf16 && !moe)
+            {
+                for (unsigned i = 0; i < 4; ++i)
+                {
+                    if (!mems[i]) { mems[i] = mems[0]; }
+                    p.offset[i] = uint32_t(offsets[i] / width(i));
+                }
+                return dispatchBf16Step(ctx, mems, p);
+            }
             auto send = [&](TrainingStep op, uint32_t groups, unsigned a, unsigned b, unsigned c, unsigned d)
             {
                 unsigned slot[] = { a, b, c, d };
@@ -65,10 +124,11 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data)
                 for (unsigned i = 0; i < 4; ++i)
                 {
                     buffers[i] = mems[slot[i]];
-                    p.offset[i] = uint32_t(offsets[slot[i]] / 4);
+                    p.offset[i] = uint32_t(offsets[slot[i]] / width(slot[i]));
                 }
                 StepParams params = p;
                 params.op = op;
+                if (moe && op != Step::add) { return dispatchMoeBf16(ctx, buffers, params, groups); }
                 return dispatchStep(ctx, buffers, params, groups);
             };
             using S = TrainingStep;

@@ -1,11 +1,20 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef BF16_STORAGE
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#endif
 #include "indexing.glsl"
 #include "shader_constants.h"
 
 layout(local_size_x = 64) in;
+#ifdef BF16_STORAGE
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 1, std430) writeonly buffer Output { uint16_t y[]; };
+#else
 layout(std430, set = 0, binding = 0) readonly buffer Input { uint x[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Output { uint y[]; };
+#endif
 layout(push_constant) uniform Params
 {
     uint rows, columns, stride, xOffset, yOffset, writeIndex;
@@ -26,7 +35,12 @@ void main()
     for (uint row = lane; row < p.rows; row += gl_WorkGroupSize.x)
     {
         // Positive FP32 bit patterns are ordered by magnitude through infinity.
+
+#ifdef BF16_STORAGE
+        uint magnitude = (uint(x[VKDNN_INDEX(base + row)]) << 16) & 0x7fffffffu;
+#else
         uint magnitude = x[VKDNN_INDEX(base + row * p.stride)] & 0x7fffffffu;
+#endif
         if (magnitude <= 0x7f800000u && magnitude > best)
         {
             best = magnitude;
@@ -49,14 +63,20 @@ void main()
         }
         barrier();
     }
+#ifndef BF16_STORAGE
     if (p.writeIndex != 0u)
     {
         if (lane == 0u) { y[VKDNN_INDEX(p.yOffset)] = winners[0] + 1u; }
         return;
     }
+#endif
     base = p.yOffset + column * p.rows;
     for (uint row = lane; row < p.rows; row += gl_WorkGroupSize.x)
     {
+#ifdef BF16_STORAGE
+        y[VKDNN_INDEX(base + row)] = uint16_t(row == winners[0] ? 0x3f80u : 0u);
+#else
         y[VKDNN_INDEX(base + row)] = row == winners[0] ? 0x3f800000u : 0u;
+#endif
     }
 }

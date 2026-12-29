@@ -1,5 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef NATIVE_BFLOAT16
+#extension GL_EXT_bfloat16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#endif
 #include "activation_codes.glsl"
 #include "gelu.glsl"
 #include "indexing.glsl"
@@ -13,10 +17,24 @@ layout(local_size_x = 64) in;
 #endif
 layout(constant_id = 0) const uint mode = ACT_SIGMOID;
 #ifdef PACKED_BFLOAT16
+#ifdef NATIVE_BFLOAT16
+struct Pair
+{
+    bf16vec4 lo, hi;
+};
+layout(binding = 0, std430) readonly buffer NativeInput { Pair x[]; };
+layout(binding = 1, std430) readonly buffer NativeGradient { Pair dy[]; };
+layout(binding = 2, std430) writeonly buffer NativeOutput { Pair dst[]; };
+#else
 #include "bfloat16.glsl"
+layout(constant_id = 1) const bool wideBf16 = false;
+layout(binding = 0, std430) readonly buffer WideInput { uvec4 wordsIn[]; };
+layout(binding = 1, std430) readonly buffer WideGradient { uvec4 wordsDy[]; };
+layout(binding = 2, std430) writeonly buffer WideOutput { uvec4 wordsOut[]; };
 layout(set = 0, binding = 0, std430) readonly buffer Input { uvec2 x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { uvec2 dy[]; };
 layout(set = 0, binding = 2, std430) buffer Output { uvec2 dst[]; };
+#endif
 #else
 layout(set = 0, binding = 0, std430) readonly buffer Input { vec4 x[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Gradient { vec4 dy[]; };
@@ -129,7 +147,20 @@ void processVector(uint i)
         return;
     }
 #endif
-#ifdef PACKED_BFLOAT16
+#ifdef NATIVE_BFLOAT16
+    Pair v = x[VKDNN_INDEX(p.xOffset + i)];
+    Pair grad = dy[VKDNN_INDEX(p.dyOffset + i)];
+    dst[VKDNN_INDEX(p.dstOffset + i)] = Pair(bf16vec4(evaluate(vec4(v.lo)) * vec4(grad.lo)), bf16vec4(evaluate(vec4(v.hi)) * vec4(grad.hi)));
+#elif defined(PACKED_BFLOAT16)
+    if (wideBf16)
+    {
+        uvec4 words = wordsIn[VKDNN_INDEX(p.xOffset + i)];
+        uvec4 grad = wordsDy[VKDNN_INDEX(p.dyOffset + i)];
+        vec4 first = evaluate(unpackBfloat16(words.xy)) * unpackBfloat16(grad.xy);
+        vec4 second = evaluate(unpackBfloat16(words.zw)) * unpackBfloat16(grad.zw);
+        wordsOut[VKDNN_INDEX(p.dstOffset + i)] = uvec4(packBfloat16(first), packBfloat16(second));
+        return;
+    }
     vec4 value = evaluate(unpackBfloat16(x[VKDNN_INDEX(p.xOffset + i)]));
     vec4 gradient = unpackBfloat16(dy[VKDNN_INDEX(p.dyOffset + i)]);
     dst[VKDNN_INDEX(p.dstOffset + i)] = packBfloat16(gradient * value);

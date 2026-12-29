@@ -10,6 +10,13 @@ static vkdnnStatus_t submitStep(vkdnnHandle_t handle, StepParams p, const StepBu
             return mapStatus(runSteps(handle->device, p, data));
         });
 }
+static vkdnnStatus_t submitDirectBf16Step(vkdnnHandle_t handle, StepParams p, const StepBuffers& data)
+{
+    return guarded(handle, [&]
+        {
+            return mapStatus(runSteps(handle->device, p, data, true));
+        });
+}
 // Only explicitly typed operands are staged. Masks, offsets, probabilities,
 // saved statistics, parameter gradients and optimizer state stay full precision.
 static vkdnnStatus_t submitBFloat16Step(vkdnnHandle_t handle, StepParams p, StepBuffers data,
@@ -101,6 +108,11 @@ static vkdnnStatus_t attentionStep(vkdnnHandle_t handle, vkdnnSdpaShape s, StepB
     p.scale = s.scale;
     if (bf16)
     {
+        if (!backward && s.keys <= 128 && s.depth <= 64 && s.depth % 4 == 0 && (s.keys % 32 || s.depth % 32 || s.queries % 32))
+        {
+            auto status = submitDirectBf16Step(handle, p, data);
+            if (status != VKDNN_STATUS_NOT_SUPPORTED) { return status; }
+        }
         if (backward) { return submitBFloat16Step(handle, p, data, { 0, 1, 2, 4 }, { 6, 7, 8 }); }
         return submitBFloat16Step(handle, p, data, { 0, 1, 2 }, { 4 });
     }
@@ -127,6 +139,18 @@ vkdnnStatus_t vkdnnSelectBlocksEx(vkdnnHandle_t h, int rows, int blocks, int k, 
     }
     return vkdnn::submitStep(h, { vkdnn::TrainingStep::blocks, uint32_t(rows), uint32_t(blocks), uint32_t(k) }, { { scores, indices }, { uint32_t(rows * blocks), uint32_t(rows * k) } });
 }
+vkdnnStatus_t vkdnnSelectBlocksBFloat16(vkdnnHandle_t h, int rows, int blocks, int k, const uint16_t* scores, int32_t* indices)
+{
+    if (rows <= 0 || blocks <= 0 || k <= 0 || k > blocks)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (rows > INT_MAX / blocks)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    return vkdnn::submitBFloat16Step(h, { vkdnn::TrainingStep::blocks, uint32_t(rows), uint32_t(blocks), uint32_t(k) }, { { scores, indices }, { uint32_t(rows * blocks), uint32_t(rows * k) } }, { 0 }, {});
+}
 vkdnnStatus_t vkdnnAddBroadcastBackwardEx(vkdnnHandle_t h, int batch, int channels, int width, int inner, const float* dy, float* dx, float* db)
 {
     if (batch <= 0 || channels <= 0 || width <= 0 || inner <= 0 || !dy || !dx || !db)
@@ -139,6 +163,19 @@ vkdnnStatus_t vkdnnAddBroadcastBackwardEx(vkdnnHandle_t h, int batch, int channe
     }
     const uint32_t count = batch * channels * width * inner;
     return vkdnn::submitStep(h, { vkdnn::TrainingStep::addBroadcastGrad, uint32_t(batch), uint32_t(width), uint32_t(inner), uint32_t(channels) }, { { dy, dx, db }, { count, count, uint32_t(channels * inner) } });
+}
+vkdnnStatus_t vkdnnAddBroadcastBackwardBFloat16(vkdnnHandle_t h, int batch, int channels, int width, int inner, const uint16_t* dy, uint16_t* dx, uint16_t* db)
+{
+    if (batch <= 0 || channels <= 0 || width <= 0 || inner <= 0 || !dy || !dx || !db)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (batch > INT_MAX / channels / width / inner)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t count = batch * channels * width * inner;
+    return vkdnn::submitDirectBf16Step(h, { vkdnn::TrainingStep::addBroadcastGrad, uint32_t(batch), uint32_t(width), uint32_t(inner), uint32_t(channels) }, { { dy, dx, db }, { count, count, uint32_t(channels * inner) } });
 }
 vkdnnStatus_t vkdnnReduceAxisEx(vkdnnHandle_t h, vkdnnReduceTensorOp_t op, int outer, int width, int inner, const float* x, float* y)
 {
@@ -157,6 +194,23 @@ vkdnnStatus_t vkdnnReduceAxisEx(vkdnnHandle_t h, vkdnnReduceTensorOp_t op, int o
     const uint32_t rows = outer * inner;
     return vkdnn::submitStep(h, { static_cast<vkdnn::TrainingStep>(op), rows, uint32_t(width), uint32_t(inner) }, { { x, y }, { rows * width, rows } });
 }
+vkdnnStatus_t vkdnnReduceAxisBFloat16(vkdnnHandle_t h, vkdnnReduceTensorOp_t op, int outer, int width, int inner, const uint16_t* x, uint16_t* y)
+{
+    if (outer <= 0 || width <= 0 || inner <= 0)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (op != VKDNN_REDUCE_TENSOR_ADD && op != VKDNN_REDUCE_TENSOR_MAX && op != VKDNN_REDUCE_TENSOR_AVG && op != VKDNN_REDUCE_TENSOR_NORM2)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (outer > INT_MAX / width / inner)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    const uint32_t rows = outer * inner;
+    return vkdnn::submitDirectBf16Step(h, { static_cast<vkdnn::TrainingStep>(op), rows, uint32_t(width), uint32_t(inner) }, { { x, y }, { rows * width, rows } });
+}
 vkdnnStatus_t vkdnnClipGradNormEx(vkdnnHandle_t h, size_t count, float* g, const float* norm, float limit)
 {
     if (!count || limit < 0 || !std::isfinite(limit))
@@ -171,6 +225,37 @@ vkdnnStatus_t vkdnnClipGradNormEx(vkdnnHandle_t h, size_t count, float* g, const
     p.scale = limit;
     return vkdnn::submitStep(h, p, { { g, norm }, { p.rows, 1 } });
 }
+vkdnnStatus_t vkdnnClipGradNormBFloat16(vkdnnHandle_t h, size_t count, uint16_t* g, const float* norm, float limit)
+{
+    if (!count || limit < 0 || !std::isfinite(limit))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::clip, uint32_t(count) };
+    p.scale = limit;
+    return vkdnn::submitDirectBf16Step(h, p, { { g, norm }, { p.rows, 1 } });
+}
+vkdnnStatus_t vkdnnAdamUpdateBFloat16(vkdnnHandle_t h, vkdnnTensorView g, vkdnnTensorView m, vkdnnTensorView v, vkdnnTensorView update, float b1, float b2, float eps, float step)
+{
+    const auto n = viewCount(g);
+    const auto same = [&](vkdnnTensorView t)
+    {
+        return g.n == t.n && g.c == t.c && g.h == t.h && g.w == t.w;
+    };
+    if (!n || !same(m) || !same(v) || !same(update) || !(b1 >= 0 && b1 < 1 && b2 >= 0 && b2 < 1 && eps > 0 && step >= 1 && std::isfinite(eps) && std::isfinite(step))) { return VKDNN_STATUS_BAD_PARAM; }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::adam, n };
+    p.b1 = b1;
+    p.b2 = b2;
+    p.eps = eps;
+    p.invFirst = float(1 / (1 - std::pow(double(b1), double(step))));
+    p.invSecond = float(1 / (1 - std::pow(double(b2), double(step))));
+    return vkdnn::submitDirectBf16Step(h, p, { { g.data, m.data, v.data, update.data }, { n, n, n, n } });
+}
+
 static vkdnnStatus_t adamWUpdate(vkdnnHandle_t h, size_t count, const void* g, float* w, float* m, float* v, float lr, float b1, float b2, float eps, float decay, uint64_t step, bool bf16)
 {
     if (!count || !step || !(lr >= 0 && std::isfinite(lr) && b1 >= 0 && b1 < 1 && b2 >= 0 && b2 < 1 && eps > 0 && std::isfinite(eps) && decay >= 0 && std::isfinite(decay)))
@@ -200,8 +285,9 @@ vkdnnStatus_t vkdnnAdamWUpdateBFloat16(vkdnnHandle_t h, size_t count, const uint
 
 namespace vkdnn
 {
-static vkdnnStatus_t gateStep(vkdnnHandle_t h, int tokens, int experts, int k, const float* x, const int32_t* ids, const float* dy, float* out, float beta, bool backward)
+static vkdnnStatus_t gateStep(vkdnnHandle_t h, int tokens, int experts, int k, const void* x, const int32_t* ids, const void* dy, void* out, float beta, bool backward, bool bf16 = false)
 {
+    const auto submit = bf16 ? submitDirectBf16Step : submitStep;
     if (tokens <= 0 || experts <= 0 || k <= 0 || k > experts || !std::isfinite(beta))
     {
         return VKDNN_STATUS_BAD_PARAM;
@@ -215,12 +301,13 @@ static vkdnnStatus_t gateStep(vkdnnHandle_t h, int tokens, int experts, int k, c
     p.scale = beta;
     if (backward)
     {
-        return submitStep(h, p, { { x, ids, dy, out }, { slots, slots, slots, full } });
+        return submit(h, p, { { x, ids, dy, out }, { slots, slots, slots, full } });
     }
-    return submitStep(h, p, { { x, ids, out }, { full, slots, slots } });
+    return submit(h, p, { { x, ids, out }, { full, slots, slots } });
 }
-static vkdnnStatus_t combineStep(vkdnnHandle_t h, int tokens, int k, int width, StepBuffers data, float beta, bool backward)
+static vkdnnStatus_t combineStep(vkdnnHandle_t h, int tokens, int k, int width, StepBuffers data, float beta, bool backward, bool bf16 = false)
 {
+    const auto submit = bf16 ? submitDirectBf16Step : submitStep;
     if (tokens <= 0 || k <= 0 || width <= 0 || !std::isfinite(beta))
     {
         return VKDNN_STATUS_BAD_PARAM;
@@ -249,29 +336,46 @@ static vkdnnStatus_t combineStep(vkdnnHandle_t h, int tokens, int k, int width, 
     StepParams p{ backward ? TrainingStep::expertGrad : TrainingStep::combine, uint32_t(tokens), uint32_t(k), uint32_t(width) };
     p.scale = beta;
     p.groupSize = uint32_t(!backward && data.address[3] != nullptr);
-    return submitStep(h, p, data);
+    return submit(h, p, data);
 }
 }    //namespace vkdnn
 vkdnnStatus_t vkdnnMoeGateForwardEx(vkdnnHandle_t h, int tokens, int experts, int k, const float* x, const int32_t* ids, float* weights)
 {
     return vkdnn::gateStep(h, tokens, experts, k, x, ids, nullptr, weights, 0, false);
 }
+vkdnnStatus_t vkdnnMoeGateForwardBFloat16(vkdnnHandle_t h, int tokens, int experts, int k, const uint16_t* x, const int32_t* ids, uint16_t* weights)
+{
+    return vkdnn::gateStep(h, tokens, experts, k, x, ids, nullptr, weights, 0, false, true);
+}
 vkdnnStatus_t vkdnnMoeGateBackwardEx(vkdnnHandle_t h, int tokens, int experts, int k, const float* weights, const int32_t* ids, const float* dy, float* dx, float beta)
 {
     return vkdnn::gateStep(h, tokens, experts, k, weights, ids, dy, dx, beta, true);
+}
+vkdnnStatus_t vkdnnMoeGateBackwardBFloat16(vkdnnHandle_t h, int tokens, int experts, int k, const uint16_t* weights, const int32_t* ids, const uint16_t* dy, uint16_t* dx, float beta)
+{
+    return vkdnn::gateStep(h, tokens, experts, k, weights, ids, dy, dx, beta, true, true);
 }
 vkdnnStatus_t vkdnnMoeCombineForwardEx(vkdnnHandle_t h, int tokens, int k, int width, const float* x, const float* weights, const float* shared, float* y)
 {
     return vkdnn::combineStep(h, tokens, k, width, { { x, weights, y, shared } }, 0, false);
 }
+vkdnnStatus_t vkdnnMoeCombineForwardBFloat16(vkdnnHandle_t h, int tokens, int k, int width, const uint16_t* x, const uint16_t* weights, const uint16_t* shared, uint16_t* y)
+{
+    return vkdnn::combineStep(h, tokens, k, width, { { x, weights, y, shared } }, 0, false, true);
+}
 vkdnnStatus_t vkdnnMoeCombineBackwardEx(vkdnnHandle_t h, int tokens, int k, int width, const float* x, const float* weights, const float* dy, float* dx, float* dw, float* ds, float beta)
 {
     return vkdnn::combineStep(h, tokens, k, width, { { x, weights, dy, dx, dw, ds } }, beta, true);
 }
+vkdnnStatus_t vkdnnMoeCombineBackwardBFloat16(vkdnnHandle_t h, int tokens, int k, int width, const uint16_t* x, const uint16_t* weights, const uint16_t* dy, uint16_t* dx, uint16_t* dw, uint16_t* ds, float beta)
+{
+    return vkdnn::combineStep(h, tokens, k, width, { { x, weights, dy, dx, dw, ds } }, beta, true, true);
+}
 namespace vkdnn
 {
-static vkdnnStatus_t reorderExperts(vkdnnHandle_t h, int tokens, int k, int width, int divisor, const int32_t* map, const float* x, float* y, float beta, bool backward)
+static vkdnnStatus_t reorderExperts(vkdnnHandle_t h, int tokens, int k, int width, int divisor, const int32_t* map, const void* x, void* y, float beta, bool backward, bool bf16 = false)
 {
+    const auto submit = bf16 ? submitDirectBf16Step : submitStep;
     if (tokens <= 0 || k <= 0 || width <= 0 || (divisor != 1 && divisor != k) || !std::isfinite(beta))
     {
         return VKDNN_STATUS_BAD_PARAM;
@@ -283,7 +387,7 @@ static vkdnnStatus_t reorderExperts(vkdnnHandle_t h, int tokens, int k, int widt
     uint32_t slots = tokens * k, n = slots * width;
     StepParams p{ backward ? TrainingStep::dispatchGrad : TrainingStep::reorder, slots, uint32_t(k), uint32_t(width), uint32_t(divisor) };
     p.scale = beta;
-    return submitStep(h, p, { { x, map, y }, { n / divisor, slots, backward ? n / k : n } });
+    return submit(h, p, { { x, map, y }, { n / divisor, slots, backward ? n / k : n } });
 }
 static vkdnnStatus_t streamingAttention(vkdnnHandle_t h, const vkdnnSdpaOptions* options, StepBuffers data, bool backward, bool ranged = false, bool bf16 = false)
 {
@@ -365,9 +469,17 @@ vkdnnStatus_t vkdnnMoeReorderEx(vkdnnHandle_t h, int t, int k, int width, int di
 {
     return vkdnn::reorderExperts(h, t, k, width, divisor, map, x, y, beta, false);
 }
+vkdnnStatus_t vkdnnMoeReorderBFloat16(vkdnnHandle_t h, int t, int k, int width, int divisor, const int32_t* map, const uint16_t* x, uint16_t* y, float beta)
+{
+    return vkdnn::reorderExperts(h, t, k, width, divisor, map, x, y, beta, false, true);
+}
 vkdnnStatus_t vkdnnMoeDispatchBackwardEx(vkdnnHandle_t h, int t, int k, int width, const int32_t* map, const float* x, float* y, float beta)
 {
     return vkdnn::reorderExperts(h, t, k, width, 1, map, x, y, beta, true);
+}
+vkdnnStatus_t vkdnnMoeDispatchBackwardBFloat16(vkdnnHandle_t h, int t, int k, int width, const int32_t* map, const uint16_t* x, uint16_t* y, float beta)
+{
+    return vkdnn::reorderExperts(h, t, k, width, 1, map, x, y, beta, true, true);
 }
 vkdnnStatus_t vkdnnMoeBalanceLossEx(vkdnnHandle_t h, int tokens, int experts, int k, const float* logits, const int32_t* offsets, float coefficient, float* scratch, float* loss, float* dx, float beta)
 {
@@ -385,6 +497,22 @@ vkdnnStatus_t vkdnnMoeBalanceLossEx(vkdnnHandle_t h, int tokens, int experts, in
     p.b1 = coefficient;
     return vkdnn::submitStep(h, p, { { logits, offsets, scratch, dx, loss }, { t * e, e + 1, t, t * e, 1 } });
 }
+vkdnnStatus_t vkdnnMoeBalanceLossBFloat16(vkdnnHandle_t h, int tokens, int experts, int k, const uint16_t* logits, const int32_t* offsets, float coefficient, float* scratch, float* loss, uint16_t* dx, float beta)
+{
+    if (tokens <= 0 || experts <= 0 || k <= 0 || k > experts || !std::isfinite(coefficient) || !std::isfinite(beta))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (tokens > INT_MAX / experts || experts == INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    uint32_t t = tokens, e = experts;
+    vkdnn::StepParams p{ vkdnn::TrainingStep::balance, t, e, uint32_t(k) };
+    p.scale = beta;
+    p.b1 = coefficient;
+    return vkdnn::submitDirectBf16Step(h, p, { { logits, offsets, scratch, dx, loss }, { t * e, e + 1, t, t * e, 1 } });
+}
 vkdnnStatus_t vkdnnUnscaleCheckEx(vkdnnHandle_t h, size_t count, float* g, float inverse, int32_t* flag)
 {
     if (!count || !std::isfinite(inverse) || inverse <= 0)
@@ -398,6 +526,20 @@ vkdnnStatus_t vkdnnUnscaleCheckEx(vkdnnHandle_t h, size_t count, float* g, float
     vkdnn::StepParams p{ vkdnn::TrainingStep::unscale, uint32_t(count) };
     p.scale = inverse;
     return vkdnn::submitStep(h, p, { { g, flag }, { p.rows, 1 } });
+}
+vkdnnStatus_t vkdnnUnscaleCheckBFloat16(vkdnnHandle_t h, size_t count, uint16_t* g, float inverse, int32_t* flag)
+{
+    if (!count || !std::isfinite(inverse) || inverse <= 0)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::unscale, uint32_t(count) };
+    p.scale = inverse;
+    return vkdnn::submitDirectBf16Step(h, p, { { g, flag }, { p.rows, 1 } });
 }
 vkdnnStatus_t vkdnnAccumulateGradEx(vkdnnHandle_t h, size_t count, const float* x, float* y, float alpha, float beta)
 {
@@ -413,6 +555,21 @@ vkdnnStatus_t vkdnnAccumulateGradEx(vkdnnHandle_t h, size_t count, const float* 
     p.scale = beta;
     p.b1 = alpha;
     return vkdnn::submitStep(h, p, { { x, y }, { p.rows, p.rows } });
+}
+vkdnnStatus_t vkdnnAccumulateGradBFloat16(vkdnnHandle_t h, size_t count, const uint16_t* x, uint16_t* y, float alpha, float beta)
+{
+    if (!count || !std::isfinite(alpha) || !std::isfinite(beta))
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    vkdnn::StepParams p{ vkdnn::TrainingStep::accumulate, uint32_t(count) };
+    p.scale = beta;
+    p.b1 = alpha;
+    return vkdnn::submitDirectBf16Step(h, p, { { x, y }, { p.rows, p.rows } });
 }
 vkdnnStatus_t vkdnnSdpaStreamingForwardEx(vkdnnHandle_t h, const vkdnnSdpaOptions* o, const float* q, const float* k, const float* v, const float* mask, float* stats, float* y)
 {
@@ -451,6 +608,11 @@ static vkdnnStatus_t expertStep(vkdnnHandle_t h, int rows, int experts, int inpu
     StepParams p{ backward ? TrainingStep::expertDX : TrainingStep::expertLinear, uint32_t(rows), uint32_t(outputs), uint32_t(inputs), uint32_t(experts), uint32_t(gated), uint32_t(!data.address[2]) };
     if (bf16)
     {
+        if (!gated && data.address[2] && inputs % 64 == 0 && outputs % 64 == 0)
+        {
+            auto result = submitDirectBf16Step(h, p, data);
+            if (result != VKDNN_STATUS_NOT_SUPPORTED) { return result; }
+        }
         if (backward) { return submitBFloat16Step(h, p, data, { 0, 1, 3 }, { 6 }); }
         return submitBFloat16Step(h, p, data, { 0, 1 }, { 3 });
     }
@@ -470,6 +632,19 @@ vkdnnStatus_t vkdnnSwiGLUForwardEx(vkdnnHandle_t h, int count, const float* pair
     uint32_t n = count;
     return vkdnn::submitStep(h, { vkdnn::TrainingStep::swiglu, n }, { { pairs, output }, { 2 * n, n } });
 }
+vkdnnStatus_t vkdnnSwiGLUForwardBFloat16(vkdnnHandle_t h, int count, const uint16_t* pairs, uint16_t* output)
+{
+    if (count <= 0)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX / 2)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    uint32_t n = count;
+    return vkdnn::submitDirectBf16Step(h, { vkdnn::TrainingStep::swiglu, n }, { { pairs, output }, { 2 * n, n } });
+}
 vkdnnStatus_t vkdnnSwiGLUBackwardEx(vkdnnHandle_t h, int count, const float* pairs, const float* dy, float* dPairs)
 {
     if (count <= 0)
@@ -482,6 +657,19 @@ vkdnnStatus_t vkdnnSwiGLUBackwardEx(vkdnnHandle_t h, int count, const float* pai
     }
     uint32_t n = count;
     return vkdnn::submitStep(h, { vkdnn::TrainingStep::swigluGrad, n }, { { pairs, dy, dPairs }, { 2 * n, n, 2 * n } });
+}
+vkdnnStatus_t vkdnnSwiGLUBackwardBFloat16(vkdnnHandle_t h, int count, const uint16_t* pairs, const uint16_t* dy, uint16_t* dPairs)
+{
+    if (count <= 0)
+    {
+        return VKDNN_STATUS_BAD_PARAM;
+    }
+    if (count > INT_MAX / 2)
+    {
+        return VKDNN_STATUS_NOT_SUPPORTED;
+    }
+    uint32_t n = count;
+    return vkdnn::submitDirectBf16Step(h, { vkdnn::TrainingStep::swigluGrad, n }, { { pairs, dy, dPairs }, { 2 * n, n, 2 * n } });
 }
 vkdnnStatus_t vkdnnExpertLinearForwardEx(vkdnnHandle_t h, int rows, int experts, int inputs, int outputs, int gated, const int32_t* offsets, const float* x, const float* weights, float* saved, float* y)
 { return vkdnn::expertStep(h, rows, experts, inputs, outputs, gated, { { x, weights, offsets, y, saved } }, false); }

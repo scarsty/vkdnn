@@ -1,0 +1,238 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint operation = TRAIN_OP_ADD;
+layout(constant_id = 1) const uint perGroup = 128;
+layout(constant_id = 2) const uint extent = 1;
+layout(binding = 2, std430) writeonly buffer BroadcastVector { uvec2 outputWords[]; };
+layout(binding = 0, std430) readonly buffer GatePairs { uvec4 gatePairs[]; };
+layout(binding = 0, std430) readonly buffer SourceVector { uvec2 src[]; };
+layout(binding = 1, std430) buffer TargetVector { uvec2 dst[]; };
+shared float sums[128];
+
+layout(binding = 0, std430) buffer First { uint16_t a[]; };
+layout(binding = 1, std430) buffer Second { uint16_t b[]; };
+layout(binding = 2, std430) buffer Third { uint16_t c[]; };
+layout(binding = 1, std430) readonly buffer Norm { float norm[]; };
+layout(binding = 1, std430) buffer Flag { int flag[]; };
+layout(binding = 1, std430) buffer FirstMoment { float m[]; };
+layout(binding = 2, std430) buffer SecondMoment { float v[]; };
+layout(binding = 3, std430) writeonly buffer Update { uint16_t update[]; };
+layout(push_constant) uniform Params
+{
+    uint op, rows, width, inner, channels, queries, causal, ao, bo, co, od;
+    float scale, alpha, beta, epsilon, decay, invFirst, invSecond;
+}
+p;
+float readInput(uint i)
+{
+    return uintBitsToFloat(uint(a[VKDNN_INDEX(p.ao + i)]) << 16);
+}
+float readSecond(uint i)
+{
+    return uintBitsToFloat(uint(b[VKDNN_INDEX(p.bo + i)]) << 16);
+}
+uint packValue(float value)
+{
+    return narrowBf16(uvec4(floatBitsToUint(value))).x;
+}
+
+void reduceAxis(uint group)
+{
+    bool contiguous = perGroup == 4;
+    uint row = contiguous ? group * 4 + gl_SubgroupID : group * 128 + gl_LocalInvocationIndex;
+    if (row >= p.rows) { return; }
+    uint base = (row / p.inner) * p.inner * extent + row % p.inner;
+    float result = operation == TRAIN_OP_MAXIMUM ? uintBitsToFloat(0xff800000u) : 0.0;
+    bool hasNan = false;
+    for (uint j = contiguous ? gl_SubgroupInvocationID : 0; j < extent; j += contiguous ? 32 : 1)
+    {
+        float v = readInput(base + j * p.inner);
+        if (operation == TRAIN_OP_MAXIMUM)
+        {
+            hasNan = hasNan || isnan(v);
+            result = max(result, v);
+        }
+        else
+        {
+            result += operation == TRAIN_OP_NORM ? v * v : v;
+        }
+    }
+    if (contiguous)
+    {
+        if (operation == TRAIN_OP_MAXIMUM)
+        {
+            result = subgroupMax(result);
+            hasNan = subgroupMax(uint(hasNan)) != 0;
+        }
+        else
+        {
+            result = subgroupAdd(result);
+        }
+        if (!subgroupElect()) { return; }
+    }
+    if (hasNan) { result = uintBitsToFloat(0x7fc00000u); }
+    if (operation == TRAIN_OP_AVERAGE) { result /= float(extent); }
+    if (operation == TRAIN_OP_NORM) { result = sqrt(result); }
+    b[VKDNN_INDEX(p.bo + row)] = uint16_t(packValue(result));
+}
+
+void main()
+{
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint i = group * 128 + gl_LocalInvocationIndex;
+    if (operation <= TRAIN_OP_NORM)
+    {
+        reduceAxis(group);
+        return;
+    }
+    if (operation == TRAIN_OP_ADD_BROADCAST && perGroup == 512)
+    {
+        if (i >= p.rows / 4) { return; }
+        vec4 x = unpackBfloat16(src[VKDNN_INDEX(i + p.ao / 4)]);
+        vec4 y;
+        uint outer = p.width * extent;
+        uint channel = (4 * i / outer) % p.channels;
+        uint pos = (4 * i) % extent;
+        if (pos + 4 <= extent)
+        {
+            uint j = channel * extent + pos;
+            y = vec4(readSecond(j), readSecond(j + 1), readSecond(j + 2), readSecond(j + 3));
+        }
+        else
+        {
+            for (uint j = 0; j < 4; ++j)
+            {
+                uint k = 4 * i + j;
+                y[j] = readSecond((k / outer) % p.channels * extent + k % extent);
+            }
+        }
+        outputWords[VKDNN_INDEX(i + p.co / 4)] = packBfloat16(mix(x, vec4(0), isnan(x)) + mix(y, vec4(0), isnan(y)));
+        return;
+    }
+    if (operation == TRAIN_OP_SWIGLU && perGroup == 512)
+    {
+        if (i >= p.rows / 4) { return; }
+        uvec4 pairs = gatePairs[VKDNN_INDEX(p.ao / 8 + i)];
+        vec4 gate = uintBitsToFloat(pairs << 16);
+        vec4 value = uintBitsToFloat(pairs & 0xffff0000u);
+        dst[VKDNN_INDEX(p.bo / 4 + i)] = packBfloat16(gate * (1.0 / (1.0 + exp(-gate))) * value);
+        return;
+    }
+    if (operation == TRAIN_OP_ACCUMULATE && perGroup == 512)
+    {
+        if (i >= p.rows / 4) { return; }
+        uint target = i + p.bo / 4;
+        vec4 result = unpackBfloat16(src[VKDNN_INDEX(i + p.ao / 4)]) * p.alpha;
+        if (p.scale != 0) { result += unpackBfloat16(dst[VKDNN_INDEX(target)]) * p.scale; }
+        dst[VKDNN_INDEX(target)] = packBfloat16(result);
+        return;
+    }
+    if (operation == TRAIN_OP_ADD_BROADCAST_GRAD && perGroup < 128)
+    {
+        uint local = gl_LocalInvocationIndex;
+        uint col = group * perGroup + local % perGroup;
+        uint part = local / perGroup;
+        uint step = 128 / perGroup;
+        float sum = 0;
+        if (col < p.channels * p.inner)
+        {
+            uint start = col / p.inner * extent * p.inner + col % p.inner;
+            for (uint j = part; j < p.rows * extent; j += step)
+            {
+                uint at = start + ((j / extent) * p.channels * extent + j % extent) * p.inner;
+                uint bits = uint(a[VKDNN_INDEX(p.ao + at)]);
+                b[VKDNN_INDEX(p.bo + at)] = uint16_t(bits);
+                sum += uintBitsToFloat(bits << 16);
+            }
+        }
+        sums[local] = sum;
+        barrier();
+        for (uint offset = 64; offset >= perGroup; offset /= 2)
+        {
+            if (local < offset) { sums[local] += sums[local + offset]; }
+            barrier();
+        }
+        if (part == 0 && col < p.channels * p.inner) { c[VKDNN_INDEX(p.co + col)] = uint16_t(packValue(sums[local])); }
+        return;
+    }
+    if (operation == TRAIN_OP_ADD_BROADCAST_GRAD)
+    {
+        if (i >= p.channels * p.inner) { return; }
+        uint start = i / p.inner * p.width * p.inner + i % p.inner;
+        float sum = 0;
+        for (uint n = 0; n < p.rows; ++n)
+        {
+            for (uint j = 0; j < p.width; ++j)
+            {
+                uint at = start + (n * p.channels * p.width + j) * p.inner;
+                uint bits = uint(a[VKDNN_INDEX(p.ao + at)]);
+                b[VKDNN_INDEX(p.bo + at)] = uint16_t(bits);
+                sum += uintBitsToFloat(bits << 16);
+            }
+        }
+        c[VKDNN_INDEX(p.co + i)] = uint16_t(packValue(sum));
+        return;
+    }
+    if (i >= p.rows) { return; }
+    if (operation == TRAIN_OP_SWIGLU || operation == TRAIN_OP_SWIGLU_GRAD)
+    {
+        float x = readInput(2 * i);
+        float y = readInput(2 * i + 1);
+        float s = 1.0 / (1.0 + exp(-x));
+        if (operation == TRAIN_OP_SWIGLU)
+        {
+            b[VKDNN_INDEX(p.bo + i)] = uint16_t(packValue(x * s * y));
+        }
+        else
+        {
+            float dy = readSecond(i);
+            c[VKDNN_INDEX(p.co + 2 * i)] = uint16_t(packValue(dy * y * s * (1.0 + x * (1.0 - s))));
+            c[VKDNN_INDEX(p.co + 2 * i + 1)] = uint16_t(packValue(dy * x * s));
+        }
+        return;
+    }
+    float x = readInput(i);
+    if (operation == TRAIN_OP_ADAM)
+    {
+        uint mi = p.bo + i, vi = p.co + i;
+        float first = p.alpha * m[VKDNN_INDEX(mi)] + (1 - p.alpha) * x;
+        float second = p.beta * v[VKDNN_INDEX(vi)] + (1 - p.beta) * x * x;
+        m[VKDNN_INDEX(mi)] = first;
+        v[VKDNN_INDEX(vi)] = second;
+        update[VKDNN_INDEX(p.od + i)] = uint16_t(packValue(first * p.invFirst / (sqrt(second * p.invSecond) + p.epsilon)));
+        return;
+    }
+    if (operation == TRAIN_OP_ADD_BROADCAST)
+    {
+        uint channel = (i / (p.width * p.inner)) % p.channels;
+        float y = readSecond(channel * p.inner + i % p.inner);
+        if (isnan(x)) { x = 0; }
+        if (isnan(y)) { y = 0; }
+        c[VKDNN_INDEX(p.co + i)] = uint16_t(packValue(x + y));
+        return;
+    }
+    if (operation == TRAIN_OP_CLIP)
+    {
+        float n = norm[VKDNN_INDEX(p.bo)];
+        if (n >= 0 && !isinf(n)) { a[VKDNN_INDEX(p.ao + i)] = uint16_t(packValue(x * min(1.0, p.scale / (n + 1e-6)))); }
+    }
+    if (operation == TRAIN_OP_UNSCALE)
+    {
+        uint bits = packValue(x * p.scale);
+        a[VKDNN_INDEX(p.ao + i)] = uint16_t(bits);
+        if ((bits & 0x7f80u) == 0x7f80u) { atomicOr(flag[VKDNN_INDEX(p.bo)], 1); }
+    }
+    if (operation == TRAIN_OP_ACCUMULATE)
+    {
+        float value = x * p.alpha;
+        if (p.scale != 0) { value += readSecond(i) * p.scale; }
+        b[VKDNN_INDEX(p.bo + i)] = uint16_t(packValue(value));
+    }
+}

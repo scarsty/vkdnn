@@ -209,9 +209,11 @@ vkdnnError_t validateTensorBuffer(int device, const void* ptr, size_t bytes, siz
         });
 }
 
-vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace, bool packedActivation)
+vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, size_t yBytes, ComputeParams params, bool allowExactInPlace, bool bf16Storage)
 {
     VKDNN_PROFILE_SCOPE("api.compute." + std::to_string(params.op));
+    // Packed activation addresses words, while general BF16 layouts address individual elements.
+    const size_t width = bf16Storage && params.op != COMPUTE_ACTIVATION_FORWARD ? sizeof(uint16_t) : sizeof(float);
     vkdnnMemory_t srcMem = nullptr, dstMem = nullptr;
     return runOnStream(
         [&](Runtime& state, StreamExec& exec)
@@ -222,8 +224,8 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
             if (!xBytes) { source = destination; }
             if (!fits(source, xBytes) || !fits(destination, yBytes)) { return vkdnnErrorInvalidValue; }
             if (source.allocation->device != device || destination.allocation->device != device) { return vkdnnErrorInvalidDevice; }
-            if (source.offset % 4 || destination.offset % 4) { return vkdnnErrorInvalidValue; }
-            if ((source.offset + xBytes) / 4 > UINT32_MAX || (destination.offset + yBytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+            if (source.offset % width || destination.offset % width) { return vkdnnErrorInvalidValue; }
+            if ((source.offset + xBytes) / width > UINT32_MAX || (destination.offset + yBytes) / width > UINT32_MAX) { return vkdnnErrorNotSupported; }
             bool exactInPlace = (allowExactInPlace || params.op == COMPUTE_SOFTMAX_FORWARD || params.op == COMPUTE_SOFTMAX_LOG_FORWARD || params.op == COMPUTE_POWER) && source.offset == destination.offset && xBytes == yBytes;
             if (xBytes && source.allocation == destination.allocation && !exactInPlace)
             {
@@ -232,8 +234,8 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
                     return vkdnnErrorNotSupported;
                 }
             }
-            params.xOffset = static_cast<uint32_t>(source.offset / 4);
-            params.yOffset = static_cast<uint32_t>(destination.offset / 4);
+            params.xOffset = static_cast<uint32_t>(source.offset / width);
+            params.yOffset = static_cast<uint32_t>(destination.offset / width);
             srcMem = source.allocation->memory;
             dstMem = destination.allocation->memory;
             exec = resolveStream(state, device, source.allocation->context);
@@ -241,7 +243,7 @@ vkdnnError_t runtimeCompute(int device, const void* x, size_t xBytes, void* y, s
         },
         [&](ContextHandle ctx)
         {
-            return computeBuffers(ctx, srcMem, dstMem, params, packedActivation);
+            return computeBuffers(ctx, srcMem, dstMem, params, bf16Storage);
         });
 }
 
@@ -298,8 +300,12 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
         });
 }
 
-vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra, bool stats)
+vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra, bool stats, bool bf16)
 {
+    const auto width = [&](int slot) -> size_t
+    {
+        return bf16 && (slot == 0 || slot == 2 || slot == 5) ? sizeof(uint16_t) : sizeof(float);
+    };
     vkdnnMemory_t mems[7]{};
     size_t offsets[7]{};
     return runOnStream(
@@ -325,13 +331,13 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             {
                 if (!sizes[i]) { continue; }
                 ptr[i] = locate(state, addresses[i]);
-                size_t bytes = sizes[i] * 4;
-                if (!fits(ptr[i], bytes) || ptr[i].offset % 4) { return vkdnnErrorInvalidValue; }
+                size_t bytes = sizes[i] * width(i);
+                if (!fits(ptr[i], bytes) || ptr[i].offset % width(i)) { return vkdnnErrorInvalidValue; }
                 if (ptr[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
-                if ((ptr[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                if ((ptr[i].offset + bytes) / width(i) > UINT32_MAX) { return vkdnnErrorNotSupported; }
                 for (int j = 0; j < i; ++j)
                 {
-                    if (ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + sizes[j] * 4 && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
+                    if (ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + sizes[j] * width(j) && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
                 }
                 mems[i] = ptr[i].allocation->memory;
                 offsets[i] = ptr[i].offset;
@@ -363,9 +369,9 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                     {
                         const int srcIdx = !backward && (i == 5 || (stats && i == 3)) ? 0 : i;
                         buffers[i] = mems[srcIdx];
-                        lp.offset[i] = uint32_t(offsets[srcIdx] / 4);
+                        lp.offset[i] = uint32_t(offsets[srcIdx] / width(srcIdx));
                     }
-                    auto status = layerRows(ctx, buffers, lp);
+                    auto status = layerRows(ctx, buffers, lp, bf16);
                     if (stats || status != vkdnnErrorNotSupported)
                     {
                         return status;
@@ -440,8 +446,9 @@ vkdnnError_t vkdnn::runtimeCtc(int device, const void* const* addresses, const s
         });
 }
 
-vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams p)
+vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size_t* elements, SpatialParams p, bool bf16)
 {
+    const size_t elementBytes = bf16 ? sizeof(uint16_t) : sizeof(float);
     const bool multiJoin = (p.op == spatialValue(SpatialOperation::ConcatForward) || p.op == spatialValue(SpatialOperation::ConcatBackward)) && p.interleaved > 3;
     vkdnnMemory_t joinMems[maxConcatInputs + 1]{};
     size_t joinOffsets[maxConcatInputs + 1]{};
@@ -460,14 +467,14 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 {
                     auto& v = views[i];
                     v = locate(state, addresses[i]);
-                    size_t bytes = elements[i] * 4;
-                    if (!fits(v, bytes) || v.offset % 4) { return vkdnnErrorInvalidValue; }
+                    size_t bytes = elements[i] * elementBytes;
+                    if (!fits(v, bytes) || v.offset % elementBytes) { return vkdnnErrorInvalidValue; }
                     if (v.allocation->device != device) { return vkdnnErrorInvalidDevice; }
-                    if ((v.offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                    if ((v.offset + bytes) / elementBytes > UINT32_MAX) { return vkdnnErrorNotSupported; }
                     for (uint32_t k = 0; k < i; ++k)
                     {
                         const auto& prev = views[k];
-                        if (prev.allocation == v.allocation && v.offset < prev.offset + elements[k] * 4 && prev.offset < v.offset + bytes) { return vkdnnErrorNotSupported; }
+                        if (prev.allocation == v.allocation && v.offset < prev.offset + elements[k] * elementBytes && prev.offset < v.offset + bytes) { return vkdnnErrorNotSupported; }
                     }
                     joinMems[i] = v.allocation->memory;
                     joinOffsets[i] = v.offset;
@@ -476,6 +483,15 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 return vkdnnSuccess;
             }
             if (p.op == spatialValue(SpatialOperation::ConcatForward) || p.op == spatialValue(SpatialOperation::ConcatBackward)) { p.interleaved = p.position; }
+            const auto width = [&](int slot) -> size_t
+            {
+                if (p.op == SPATIAL_L1_LOSS_MEAN && slot == 2) { return sizeof(float); }
+                if (p.op == SPATIAL_INDEXED_CROSS_ENTROPY_FORWARD && slot != 0) { return sizeof(float); }
+                if (p.op == SPATIAL_INDEXED_CROSS_ENTROPY_BACKWARD && (slot == 1 || slot == 3)) { return sizeof(float); }
+                if (slot >= 2 && (p.op == SPATIAL_ROPE_FORWARD || p.op == SPATIAL_ROPE_BACKWARD || p.op == SPATIAL_PREPEND_TOKEN_FORWARD || p.op == SPATIAL_PREPEND_TOKEN_BACKWARD)) { return sizeof(float); }
+                const bool parameter = (slot == 2 && (p.op == spatialValue(SpatialOperation::PReluForward) || p.op == spatialValue(SpatialOperation::PReluBackwardData))) || (slot == 1 && p.op == spatialValue(SpatialOperation::PReluBackwardSlope));
+                return bf16 && !parameter ? sizeof(uint16_t) : sizeof(float);
+            };
             const int bindings = p.op == spatialValue(SpatialOperation::WarpBackward) ? 5 : 4;
             Pointer ptr[5]{};
             for (int i = 0; i < bindings; ++i)
@@ -486,19 +502,19 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                     continue;
                 }
                 ptr[i] = locate(state, addresses[i]);
-                size_t bytes = elements[i] * 4;
-                if (!fits(ptr[i], bytes) || ptr[i].offset % 4) { return vkdnnErrorInvalidValue; }
+                size_t bytes = elements[i] * width(i);
+                if (!fits(ptr[i], bytes) || ptr[i].offset % width(i)) { return vkdnnErrorInvalidValue; }
                 if (ptr[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
-                if ((ptr[i].offset + bytes) / 4 > UINT32_MAX) { return vkdnnErrorNotSupported; }
+                if ((ptr[i].offset + bytes) / width(i) > UINT32_MAX) { return vkdnnErrorNotSupported; }
                 for (int j = 0; j < i; ++j)
                 {
-                    if (elements[j] && ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + elements[j] * 4 && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
+                    if (elements[j] && ptr[i].allocation == ptr[j].allocation && ptr[i].offset < ptr[j].offset + elements[j] * width(j) && ptr[j].offset < ptr[i].offset + bytes) { return vkdnnErrorNotSupported; }
                 }
                 buffers[i] = ptr[i].allocation->memory;
-                if (i == 4) { p.position = uint32_t(ptr[i].offset / 4); }
+                if (i == 4) { p.position = uint32_t(ptr[i].offset / width(i)); }
                 else
                 {
-                    p.offset[i] = uint32_t(ptr[i].offset / 4);
+                    p.offset[i] = uint32_t(ptr[i].offset / width(i));
                 }
             }
             exec = resolveStream(state, device, ptr[0].allocation->context);
@@ -514,7 +530,7 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 bool dense = count <= 31 && (!p.beta || p.op == spatialValue(SpatialOperation::ConcatForward));
                 for (uint32_t i = 0; i <= count; ++i)
                 {
-                    if (joinOffsets[i] || elements[i] / p.n % 4 || (i > 2 && elements[i] != elements[2])) { dense = false; }
+                    if (joinOffsets[i] || elements[i] / p.n % (16 / elementBytes) || (i > 2 && elements[i] != elements[2])) { dense = false; }
                 }
                 if (dense)
                 {
@@ -523,10 +539,18 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                     auto fast = p;
                     fast.op = spatialValue(SpatialOperation::ConcatMany);
                     fast.c = p.op == spatialValue(SpatialOperation::ConcatBackward) ? 1 : 0;
+                    // The multi-input copy kernel addresses 16-byte blocks. Two BF16 elements occupy each word.
+                    if (bf16)
+                    {
+                        fast.w /= 2;
+                        fast.h /= 2;
+                        fast.position /= 2;
+                        fast.count /= 2;
+                    }
                     auto result = spatialBuffers(ctx, all, fast);
                     if (result != vkdnnErrorNotSupported) { return result; }
                 }
-                uint32_t start = uint32_t(joinOffsets[0] / 4);
+                uint32_t start = uint32_t(joinOffsets[0] / elementBytes);
                 for (uint32_t i = 1; i <= count; i += 3)
                 {
                     auto chunk = p;
@@ -539,7 +563,7 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                         if (i + k <= count)
                         {
                             widths[k] = uint32_t(elements[i + k] / p.n);
-                            chunk.offset[k + 1] = uint32_t(joinOffsets[i + k] / 4);
+                            chunk.offset[k + 1] = uint32_t(joinOffsets[i + k] / elementBytes);
                             chunkBuffers[k + 1] = joinMems[i + k];
                         }
                         else
@@ -552,7 +576,7 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                     chunk.c = widths[2];
                     chunk.position = chunk.w + chunk.h + chunk.c;
                     chunk.count = chunk.position * p.n;
-                    auto status = spatialBuffers(ctx, chunkBuffers, chunk);
+                    auto status = spatialBuffers(ctx, chunkBuffers, chunk, bf16);
                     if (status != vkdnnSuccess) { return status; }
                     start += chunk.position;
                 }
@@ -566,7 +590,7 @@ vkdnnError_t runtimeSpatial(int device, const void* const* addresses, const size
                 auto s = spatialBuffers(ctx, buffers, phase);
                 if (s != vkdnnSuccess) { return s; }
             }
-            return spatialBuffers(ctx, buffers, p);
+            return spatialBuffers(ctx, buffers, p, bf16);
         });
 }
 
@@ -583,9 +607,15 @@ vkdnnError_t runtimeHostScalar(const float* pointer, float& value)
         });
 }
 
+struct ProductExtra
+{
+    vkdnnMemory_t memory = nullptr;
+    uint32_t offset = 0;
+};
+
 template <class Params, class Dispatch>
 vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
-    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4, size_t outputElementBytes = 4)
+    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4, size_t outputElementBytes = 4, size_t extraElementBytes = 4, ProductExtra* binding = nullptr)
 {
     vkdnnMemory_t mems[3]{};
     return runOnStream(
@@ -602,7 +632,7 @@ vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void
             {
                 if (!sizes[i]) { continue; }
                 inputs[i] = locate(state, addresses[i]);
-                const size_t elementBytes = i < 2 ? inputElementBytes : 4;
+                const size_t elementBytes = i < 2 ? inputElementBytes : extraElementBytes;
                 if (!fits(inputs[i], sizes[i]) || inputs[i].offset % elementBytes) { return vkdnnErrorInvalidValue; }
                 if (inputs[i].allocation->device != device) { return vkdnnErrorInvalidDevice; }
                 if ((inputs[i].offset + sizes[i]) / elementBytes > UINT32_MAX) { return vkdnnErrorNotSupported; }
@@ -617,6 +647,11 @@ vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void
             params.aOffset = static_cast<uint32_t>(inputs[0].offset / inputElementBytes);
             params.bOffset = static_cast<uint32_t>(inputs[1].offset / inputElementBytes);
             params.cOffset = static_cast<uint32_t>(output.offset / outputElementBytes);
+            if (binding && extraBytes)
+            {
+                binding->memory = inputs[2].allocation->memory;
+                binding->offset = uint32_t(inputs[2].offset / extraElementBytes);
+            }
             mems[0] = inputs[0].allocation->memory;
             mems[1] = inputs[1].allocation->memory;
             mems[2] = output.allocation->memory;
@@ -636,6 +671,15 @@ vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b
     return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, gemmBuffers);
 }
 
+vkdnnError_t runtimeBf16Linear(int device, const uint16_t* weight, const uint16_t* input, float* output, const float* bias, GemmParams params)
+{
+    ProductExtra binding;
+    return runtimeProduct(device, weight, size_t(params.m) * params.k * 2, input, size_t(params.n) * params.k * 2, output, size_t(params.m) * params.n * 4, params, [&](auto ctx, auto a, auto b, auto c, const GemmParams& p)
+        {
+            return bf16LinearBuffers(ctx, a, b, c, binding.memory, p, binding.offset);
+        },
+        bias, size_t(params.m) * 4, false, 2, 4, 4, &binding);
+}
 vkdnnError_t runtimeBf16Gemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
     void* c, size_t cBytes, GemmParams params, bool narrow)
 {
@@ -716,6 +760,36 @@ vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams& params)
             if (status != vkdnnSuccess) { return status; }
             return checkPointPanel(context, params);
         });
+}
+
+vkdnnError_t runtimeTensorConvBf16(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* out, size_t outBytes, ConvolutionParams p)
+{
+    return runtimeProduct(device, a, aBytes, b, bBytes, out, outBytes, p, tensorConvBf16Buffers, nullptr, 0, false, sizeof(uint16_t), sizeof(uint16_t));
+}
+vkdnnError_t runtimeBf16Reduction(int device, const void* x, const void* dy, void* out, const void* saved, ConvolutionParams params, bool backward)
+{
+    const bool pooling = params.op == CONV_OP_POOL;
+    const size_t full = size_t(params.count) * sizeof(uint16_t) * (params.op == CONV_OP_BIAS ? params.n : 1);
+    size_t reduced = size_t(params.count) * sizeof(uint16_t);
+    if (pooling) { reduced = full / (params.h * params.w) * params.oh * params.ow; }
+    return runtimeProduct(device, x, full, dy, backward ? reduced : 0, out, backward ? full : reduced, params, [backward](auto ctx, auto input, auto grad, auto output, const auto& p)
+        {
+            return bf16ReductionBuffers(ctx, input, grad, output, p, backward);
+        },
+        saved, backward && pooling ? reduced : 0, params.op == CONV_OP_SOFTMAX_BACKWARD && !backward, 2, 2, 2);
+}
+vkdnnError_t runtimeBf16SpatialMean(int device, const void* x, const void* dy, void* out, const void* saved, uint32_t count, uint32_t plane, bool backward)
+{
+    ConvolutionParams params{};
+    params.count = count;
+    params.w = plane;
+    const size_t full = size_t(count) * sizeof(uint16_t);
+    const size_t reduced = full / plane;
+    return runtimeProduct(device, x, full, dy, backward ? reduced : 0, out, backward ? full : reduced, params, [backward](auto ctx, auto input, auto grad, auto output, const auto& p)
+        {
+            return bf16SpatialMeanBuffers(ctx, input, grad, output, p, backward);
+        },
+        saved, backward ? reduced : 0, false, 2, 2, 2);
 }
 
 vkdnnError_t runtimeBf16SoftmaxGradient(int device, const void* y, const void* dy, void* dx, ConvolutionParams params)

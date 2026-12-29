@@ -1,0 +1,68 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint keys = 128;
+layout(constant_id = 1) const uint depth = 64;
+layout(binding = 0, std430) readonly buffer Queries { uvec2 q[]; };
+layout(binding = 1, std430) readonly buffer Keys { uvec2 k[]; };
+layout(binding = 2, std430) readonly buffer Values { uint16_t v[]; };
+layout(binding = 3, std430) writeonly buffer Probs { float probs[]; };
+layout(binding = 4, std430) writeonly buffer Result { uint16_t y[]; };
+layout(push_constant) uniform Params
+{
+    uint op, rows, width, inner, groupSize, queries, causal, off[4];
+    float scale, b1, b2, eps, decay, invFirst, invSecond;
+    uint outOffset;
+}
+p;
+shared float scores[128], partial[4];
+void main()
+{
+    uint row = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (row >= p.rows) { return; }
+    uint lane = gl_LocalInvocationIndex;
+    uint head = row / p.queries / p.groupSize;
+    float score = uintBitsToFloat(0xff800000u);
+    if (lane < keys && (p.causal == 0 || lane <= row % p.queries))
+    {
+        vec4 acc = vec4(0);
+        for (uint j = 0; j < depth / 4; j++)
+        {
+            vec4 a = unpackBfloat16(q[VKDNN_INDEX((p.off[0] + row * depth) / 4 + j)]);
+            vec4 b = unpackBfloat16(k[VKDNN_INDEX((p.off[1] + (head * keys + lane) * depth) / 4 + j)]);
+            acc += a * b;
+        }
+        score = dot(acc, vec4(1)) * p.scale;
+    }
+    float peak = subgroupMax(score);
+    if (gl_SubgroupInvocationID == 0) { partial[gl_SubgroupID] = peak; }
+    barrier();
+    peak = max(max(partial[0], partial[1]), max(partial[2], partial[3]));
+    barrier();
+    float value = exp(score - peak);
+    float sum = subgroupAdd(value);
+    if (gl_SubgroupInvocationID == 0) { partial[gl_SubgroupID] = sum; }
+    barrier();
+    value /= partial[0] + partial[1] + partial[2] + partial[3];
+    if (lane < keys)
+    {
+        scores[lane] = value;
+        probs[VKDNN_INDEX(p.off[3] + row * keys + lane)] = value;
+    }
+    barrier();
+    if (lane < depth)
+    {
+        float result = 0;
+        for (uint j = 0; j < keys; j++)
+        {
+            float term = uintBitsToFloat(uint(v[VKDNN_INDEX(p.off[2] + (head * keys + j) * depth + lane)]) << 16);
+            result += scores[j] * term;
+        }
+        y[VKDNN_INDEX(p.outOffset + row * depth + lane)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(result))).x);
+    }
+}

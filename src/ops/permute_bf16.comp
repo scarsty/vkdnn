@@ -1,0 +1,95 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 256) in;
+layout(constant_id = 0) const uint route = LAYOUT_ROUTE_NONE;
+layout(constant_id = 1) const uint channels = 1;
+layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
+layout(binding = 1, std430) buffer Output { uint16_t y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, src, dst, rank;
+    uint extent[6], stride[6];
+    float beta;
+}
+p;
+shared uint packedTile[256 * channels];
+shared uint tile[32][33];
+void storeValue(uint i, uint bits)
+{
+    uint j = p.dst + i;
+    if (p.beta != 0)
+    {
+        float old = uintBitsToFloat(uint(y[VKDNN_INDEX(j)]) << 16);
+        float value = uintBitsToFloat(bits << 16) + p.beta * old;
+        bits = narrowBf16(uvec4(floatBitsToUint(value))).x;
+    }
+    y[VKDNN_INDEX(j)] = uint16_t(bits);
+}
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 256 + lane;
+    if (route == LAYOUT_ROUTE_BLOCK)
+    {
+        uint r = gl_WorkGroupID.x * 32, c = gl_WorkGroupID.y * 32;
+        uint col = lane % 32;
+        for (uint j = lane / 32; j < 32; j += 8)
+        {
+            if (r + j < p.extent[0] && c + col < p.extent[1])
+            {
+                tile[j][col] = uint(x[VKDNN_INDEX(p.src + (r + j) * p.extent[1] + c + col)]);
+            }
+        }
+        barrier();
+        for (uint j = lane / 32; j < 32; j += 8)
+        {
+            if (r + col < p.extent[0] && c + j < p.extent[1])
+            {
+                storeValue((c + j) * p.extent[0] + r + col, tile[col][j]);
+            }
+        }
+        return;
+    }
+    if (route == LAYOUT_ROUTE_CHANNEL_PACK)
+    {
+        uint span = p.count / channels;
+        if (i < span)
+        {
+            for (uint k = 0; k < channels; ++k)
+            {
+                packedTile[lane * channels + k] = uint(x[VKDNN_INDEX(p.src + k * span + i)]);
+            }
+        }
+        barrier();
+        uint start = (i - lane) * channels;
+        for (uint j = lane; j < 256 * channels; j += 256)
+        {
+            if (start + j < p.count) { storeValue(start + j, packedTile[j]); }
+        }
+        return;
+    }
+    if (route == LAYOUT_ROUTE_CHANNEL_PLANAR)
+    {
+        uint span = p.count / channels;
+        if (i >= span) { return; }
+        for (uint k = 0; k < channels; ++k)
+        {
+            uint planar = k * span + i, packed = i * channels + k;
+            uint src = packed;
+            uint dst = planar;
+            storeValue(dst, uint(x[VKDNN_INDEX(p.src + src)]));
+        }
+        return;
+    }
+    if (i >= p.count) { return; }
+    uint index = 0, remainder = i;
+    for (uint j = 0; j < p.rank; ++j)
+    {
+        index += (remainder % p.extent[j]) * p.stride[j];
+        remainder /= p.extent[j];
+    }
+    storeValue(i, uint(x[VKDNN_INDEX(p.src + index)]));
+}

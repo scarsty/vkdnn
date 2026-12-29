@@ -258,7 +258,7 @@ static vkdnnError_t dispatchBatchSpatial(ContextHandle context, vkdnnMemory_t* m
     return stage(TRAIN_NORM_GRAD_APPLY, groups, 4);
 }
 
-vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params& p, bool packedDropout)
+vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params& p, bool bf16Storage)
 {
     const auto& limits = context->properties.limits;
     const bool normalization = p.op <= GroupBackward;
@@ -271,6 +271,20 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         || limits.maxComputeWorkGroupInvocations < 64)
     {
         return vkdnnErrorNotSupported;
+    }
+    if (bf16Storage && (p.op == GroupForward || p.op == GroupBackward))
+    {
+        if (!context->bf16CooperativeSupported || limits.maxComputeWorkGroupInvocations < 256 || limits.maxComputeWorkGroupSize[0] < 256) { return vkdnnErrorNotSupported; }
+        static constexpr uint32_t bf32[] =
+#include "group_norm_bf16_spv.inc"
+            ;
+        static constexpr uint32_t bf64[] =
+#include "group_norm_bf16_index64_spv.inc"
+            ;
+        static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
+
+        const uint32_t gx = std::min(p.owners, limits.maxComputeWorkGroupCount[0]);
+        return dispatchBuffers(context, memory, bindings, narrow, &p, sizeof(p), gx, (p.owners - 1) / gx + 1, p.op, nullptr, p.inner, p.spatial);
     }
     constexpr uint32_t lrnRegisterSpatial = 64 * 4;
     if ((p.op == LrnForward || p.op == LrnBackward) && p.inner == 5 && p.channels > 1 && p.spatial > lrnRegisterSpatial
@@ -537,12 +551,18 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (dropout)
     {
-        const bool wide = !packedDropout && p.op == DropoutBackward && p.count >= 512 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
+        if (bf16Storage && p.op == DropoutBackward && ((p.count | p.offset[0] | p.offset[1]) & 7u) == 0)
+        {
+            const uint32_t groups = (p.count - 1) / 512 + 1;
+            const uint32_t gx = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+            return dispatchBuffers(context, memory, bindings, dropoutBackwardBfloat16Spirv, &p, sizeof(p), gx, (groups - 1) / gx + 1, 0, nullptr, 1);
+        }
+        const bool wide = !bf16Storage && p.op == DropoutBackward && p.count >= 512 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
             && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
         const uint32_t groups = (p.count - 1) / (wide ? 512 : 256) + 1;
         const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (groups - 1) / x + 1;
-        if (packedDropout)
+        if (bf16Storage)
         {
             const auto* shader = p.op == DropoutForward ? dropoutForwardBfloat16Spirv : dropoutBackwardBfloat16Spirv;
             return dispatchBuffers(context, memory, bindings, shader, &p, sizeof(p), x, y);
