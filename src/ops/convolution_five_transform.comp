@@ -17,10 +17,16 @@ layout(push_constant) uniform Params
     float alpha, beta;
     uint op, n, nan;
     float gamma, delta;
-    uint rows, cols, depth;
+    uint rows, cols, depth, parts;
 }
 p;
+layout(constant_id = 1) const uint gradientParts = 0;
+const bool dw = gradientParts != 0;
+layout(binding = 0) readonly buffer InputPairs { vec2 pairs[]; };
+layout(binding = 1) readonly buffer OutputGradients { vec4 grads[]; };
 #include "convolution_five_transform.glsl"
+
+layout(binding = 2) buffer PackedResult { vec4 packedOutput[]; };
 void main()
 {
     uint idx = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationIndex;
@@ -32,7 +38,7 @@ void main()
     uint first = p.rows * p.depth, second = p.cols * p.depth, third = p.rows * p.cols;
     uint row = idx % max(1u, p.rows), n = row / tiles, top = (row % tiles / cols) * 4, left = row % cols * 4;
     uint ic = idx / max(1u, p.rows), oc = idx % p.cols, src = idx / p.cols;
-    bool dw = p.op == CONV_OP_FILTER;
+
     if (dw)
     {
         row = idx / p.rows;
@@ -60,39 +66,69 @@ void main()
     float work[64], x[8], y[8];
     [[unroll]] for (uint r = 0; r < 8; ++r)
     {
-        [[unroll]] for (uint t = 0; t < 8; ++t)
+        if (dw && stage == WINOGRAD_IMAGE_INPUT && (p.w | p.aOffset) % 2 == 0)
         {
-            x[t] = 0.0;
-            if (stage == WINOGRAD_IMAGE_INPUT)
+            uint h = top + r - p.ph;
+            [[unroll]] for (uint j = 0; j < 4; ++j)
             {
-                uint h = top + r - p.ph, w = left + t - p.pw;
-                if (ic < channels && n < p.n && h < height && w < width)
-                {
-                    x[t] = image[VKDNN_INDEX(p.aOffset + ((n * channels + ic) * height + h) * width + w)];
-                }
+                uint w = left + 2 * j - p.pw;
+                vec2 v = vec2(0);
+                if (ic < channels && n < p.n && h < height && w < width) { v = pairs[VKDNN_INDEX((p.aOffset + ((n * channels + ic) * height + h) * width + w) / 2)]; }
+                x[2 * j] = v.x;
+                x[2 * j + 1] = v.y;
             }
-            else if (stage == WINOGRAD_IMAGE_FILTER)
+        }
+        else if (dw && stage == WINOGRAD_IMAGE_FILTER && (p.ow | p.bOffset) % 4 == 0)
+        {
+            vec4 v = vec4(0);
+            if (oc < p.k && n < p.n && r < 4 && top + r < p.oh && left < p.ow) { v = grads[VKDNN_INDEX((p.bOffset + ((n * p.k + oc) * p.oh + top + r) * p.ow + left) / 4)]; }
+            [[unroll]] for (uint j = 0; j < 4; ++j)
             {
-                if (dw)
+                x[j] = v[j];
+                x[j + 4] = 0;
+            }
+        }
+        else
+        {
+            [[unroll]] for (uint t = 0; t < 8; ++t)
+            {
+                x[t] = 0.0;
+                if (stage == WINOGRAD_IMAGE_INPUT)
                 {
-                    if (oc < p.k && n < p.n && r < 4 && t < 4 && top + r < p.oh && left + t < p.ow)
+                    uint h = top + r - p.ph, w = left + t - p.pw;
+                    if (ic < channels && n < p.n && h < height && w < width)
                     {
-                        x[t] = weights[VKDNN_INDEX(p.bOffset + ((n * p.k + oc) * p.oh + top + r) * p.ow + left + t)];
+                        x[t] = image[VKDNN_INDEX(p.aOffset + ((n * channels + ic) * height + h) * width + w)];
                     }
                 }
-                else if (src < channels && oc < outputs && r < 5 && t < 5)
+                else if (stage == WINOGRAD_IMAGE_FILTER)
                 {
-                    uint pos = (oc * channels + src) * 25 + r * 5 + t;
-                    if (dx)
+                    if (dw)
                     {
-                        pos = (src * outputs + oc) * 25 + 24 - r * 5 - t;
+                        if (oc < p.k && n < p.n && r < 4 && t < 4 && top + r < p.oh && left + t < p.ow)
+                        {
+                            x[t] = weights[VKDNN_INDEX(p.bOffset + ((n * p.k + oc) * p.oh + top + r) * p.ow + left + t)];
+                        }
                     }
-                    x[t] = weights[VKDNN_INDEX(p.bOffset + pos)];
+                    else if (src < channels && oc < outputs && r < 5 && t < 5)
+                    {
+                        uint pos = (oc * channels + src) * 25 + r * 5 + t;
+                        if (dx)
+                        {
+                            pos = (src * outputs + oc) * 25 + 24 - r * 5 - t;
+                        }
+                        x[t] = weights[VKDNN_INDEX(p.bOffset + pos)];
+                    }
                 }
-            }
-            else
-            {
-                x[t] = tmp[VKDNN_INDEX((first + second) * 64 + (r * 8 + t) * third + idx)];
+                else
+                {
+                    uint base = (first + second) * 64 + (r * 8 + t) * third * max(1u, gradientParts) + idx;
+                    x[t] = tmp[VKDNN_INDEX(base)];
+                    if (dw)
+                    {
+                        [[unroll]] for (uint z = 1; z < gradientParts; ++z) { x[t] += tmp[VKDNN_INDEX(base + z * third)]; }
+                    }
+                }
             }
         }
         transform(stage, x, y);
@@ -101,6 +137,7 @@ void main()
             work[t * 8 + r] = y[t];
         }
     }
+    vec4 outRows[4];
     [[unroll]] for (uint t = 0; t < 8; ++t)
     {
         [[unroll]] for (uint r = 0; r < 8; ++r)
@@ -125,12 +162,30 @@ void main()
                 {
                     dest = p.cOffset + ((idx / p.rows) * p.c + ic) * 25 + r * 5 + t;
                 }
+                if (!dw && outWidth % 4 == 0 && p.cOffset % 4 == 0)
+                {
+                    outRows[r][t] = y[r];
+                    continue;
+                }
                 float v = p.alpha * y[r];
                 if (p.beta != 0.0)
                 {
                     v += p.beta * result[VKDNN_INDEX(dest)];
                 }
                 result[VKDNN_INDEX(dest)] = v;
+            }
+        }
+    }
+    if (stage == WINOGRAD_IMAGE_OUTPUT && !dw && outWidth % 4 == 0 && p.cOffset % 4 == 0)
+    {
+        [[unroll]] for (uint r = 0; r < 4; ++r)
+        {
+            if (top + r < outHeight && left < outWidth)
+            {
+                uint dst = (p.cOffset + ((n * outputs + ic) * outHeight + top + r) * outWidth + left) / 4;
+                vec4 v = p.alpha * outRows[r];
+                if (p.beta != 0) { v += p.beta * packedOutput[VKDNN_INDEX(dst)]; }
+                packedOutput[VKDNN_INDEX(dst)] = v;
             }
         }
     }

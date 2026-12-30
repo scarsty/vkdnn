@@ -98,6 +98,7 @@ void main()
     uint cStart = p.cOffset / 4 + rowGroup + rowLane + (colGroup + 8 * colLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
+        if (betaZero == GEMM_BETA_MASKED && colGroup + 8 * colLane + i >= p.n) { break; }
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
         if (betaZero == GEMM_BETA_DEFAULT || (betaZero == GEMM_BETA_MASKED && p.beta != 0)) { value += p.beta * c[VKDNN_INDEX(index)]; }

@@ -45,18 +45,37 @@ void main()
         uint col = gl_WorkGroupID.y % tiles * cols, row = gl_WorkGroupID.x * 8;
         precise vec4 acc[outputs];
         for (uint i = 0; i < outputs; ++i) { acc[i] = vec4(0); }
-        for (uint base = 0; base < p.k; base += 32)
+        const bool full = betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE && fixed_depth % 32 == 0;
+        uint depth = full ? fixed_depth : p.k;
+        for (uint base = 0; base < depth; base += 32)
         {
-            for (uint j = 0; j < 2; ++j)
+            if (full)
             {
-                uint k = base + lane / 8 + j * 16, z = part * p.k + k;
-                tileA[k - base][lane % 8] = k < p.k && z < p.strideA ? a[VKDNN_INDEX(p.aOffset / 4 + z * (p.m / 4) + row + lane % 8)] : vec4(0);
+                uint z = part * depth + base;
+                [[unroll]] for (uint j = 0; j < 2; ++j)
+                {
+                    uint k = lane / 8 + j * 16;
+                    tileA[k][lane % 8] = a[VKDNN_INDEX(p.aOffset / 4 + (z + k) * (p.m / 4) + row + lane % 8)];
+                }
+                [[unroll]] for (uint j = 0; j < 6; ++j)
+                {
+                    uint id = lane + j * 128;
+                    tileB[id / 24][id % 24] = b[VKDNN_INDEX(p.bOffset / 4 + (z + id / 24) * (p.n / 4) + col + id % 24)];
+                }
             }
-            for (uint j = 0; j < outputs; ++j)
+            else
             {
-                uint id = lane + j * 128;
-                uint k = base + id / cols, z = part * p.k + k;
-                tileB[k - base][id % cols] = k < p.k && z < p.strideA && col + id % cols < p.n / 4 ? b[VKDNN_INDEX(p.bOffset / 4 + z * (p.n / 4) + col + id % cols)] : vec4(0);
+                for (uint j = 0; j < 2; ++j)
+                {
+                    uint k = base + lane / 8 + j * 16, z = part * p.k + k;
+                    tileA[k - base][lane % 8] = k < p.k && z < p.strideA ? a[VKDNN_INDEX(p.aOffset / 4 + z * (p.m / 4) + row + lane % 8)] : vec4(0);
+                }
+                for (uint j = 0; j < outputs; ++j)
+                {
+                    uint id = lane + j * 128;
+                    uint k = base + id / cols, z = part * p.k + k;
+                    tileB[k - base][id % cols] = k < p.k && z < p.strideA && col + id % cols < p.n / 4 ? b[VKDNN_INDEX(p.bOffset / 4 + z * (p.n / 4) + col + id % cols)] : vec4(0);
+                }
             }
             barrier();
             [[unroll]] for (uint k = 0; k < 32; ++k)
@@ -65,6 +84,11 @@ void main()
                 [[unroll]] for (uint i = 0; i < outputs; ++i)
                 {
                     uint column = lane / 8 * outputs + i;
+                    if (full)
+                    {
+                        column = lane / 8 * 4 + i;
+                        if (i >= 4) { column = 64 + lane / 8 * 2 + i - 4; }
+                    }
                     acc[i] = fma(av, vec4(tileB[k][column / 4][column % 4]), acc[i]);
                 }
             }
@@ -72,8 +96,18 @@ void main()
         }
         if (betaZero == GEMM_NT_REGISTER_SMALL_GRADIENT_WIDE || col + lane / 8 < p.n / 4)
         {
-            uint start = (part * p.n + 4 * col + outputs * (lane / 8)) * (p.m / 4) + row + lane % 8;
-            for (uint i = 0; i < outputs; ++i) { c[VKDNN_INDEX(start + i * (p.m / 4))] = acc[i]; }
+            uint start = p.cOffset / 4 + (part * p.n + 4 * col + outputs * (lane / 8)) * (p.m / 4) + row + lane % 8;
+            [[unroll]] for (uint i = 0; i < outputs; ++i)
+            {
+                uint dst = start + i * (p.m / 4);
+                if (full)
+                {
+                    uint column = lane / 8 * 4 + i;
+                    if (i >= 4) { column = 64 + lane / 8 * 2 + i - 4; }
+                    dst = p.cOffset / 4 + (part * p.n + 4 * col + column) * (p.m / 4) + row + lane % 8;
+                }
+                c[VKDNN_INDEX(dst)] = acc[i];
+            }
         }
         return;
     }

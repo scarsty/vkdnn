@@ -8,10 +8,10 @@
 
 | 算子<br>Operator | 测试项数<br>Cases | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio |
 |---|---:|---:|---:|---:|
-| 卷积前向<br>Convolution forward | 3000 | 2729 (91.0%) | 2554 (85.1%) | 1.934× |
-| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2816 (93.9%) | 2750 (91.7%) | 1.966× |
-| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2652 (88.4%) | 2381 (79.4%) | 1.986× |
-| **卷积合计<br>Convolution total** | **9000** | **8197 (91.1%)** | **7685 (85.4%)** | **1.986×** |
+| 卷积前向<br>Convolution forward | 3000 | 2741 (91.4%) | 2563 (85.4%) | 1.399× |
+| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2854 (95.1%) | 2789 (93.0%) | 1.392× |
+| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2703 (90.1%) | 2431 (81.0%) | 1.383× |
+| **卷积合计<br>Convolution total** | **9000** | **8298 (92.2%)** | **7783 (86.5%)** | **1.399×** |
 
 ### 矩阵乘 / Matrix multiplication
 

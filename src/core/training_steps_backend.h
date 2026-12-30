@@ -254,7 +254,8 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (tiles - 1) / gx + 1, TRAIN_ROUTE_EXPERT, nullptr, static_cast<uint32_t>(p.op));
     }
     const bool amdAttentionBackward = vendor == DeviceVendor::Amd && p.op >= TrainingStep::scoreGrad && p.op <= TrainingStep::valueGrad;
-    if (nvidia || amdAttentionBackward)
+    const bool amdDenseAttention = vendor == DeviceVendor::Amd && (p.op == TrainingStep::scores || p.op == TrainingStep::output || p.op == TrainingStep::sharedScores || p.op == TrainingStep::sharedOutput);
+    if (nvidia || amdAttentionBackward || amdDenseAttention)
     {
         auto specialized = [&](uint32_t mode, uint32_t count)
         {
@@ -352,7 +353,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         }
         // Padded tiles keep the score, output and gradient products vectorized.
         const bool denseProduct = (p.op >= S::scores && p.op <= S::valueGrad) || p.op == S::sharedScores || p.op == S::sharedOutput;
-        if (nvidia && denseProduct && p.inner >= 32 && p.width >= 32 && p.rows >= 128
+        if (denseProduct && p.inner >= 32 && p.width >= 32 && p.rows >= 128
             && ((p.offset[0] | p.offset[1] | p.offset[3] | p.inner) & 3u) == 0)
         {
             const bool transposed = p.op == S::keyGrad || p.op == S::valueGrad;
@@ -513,7 +514,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             {
                 mode = stage.op == TrainingStep::streamDKV ? STREAM_DENSE_GRAD : STREAM_DENSE_DQ;
             }
-            return dispatchBuffers(context, io, 8, useTiles ? tiled : streaming, &stage, sizeof(stage), x, (count - 1) / x + 1, mode, nullptr, nvidia && useTiles && stage.inner % 32 ? stage.inner : 0);
+            return dispatchBuffers(context, io, 8, useTiles ? tiled : streaming, &stage, sizeof(stage), x, (count - 1) / x + 1, mode, nullptr, useTiles && stage.inner % 32 ? stage.inner : 0);
         };
         // Bound partial storage independently of sequence length. Keep the direct
         // implementation on allocation failure and when causal masking hides most keys.
@@ -525,7 +526,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             // group of query heads only at equal tile boundaries, accumulating dK/dV in order.
             const uint32_t scoreBytes = nvidia ? 32u << 20 : 8u << 20, partialBytes = nvidia ? 16u << 20 : 4u << 20;
             const bool grad = p.op == S::streamTiledGrad;
-            if (!nvidia && (p.width < 64 || (p.inner % 32 && (!grad || p.inner <= 64)))) { return vkdnnSuccess; }
+            if (!nvidia && vendor != DeviceVendor::Amd && (p.width < 64 || (p.inner % 32 && (!grad || p.inner <= 64)))) { return vkdnnSuccess; }
             uint32_t groupRows = p.queries * p.groupSize;
             if (p.inner % 32 == 0 && (p.groupSize == 1 || p.queries % 32 == 0) && p.width % 32 == 0 && groupRows % 32 == 0)
             {
@@ -539,7 +540,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             size_t bytes = size_t(groupsPerBatch) * paddedRows * paddedKeys * (grad ? 8 : 4);
             uint32_t parts = 1;
             const uint64_t bytesPerPart = uint64_t(groupsPerBatch) * p.width * p.inner * 8;
-            if (grad && (p.inner % 32 == 0 || (nvidia && p.inner % 4 == 0)))
+            if (grad && (p.inner % 32 == 0 || ((nvidia || vendor == DeviceVendor::Amd) && p.inner % 4 == 0)))
             {
                 while (parts < 32 && groupRows % (64 * parts) == 0 && groupRows / parts >= 128 && bytesPerPart * 2 * parts <= partialBytes)
                 {
@@ -557,7 +558,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
                     }
                 }
             }
-            if (nvidia && grad && p.inner % 4 == 0 && paddedRows >= 128)
+            if ((nvidia || vendor == DeviceVendor::Amd) && grad && p.inner % 4 == 0 && paddedRows >= 128)
             {
                 const uint32_t tiles = paddedRows / 32;
                 parts = std::min(tiles / 2, 32u);

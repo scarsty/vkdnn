@@ -22,6 +22,22 @@ shared float panel[16][16];
 void main()
 {
     uint lane = gl_LocalInvocationIndex, site = gl_GlobalInvocationID.x;
+    if (p.fc == 1)
+    {
+        if (site >= p.h * p.w) { return; }
+        uint line = gl_WorkGroupID.y, offset = line * p.h * p.w;
+        precise float sum = 0;
+        [[unroll]] for (uint tap = 0; tap < 9; ++tap)
+        {
+            uint row = site / p.w + p.ph - tap / 3 * p.dh, col = site % p.w + p.pw - tap % 3 * p.dw;
+            if (row < p.h && col < p.w) { sum = fma(dy[VKDNN_INDEX(p.bOffset + offset + row * p.w + col)], weights[VKDNN_INDEX(p.aOffset + line % p.c * 9 + tap)], sum); }
+        }
+        uint dst = p.cOffset + offset + site;
+        sum *= p.alpha;
+        if (p.beta != 0) { sum += p.beta * dx[VKDNN_INDEX(dst)]; }
+        dx[VKDNN_INDEX(dst)] = sum;
+        return;
+    }
     uint plane = p.h * p.w, batch = gl_WorkGroupID.y / (p.c / 16);
     uint channel = gl_WorkGroupID.y % (p.c / 16) * 16;
     uint first = channel % p.fc, depth = p.k / p.groups;

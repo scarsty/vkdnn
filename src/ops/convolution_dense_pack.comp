@@ -25,12 +25,58 @@ void main()
     bool dx = p.op == CONV_OP_DX;
     bool dw = p.op == CONV_OP_FILTER;
     bool shortGradient = dx && p.productOffset == p.patchSize;
+    bool siteMajor = shortGradient && ((p.rows < 256 && !(p.rows == 64 && p.k >= 1024)) || p.slices != 1 || (p.c * p.kh * p.kw) % 64 != 0);
     bool fold = dx && (shortGradient || p.sh != 1 || p.sw != 1);
     if (fold)
     {
         uint outPlane = p.oh * p.ow;
         if (storeProduct)
         {
+            if (shortGradient && p.rows == 64 && p.kh == 3 && p.kw == 3 && p.slices == 4 && p.k >= 1024 && p.k % 128 == 0 && p.c % 64 == 0)
+            {
+                if (i >= p.count) { return; }
+                uint line = i / (p.h * p.w);
+                uint top = i / p.w % p.h + p.ph, left = i % p.w + p.pw;
+                precise vec4 sums = vec4(0);
+                uint pitch = p.rows * p.c * 9;
+                [[unroll]] for (uint r = 0; r < 3; ++r)
+                {
+                    [[unroll]] for (uint t = 0; t < 3; ++t)
+                    {
+                        uint h = top - r, w0 = left - t;
+                        if (h % p.sh == 0 && w0 % p.sw == 0 && h / p.sh < p.oh && w0 / p.sw < p.ow)
+                        {
+                            uint addr = p.productOffset + ((line % p.c) * 9 + r * 3 + t) * 64 + line / p.c * outPlane + h / p.sh * p.ow + w0 / p.sw;
+                            [[unroll]] for (uint part = 0; part < 4; ++part) { sums[part] += a[VKDNN_INDEX(addr + pitch * part)]; }
+                        }
+                    }
+                }
+                precise float value = p.alpha * ((sums.x + sums.y) + (sums.z + sums.w));
+                if (p.beta != 0) { value += p.beta * y[VKDNN_INDEX(p.cOffset + i)]; }
+                y[VKDNN_INDEX(p.cOffset + i)] = value;
+                return;
+            }
+            if (shortGradient && p.kh == 1 && p.kw == 1 && p.sh == 2 && p.sw == 2 && p.ph == 0 && p.pw == 0 && !siteMajor && p.w % 2 == 0 && p.h % 2 == 0)
+            {
+                if (p.beta == 1)
+                {
+                    if (i >= p.count / 4) { return; }
+                    uint ch = i / outPlane;
+                    uint off = i % outPlane;
+                    uint dst = p.cOffset + ch * p.w * p.h + 2 * (off + off / p.ow * p.ow);
+                    y[VKDNN_INDEX(dst)] += p.alpha * a[VKDNN_INDEX(p.productOffset + ch % p.c * p.rows + ch / p.c * outPlane + off)];
+                    return;
+                }
+                if (i >= p.count) { return; }
+                uint line = i / (p.h * p.w);
+                uint site = i % (p.h * p.w);
+                uint offset = line / p.c * outPlane + site / p.w / 2 * p.ow + site % p.w / 2;
+                float value = 0;
+                if ((site & 1) == 0 && (site / p.w) % 2 == 0) { value = p.alpha * a[VKDNN_INDEX(p.productOffset + line % p.c * p.rows + offset)]; }
+                if (p.beta != 0) { value += p.beta * y[VKDNN_INDEX(p.cOffset + i)]; }
+                y[VKDNN_INDEX(p.cOffset + i)] = value;
+                return;
+            }
             // Neighbouring columns have opposite tap parity and share the same output row.
             if (!shortGradient && p.sh == 2 && p.sw == 2 && p.kh == 5 && p.kw == 5 && p.w % 2 == 0 && p.ph == 2 && p.pw == 2)
             {
@@ -96,7 +142,7 @@ void main()
                         {
                             uint coord = (ch * p.kh + r) * p.kw + t;
                             uint site = (line / p.c) * outPlane + oh * p.ow + ow;
-                            if (shortGradient)
+                            if (siteMajor)
                             {
                                 uint pitch = p.c * p.kh * p.kw;
                                 for (uint slice = 0; slice < p.slices; ++slice)
@@ -172,6 +218,42 @@ void main()
         y[VKDNN_INDEX(p.cOffset + i)] = v;
         return;
     }
+    if (dw && (p.kh == 7 || p.kh == 5) && p.kh == p.kw)
+    {
+        uint r = i % p.rows, group = i / p.rows;
+        uint columns = (p.patchSize / p.rows + p.kw - 1) / p.kw;
+        if (group >= columns)
+        {
+            i = p.patchSize + (group - columns) * p.rows + r;
+        }
+        else
+        {
+            uint row = r % plane / width * p.sh + group % p.kh - p.ph;
+            uint col = r % width * p.sw - p.pw;
+            uint base = p.aOffset + ((r / plane * p.c + group / p.kh) * p.h + row) * p.w;
+            [[unroll]] for (uint tap = 0; tap < 7; ++tap)
+            {
+                uint dst = (group * p.kw + tap) * p.rows + r;
+                if (tap < p.kw && dst < p.patchSize)
+                {
+                    float val = 0;
+                    if (r / plane < p.n && group / p.kh < p.c && row < p.h && col + tap < p.w) { val = a[VKDNN_INDEX(base + col + tap)]; }
+                    y[VKDNN_INDEX(dst)] = val;
+                }
+            }
+            return;
+        }
+    }
+    bool compactPatch = !dx && !dw && p.kh == 3 && p.kw == 3 && p.n == 1 && p.sh == 2 && p.sw == 2 && p.slices == 1 && p.k >= 32 && p.k <= 64 && p.c >= 16 && p.c <= 64 && (p.k % 16 != 0 || p.k == 64) && plane >= 4096;
+    if (compactPatch)
+    {
+        uint compressed = (p.patchSize / p.rows + 2) / 3 * p.rows;
+        if (i < compressed) { i = (i / p.rows) * 3 * p.rows + i % p.rows; }
+        else
+        {
+            i = i - compressed + p.patchSize;
+        }
+    }
     if (i >= p.productOffset)
     {
         return;
@@ -183,25 +265,18 @@ void main()
         if (!dx && !dw && p.kh == 3 && p.kw == 3 && p.n == 1 && p.sh == 2 && p.sw == 2 && p.slices == 1)
         {
             uint r = i % p.rows, f = i / p.rows;
-            uint row = r / width * 2 + f % 9 / 3 - p.ph, col = r % width * 2 + f % 3 - p.pw;
-            if (r < plane && f / 9 < p.c && row < p.h && col < p.w)
+            if (f % 3 != 0) { return; }
+            uint row = r / width * 2 + f % 9 / 3 - p.ph, col = r % width * 2 - p.pw;
+            [[unroll]] for (uint tap = 0; tap < 3; ++tap)
             {
-                v = a[VKDNN_INDEX(p.aOffset + ((f / 9) * p.h + row) * p.w + col)];
+                uint dst = i + tap * p.rows;
+                if (dst < p.patchSize)
+                {
+                    float value = 0;
+                    if (r < plane && f / 9 < p.c && row < p.h && col + tap < p.w) { value = a[VKDNN_INDEX(p.aOffset + ((f / 9) * p.h + row) * p.w + col + tap)]; }
+                    y[VKDNN_INDEX(dst)] = value;
+                }
             }
-            y[VKDNN_INDEX(i)] = v;
-            return;
-        }
-        // Keep tap arithmetic constant on common strided planes.
-        if (dw && p.kh == 7 && p.kw == 7)
-        {
-            uint r = i % p.rows, f = i / p.rows;
-            uint row = r % plane / width * p.sh + f % 49 / 7 - p.ph;
-            uint col = r % width * p.sw + f % 7 - p.pw;
-            if (r / plane < p.n && f / 49 < p.c && row < p.h && col < p.w)
-            {
-                v = a[VKDNN_INDEX(p.aOffset + ((r / plane * p.c + f / 49) * p.h + row) * p.w + col)];
-            }
-            y[VKDNN_INDEX(i)] = v;
             return;
         }
         uint r = i % p.rows, f = i / p.rows, t = f % taps;
@@ -241,7 +316,11 @@ void main()
         {
             uint padded = p.patchSize / p.rows;
             uint depth = p.c * taps;
-            if (j / padded < p.k && j % padded < depth) { v = b[VKDNN_INDEX(p.bOffset + j / padded * depth + j % padded)]; }
+            if (compactPatch && p.k == 64 && plane == p.rows && p.cOffset % 4 == 0)
+            {
+                if (j / 64 < depth) { v = b[VKDNN_INDEX(p.bOffset + j % 64 * depth + j / 64)]; }
+            }
+            else if (j / padded < p.k && j % padded < depth) { v = b[VKDNN_INDEX(p.bOffset + j / padded * depth + j % padded)]; }
         }
         else
         {

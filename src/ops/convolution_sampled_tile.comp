@@ -119,9 +119,98 @@ void wideForward()
         }
     }
 }
+layout(binding = 0) readonly buffer Inputs4 { vec4 x4[]; };
+layout(binding = 1) readonly buffer Gradients4 { vec4 dy4[]; };
+layout(binding = 2) buffer Results4 { vec4 y4[]; };
+void vertical()
+{
+    bool dx = p.op == CONV_OP_DX;
+    uint plane = p.h * p.w / 4, small = p.oh * p.ow / 4;
+    uint outArea = dx ? plane : small;
+    uint pos = gl_GlobalInvocationID.x, batch = pos / outArea, site = pos % outArea;
+    if (batch >= p.n) { return; }
+    uint first = gl_WorkGroupID.y * 8;
+    precise vec4 sums[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = vec4(0); }
+    for (uint ch = 0; ch < (dx ? p.k : p.c); ++ch)
+    {
+        for (uint tap = 0; tap < p.kh; ++tap)
+        {
+            uint off = tap * (p.w / 4);
+            vec4 a;
+            if (dx)
+            {
+                if (site - off >= small) { continue; }
+                a = dy4[VKDNN_INDEX(p.bOffset / 4 + (batch * p.k + ch) * small + site - off)];
+            }
+            else
+            {
+                a = x4[VKDNN_INDEX(p.aOffset / 4 + (batch * p.c + ch) * plane + site + off)];
+            }
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                float b = dx ? x[VKDNN_INDEX(p.aOffset + (ch * p.c + first + j) * p.kh + tap)] : w[VKDNN_INDEX(p.bOffset + ((first + j) * p.c + ch) * p.kh + tap)];
+                sums[j] = fma(a, vec4(b), sums[j]);
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        uint dst = p.cOffset / 4 + (batch * (dx ? p.c : p.k) + first + j) * outArea + site;
+        precise vec4 value = p.alpha * sums[j];
+        if (p.beta != 0) { value += p.beta * y4[VKDNN_INDEX(dst)]; }
+        y4[VKDNN_INDEX(dst)] = value;
+    }
+}
+void grouped()
+{
+    uint area = p.oh * p.ow, pos = gl_GlobalInvocationID.x, n = pos / area;
+    if (n >= p.n) { return; }
+    uint group = gl_WorkGroupID.y, count = p.k / p.groups;
+    uint top = pos % area / p.ow * 2 - p.ph, left = pos % p.ow * 2 - p.pw;
+    precise float sums[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = 0; }
+    for (uint ch = 0; ch < p.fc; ++ch)
+    {
+        for (uint r = 0; r < p.kh; ++r)
+        {
+            if (top + r >= p.h) { continue; }
+            for (uint col = 0; col < p.kw; ++col)
+            {
+                if (left + col >= p.w) { continue; }
+                float a = x[VKDNN_INDEX(p.aOffset + ((n * p.c + group * p.fc + ch) * p.h + top + r) * p.w + left + col)];
+                [[unroll]] for (uint j = 0; j < 8; ++j)
+                {
+                    uint oc = group * count + min(j, count - 1);
+                    sums[j] = fma(a, w[VKDNN_INDEX(p.bOffset + ((oc * p.fc + ch) * p.kh + r) * p.kw + col)], sums[j]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        if (j < count)
+        {
+            uint dst = p.cOffset + (n * p.k + group * count + j) * area + pos % area;
+            precise float v = p.alpha * sums[j];
+            if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+            y[VKDNN_INDEX(dst)] = v;
+        }
+    }
+}
 // A warp samples 32 output positions for a strip of output channels.
 void main()
 {
+    if (p.kw == 1 && p.groups == 1)
+    {
+        vertical();
+        return;
+    }
+    if (p.groups > 1)
+    {
+        grouped();
+        return;
+    }
     if (p.op == CONV_OP_FILTER)
     {
         sampledFilter();

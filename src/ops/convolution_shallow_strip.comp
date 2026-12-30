@@ -20,37 +20,41 @@ p;
 // Cooperative loads leave the channel and spatial tails zero-padded.
 shared float inputTile[16][64];
 shared float filterTile[16][64];
+layout(constant_id = 0) const bool compact = false;
+const uint columns = compact ? 4 : 8;
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
     uint tile = gl_WorkGroupID.x * 64;
     uint area = p.oh * p.ow;
-    uint first = gl_WorkGroupID.y * 64;
+    uint outputs = p.k / p.groups;
+    uint first = gl_WorkGroupID.y * (compact ? outputs : 64);
+    uint channel = compact ? gl_WorkGroupID.y * p.fc : 0;
     uint pos = tile + lane % 64;
     uint batch = pos / area;
     uint row = pos % area / p.ow * p.sh, col = pos % p.ow * p.sw;
     uint u = lane % 16, v = lane / 16;
-    precise vec4 sums[8];
-    [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = vec4(0); }
-    for (uint i = 0; i < p.c * 9; i += 16)
+    precise vec4 sums[columns];
+    [[unroll]] for (uint j = 0; j < columns; ++j) { sums[j] = vec4(0); }
+    for (uint i = 0; i < p.fc * 9; i += 16)
     {
         [[unroll]] for (uint j = 0; j < 8; ++j)
         {
             uint a = lane / 64 + j * 2;
             uint f = i + a;
-            uint h = row + f % 9 / 3 - 1, w0 = col + f % 3 - 1;
+            uint h = row + f % 9 / 3 * p.dh - p.ph, w0 = col + f % 3 * p.dw - p.pw;
             float xval = 0;
-            if (batch < p.n && f < p.c * 9 && h < p.h && w0 < p.w)
+            if (batch < p.n && f < p.fc * 9 && h < p.h && w0 < p.w)
             {
-                xval = x[VKDNN_INDEX(p.aOffset + ((batch * p.c + f / 9) * p.h + h) * p.w + w0)];
+                xval = x[VKDNN_INDEX(p.aOffset + ((batch * p.c + channel + f / 9) * p.h + h) * p.w + w0)];
             }
             inputTile[a][lane % 64] = xval;
             uint outCh = lane / 16 + j * 8;
             uint tap = i + lane % 16;
             float wval = 0;
-            if (first + outCh < p.k && tap < p.c * 9)
+            if (first + outCh < p.k && (!compact || outCh < outputs) && tap < p.fc * 9)
             {
-                wval = w[VKDNN_INDEX(p.bOffset + (first + outCh) * p.c * 9 + tap)];
+                wval = w[VKDNN_INDEX(p.bOffset + (first + outCh) * p.fc * 9 + tap)];
             }
             filterTile[lane % 16][outCh] = wval;
         }
@@ -58,7 +62,7 @@ void main()
         [[unroll]] for (uint t = 0; t < 16; ++t)
         {
             vec4 values = vec4(inputTile[t][u], inputTile[t][u + 16], inputTile[t][u + 32], inputTile[t][u + 48]);
-            [[unroll]] for (uint j = 0; j < 8; ++j)
+            [[unroll]] for (uint j = 0; j < columns; ++j)
             {
                 sums[j] = fma(values, vec4(filterTile[t][v + j * 8]), sums[j]);
             }
@@ -69,10 +73,10 @@ void main()
     {
         uint site = tile + u + t * 16;
         uint n = site / area;
-        [[unroll]] for (uint j = 0; j < 8; ++j)
+        [[unroll]] for (uint j = 0; j < columns; ++j)
         {
             uint oc = first + v + j * 8;
-            if (n < p.n && oc < p.k)
+            if (n < p.n && oc < p.k && (!compact || oc < first + outputs))
             {
                 uint dst = p.cOffset + (n * p.k + oc) * area + site % area;
                 precise float value = p.alpha * sums[j][t];

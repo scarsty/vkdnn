@@ -25,7 +25,7 @@ void main()
     uint plane = gl_WorkGroupID.y;
     // Small filters only require two taps per lane. Splitting the gradient
     // into 16x16 tiles keeps short planes from starving the compute units.
-    if (p.op == CONV_OP_FILTER && p.kh <= 15)
+    if (p.op == CONV_OP_FILTER && p.kh <= 17)
     {
         uint width = (p.w + 15) / 16;
         uint top = gl_WorkGroupID.x / width * 16, left = gl_WorkGroupID.x % width * 16;
@@ -43,6 +43,26 @@ void main()
             if (row < p.h && col < p.w) { weights[i] = w[VKDNN_INDEX(p.bOffset + base + row * p.w + col)]; }
         }
         barrier();
+        if (p.kh == 17)
+        {
+            precise vec3 acc = vec3(0);
+            uint start = lane / 17 * 32 + lane % 17;
+            uint middle = (lane + 128) / 17 * 32 + (lane + 128) % 17;
+            uint last = lane < 33 ? (lane + 256) / 17 * 32 + (lane + 256) % 17 : 0;
+            for (uint i = 0; i < 16; ++i)
+            {
+                [[unroll]] for (uint j = 0; j < 16; ++j)
+                {
+                    uint off = i * 32 + j;
+                    acc = fma(vec3(tile[start + off], tile[middle + off], tile[last + off]), vec3(weights[i * 16 + j]), acc);
+                }
+            }
+            uint baseOut = (plane / p.c * gl_NumWorkGroups.x + gl_WorkGroupID.x) * p.count + (plane % p.c) * 289 + lane;
+            y[VKDNN_INDEX(baseOut)] = acc.x;
+            y[VKDNN_INDEX(baseOut + 128)] = acc.y;
+            if (lane < 33) { y[VKDNN_INDEX(baseOut + 256)] = acc.z; }
+            return;
+        }
         uint r = lane / 16, c = lane % 16;
         precise vec2 sum = vec2(0);
         for (uint i = 0; i < 16; ++i)
