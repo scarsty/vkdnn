@@ -143,11 +143,11 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     }
     const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };
     const auto* preclear = clearElements ? &clear : nullptr;
-    if (p.op == IndexingParams::EmbedBackward && clearElements && clearElements <= 1048576 && p.offset[2] % 4 == 0 && clearElements % 4 == 0 && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia)
+    if (p.op == IndexingParams::EmbedBackward && clearElements && (clearElements - 1) / 256 < limit && p.offset[2] % 4 == 0 && clearElements % 4 == 0 && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia)
     {
         auto fill = p;
         fill.count = clearElements;
-        auto result = dispatchBuffers(ctx, memory, 3, indexingSpirv, &fill, sizeof(fill), (clearElements + 255) / 256, 1, INDEX_VECTOR_CLEAR);
+        auto result = dispatchBuffers(ctx, memory, 3, indexingSpirv, &fill, sizeof(fill), (clearElements - 1) / 256 + 1, 1, INDEX_VECTOR_CLEAR);
         if (result != vkdnnSuccess) { return result; }
         preclear = nullptr;
     }

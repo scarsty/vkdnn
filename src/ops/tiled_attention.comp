@@ -33,6 +33,8 @@ layout(push_constant) uniform Params
     uint parts, first, batchRows;
 }
 p;
+layout(constant_id = 1) const uint fixedDepth = 0;
+#define headDepth (fixedDepth != 0 ? fixedDepth : p.depth)
 #define STAT(r, j) stats[VKDNN_INDEX(p.so + 3 * (r) + (j))]
 // Normalization reuses the first panel for the row reduction.
 shared vec4 leftA[32][8], rightA[32][8], leftB[32][8], rightB[32][8];
@@ -60,48 +62,52 @@ layout(std430, binding = 7) buffer GradK4 { vec4 gradK[]; };
 
 vec4 load_q(uint row, uint col)
 {
+    if (headDepth % 4 == 0) { return col < headDepth ? q4[VKDNN_INDEX((p.qo + row * headDepth + col) / 4)] : vec4(0); }
     vec4 t = vec4(0);
     [[unroll]] for (uint i = 0; i < 4; ++i)
     {
-        if (col + i < p.depth)
+        if (col + i < headDepth)
         {
-            t[i] = q[VKDNN_INDEX(p.qo + row * p.depth + col + i)];
+            t[i] = q[VKDNN_INDEX(p.qo + row * headDepth + col + i)];
         }
     }
     return t;
 }
 vec4 load_dy(uint row, uint col)
 {
+    if (headDepth % 4 == 0) { return col < headDepth ? dy4[VKDNN_INDEX((p.go + row * headDepth + col) / 4)] : vec4(0); }
     vec4 t = vec4(0);
     [[unroll]] for (uint i = 0; i < 4; ++i)
     {
-        if (col + i < p.depth)
+        if (col + i < headDepth)
         {
-            t[i] = dy[VKDNN_INDEX(p.go + row * p.depth + col + i)];
+            t[i] = dy[VKDNN_INDEX(p.go + row * headDepth + col + i)];
         }
     }
     return t;
 }
 vec4 load_k(uint row, uint col)
 {
+    if (headDepth % 4 == 0) { return col < headDepth ? k4[VKDNN_INDEX((p.ko + row * headDepth + col) / 4)] : vec4(0); }
     vec4 t = vec4(0);
     [[unroll]] for (uint i = 0; i < 4; ++i)
     {
-        if (col + i < p.depth)
+        if (col + i < headDepth)
         {
-            t[i] = k[VKDNN_INDEX(p.ko + row * p.depth + col + i)];
+            t[i] = k[VKDNN_INDEX(p.ko + row * headDepth + col + i)];
         }
     }
     return t;
 }
 vec4 load_v(uint row, uint col)
 {
+    if (headDepth % 4 == 0) { return col < headDepth ? v4[VKDNN_INDEX((p.vo + row * headDepth + col) / 4)] : vec4(0); }
     vec4 t = vec4(0);
     [[unroll]] for (uint i = 0; i < 4; ++i)
     {
-        if (col + i < p.depth)
+        if (col + i < headDepth)
         {
-            t[i] = v[VKDNN_INDEX(p.vo + row * p.depth + col + i)];
+            t[i] = v[VKDNN_INDEX(p.vo + row * headDepth + col + i)];
         }
     }
     return t;
@@ -128,11 +134,11 @@ void tiledAttention(uint block, uint lane)
     uint pitch = padded ? ((span + 31) / 32) * 32 : span;
     // pitch includes padding between KV groups. Only live rows have statistics.
     uint stride = p.batchRows / span * pitch * width / 4;
-    uint extent = p.batchRows / span * p.keys * (p.depth / 4);
+    uint extent = p.batchRows / span * p.keys * (headDepth / 4);
     const bool splitProduct = op == TILED_SPLIT_OUTPUT || op == TILED_SPLIT_DQ;
     if (op == TILED_MERGE_PRODUCT)
     {
-        uint i = block * 64 + lane, n = p.batchRows * (p.depth / 4);
+        uint i = block * 64 + lane, n = p.batchRows * (headDepth / 4);
         if (i >= n)
         {
             return;
@@ -142,7 +148,7 @@ void tiledAttention(uint block, uint lane)
         {
             sum += work4[VKDNN_INDEX(stride * p.mo + u * n + i)];
         }
-        gradK[VKDNN_INDEX(p.doff / 4 + p.first * (p.depth / 4) + i)] = sum;
+        gradK[VKDNN_INDEX(p.doff / 4 + p.first * (headDepth / 4) + i)] = sum;
         return;
     }
     if (op == TILED_MERGE_KV)
@@ -159,7 +165,7 @@ void tiledAttention(uint block, uint lane)
             dk += work4[VKDNN_INDEX(offset)];
             dv += work4[VKDNN_INDEX(offset + extent)];
         }
-        uint outIndex = p.first / fullSpan * p.keys * (p.depth / 4) + i;
+        uint outIndex = p.first / fullSpan * p.keys * (headDepth / 4) + i;
         if (qBase != 0)
         {
             dk += gradK[VKDNN_INDEX(p.doff / 4 + outIndex)];
@@ -228,7 +234,7 @@ void tiledAttention(uint block, uint lane)
     bool scorePass = op == TILED_SCORES || op == TILED_SCORE_GRAD;
     bool kv = op == TILED_PRODUCT_DKV;
     bool pair = op == TILED_SCORE_GRAD || kv;
-    uint depthPitch = scalarDepth ? (p.depth + 31) / 32 * 32 : p.depth;
+    uint depthPitch = scalarDepth ? (headDepth + 31) / 32 * 32 : headDepth;
     uint rows = kv ? width : pitch;
     uint cols = scorePass ? width : depthPitch;
     uint columns = cols / 32, lines = rows / 32;
@@ -292,6 +298,12 @@ void tiledAttention(uint block, uint lane)
             return;
         }
     }
+    bool equalParts = pitch % (32 * max(1u, p.parts)) == 0;
+    if (kv && !equalParts)
+    {
+        begin = ((pitch / 32 * part) / p.parts) * 32;
+        end = ((pitch / 32 * (part + 1)) / p.parts) * 32;
+    }
     if (p.causal != 0)
     {
         // A tile crossing query heads must include the last query of the first head.
@@ -299,7 +311,7 @@ void tiledAttention(uint block, uint lane)
         if (scorePass && col >= visibleEnd)
         {
             // Both reductions omit fully masked tiles if every split stays within one head.
-            if (pair && p.queries % (pitch / max(1u, p.parts)) == 0)
+            if (pair && equalParts && p.queries % (pitch / max(1u, p.parts)) == 0)
             {
                 return;
             }
@@ -322,7 +334,7 @@ void tiledAttention(uint block, uint lane)
         {
             begin = end;
         }
-        else if (kv && p.queries % reduction == 0)
+        else if (kv && equalParts && p.queries % reduction == 0)
         {
             begin += min(reduction, first - min(first, (begin + qBase) % p.queries));
         }
@@ -354,7 +366,7 @@ void tiledAttention(uint block, uint lane)
                 uint j = rowLane * 4 + i, l = colLane;
                 if (scorePass)
                 {
-                    uint idx = ((qStart + first + j) * p.depth + start) / 4 + l;
+                    uint idx = ((qStart + first + j) * headDepth + start) / 4 + l;
                     if (padded && first + j >= span)
                     {
                         x[i] = vec4(0);
@@ -392,7 +404,7 @@ void tiledAttention(uint block, uint lane)
             [[unroll]] for (uint i = 0; i < 4; ++i)
             {
                 uint j = rowLane * 4 + i, l = colLane;
-                uint idx = ((kStart + col + j) * p.depth + start) / 4 + l;
+                uint idx = ((kStart + col + j) * headDepth + start) / 4 + l;
                 if (padded && col + j >= p.keys)
                 {
                     x[i] = vec4(0);
@@ -424,7 +436,7 @@ void tiledAttention(uint block, uint lane)
             [[unroll]] for (uint i = 0; i < 4; ++i)
             {
                 uint j = lane / 8 + i * 8;
-                uint idx = (((kv ? qStart : kStart) + start + j) * p.depth + col) / 4 + colLane;
+                uint idx = (((kv ? qStart : kStart) + start + j) * headDepth + col) / 4 + colLane;
                 if (padded && start + j >= (kv ? span : p.keys))
                 {
                     rightA[j][colLane] = vec4(0);
@@ -531,16 +543,29 @@ void tiledAttention(uint block, uint lane)
                 work4[VKDNN_INDEX(idx)] = z;
             }
         }
-        else if (scalarDepth)
+        else if (scalarDepth && (headDepth & 3u) == 0 && c >= headDepth / 4)
+        {
+            continue;
+        }
+        else if (scalarDepth && kv && p.parts != 0)
+        {
+            if (r < p.keys && c < headDepth / 4)
+            {
+                uint tmp = 2 * stride + 2 * part * extent + (group * p.keys + r) * (headDepth / 4) + c;
+                work4[VKDNN_INDEX(tmp)] = acc[i];
+                work4[VKDNN_INDEX(tmp + extent)] = other[i];
+            }
+        }
+        else if (scalarDepth && (headDepth & 3u) != 0)
         {
             if (r < (kv ? p.keys : span))
             {
                 uint row = kv ? kStart + r : qStart + r;
                 [[unroll]] for (uint j = 0; j < 4; ++j)
                 {
-                    if (4 * c + j < p.depth)
+                    if (4 * c + j < headDepth)
                     {
-                        uint offset = row * p.depth + 4 * c + j;
+                        uint offset = row * headDepth + 4 * c + j;
                         result[VKDNN_INDEX(p.doff + offset)] = acc[i][j];
                         if (kv)
                         {
@@ -556,10 +581,10 @@ void tiledAttention(uint block, uint lane)
             {
                 continue;
             }
-            uint idx = (kStart + r) * (p.depth / 4) + c;
+            uint idx = (kStart + r) * (headDepth / 4) + c;
             if (p.parts != 0)
             {
-                uint tmp = 2 * stride + 2 * part * extent + (group * p.keys + r) * (p.depth / 4) + c;
+                uint tmp = 2 * stride + 2 * part * extent + (group * p.keys + r) * (headDepth / 4) + c;
                 work4[VKDNN_INDEX(tmp)] = acc[i];
                 work4[VKDNN_INDEX(tmp + extent)] = other[i];
             }
@@ -576,12 +601,12 @@ void tiledAttention(uint block, uint lane)
         }
         else if (splitProduct)
         {
-            uint idx = (part * p.batchRows + group * span + r) * (p.depth / 4) + c;
+            uint idx = (part * p.batchRows + group * span + r) * (headDepth / 4) + c;
             work4[VKDNN_INDEX((op == TILED_SPLIT_DQ ? 2 : 1) * stride + idx)] = acc[i];
         }
         else if (!padded || r < span)
         {
-            gradK[VKDNN_INDEX(p.doff / 4 + (qStart + r) * (p.depth / 4) + c)] = acc[i];
+            gradK[VKDNN_INDEX(p.doff / 4 + (qStart + r) * (headDepth / 4) + c)] = acc[i];
         }
     }
 }

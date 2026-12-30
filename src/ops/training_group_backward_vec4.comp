@@ -6,6 +6,7 @@ layout(local_size_x = 256) in;
 layout(binding = 0, std430) readonly buffer PairValues { vec2 pairs[]; };
 layout(binding = 0, std430) readonly buffer A { vec4 a[]; };
 layout(binding = 1, std430) buffer B { vec4 b[]; };
+layout(binding = 2, std430) writeonly buffer ChannelSums { vec2 sums[]; };
 layout(binding = 2, std430) buffer C { vec4 c[]; };
 layout(binding = 3, std430) readonly buffer D { float d[]; };
 layout(binding = 4, std430) buffer E { float e[]; };
@@ -32,7 +33,19 @@ void main()
     uint plane = p.spatial / 4;
     uint inner = p.inner / 4;
     vec4 prod = vec4(0), total = vec4(0);
-    if (p.counterLow == 2)
+    uint channelsPerGroup = inner / plane;
+    bool apply = p.counterLow == GROUP_GRAD_APPLY;
+    bool collect = p.counterLow == GROUP_GRAD_PARTIAL && id >= p.channels;
+    if (apply)
+    {
+        if (lane < channelsPerGroup)
+        {
+            uint j = (id / channelsPerGroup * channelsPerGroup + lane) * 2;
+            prod.x = e[VKDNN_INDEX(j)];
+            total.x = e[VKDNN_INDEX(j + 1)];
+        }
+    }
+    else if (p.counterLow == GROUP_GRAD_PARAMETERS)
     {
         uint j = lane * p.channels + id;
         if (lane < p.count / p.channels / p.spatial)
@@ -42,7 +55,7 @@ void main()
             total.x = pair.y;
         }
     }
-    else if (p.counterLow == 1)
+    else if (p.counterLow == GROUP_GRAD_INSTANCE)
     {
         float mean = g[VKDNN_INDEX(p.offset[6] + id)], inv = h[VKDNN_INDEX(p.offset[7] + id)];
         for (uint j = lane; j < inner; j += 256u)
@@ -53,7 +66,7 @@ void main()
             total += dy;
         }
     }
-    else if (id < p.channels)
+    else if (!apply && id < p.channels)
     {
         uint groups = p.channels * plane / inner;
         uint batch = p.count / p.channels / p.spatial;
@@ -90,11 +103,13 @@ void main()
     }
     else
     {
-        uint k = id - p.channels;
+        uint channel = id - p.channels;
+        uint k = collect ? channel / channelsPerGroup : channel;
         float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
-        for (uint j = lane; j < inner; j += 256u)
+        uint span = collect ? plane : inner;
+        for (uint j = lane; j < span; j += 256u)
         {
-            uint i = k * inner + j;
+            uint i = channel * span + j;
             vec4 grad = b[VKDNN_INDEX(p.offset[1] / 4 + i)] * d[VKDNN_INDEX(p.offset[3] + i / plane % p.channels)];
             prod += grad * ((a[VKDNN_INDEX(p.offset[0] / 4 + i)] - mean) * inv);
             total += grad;
@@ -110,7 +125,12 @@ void main()
         }
         barrier();
     }
-    if (p.counterLow == 1)
+    if (collect)
+    {
+        if (lane == 0) { sums[VKDNN_INDEX(id - p.channels)] = partial[0]; }
+        return;
+    }
+    if (p.counterLow == GROUP_GRAD_INSTANCE)
     {
         if (lane == 0)
         {
@@ -118,7 +138,7 @@ void main()
             e[VKDNN_INDEX(id * 2 + 1)] = partial[0].y;
         }
     }
-    else if (id < p.channels)
+    else if (!apply && id < p.channels)
     {
         if (lane == 0)
         {
@@ -127,13 +147,16 @@ void main()
         }
         return;
     }
-    uint k = p.counterLow == 1 ? id : id - p.channels;
+    uint k = p.counterLow == GROUP_GRAD_INSTANCE ? id : id - p.channels;
+    if (apply) { k = id / channelsPerGroup; }
     vec2 avg = partial[0] / float(p.inner);
-    if (p.counterLow == 1) { avg *= d[VKDNN_INDEX(p.offset[3] + id % p.channels)]; }
+    if (p.counterLow == GROUP_GRAD_INSTANCE) { avg *= d[VKDNN_INDEX(p.offset[3] + id % p.channels)]; }
     float mean = g[VKDNN_INDEX(p.offset[6] + k)], inv = h[VKDNN_INDEX(p.offset[7] + k)];
-    for (uint j = lane; j < inner; j += 256u)
+    uint span = apply ? plane : inner;
+    uint base = apply ? id * plane : k * inner;
+    for (uint j = lane; j < span; j += 256u)
     {
-        uint i = k * inner + j;
+        uint i = base + j;
         vec4 grad = b[VKDNN_INDEX(p.offset[1] / 4 + i)] * d[VKDNN_INDEX(p.offset[3] + i / plane % p.channels)];
         vec4 norm = (a[VKDNN_INDEX(p.offset[0] / 4 + i)] - mean) * inv;
         c[VKDNN_INDEX(p.offset[2] / 4 + i)] = inv * (grad - avg.y - norm * avg.x);

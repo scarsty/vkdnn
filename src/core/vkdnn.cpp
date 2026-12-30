@@ -3004,7 +3004,7 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         {
             return vkdnnErrorNotSupported;
         }
-        uint32_t mode = p.c >= 128 ? LOSS_INDEXED_CHANNEL_REDUCTION : LOSS_INDEXED_SCALAR;
+        uint32_t mode = (p.c >= 128 || (!bf16 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && p.c >= 64 && p.op == spatialValue(SpatialOperation::IndexedCrossEntropyBackward))) ? LOSS_INDEXED_CHANNEL_REDUCTION : LOSS_INDEXED_SCALAR;
         if (p.op == spatialValue(SpatialOperation::L1LossMean))
         {
             mode = LOSS_L1_PARTIAL;

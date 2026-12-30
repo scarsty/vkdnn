@@ -496,7 +496,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                 &vector, sizeof(vector), x, y);
         }
     }
-    if (p.op == GroupBackward && (p.spatial >= 512 || (p.spatial >= 128 && (p.count / p.channels / p.spatial >= 16 || (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && p.spatial >= 256)))) && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
+    if (p.op == GroupBackward && (p.spatial >= 512 || (p.spatial >= 128 && (p.count / p.channels / p.spatial >= 16 || deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia))) && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
     {
         const uint32_t x = std::min(p.owners, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (p.owners - 1) / x + 1;
@@ -512,6 +512,27 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             // With one channel per group, the data pass can also produce per-image parameter gradients.
             const uint32_t samples = p.count / p.spatial;
             const uint32_t batch = samples / p.channels;
+            // Split large groups by channel when too few groups can run concurrently.
+            if (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && p.inner >= 16384 && p.inner / p.spatial <= 256
+                && p.count / p.inner < 64 && samples <= limits.maxComputeWorkGroupCount[0] && samples * 2ull * sizeof(float) <= limits.maxStorageBufferRange)
+            {
+                auto status = ensureBatchScratch(context, size_t(samples) * 2 * sizeof(float));
+                if (status != vkdnnSuccess) { return status; }
+                auto split = p;
+                split.counterLow = GROUP_GRAD_PARTIAL;
+                split.owners = samples + p.channels;
+                vkdnnMemory_t io[8];
+                std::copy_n(memory, 8, io);
+                io[2] = context->batchNormPartial;
+                const auto grid = std::min(split.owners, limits.maxComputeWorkGroupCount[0]);
+                status = dispatchBuffers(context, io, 8, code, &split, sizeof(split), grid, (split.owners - 1) / grid + 1);
+                if (status != vkdnnSuccess) { return status; }
+                split.counterLow = GROUP_GRAD_APPLY;
+                split.owners = samples;
+                io[2] = memory[2];
+                io[4] = context->batchNormPartial;
+                return dispatchBuffers(context, io, 8, code, &split, sizeof(split), samples, 1);
+            }
             if (p.inner == p.spatial && batch >= 16 && batch <= 256 && samples <= limits.maxComputeWorkGroupCount[0] && p.spatial >= 512)
             {
                 size_t bytes = size_t(samples) * 2 * sizeof(float);
@@ -520,13 +541,13 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                     auto status = ensureBatchScratch(context, bytes);
                     if (status != vkdnnSuccess) { return status; }
                     auto split = p;
-                    split.counterLow = 1;
+                    split.counterLow = GROUP_GRAD_INSTANCE;
                     vkdnnMemory_t io[8];
                     std::copy_n(memory, 8, io);
                     io[4] = io[5] = context->batchNormPartial;
                     status = dispatchBuffers(context, io, 8, code, &split, sizeof(split), samples, 1);
                     if (status != vkdnnSuccess) { return status; }
-                    split.counterLow = 2;
+                    split.counterLow = GROUP_GRAD_PARAMETERS;
                     io[0] = context->batchNormPartial;
                     io[4] = memory[4];
                     io[5] = memory[5];

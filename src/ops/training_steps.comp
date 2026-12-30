@@ -13,6 +13,7 @@ layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint variant = TRAIN_ROUTE_GENERIC;
 layout(constant_id = 1) const uint trainingOperation = TRAIN_OP_ADD;
 layout(constant_id = 2) const uint reductionVectors = 1;
+layout(constant_id = 3) const uint attentionDepth = 0;
 // TrainingStep is a contiguous host/shader operation enum.
 layout(std430, binding = 0) buffer A { float a[]; };
 layout(std430, binding = 1) buffer B { float b[]; };
@@ -825,11 +826,14 @@ shared vec4 lhs[32][8];
 shared vec4 rhs[32][8];
 void attentionTile(uint block, uint lane)
 {
-    const bool score = variant == TRAIN_ROUTE_ATTENTION_SCORE || variant == TRAIN_ROUTE_ATTENTION_SCORE_GRAD;
-    const bool transposed = variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END;
+    bool padded = variant == TRAIN_ROUTE_ATTENTION_PADDED;
+    bool forwardScore = variant == TRAIN_ROUTE_ATTENTION_SCORE || (padded && (trainingOperation == TRAIN_OP_SCORES || trainingOperation == TRAIN_OP_SHARED_SCORES));
+    bool score = forwardScore || (padded && trainingOperation == TRAIN_OP_SCORE_GRAD) || variant == TRAIN_ROUTE_ATTENTION_SCORE || variant == TRAIN_ROUTE_ATTENTION_SCORE_GRAD;
+    bool transposed = (padded && (trainingOperation == TRAIN_OP_KEY_GRAD || trainingOperation == TRAIN_OP_VALUE_GRAD)) || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED || variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END;
     uint queries = p.queries * p.groupSize;
     uint rows = transposed ? p.width : queries;
-    uint cols = score ? p.width : p.inner;
+    uint headSize = attentionDepth != 0 ? attentionDepth : p.inner;
+    uint cols = score ? p.width : headSize;
     uint depth = p.width;
     if (transposed)
     {
@@ -837,25 +841,34 @@ void attentionTile(uint block, uint lane)
     }
     if (score)
     {
-        depth = p.inner;
+        depth = headSize;
     }
-    uint tiles = rows / 32 * (cols / 32);
+    uint across = (cols + 31) / 32;
+    uint tiles = ((rows + 31) / 32) * across;
     uint part = 0, beginDepth = 0, endDepth = depth;
-    if (variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END)
+    if (variant == TRAIN_ROUTE_ATTENTION_TRANSPOSED_END || (padded && transposed && p.causal > 1))
     {
         uint blocks = tiles * (p.rows / queries);
         part = block / blocks;
         block %= blocks;
-        beginDepth = part * (depth / p.causal);
-        endDepth = beginDepth + depth / p.causal;
+        uint panels = (depth + 31) / 32;
+        beginDepth = (part * panels / p.causal) * 32;
+        endDepth = min(depth, ((part + 1) * panels / p.causal) * 32);
     }
     uint batch = block / tiles;
     if (batch >= p.rows / queries)
     {
         return;
     }
-    uint row = block % (tiles) / (cols / 32) * 32;
-    uint col = block % (cols / 32) * 32;
+    uint row = block % (tiles) / across * 32;
+    uint col = block % across * 32;
+    // Fully masked score tiles contribute neither probabilities nor query gradients.
+    if (p.causal == 1 && p.queries % 32 == 0)
+    {
+        uint visible = row % p.queries + 32;
+        if (trainingOperation == TRAIN_OP_SCORE_GRAD && col >= visible) { endDepth = 0; }
+        if (trainingOperation == TRAIN_OP_QUERY_GRAD) { endDepth = min(endDepth, visible); }
+    }
     uint tx = lane % 8, ty = lane / 8;
     vec4 sums[4];
     [[unroll]] for (uint i = 0; i < 4; i++)
@@ -871,19 +884,45 @@ void attentionTile(uint block, uint lane)
             uint r = 4 * ty + i, j = ty + i * 8;
             if (transposed)
             {
-                lhs[j][tx] = va[VKDNN_INDEX((p.ao + (batch * depth + base + j) * rows + row) / 4 + tx)];
+                uint src = (batch * depth + base + j) * rows + row + tx * 4;
+                if (padded && rows % 4 != 0)
+                {
+                    vec4 v = vec4(0);
+                    [[unroll]] for (uint m = 0; m < 4; ++m)
+                    {
+                        if (base + j < depth && row + tx * 4 + m < rows) { v[m] = X(src + m); }
+                    }
+                    lhs[j][tx] = v;
+                }
+                else
+                {
+                    lhs[j][tx] = padded && (base + j >= depth || row + tx * 4 >= rows) ? vec4(0) : va[VKDNN_INDEX((p.ao + src) / 4)];
+                }
             }
             else
             {
-                leftTile[i] = va[VKDNN_INDEX((p.ao + (batch * rows + row + r) * depth + base) / 4 + tx)];
+                uint src = ((batch * rows + row + r) * depth + base + tx * 4);
+                if (padded && !score && depth % 4 != 0)
+                {
+                    vec4 v = vec4(0);
+                    [[unroll]] for (uint m = 0; m < 4; ++m)
+                    {
+                        if (row + r < rows && base + tx * 4 + m < depth) { v[m] = X(src + m); }
+                    }
+                    leftTile[i] = v;
+                }
+                else
+                {
+                    leftTile[i] = padded && (row + r >= rows || base + tx * 4 >= depth) ? vec4(0) : va[VKDNN_INDEX((p.ao + src) / 4)];
+                }
             }
             if (score)
             {
-                rightTile[i] = vb[VKDNN_INDEX((p.bo + (batch * cols + col + r) * depth + base) / 4 + tx)];
+                rightTile[i] = padded && (col + r >= cols || base + tx * 4 >= depth) ? vec4(0) : vb[VKDNN_INDEX((p.bo + (batch * cols + col + r) * depth + base) / 4 + tx)];
             }
             else
             {
-                rhs[j][tx] = vb[VKDNN_INDEX((p.bo + (batch * depth + base + j) * cols + col) / 4 + tx)];
+                rhs[j][tx] = padded && (base + j >= depth || col + tx * 4 >= cols) ? vec4(0) : vb[VKDNN_INDEX((p.bo + (batch * depth + base + j) * cols + col) / 4 + tx)];
             }
         }
         if (!transposed)
@@ -921,7 +960,7 @@ void attentionTile(uint block, uint lane)
         uint r = (part * (p.rows / queries) + batch) * rows + row + ty * 4 + i;
         uint target = col + tx * 4;
         vec4 value = sums[i];
-        if (variant == TRAIN_ROUTE_ATTENTION_SCORE)
+        if (forwardScore)
         {
             value *= p.scale;
             if (p.causal != 0)
@@ -929,7 +968,18 @@ void attentionTile(uint block, uint lane)
                 value = mix(value, vec4(-uintBitsToFloat(0x7f800000u)), greaterThan(uvec4(target) + uvec4(0, 1, 2, 3), uvec4(r % p.queries)));
             }
         }
-        vd[VKDNN_INDEX((p.od + r * cols + target) / 4)] = value;
+        if (padded && (row + ty * 4 + i >= rows || target >= cols)) { continue; }
+        if (padded && score && cols % 4 != 0)
+        {
+            [[unroll]] for (uint m = 0; m < 4; ++m)
+            {
+                if (target + m < cols) { W(r * cols + target + m) = value[m]; }
+            }
+        }
+        else
+        {
+            vd[VKDNN_INDEX((p.od + r * cols + target) / 4)] = value;
+        }
     }
 }
 
@@ -1103,6 +1153,42 @@ void main()
 {
     uint block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x, l = gl_LocalInvocationID.x;
 #ifdef SELECT_SUBGROUP
+    if (variant == TRAIN_ROUTE_SPECIAL_MERGE)
+    {
+        if (block >= p.rows) { return; }
+        uint base = block * p.width;
+        float total = 0;
+        for (uint j = l; j < p.width; j += 32) { total += W(base + j) * Z(base + j); }
+        total = subgroupAdd(total);
+        for (uint j = l; j < p.width; j += 32) { W(base + j) = p.scale * Z(base + j) * (W(base + j) - total); }
+        return;
+    }
+    if (trainingOperation == TRAIN_OP_EXPERT_GRAD && variant == TRAIN_ROUTE_GENERIC)
+    {
+        if (block >= p.rows) { return; }
+        for (uint i = l; i < p.inner; i += 32)
+        {
+            float dy = X(block * p.inner + i);
+            for (uint j = 0; j < p.width; ++j)
+            {
+                uint slot = block * p.width + j;
+                gradient(slot * p.inner + i, dy * Y(slot));
+            }
+        }
+        return;
+    }
+    if (trainingOperation == TRAIN_OP_WEIGHT_GRAD && variant == TRAIN_ROUTE_GENERIC)
+    {
+        if (block >= p.rows * p.width) { return; }
+        float sum = 0;
+        for (uint i = l; i < p.inner; i += 32)
+        {
+            sum += X(block * p.inner + i) * Z(block / p.width * p.inner + i);
+        }
+        sum = subgroupAdd(sum);
+        if (l == 0) { gradient(block, sum); }
+        return;
+    }
     if (variant == TRAIN_ROUTE_SELECTION_WIDE)
     {
         if (block >= p.rows) { return; }
@@ -1283,6 +1369,7 @@ void main()
     if (variant == TRAIN_ROUTE_MERGE)
     {
         uint i = block * 64 + l;
+        if (i >= p.rows / 4) { return; }
         vec4 sum = vec4(0);
         for (uint j = 0; j < p.causal; ++j)
         {
@@ -1291,7 +1378,7 @@ void main()
         vd[VKDNN_INDEX(p.od / 4 + i)] = sum;
         return;
     }
-    if (variant >= TRAIN_ROUTE_ATTENTION_SCORE && variant <= TRAIN_ROUTE_ATTENTION_TRANSPOSED_END)
+    if (variant == TRAIN_ROUTE_ATTENTION_PADDED || (variant >= TRAIN_ROUTE_ATTENTION_SCORE && variant <= TRAIN_ROUTE_ATTENTION_TRANSPOSED_END))
     {
         attentionTile(block, l);
         return;

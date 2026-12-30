@@ -101,5 +101,6 @@ vkdnnError_t dispatchShortAttentionBf16(ContextHandle context, vkdnnMemory_t* bu
 vkdnnError_t dispatchExpertBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p);
 vkdnnError_t dispatchMoeBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups);
 vkdnnError_t dispatchBf16Step(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p);
+bool supportsNarrowExpertPanels(ContextHandle context);
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles = nullptr);
 }    //namespace vkdnn

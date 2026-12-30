@@ -27,22 +27,22 @@
 
 | Category | Cases | Passed | Faster than reference | Worst ratio  |
 |---|---:|---:|---:|---:|
-| Pooling (cuDNN) | 102 | 102 (100.0%) | 99 (97.1%) | 1.05× |
-| Softmax (cuDNN) | 122 | 122 (100.0%) | 115 (94.3%) | 1.09× |
-| Normalization | 166 | 159 (95.8%) | 153 (92.2%) | 2.259× |
-| Activation | 444 | 444 (100.0%) | 443 (99.8%) | 1.00× |
-| Tensor concatenation | 26 | 26 (100.0%) | 24 (92.3%) | 1.06× |
-| Tensor transforms | 76 | 76 (100.0%) | 73 (96.1%) | 1.01× |
-| Elementwise operations | 42 | 42 (100.0%) | 41 (97.6%) | 0.99× |
-| Reduction operations | 42 | 42 (100.0%) | 42 (100.0%) | 0.84× |
-| Training helpers | 95 | 95 (100.0%) | 93 (97.9%) | 1.01× |
-| Attention | 106 | 68 (64.2%) | 64 (60.4%) | 13.132× |
-| MoE | 113 | 100 (88.5%) | 92 (81.4%) | 5.457× |
-| Embedding | 69 | 61 (88.4%) | 44 (63.8%) | 1.825× |
-| Dropout | 58 | 54 (93.1%) | 46 (79.3%) | 1.020× |
-| Losses | 53 | 52 (98.1%) | 52 (98.1%) | 1.375× |
-| Training utilities | 14 | 14 (100.0%) | 12 (85.7%) | 1.01× |
-| **Other total** | **1528** | **1457 (95.4%)** | **1393 (91.2%)** | **13.132×** |
+| Pooling (cuDNN) | 102 | 102 (100.0%) | 99 (97.1%) | 1.054× |
+| Softmax (cuDNN) | 122 | 120 (98.4%) | 115 (94.3%) | 1.110× |
+| Normalization | 166 | 162 (97.6%) | 156 (94.0%) | 1.192× |
+| Activation | 444 | 444 (100.0%) | 441 (99.3%) | 1.001× |
+| Tensor concatenation | 26 | 26 (100.0%) | 23 (88.5%) | 1.049× |
+| Tensor transforms | 76 | 76 (100.0%) | 74 (97.4%) | 1.039× |
+| Elementwise operations | 42 | 42 (100.0%) | 41 (97.6%) | 0.999× |
+| Reduction operations | 42 | 42 (100.0%) | 42 (100.0%) | 0.843× |
+| Training helpers | 95 | 95 (100.0%) | 91 (95.8%) | 1.025× |
+| Attention | 106 | 97 (91.5%) | 87 (82.1%) | 1.186× |
+| MoE | 113 | 113 (100.0%) | 109 (96.5%) | 1.021× |
+| Embedding | 69 | 69 (100.0%) | 54 (78.3%) | 1.087× |
+| Dropout | 58 | 56 (96.6%) | 55 (94.8%) | 0.985× |
+| Losses | 53 | 53 (100.0%) | 53 (100.0%) | 0.947× |
+| Training utilities | 14 | 14 (100.0%) | 12 (85.7%) | 1.025× |
+| **Other total** | **1528** | **1511 (98.9%)** | **1452 (95.0%)** | **1.192×** |
 
 Pooling and Softmax (including LogSoftmax) use cuDNN directly. All other categories use PyTorch CUDA.
 

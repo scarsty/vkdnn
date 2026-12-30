@@ -1,4 +1,7 @@
 #version 450
+#ifdef EXPERT_JOINT
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
@@ -220,6 +223,7 @@ void panel(uint block, uint lane)
 }
 shared vec4 leftPanel[64][8], rightPanel[64][8];
 #ifdef EXPERT_JOINT
+layout(std430, binding = 2) readonly buffer Upstream { float upstream[]; };
 layout(std430, binding = 4) writeonly buffer GradWeights { vec4 gradWeights[]; };
 layout(std430, binding = 5) readonly buffer InputRows { vec4 inputRows[]; };
 #define INPUT_ROW(i) inputRows[VKDNN_INDEX((p.xo + (i)) / 4)]
@@ -362,6 +366,46 @@ void main()
 {
     uint lane = gl_LocalInvocationIndex, block = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
 #ifdef EXPERT_JOINT
+    // Two independent columns per workgroup, four rows per weight load.
+    if (op == MOE_NARROW_PROJECTION)
+    {
+        uint tile = block / (p.width / 2);
+        if (tile >= p.rows / 4 + p.experts) { return; }
+        uint e = owner(tile, 4), base = edge(e), valid = edge(e + 1);
+        uint begin = base + 4 * (tile - e - base / 4), end = e + 1 == p.experts ? p.rows : valid;
+        if (begin >= end) { return; }
+        uint col = block % (p.width / 2) * 2 + lane / 32;
+        vec4 acc = vec4(0);
+        for (uint i = lane % 32 * 4; i < p.inner; i += 128)
+        {
+            vec4 w = BY((e * p.width + col) * p.inner + i);
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                acc[j] += dot(AX(min(begin + j, end - 1) * p.inner + i), w);
+            }
+        }
+        acc = subgroupAdd(acc);
+        uint row = begin + lane % 32;
+        if (lane % 32 < 4 && row < end) { OUT(row * p.width + col) = row < valid ? acc[lane % 32] : 0; }
+        return;
+    }
+    // Each subgroup writes one expert gradient and reduces its gate gradient.
+    if (op == MOE_COMBINE_GRADIENT)
+    {
+        uint slot = block * 2 + lane / 32;
+        if (slot >= p.rows * p.width) { return; }
+        float weight = Y(slot), sum = 0;
+        uint row = slot / p.width;
+        for (uint j = lane % 32; j < p.inner; j += 32)
+        {
+            float dy = upstream[VKDNN_INDEX(p.co + row * p.inner + j)];
+            OUT(slot * p.inner + j) = weight * dy;
+            sum += dy * X(slot * p.inner + j);
+        }
+        sum = subgroupAdd(sum);
+        if (lane % 32 == 0) { saved[VKDNN_INDEX(p.so + slot)] = sum; }
+        return;
+    }
     uint split = (p.rows / 32 + p.experts) * (p.inner / 32);
     if (block < split)
     {

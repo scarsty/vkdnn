@@ -646,6 +646,7 @@
 #define TRAIN_ROUTE_EXPERT 26u
 #define TRAIN_ROUTE_DYNAMIC_REDUCTION 27u
 #define TRAIN_ROUTE_PLAN_FINALIZE 28u
+#define TRAIN_ROUTE_ATTENTION_PADDED 29u
 
 // training inference routes
 #define TRAIN_INFERENCE_ALIGNED 0u
@@ -653,6 +654,8 @@
 
 // expert joint routes
 #define MOE_EXPERT_JOINT 0u
+#define MOE_COMBINE_GRADIENT 1u
+#define MOE_NARROW_PROJECTION 2u
 
 // expert linear routes
 #define MOE_EXPERT_GATE 0u
@@ -1143,5 +1146,11 @@
 #define RMS_SCALAR 0u
 #define RMS_COOPERATIVE 1u
 #define RMS_SCALE_GRADIENT_STRIP 2u
+
+#define GROUP_GRAD_DIRECT 0u
+#define GROUP_GRAD_INSTANCE 1u
+#define GROUP_GRAD_PARAMETERS 2u
+#define GROUP_GRAD_PARTIAL 3u
+#define GROUP_GRAD_APPLY 4u
 
 #endif

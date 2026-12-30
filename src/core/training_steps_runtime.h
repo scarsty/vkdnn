@@ -176,9 +176,9 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool di
                 const uint64_t panels = p.rows / 4 + p.groupSize;
                 if (p.op == S::expertLinear)
                 {
-                    if (panel)
+                    if (panel || (supportsNarrowExpertPanels(ctx) && p.width % 8 == 0 && p.width >= 32 && p.inner % 32 == 0 && p.inner >= 64 && p.rows <= uint64_t(p.groupSize) * 128 && ((offsets[0] | offsets[1] | offsets[3] | offsets[4]) & 15) == 0))
                     {
-                        const bool smallPanel = p.rows <= uint64_t(p.groupSize) * 6;
+                        const bool smallPanel = p.rows <= uint64_t(p.groupSize) * 6 || (p.width < 64 && p.inner >= 128);
                         const unsigned height = smallPanel ? 4 : 8;
                         return launch(smallPanel ? S::expertPanelShort : S::expertPanel, p.rows, (p.rows / height + uint64_t(p.groupSize)) * (p.width / 8), 0, 1, offsetsIdx, 3, p.queries ? 4 : 0);
                     }
@@ -186,7 +186,7 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool di
                     return launch(small ? S::expertNarrow : S::expertLinear, p.rows, small ? uint64_t(p.rows) * p.width : blocks * ((p.width + 15) / 16), 0, 1, offsetsIdx, 3, p.queries ? 4 : 0);
                 }
                 // Ungated dX and dW read the same upstream gradient and write disjoint outputs.
-                if (!p.queries && p.rows >= 64ull * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((offsets[0] | offsets[1] | offsets[3] | offsets[6] | offsets[7]) & 15u) == 0)
+                if (!p.queries && p.rows >= 16ull * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((offsets[0] | offsets[1] | offsets[3] | offsets[6] | offsets[7]) & 15u) == 0)
                 {
                     auto stage = p;
                     unsigned slots[] = { 3, 1, offsetsIdx, 6, 7, 0 };
@@ -329,7 +329,7 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool di
                 // The row bounds stay on the device. An optional width estimate can
                 // favor direct online reduction without changing the actual key limits.
                 const bool localWindow = !grad && p.mask == intervalMask && data.windowHint > 0 && data.windowHint <= 64 && data.windowHint <= p.width / 2;
-                bool tiled = !localWindow && p.width >= 64 && p.rows >= 64 && (grad || p.rows > 128 || p.width < 512) && p.inner <= 128 && ((vectorDepth && p.width <= (grad ? 4096u : 2048u)) || (grad && p.inner > 64 && p.width <= 1024));
+                bool tiled = !localWindow && p.width >= 32 && p.rows >= 64 && (grad || p.rows > 128 || p.width < 512) && p.inner <= 128 && ((vectorDepth && p.width <= (grad ? 4096u : 2048u)) || (p.inner >= 32 && p.inner % 4 == 0 && p.width <= 1024) || (grad && p.inner > 64 && p.width <= 1024));
                 for (unsigned j = 0; j < 9; ++j)
                 {
                     if (data.count[j] && offsets[j] % 16)
@@ -405,6 +405,21 @@ vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool di
             }
             if (p.op == S::expertGrad)
             {
+                if (!moe && p.scale == 0 && p.inner >= 32 && p.inner <= 128)
+                {
+                    auto stage = p;
+                    for (unsigned i = 0; i < 4; ++i) { stage.offset[i] = uint32_t(offsets[i] / sizeof(float)); }
+                    stage.extra[0] = uint32_t(offsets[4] / sizeof(float));
+                    vkdnnMemory_t io[] = { mems[0], mems[1], mems[2], mems[3], mems[4], mems[0] };
+                    bool fused = false;
+                    auto result = dispatchStep(ctx, io, stage, p.rows * p.width, &fused);
+                    if (result != vkdnnSuccess) { return result; }
+                    if (fused)
+                    {
+                        if (!data.count[5]) { return vkdnnSuccess; }
+                        return send(S::sharedGrad, p.rows, 2, 1, 0, 5);
+                    }
+                }
                 auto status = send(S::expertGrad, p.rows, 2, 1, 0, 3);
                 if (status != vkdnnSuccess)
                 {
