@@ -21,6 +21,7 @@ p;
 layout(constant_id = 0) const uint variant = GEMM_PANEL_NORMAL;
 layout(constant_id = 1) const uint partitions = 1;
 layout(constant_id = 2) const uint rowPitch = 0;
+layout(constant_id = 3) const uint shortK = 0;
 const bool fullTiles = rowPitch == 64;
 const bool transposeB = variant == GEMM_PANEL_TRANSPOSE_B || variant == GEMM_PANEL_TRANSPOSE_AB;
 const bool transposeA = variant == GEMM_PANEL_TRANSPOSE_A || variant == GEMM_PANEL_TRANSPOSE_AB;
@@ -31,6 +32,89 @@ shared vec4 cols[16][16];
 void main()
 {
     uint lane = gl_LocalInvocationIndex;
+    if (variant == GEMM_PANEL_PACKED_TRANSPOSE_B)
+    {
+        uint tile = gl_WorkGroupID.y % (p.n / 64);
+        uint plane = gl_WorkGroupID.y / (p.n / 64);
+        uint batches = max(p.batches, 1u);
+        uint batch = plane % batches, part = plane / batches;
+        uint slabs = (p.k + 7) / 8;
+        uint first = part * slabs / partitions * 8, stop = (part + 1) * slabs / partitions * 8;
+        uint r = lane % 16, group = lane / 16;
+        uint x = gl_WorkGroupID.x * 16 + r, y = tile * 16 + r;
+        uint ia = (p.aOffset + batch * p.strideA) / 4 + x;
+        uint ib = (p.bOffset + batch * p.strideB) / 4 + y;
+        precise vec4 acc[8];
+        [[unroll]] for (uint i = 0; i < 8; ++i) { acc[i] = vec4(0); }
+        uint firstLoad = first + group;
+        vec4 va = firstLoad < p.k ? packedA[VKDNN_INDEX(ia + firstLoad * (p.lda / 4))] : vec4(0);
+        vec4 vb = firstLoad < p.k ? packedB[VKDNN_INDEX(ib + firstLoad * (p.ldb / 4))] : vec4(0);
+        for (uint start = first; start < stop; start += 8)
+        {
+            uint slot = start & 8;
+            rows[slot + group][r] = va;
+            cols[slot + group][r] = vb;
+            uint next = start + 8 + group;
+            va = next < p.k ? packedA[VKDNN_INDEX(ia + next * (p.lda / 4))] : vec4(0);
+            vb = next < p.k ? packedB[VKDNN_INDEX(ib + next * (p.ldb / 4))] : vec4(0);
+            barrier();
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                vec4 left = rows[slot + j][r];
+                vec4 lo = cols[slot + j][group], hi = cols[slot + j][group + 8];
+                [[unroll]] for (uint i = 0; i < 4; ++i)
+                {
+                    acc[i] = fma(left, vec4(lo[i]), acc[i]);
+                    acc[4 + i] = fma(left, vec4(hi[i]), acc[4 + i]);
+                }
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            uint col = tile * 64 + group * 4 + j % 4 + (j / 4) * 32;
+            packedC[VKDNN_INDEX((plane * p.strideC + col * p.ldc) / 4 + x)] = acc[j];
+        }
+        return;
+    }
+    if (variant == GEMM_PANEL_THIN_NT || variant == GEMM_PANEL_THIN_TT)
+    {
+        // Each warp owns a strip of sixteen columns. The row index follows the lane.
+        uint r = lane % 32, group = lane / 32;
+        uint tile = gl_WorkGroupID.y % (p.n / 64), part = gl_WorkGroupID.y / (p.n / 64);
+        uint first = part * rowPitch;
+        precise float accum[16];
+        [[unroll]] for (uint j = 0; j < 16; ++j) { accum[j] = 0; }
+        for (uint base = first; base < first + rowPitch; base += 16)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint k = group + 4 * j;
+                uint h = min(gl_WorkGroupID.x * 32 + r, p.m - 1);
+                uint ai = variant == GEMM_PANEL_THIN_TT ? h * p.lda + base + k : h + (base + k) * p.lda;
+                rows[k][r / 4][r % 4] = shortK == 0 || base + k < shortK ? a[VKDNN_INDEX(p.aOffset + ai)] : 0;
+                uint bi = p.bOffset + tile * 64 + (base + k) * p.ldb + r;
+                cols[k][r / 4][r % 4] = shortK == 0 || base + k < shortK ? b[VKDNN_INDEX(bi)] : 0;
+                cols[k][8 + r / 4][r % 4] = shortK == 0 || base + k < shortK ? b[VKDNN_INDEX(bi + 32)] : 0;
+            }
+            barrier();
+            [[unroll]] for (uint k = 0; k < 16; ++k)
+            {
+                float x = rows[k][r / 4][r % 4];
+                [[unroll]] for (uint j = 0; j < 16; ++j) { accum[j] = fma(x, cols[k][group * 4 + j / 4][j % 4], accum[j]); }
+            }
+            if (base + 16 < first + rowPitch) { barrier(); }
+        }
+        uint row = gl_WorkGroupID.x * 32 + r;
+        if (row < p.m)
+        {
+            [[unroll]] for (uint j = 0; j < 16; ++j)
+            {
+                uint y = tile * 64 + group * 16 + j;
+                c[VKDNN_INDEX((part * p.n + y) * p.m + row)] = accum[j];
+            }
+        }
+        return;
+    }
     uint tiles = (p.n - 1) / 64 + 1, plane = gl_WorkGroupID.y / tiles;
     uint batches = max(p.batches, 1u);
     uint batch = plane % batches, part = plane / batches;

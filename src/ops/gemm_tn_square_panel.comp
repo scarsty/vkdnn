@@ -50,6 +50,15 @@ void main()
     {
         bStart = p.bOffset / 4 + loadK;
     }
+    // Clamp the trailing lanes of a partial quartet before loading B.
+    uint step1 = ldb, step2 = 2 * ldb, step3 = 3 * ldb;
+    if (writeMode == GEMM_TN_SQUARE_MASKED_WRITE || writeMode == GEMM_TN_SQUARE_WIDE_WRITE)
+    {
+        uint column = 4 * (colGroup + coordinate);
+        if (column + 1 >= p.n) { step1 = 0; }
+        if (column + 2 >= p.n) { step2 = 0; }
+        if (column + 3 >= p.n) { step3 = 0; }
+    }
     aStart += slice * (p.k / 4);
     bStart += slice * (p.k / 4);
     for (uint base = 0; base < p.k; base += 16)
@@ -74,7 +83,7 @@ void main()
             a3 = a[VKDNN_INDEX(aOffset + 3 * lda)];
         }
         uint bOffset = bStart + base / 4;
-        vec4 b0 = b[VKDNN_INDEX(bOffset)], b1 = b[VKDNN_INDEX(bOffset + ldb)], b2 = b[VKDNN_INDEX(bOffset + 2 * ldb)], b3 = b[VKDNN_INDEX(bOffset + 3 * ldb)];
+        vec4 b0 = b[VKDNN_INDEX(bOffset)], b1 = b[VKDNN_INDEX(bOffset + step1)], b2 = b[VKDNN_INDEX(bOffset + step2)], b3 = b[VKDNN_INDEX(bOffset + step3)];
         [[unroll]] for (uint i = 0; i < 4; ++i)
         {
             if (transposeA != 0)

@@ -7,6 +7,7 @@
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint variant = SPLIT_NARROW_NORMAL;
 layout(constant_id = 1) const bool rowVector = false;
+layout(constant_id = 2) const uint fullDepth = 0;
 const bool transposeA = variant == SPLIT_NARROW_TRANSPOSE_A || variant == SPLIT_NARROW_TRANSPOSE_AB
     || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_A || variant == SPLIT_NARROW_COMPACT_TRANSPOSE_AB
     || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_A || variant == SPLIT_NARROW_DIRECT_TRANSPOSE_AB
@@ -48,6 +49,43 @@ void main()
         float sum = 0;
         for (uint slice = 0; slice < p.sliceDepth; ++slice) { sum += a[VKDNN_INDEX(slice * count + index)]; }
         partial[VKDNN_INDEX(p.strideA + index)] = sum + b[VKDNN_INDEX(p.bOffset + index % p.m)];
+        return;
+    }
+    if (fullDepth != 0)
+    {
+        uint lane = gl_LocalInvocationIndex, r = lane % 32, group = lane / 32;
+        uint row = gl_WorkGroupID.x * 64 + r;
+        uint first = gl_WorkGroupID.y * fullDepth;
+        vec2 acc[8];
+        [[unroll]] for (uint j = 0; j < 8; ++j) { acc[j] = vec2(0); }
+        for (uint base = 0; base < fullDepth; base += 16)
+        {
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                uint k = group + j * 4;
+                uint addr = p.aOffset + (first + base + k) * p.lda + row;
+                aTile[k][r] = a[VKDNN_INDEX(addr)];
+                aTile[k][r + 32] = a[VKDNN_INDEX(addr + 32)];
+                bTile[k][r] = b[VKDNN_INDEX(p.bOffset + (first + base + k) * p.ldb + min(r, p.n - 1))];
+            }
+            barrier();
+            [[unroll]] for (uint k = 0; k < 16; ++k)
+            {
+                vec2 x = vec2(aTile[k][r], aTile[k][r + 32]);
+                [[unroll]] for (uint j = 0; j < 8; ++j) { acc[j] = fma(x, vec2(bTile[k][group * 8 + j]), acc[j]); }
+            }
+            if (base + 16 < fullDepth) { barrier(); }
+        }
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            uint col = group * 8 + j;
+            if (col < p.n)
+            {
+                uint addr = (gl_WorkGroupID.y * p.n + col) * p.m + row;
+                partial[VKDNN_INDEX(addr)] = acc[j].x;
+                partial[VKDNN_INDEX(addr + 32)] = acc[j].y;
+            }
+        }
         return;
     }
     uint tiles = (p.n - 1) / (rowVector ? 128 : columns) + 1;
