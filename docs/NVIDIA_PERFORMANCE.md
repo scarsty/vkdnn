@@ -8,20 +8,19 @@
 
 | 算子<br>Operator | 测试项数<br>Cases | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio |
 |---|---:|---:|---:|---:|
-| 卷积前向<br>Convolution forward | 3000 | 2624 (87.5%) | 2482 (82.7%) | 8.330× |
-| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2665 (88.8%) | 2586 (86.2%) | 32.028× |
-| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2544 (84.8%) | 2304 (76.8%) | 23.507× |
-| **卷积合计<br>Convolution total** | **9000** | **7833 (87.0%)** | **7372 (81.9%)** | **32.028×** |
-| 三向均达标的形状（β=0、1）<br>Shapes passing all three directions (β=0 and β=1) | 1500 | 1121 (74.7%) | 976 (65.1%) | 32.028× |
+| 卷积前向<br>Convolution forward | 3000 | 2729 (91.0%) | 2554 (85.1%) | 1.934× |
+| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2816 (93.9%) | 2750 (91.7%) | 1.966× |
+| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2652 (88.4%) | 2381 (79.4%) | 1.986× |
+| **卷积合计<br>Convolution total** | **9000** | **8197 (91.1%)** | **7685 (85.4%)** | **1.986×** |
 
 ### 矩阵乘 / Matrix multiplication
 
 | 算子<br>Operator | 测试项数<br>Cases | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio |
 |---|---:|---:|---:|---:|
-| MM | 525 | 397 (75.6%) | 338 (64.4%) | 1.384× |
-| BMM | 525 | 500 (95.2%) | 465 (88.6%) | 1.360× |
-| AddMM | 600 | 484 (80.7%) | 379 (63.2%) | 1.374× |
-| **矩阵乘合计<br>Matrix multiplication total** | **1650** | **1381 (83.7%)** | **1182 (71.6%)** | **1.384×** |
+| MM | 525 | 406 (77.3%) | 338 (64.4%) | 1.383× |
+| BMM | 525 | 499 (95.0%) | 464 (88.4%) | 1.347× |
+| AddMM | 600 | 495 (82.5%) | 381 (63.5%) | 1.366× |
+| **矩阵乘合计<br>Matrix multiplication total** | **1650** | **1400 (84.8%)** | **1183 (71.7%)** | **1.383×** |
 
 ### 其他算子 / Other operators
 
@@ -86,7 +85,6 @@ All planned cases contribute to the denominator. In three-round checks, 239 conv
 | 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2974 | 1785 (59.50%) | 1596 (53.20%) | 176.915× | 1.09× (2.13×) | 0.90× (2.85×) |
 | 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2799 | 1737 (57.90%) | 1574 (52.47%) | 8.936× | 1.24× (1.96×) | 3.95× (2.34×) |
 | **卷积合计<br>Convolution total** | **9000** | **8761** | **5273 (58.59%)** | **4645 (51.61%)** | **176.915×** | **1.19× (2.18×)** | **1.56× (1.93×)** |
-| 三向均达标的形状（β=0、1）<br>Shapes passing all three directions (β=0 and β=1) | 1500 | 1380 | 497 (33.13%) | 367 (24.47%) | — | — | — |
 
 ### 矩阵乘 / Matrix multiplication
 

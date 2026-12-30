@@ -1,0 +1,44 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Each subgroup reduces one short NCHW plane for four adjacent input channels.
+void main()
+{
+    uint lane = gl_SubgroupInvocationID;
+    uint base = (gl_WorkGroupID.x * 4 + gl_SubgroupID) * 4;
+    if (base >= p.count) { return; }
+    uint plane = p.h * p.w;
+    uint ch = base % p.c;
+    uint oc = base / p.c;
+    precise vec4 acc = vec4(0);
+    for (uint i = lane; i < plane; i += 32)
+    {
+        uint offset = p.aOffset + ch * plane + i;
+        vec4 values = vec4(x[VKDNN_INDEX(offset)], x[VKDNN_INDEX(offset + plane)], x[VKDNN_INDEX(offset + 2 * plane)], x[VKDNN_INDEX(offset + 3 * plane)]);
+        acc = fma(values, vec4(w[VKDNN_INDEX(p.bOffset + oc * plane + i)]), acc);
+    }
+    vec4 sum = subgroupAdd(acc);
+    if (lane < 4)
+    {
+        uint dst = p.cOffset + base + lane;
+        precise float value = p.alpha * sum[lane];
+        if (p.beta != 0) { value += p.beta * y[VKDNN_INDEX(dst)]; }
+        y[VKDNN_INDEX(dst)] = value;
+    }
+}

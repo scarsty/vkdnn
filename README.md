@@ -24,9 +24,9 @@ Both GPUs were tested in strict FP32. NVIDIA references were CUDA Runtime/cuBLAS
 
 The [convolution list](tests/conv.csv) covers 1,500 shapes in three directions. The RTX 5090 suite includes β=0 and β=1 (9,000 cases). The RX 7900 XTX suite includes only β=0 (4,500 cases), the only value supported by MIOpen 3.6.1 for 2D convolution.
 
-每项须通过三轮数值检查。每轮耗时倍率均不超过 1.10 才达标。最慢项倍率取该行数值通过项中最大的三轮倍率中位数。“快于对照”要求三轮均严格快于对照。NVIDIA 按测试容差校验，AMD 卷积要求零误差。与 MIOpen 不一致的元素由 CPU 用 FP64 累加并舍入到 FP32，VKDNN 输出须与该参考值完全一致。按形状统计时，该形状的所有受测组合均须满足对应列的条件。
+每项须通过三轮数值检查。每轮耗时倍率均不超过 1.10 才达标。最慢项倍率取该行数值通过项中最大的三轮倍率中位数。“快于对照”要求三轮均严格快于对照。NVIDIA 按测试容差校验，AMD 卷积要求零误差。与 MIOpen 不一致的元素由 CPU 用 FP64 累加并舍入到 FP32，VKDNN 输出须与该参考值完全一致。
 
-Each case must pass numerical checks in all three rounds. Each of the three time ratios must be at most 1.10 for a case to pass. The worst ratio is the largest per-case median among numerically valid cases in the row. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. For elements that differ from MIOpen, VKDNN must exactly match a CPU reference accumulated in FP64 and rounded to FP32. A shape counts only if every tested combination meets the column criterion.
+Each case must pass numerical checks in all three rounds. Each of the three time ratios must be at most 1.10 for a case to pass. The worst ratio is the largest per-case median among numerically valid cases in the row. The faster column requires strictly lower times in all three rounds. NVIDIA uses the test tolerances and AMD convolution requires zero error. For elements that differ from MIOpen, VKDNN must exactly match a CPU reference accumulated in FP64 and rounded to FP32.
 
 [矩阵乘清单](tests/matrix.csv)包含 MM、BMM 和 AddMM 共 1650 项，分别为 525、525 和 600 项。[其他算子清单](tests/other.csv)按 `group` 对应表格各行，按 `suite` 分为基础算子（`base`，888 项）、训练辅助（`training_helpers`，95 项）和网络与训练接口（`network`，545 项）。
 

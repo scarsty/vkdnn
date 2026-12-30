@@ -1,0 +1,65 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#extension GL_EXT_control_flow_attributes : require
+// Multiply a short panel of output gradients by the original KCRS weights.
+// Each workgroup covers 64 adjacent filter coordinates and 32 output sites.
+layout(local_size_x = 64) in;
+layout(binding = 0) readonly buffer Weights { vec4 weights[]; };
+layout(binding = 1) buffer Workspace { vec4 data[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+    uint rows, patchSize, productOffset, slices;
+}
+p;
+shared vec4 weightTile[8][16];
+shared vec4 gradTile[8][8];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint first = gl_WorkGroupID.x * 16;
+    uint block = gl_WorkGroupID.y;
+    uint slab = block / (p.rows / 32);
+    uint site = (block % (p.rows / 32)) * 8;
+    uint depth = p.k / p.slices;
+    uint stride = p.c * p.kh * p.kw / 4;
+    precise vec4 acc[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        acc[j] = vec4(0);
+    }
+    for (uint i = slab * depth; i < (slab + 1) * depth; i += 8)
+    {
+        uint line = lane / 16, col = lane % 16;
+        weightTile[line][col] = first + col >= stride ? vec4(0) : weights[VKDNN_INDEX(p.aOffset / 4 + (i + line) * stride + first + col)];
+        weightTile[line + 4][col] = first + col >= stride ? vec4(0) : weights[VKDNN_INDEX(p.aOffset / 4 + (i + line + 4) * stride + first + col)];
+        gradTile[lane / 8][lane % 8] = data[VKDNN_INDEX((i + lane / 8) * (p.rows / 4) + site + lane % 8)];
+        barrier();
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            vec4 a = weightTile[j][col];
+            [[unroll]] for (uint r = 0; r < 2; ++r)
+            {
+                vec4 b = gradTile[j][line + 4 * r];
+                [[unroll]] for (uint t = 0; t < 4; ++t)
+                {
+                    acc[r * 4 + t] = fma(a, vec4(b[t]), acc[r * 4 + t]);
+                }
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 8; ++j)
+    {
+        if (first + lane % 16 >= stride) { return; }
+        uint pos = (site + lane / 16 + (j / 4) * 4) * 4 + j % 4;
+        data[VKDNN_INDEX(p.productOffset / 4 + (slab * p.rows + pos) * stride + first + lane % 16)] = acc[j];
+    }
+}

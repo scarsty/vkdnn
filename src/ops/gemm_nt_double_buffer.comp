@@ -19,7 +19,9 @@ p;
 // NT with 16-element slabs. Each workgroup prefetches a full slab into
 // registers before consuming the previous one from alternating shared tiles.
 const uint slab = 16;
-shared vec4 A[32][64], B[32][32];
+layout(constant_id = 0) const uint layoutB = GEMM_PANEL_NORMAL;
+shared vec4 A[32][64];
+shared vec2 B[32][64];
 void main()
 {
     uint l = gl_LocalInvocationIndex, x = gl_WorkGroupID.x * 64, y = (gl_WorkGroupID.y % (p.n / 128)) * 32;
@@ -28,6 +30,10 @@ void main()
     uint q = l % 64, u = l / 64;
     uint lda = p.lda / 4, ldb = p.ldb / 4;
     uint a0 = p.aOffset / 4 + x + q, b0 = p.bOffset / 4 + y + l % 32;
+    if (layoutB == GEMM_PANEL_NORMAL)
+    {
+        b0 = p.bOffset / 4 + (y * 4 + l / 4 * 2) * ldb + l % 4;
+    }
     precise vec4 sums[32];
     [[unroll]] for (uint j = 0; j < 32; j++)
     {
@@ -42,7 +48,11 @@ void main()
     }
     [[unroll]] for (uint i = 0; i < slab / 8; i++)
     {
-        vb[i] = b[VKDNN_INDEX(b0 + (start + l / 32 + i * 8) * ldb)];
+        if (layoutB == GEMM_PANEL_NORMAL) { vb[i] = b[VKDNN_INDEX(b0 + start / 4 + i * ldb)]; }
+        else
+        {
+            vb[i] = b[VKDNN_INDEX(b0 + (start + l / 32 + i * 8) * ldb)];
+        }
     }
     for (uint k = 0; k < depth; k += slab)
     {
@@ -53,11 +63,26 @@ void main()
             A[h + pos][q] = va[i];
             va[i] = k + slab + pos < depth ? a[VKDNN_INDEX(a0 + (start + k + slab + pos) * lda)] : vec4(0);
         }
-        [[unroll]] for (uint i = 0; i < slab / 8; i++)
+        if (layoutB == GEMM_PANEL_NORMAL)
         {
-            uint pos = l / 32 + i * 8;
-            B[h + pos][l % 32] = vb[i];
-            vb[i] = k + slab + pos < depth ? b[VKDNN_INDEX(b0 + (start + k + slab + pos) * ldb)] : vec4(0);
+            [[unroll]] for (uint i = 0; i < 4; i++)
+            {
+                B[h + 4 * (l % 4) + i][l / 4] = vec2(vb[0][i], vb[1][i]);
+            }
+            [[unroll]] for (uint i = 0; i < 2; i++)
+            {
+                vb[i] = k + slab < depth ? b[VKDNN_INDEX(b0 + (start + k + slab) / 4 + i * ldb)] : vec4(0);
+            }
+        }
+        else
+        {
+            [[unroll]] for (uint i = 0; i < slab / 8; i++)
+            {
+                uint pos = l / 32 + i * 8;
+                B[h + pos][2 * (l % 32)] = vb[i].xy;
+                B[h + pos][2 * (l % 32) + 1] = vb[i].zw;
+                vb[i] = k + slab + pos < depth ? b[VKDNN_INDEX(b0 + (start + k + slab + pos) * ldb)] : vec4(0);
+            }
         }
         barrier();
         [[unroll]] for (uint i = 0; i < slab; i++)
@@ -65,7 +90,8 @@ void main()
             vec4 lo = A[h + i][r], hi = A[h + i][r + 32];
             [[unroll]] for (uint j = 0; j < 4; j++)
             {
-                vec4 w = B[h + i][col + 8 * j];
+                uint bi = 2 * (col + 8 * j);
+                vec4 w = vec4(B[h + i][bi], B[h + i][bi + 1]);
                 [[unroll]] for (uint z = 0; z < 4; z++)
                 {
                     sums[j * 4 + z] = fma(lo, vec4(w[z]), sums[j * 4 + z]);

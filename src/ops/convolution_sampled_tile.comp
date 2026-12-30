@@ -1,0 +1,171 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Adjacent lanes load a patch in filter order. Each group reduces a strip
+// of output gradients into one partial filter for a single input channel.
+shared float patchValues[32][64];
+shared float gradient[16][32];
+void sampledFilter()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint ch = gl_WorkGroupID.y;
+    uint tile = gl_WorkGroupID.x;
+    uint area = p.oh * p.ow;
+    uint taps = p.kh * p.kw;
+    uint tap = lane % 64;
+    uint block = lane / 64;
+    precise float sums[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = 0; }
+    for (uint base = tile * 128; base < (tile + 1) * 128; base += 32)
+    {
+        [[unroll]] for (uint j = 0; j < 16; ++j)
+        {
+            uint slot = block + 2 * j;
+            uint pos = base + slot;
+            uint row = pos % area / p.ow * p.sh + tap / p.kw - p.ph;
+            uint col = pos % p.ow * p.sw + tap % p.kw - p.pw;
+            float a = 0;
+            if (pos / area < p.n && tap < taps && row < p.h && col < p.w)
+            {
+                a = x[VKDNN_INDEX(p.aOffset + ((pos / area * p.c + ch) * p.h + row) * p.w + col)];
+            }
+            patchValues[slot][tap] = a;
+        }
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            uint oc = lane / 32 + 4 * j;
+            uint pos = base + lane % 32;
+            float b = 0;
+            if (pos / area < p.n) { b = w[VKDNN_INDEX(p.bOffset + (pos / area * p.k + oc) * area + pos % area)]; }
+            gradient[oc][lane % 32] = b;
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 32; ++i)
+        {
+            float a = patchValues[i][tap];
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                sums[j] = fma(a, gradient[block * 8 + j][i], sums[j]);
+            }
+        }
+        barrier();
+    }
+    if (tap < taps)
+    {
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            y[VKDNN_INDEX(tile * p.count + ((block * 8 + j) * p.c + ch) * taps + tap)] = sums[j];
+        }
+    }
+}
+
+// Share a 7x7 window across sixteen output channels.
+void wideForward()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint area = p.oh * p.ow;
+    uint slot = lane / 16;
+    uint oc = gl_WorkGroupID.y * 16 + lane % 16;
+    precise float sums[4];
+    [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = 0; }
+    for (uint ch = 0; ch < p.c; ++ch)
+    {
+        uint tap = lane % 64;
+        [[unroll]] for (uint j = 0; j < 16; ++j)
+        {
+            uint u = lane / 64 + j * 2;
+            uint pos = gl_WorkGroupID.x * 32 + u;
+            uint row = pos % area / p.ow * p.sh + tap / 7 - p.ph;
+            uint col = pos % p.ow * p.sw + tap % 7 - p.pw;
+            float a = 0;
+            if (pos / area < p.n && tap < 49 && row < p.h && col < p.w)
+            {
+                a = x[VKDNN_INDEX(p.aOffset + ((pos / area * p.c + ch) * p.h + row) * p.w + col)];
+            }
+            patchValues[u][tap] = a;
+        }
+        barrier();
+        [[unroll]] for (uint i = 0; i < 49; ++i)
+        {
+            float b = w[VKDNN_INDEX(p.bOffset + (oc * p.c + ch) * 49 + i)];
+            [[unroll]] for (uint j = 0; j < 4; ++j) { sums[j] = fma(patchValues[slot + j * 8][i], b, sums[j]); }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        uint pos = gl_WorkGroupID.x * 32 + slot + j * 8;
+        if (pos / area < p.n)
+        {
+            uint dst = p.cOffset + (pos / area * p.k + oc) * area + pos % area;
+            precise float v = p.alpha * sums[j];
+            if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+            y[VKDNN_INDEX(dst)] = v;
+        }
+    }
+}
+// A warp samples 32 output positions for a strip of output channels.
+void main()
+{
+    if (p.op == CONV_OP_FILTER)
+    {
+        sampledFilter();
+        return;
+    }
+    if (p.kw == 7)
+    {
+        wideForward();
+        return;
+    }
+    uint pos = gl_GlobalInvocationID.x;
+    uint area = p.oh * p.ow;
+    uint batch = pos / area;
+    if (batch >= p.n) { return; }
+    uint row = pos % area / p.ow * p.sh, col = pos % p.ow * p.sw;
+    uint first = gl_WorkGroupID.y * 16;
+    precise float sums[16];
+    [[unroll]] for (uint j = 0; j < 16; ++j) { sums[j] = 0; }
+    uint taps = p.kh * p.kw;
+    for (uint ch = 0; ch < p.c; ++ch)
+    {
+        for (uint ky = 0; ky < p.kh; ++ky)
+        {
+            uint iy = row + ky - p.ph;
+            if (iy >= p.h) { continue; }
+            uint src = p.aOffset + ((batch * p.c + ch) * p.h + iy) * p.w;
+            for (uint kx = 0; kx < p.kw; ++kx)
+            {
+                uint ix = col + kx - p.pw;
+                if (ix >= p.w) { continue; }
+                float a = x[VKDNN_INDEX(src + ix)];
+                uint filterPos = p.bOffset + (first * p.c + ch) * taps + ky * p.kw + kx;
+                [[unroll]] for (uint j = 0; j < 16; ++j)
+                {
+                    sums[j] = fma(a, w[VKDNN_INDEX(filterPos + j * p.c * taps)], sums[j]);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint j = 0; j < 16; ++j)
+    {
+        uint dst = p.cOffset + (batch * p.k + first + j) * area + pos % area;
+        precise float v = p.alpha * sums[j];
+        if (p.beta != 0) { v += p.beta * y[VKDNN_INDEX(dst)]; }
+        y[VKDNN_INDEX(dst)] = v;
+    }
+}

@@ -45,6 +45,8 @@ void main()
     uint rowLane = lane % 16, colLane = lane / 16;
     uint lda = p.lda / 4, ldb = p.ldb / 4, ldc = p.ldc / 4;
     uint aStart = p.aOffset / 4 + rowGroup + rowLane;
+    bool outside = betaZero == GEMM_BETA_MASKED && rowGroup + rowLane >= p.m / 4;
+    if (outside) { aStart = p.aOffset / 4; }
     uint bStart = p.bOffset / 4 + (colGroup + lane / (depth / 4)) * ldb + lane % (depth / 4);
     precise vec4 sums[8];
     [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = vec4(0.0); }
@@ -92,12 +94,13 @@ void main()
         barrier();
     }
 
+    if (outside) { return; }
     uint cStart = p.cOffset / 4 + rowGroup + rowLane + (colGroup + 8 * colLane) * ldc;
     [[unroll]] for (uint i = 0; i < 8; ++i)
     {
         uint index = cStart + i * ldc;
         precise vec4 value = p.alpha * sums[i];
-        if (betaZero == GEMM_BETA_DEFAULT) { value += p.beta * c[VKDNN_INDEX(index)]; }
+        if (betaZero == GEMM_BETA_DEFAULT || (betaZero == GEMM_BETA_MASKED && p.beta != 0)) { value += p.beta * c[VKDNN_INDEX(index)]; }
         c[VKDNN_INDEX(index)] = value;
     }
 }

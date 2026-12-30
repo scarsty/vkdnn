@@ -1,0 +1,97 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x = 128) in;
+
+layout(binding = 0) readonly buffer Image { float image[]; };
+layout(binding = 1) readonly buffer Kernel { float weights[]; };
+layout(binding = 2) buffer Output { float result[]; };
+layout(binding = 3) readonly buffer Scratch { vec4 filterData[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+    uint rows, cols, depth;
+}
+p;
+#include "convolution_five_transform.glsl"
+// Four adjacent 4x4 tiles exchange their transformed channels in shared memory.
+// Each lane owns one tile and one channel at the two ends of the product.
+shared float planes[64][128];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint chan = lane / 4, tile = 4 * gl_WorkGroupID.x + lane % 4;
+    uint cols = (p.w + 3) / 4, blocks = cols * ((p.h + 3) / 4);
+    uint batch = tile / blocks, top = (tile % blocks / cols) * 4, left = (tile % cols) * 4;
+    float work[64], x[8], y[8];
+    [[unroll]] for (uint r = 0; r < 8; ++r)
+    {
+        [[unroll]] for (uint t = 0; t < 8; ++t)
+        {
+            uint row = top + r - 2, col = left + t - 2;
+            x[t] = 0;
+            if (batch < p.n && chan < p.depth && row < p.h && col < p.w)
+            {
+                x[t] = image[VKDNN_INDEX(p.aOffset + ((batch * p.depth + chan) * p.h + row) * p.w + col)];
+            }
+        }
+        transform(WINOGRAD_IMAGE_INPUT, x, y);
+        [[unroll]] for (uint t = 0; t < 8; ++t) { work[t * 8 + r] = y[t]; }
+    }
+    [[unroll]] for (uint t = 0; t < 8; ++t)
+    {
+        [[unroll]] for (uint r = 0; r < 8; ++r) { x[r] = work[t * 8 + r]; }
+        transform(WINOGRAD_IMAGE_INPUT, x, y);
+        [[unroll]] for (uint r = 0; r < 8; ++r) { planes[r * 8 + t][lane ^ (r * 8 + t)] = y[r]; }
+    }
+    barrier();
+    // XOR the component into the lane index to spread a warp across shared banks.
+    uint component = lane / 2;
+    uint first = 16 * (lane % 2);
+    precise vec4 sums[16];
+    [[unroll]] for (uint j = 0; j < 16; ++j) { sums[j] = vec4(0); }
+    for (uint i = 0; i < 32; ++i)
+    {
+        vec4 a = vec4(planes[component][(4 * i) ^ component], planes[component][(4 * i + 1) ^ component], planes[component][(4 * i + 2) ^ component], planes[component][(4 * i + 3) ^ component]);
+        [[unroll]] for (uint t = 0; t < 4; ++t)
+        {
+            vec4 b = filterData[VKDNN_INDEX((component * 32 + i) * 8 + first / 4 + t)];
+            [[unroll]] for (uint j = 0; j < 4; ++j) { sums[4 * t + j] = fma(a, vec4(b[j]), sums[4 * t + j]); }
+        }
+    }
+    barrier();
+    [[unroll]] for (uint j = 0; j < 16; ++j)
+    {
+        [[unroll]] for (uint u = 0; u < 4; ++u) { planes[component][((first + j) * 4 + u) ^ component] = sums[j][u]; }
+    }
+    barrier();
+    if (batch >= p.n) { return; }
+    [[unroll]] for (uint r = 0; r < 8; ++r)
+    {
+        [[unroll]] for (uint t = 0; t < 8; ++t) { x[t] = planes[r * 8 + t][lane ^ (r * 8 + t)]; }
+        transform(WINOGRAD_IMAGE_OUTPUT, x, y);
+        [[unroll]] for (uint t = 0; t < 4; ++t) { work[t * 8 + r] = y[t]; }
+    }
+    [[unroll]] for (uint t = 0; t < 4; ++t)
+    {
+        [[unroll]] for (uint r = 0; r < 8; ++r) { x[r] = work[t * 8 + r]; }
+        transform(WINOGRAD_IMAGE_OUTPUT, x, y);
+        [[unroll]] for (uint r = 0; r < 4; ++r)
+        {
+            if (top + r < p.h && left + t < p.w)
+            {
+                uint dst = p.cOffset + ((batch * 32 + chan) * p.h + top + r) * p.w + left + t;
+                precise float v = p.alpha * y[r];
+                if (p.beta != 0) { v += p.beta * result[VKDNN_INDEX(dst)]; }
+                result[VKDNN_INDEX(dst)] = v;
+            }
+        }
+    }
+}

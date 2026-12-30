@@ -1,0 +1,131 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Each warp covers eight rows. Neighbouring lanes read consecutive columns.
+shared float tile[64 * 64];
+shared float weights[32 * 32];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint plane = gl_WorkGroupID.y;
+    // Small filters only require two taps per lane. Splitting the gradient
+    // into 16x16 tiles keeps short planes from starving the compute units.
+    if (p.op == CONV_OP_FILTER && p.kh <= 15)
+    {
+        uint width = (p.w + 15) / 16;
+        uint top = gl_WorkGroupID.x / width * 16, left = gl_WorkGroupID.x % width * 16;
+        uint base = plane * p.h * p.w;
+        for (uint i = lane; i < 1024; i += 128)
+        {
+            uint row = top + i / 32 - p.ph, col = left + i % 32 - p.pw;
+            tile[i] = 0;
+            if (row < p.h && col < p.w) { tile[i] = x[VKDNN_INDEX(p.aOffset + base + row * p.w + col)]; }
+        }
+        for (uint i = lane; i < 256; i += 128)
+        {
+            uint row = top + i / 16, col = left + i % 16;
+            weights[i] = 0;
+            if (row < p.h && col < p.w) { weights[i] = w[VKDNN_INDEX(p.bOffset + base + row * p.w + col)]; }
+        }
+        barrier();
+        uint r = lane / 16, c = lane % 16;
+        precise vec2 sum = vec2(0);
+        for (uint i = 0; i < 16; ++i)
+        {
+            [[unroll]] for (uint j = 0; j < 16; ++j)
+            {
+                uint index = (r + i) * 32 + c + j;
+                sum = fma(vec2(tile[index], tile[index + 256]), vec2(weights[i * 16 + j]), sum);
+            }
+        }
+        uint part = plane / p.c * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+        uint dst = part * p.count + (plane % p.c) * p.kh * p.kw + r * p.kw + c;
+        if (c < p.kw)
+        {
+            y[VKDNN_INDEX(dst)] = sum.x;
+            if (r + 8 < p.kh) { y[VKDNN_INDEX(dst + 8 * p.kw)] = sum.y; }
+        }
+        return;
+    }
+    uint cols = (p.w + 31) / 32;
+    uint left = (gl_WorkGroupID.x % cols) * 32, top = (gl_WorkGroupID.x / cols) * 32;
+    bool dx = p.op == CONV_OP_DX;
+    uint taps = p.kw * p.kh;
+    uint filterStart = (plane % p.c) * taps;
+    uint base = plane * p.w * p.h;
+    bool dw = p.op == CONV_OP_FILTER;
+    if (dw)
+    {
+        for (uint t = lane; t < 1024; t += 128)
+        {
+            uint row = top + t / 32, col = left + t % 32;
+            weights[t] = 0;
+            if (row < p.h && col < p.w) { weights[t] = w[VKDNN_INDEX(p.bOffset + base + row * p.w + col)]; }
+        }
+    }
+    else
+    {
+        for (uint t = lane; t < taps; t += 128)
+        {
+            weights[t] = dx ? x[VKDNN_INDEX(p.aOffset + filterStart + taps - 1 - t)] : w[VKDNN_INDEX(p.bOffset + filterStart + t)];
+        }
+    }
+    for (uint t = lane; t < 64 * (dw ? 64 : 31 + p.kh); t += 128)
+    {
+        uint row = top + t / 64 - p.ph, col = left + t % 64 - p.pw;
+        float v = 0;
+        if (row < p.h && col < p.w)
+        {
+            uint i = base + row * p.w + col;
+            v = dx ? w[VKDNN_INDEX(p.bOffset + i)] : x[VKDNN_INDEX(p.aOffset + i)];
+        }
+        tile[t] = v;
+    }
+    barrier();
+    uint r = (lane / 32) * 8, c = lane % 32;
+    precise float sums[8];
+    [[unroll]] for (uint i = 0; i < 8; ++i) { sums[i] = 0; }
+    // Filter gradients correlate each input tile with its output gradient.
+    uint side = dw ? 32 : p.kh;
+    for (uint ky = 0; ky < side; ++ky)
+    {
+        for (uint kx = 0; kx < side; ++kx)
+        {
+            float f = weights[ky * side + kx];
+            [[unroll]] for (uint i = 0; i < 8; ++i)
+            {
+                sums[i] = fma(tile[(r + i + ky) * 64 + c + kx], f, sums[i]);
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 8; ++i)
+    {
+        if (dw)
+        {
+            uint part = (plane / p.c) * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+            if (r + i < p.kh && c < p.kw) { y[VKDNN_INDEX(part * p.count + filterStart + (r + i) * p.kw + c)] = sums[i]; }
+        }
+        else if (top + r + i < p.h && left + c < p.w)
+        {
+            uint dst = p.cOffset + base + (top + r + i) * p.w + left + c;
+            precise float result = p.alpha * sums[i];
+            if (p.beta != 0) { result += p.beta * y[VKDNN_INDEX(dst)]; }
+            y[VKDNN_INDEX(dst)] = result;
+        }
+    }
+}

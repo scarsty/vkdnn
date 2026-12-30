@@ -1,0 +1,181 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint stage = WINOGRAD_IMAGE_INPUT;
+layout(binding = 0) readonly buffer Image { float image[]; };
+layout(binding = 1) readonly buffer Kernel { float weights[]; };
+layout(binding = 2) buffer Output { float result[]; };
+layout(binding = 3) buffer Scratch { float tmp[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow;
+    uint ph, pw, sh, sw, dh, dw, groups, mode;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+    uint rows, cols, depth;
+}
+p;
+
+// F(4,3) at 0, +/-1, +/-2 and infinity. Filter gradients use A and G transpose.
+void transform(in float x[6], out float y[6])
+{
+    if (stage == WINOGRAD_IMAGE_INPUT)
+    {
+        y[0] = 4 * x[0] - 5 * x[2] + x[4];
+        y[1] = -4 * (x[1] + x[2]) + x[3] + x[4];
+        y[2] = 4 * (x[1] - x[2]) - x[3] + x[4];
+        y[3] = 2 * (x[3] - x[1]) + x[4] - x[2];
+        y[4] = 2 * (x[1] - x[3]) + x[4] - x[2];
+        y[5] = 4 * x[1] - 5 * x[3] + x[5];
+    }
+    else if (stage == WINOGRAD_IMAGE_FILTER && p.op == CONV_OP_FILTER)
+    {
+        y[0] = x[0];
+        y[1] = (x[0] + x[2]) + (x[1] + x[3]);
+        y[2] = (x[0] + x[2]) - (x[1] + x[3]);
+        y[3] = (x[0] + 4 * x[2]) + 2 * (x[1] + 4 * x[3]);
+        y[4] = (x[0] + 4 * x[2]) - 2 * (x[1] + 4 * x[3]);
+        y[5] = x[3];
+    }
+    else if (stage == WINOGRAD_IMAGE_FILTER)
+    {
+        y[0] = x[0] * 0.25;
+        y[1] = -(x[0] + x[1] + x[2]) / 6;
+        y[2] = -(x[0] - x[1] + x[2]) / 6;
+        y[3] = (x[0] + 2 * x[1] + 4 * x[2]) / 24;
+        y[4] = (x[0] - 2 * x[1] + 4 * x[2]) / 24;
+        y[5] = x[2];
+    }
+    else if (p.op == CONV_OP_FILTER)
+    {
+        y[0] = 0.25 * x[0] - (x[1] + x[2]) / 6 + (x[3] + x[4]) / 24;
+        y[1] = (x[2] - x[1]) / 6 + (x[3] - x[4]) / 12;
+        y[2] = (x[3] + x[4] - x[1] - x[2]) / 6 + x[5];
+    }
+    else
+    {
+        y[0] = x[0] + (x[1] + x[2]) + (x[3] + x[4]);
+        y[1] = x[1] - x[2] + 2 * (x[3] - x[4]);
+        y[2] = x[1] + x[2] + 4 * (x[3] + x[4]);
+        y[3] = x[1] - x[2] + 8 * (x[3] - x[4]) + x[5];
+    }
+}
+void main()
+{
+    uint idx = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64 + gl_LocalInvocationIndex;
+    bool dx = p.op == CONV_OP_DX;
+    uint channels = dx ? p.k : p.c, outputs = dx ? p.c : p.k;
+    uint outWidth = dx ? p.w : p.ow, outHeight = dx ? p.h : p.oh;
+    uint width = dx ? p.ow : p.w, height = dx ? p.oh : p.h;
+    uint cols = (outWidth + 3) / 4, tiles = cols * ((outHeight + 3) / 4);
+    uint first = p.rows * p.depth, second = p.cols * p.depth, third = p.rows * p.cols;
+    uint row = idx % p.rows, n = row / tiles, top = (row % tiles / cols) * 4, left = row % cols * 4;
+    uint ic = idx / p.rows, oc = idx % p.cols, src = idx / p.cols;
+    bool dw = p.op == CONV_OP_FILTER;
+    if (dw)
+    {
+        row = idx / p.rows;
+        if (stage == WINOGRAD_IMAGE_FILTER)
+        {
+            row = idx / p.cols;
+        }
+        n = row / tiles;
+        top = row % tiles / cols * 4;
+        left = row % cols * 4;
+        ic = idx % p.rows;
+    }
+    if (stage == WINOGRAD_IMAGE_INPUT && idx >= first)
+    {
+        return;
+    }
+    if (stage == WINOGRAD_IMAGE_FILTER && idx >= second)
+    {
+        return;
+    }
+    if (stage == WINOGRAD_IMAGE_OUTPUT && (idx >= third || (dw && (ic >= p.c || idx / p.rows >= p.k)) || (!dw && (n >= p.n || ic >= outputs))))
+    {
+        return;
+    }
+    float work[36], x[6], y[6];
+    [[unroll]] for (uint r = 0; r < 6; ++r)
+    {
+        [[unroll]] for (uint t = 0; t < 6; ++t)
+        {
+            x[t] = 0.0;
+            if (stage == WINOGRAD_IMAGE_INPUT)
+            {
+                uint h = top + r - p.ph, w = left + t - p.pw;
+                if (ic < channels && n < p.n && h < height && w < width)
+                {
+                    x[t] = image[VKDNN_INDEX(p.aOffset + ((n * channels + ic) * height + h) * width + w)];
+                }
+            }
+            else if (stage == WINOGRAD_IMAGE_FILTER)
+            {
+                if (dw)
+                {
+                    if (oc < p.k && n < p.n && r < 4 && t < 4 && top + r < p.oh && left + t < p.ow)
+                    {
+                        x[t] = weights[VKDNN_INDEX(p.bOffset + ((n * p.k + oc) * p.oh + top + r) * p.ow + left + t)];
+                    }
+                }
+                else if (src < channels && oc < outputs && r < 3 && t < 3)
+                {
+                    uint pos = (oc * channels + src) * 9 + r * 3 + t;
+                    if (dx)
+                    {
+                        pos = (src * outputs + oc) * 9 + 8 - r * 3 - t;
+                    }
+                    x[t] = weights[VKDNN_INDEX(p.bOffset + pos)];
+                }
+            }
+            else
+            {
+                x[t] = tmp[VKDNN_INDEX((first + second) * 36 + (r * 6 + t) * third + idx)];
+            }
+        }
+        transform(x, y);
+        [[unroll]] for (uint t = 0; t < 6; ++t)
+        {
+            work[t * 6 + r] = y[t];
+        }
+    }
+    [[unroll]] for (uint t = 0; t < 6; ++t)
+    {
+        [[unroll]] for (uint r = 0; r < 6; ++r)
+        {
+            x[r] = work[t * 6 + r];
+        }
+        transform(x, y);
+        [[unroll]] for (uint r = 0; r < 6; ++r)
+        {
+            if (stage == WINOGRAD_IMAGE_INPUT)
+            {
+                tmp[VKDNN_INDEX((r * 6 + t) * first + idx)] = y[r];
+            }
+            else if (stage == WINOGRAD_IMAGE_FILTER)
+            {
+                tmp[VKDNN_INDEX(first * 36 + (r * 6 + t) * second + idx)] = y[r];
+            }
+            else if ((dw && t < 3 && r < 3) || (!dw && t < 4 && r < 4 && top + r < outHeight && left + t < outWidth))
+            {
+                uint dest = p.cOffset + ((n * outputs + ic) * outHeight + top + r) * outWidth + left + t;
+                if (dw)
+                {
+                    dest = p.cOffset + ((idx / p.rows) * p.c + ic) * 9 + r * 3 + t;
+                }
+                float v = p.alpha * y[r];
+                if (p.beta != 0.0)
+                {
+                    v += p.beta * result[VKDNN_INDEX(dest)];
+                }
+                result[VKDNN_INDEX(dest)] = v;
+            }
+        }
+    }
+}

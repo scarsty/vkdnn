@@ -12,7 +12,6 @@
 | 卷积输入梯度 dX（β=0）<br>Convolution input gradient (dX, β=0) | 1500 | 1129 (75.3%) | 1063 (70.9%) | 51.524× |
 | 卷积权重梯度 dW（β=0）<br>Convolution weight gradient (dW, β=0) | 1500 | 1335 (89.0%) | 1304 (86.9%) | 30.281× |
 | **卷积合计<br>Convolution total** | **4500** | **3571 (79.4%)** | **3399 (75.5%)** | **51.524×** |
-| 三向均达标的形状（β=0）<br>Shapes passing all three directions (β=0) | 1500 | 998 (66.5%) | 916 (61.1%) | 51.524× |
 
 ### 矩阵乘 / Matrix multiplication
 
@@ -66,50 +65,49 @@ BF16 support covers GEMM, batched GEMM, convolution in all three directions and 
 
 Callers supply BF16 data. Specify storage types through tensor and filter descriptors or the GEMM Ex type arguments. Linear projection uses `vkdnnLinearForwardBFloat16`. FP32 inputs retain their precision.
 
-下表沿用 FP32 清单和 β 设置，计划项数表示目标覆盖范围。“—”表示尚无 BF16 性能实测结果。达标和快于对照沿用三轮规则，数值检查采用 BF16 容差。加速比仅统计两种精度均通过数值校验的配对项，计入接口内部转换时间。每项取三轮耗时中位数。几何平均加速比取各项 FP32 耗时与 BF16 耗时之比的几何平均，总耗时加速比用各项 FP32 耗时之和除以对应的 BF16 耗时之和。
+RX 7900 XTX 在 Windows 上以 PyTorch 2.14.0+rocm10.1.0（HIP 7.16.26385）为 BF16 对照，测试程序通过 PyTorch 调用算子。百分比以计划项数为分母，只有数值通过的项目参与三轮性能判定和最慢倍率统计。缺少匹配的 FP32 计时时，加速比留空。
 
-The tables use the FP32 case lists and β settings as coverage targets. A dash means no BF16 benchmark result is available. The same three-round rules apply with BF16 numerical tolerances. Speedups include internal conversions and use matched cases passing numerical checks at both precisions. Each time is the median of three rounds. The geometric mean uses individual FP32/BF16 time ratios. Total speedup divides the sum of FP32 times by the sum of BF16 times.
+The BF16 reference on Windows is PyTorch 2.14.0+rocm10.1.0 (HIP 7.16.26385) on the RX 7900 XTX. Percentages use planned counts. Only numerically valid cases contribute to three-round performance results and worst ratios. A dash indicates unavailable data.
 
-计划对照 rocBLAS / MIOpen / PyTorch ROCm 的 BF16 实现。
+卷积有 4,262 项完成计时，其中 467 项超出容差。31420 的 dW 执行失败后出现 Vulkan 设备丢失，共缺少 238 项。其他算子有 1,100 项完成计时，其中 2 项超出容差，另有 163 项测试程序未覆盖、265 项执行失败或不支持。
 
-Planned BF16 references are rocBLAS / MIOpen / PyTorch ROCm.
+Convolution produced 4,262 timings with 467 tolerance failures. A dW failure on 31420 followed by Vulkan device loss left 238 cases without timings. Other operators produced 1,100 timings with two tolerance failures. The harness lacked coverage for 163 cases and 265 failed or were unsupported.
 
 ### 卷积 / Convolution
 
 | 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 卷积前向（β=0）<br>Convolution forward (β=0) | 1500 | — | — | — | — | — | — |
-| 卷积输入梯度 dX（β=0）<br>Convolution input gradient (dX, β=0) | 1500 | — | — | — | — | — | — |
-| 卷积权重梯度 dW（β=0）<br>Convolution weight gradient (dW, β=0) | 1500 | — | — | — | — | — | — |
-| **卷积合计<br>Convolution total** | **4500** | — | — | — | — | — | — |
-| 三向均达标的形状（β=0）<br>Shapes passing all three directions (β=0) | 1500 | — | — | — | — | — | — |
+| 卷积前向（β=0）<br>Convolution forward (β=0) | 1500 | 1421 | 922 (61.47%) | 878 (58.53%) | 36.049× | — | — |
+| 卷积输入梯度 dX（β=0）<br>Convolution input gradient (dX, β=0) | 1500 | 1082 | 971 (64.73%) | 953 (63.53%) | 533.141× | — | — |
+| 卷积权重梯度 dW（β=0）<br>Convolution weight gradient (dW, β=0) | 1500 | 1292 | 1169 (77.93%) | 1157 (77.13%) | 32.722× | — | — |
+| **卷积合计<br>Convolution total** | **4500** | **3795** | **3062 (68.04%)** | **2988 (66.40%)** | **533.141×** | — | — |
 
 ### 矩阵乘 / Matrix multiplication
 
 | 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| MM | 525 | — | — | — | — | — | — |
-| BMM | 525 | — | — | — | — | — | — |
-| AddMM | 600 | — | — | — | — | — | — |
-| **矩阵乘合计<br>Matrix multiplication total** | **1650** | — | — | — | — | — | — |
+| MM | 525 | 525 | 297 (56.57%) | 291 (55.43%) | 5.224× | — | — |
+| BMM | 525 | 525 | 263 (50.10%) | 250 (47.62%) | 6.139× | — | — |
+| AddMM | 600 | 600 | 210 (35.00%) | 194 (32.33%) | 10.247× | — | — |
+| **矩阵乘合计<br>Matrix multiplication total** | **1650** | **1650** | **770 (46.67%)** | **735 (44.55%)** | **10.247×** | — | — |
 
 ### 其他算子 / Other operators
 
 | 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 池化（MIOpen）<br>Pooling (MIOpen) | 102 | — | — | — | — | — | — |
-| Softmax（MIOpen）<br>Softmax (MIOpen) | 122 | — | — | — | — | — | — |
-| 归一化<br>Normalization | 166 | — | — | — | — | — | — |
-| 激活<br>Activation | 444 | — | — | — | — | — | — |
-| 张量拼接<br>Tensor concatenation | 26 | — | — | — | — | — | — |
-| 张量变换<br>Tensor transforms | 76 | — | — | — | — | — | — |
-| 逐元素运算<br>Elementwise operations | 42 | — | — | — | — | — | — |
-| 统计运算<br>Reduction operations | 42 | — | — | — | — | — | — |
-| 训练辅助<br>Training helpers | 95 | — | — | — | — | — | — |
-| 注意力<br>Attention | 106 | — | — | — | — | — | — |
-| MoE | 113 | — | — | — | — | — | — |
-| Embedding | 69 | — | — | — | — | — | — |
-| Dropout | 58 | — | — | — | — | — | — |
-| 损失<br>Losses | 53 | — | — | — | — | — | — |
-| 训练工具<br>Training utilities | 14 | — | — | — | — | — | — |
-| **其他合计<br>Other total** | **1528** | — | — | — | — | — | — |
+| 池化<br>Pooling | 102 | 102 | 85 (83.33%) | 70 (68.63%) | 2.396× | — | — |
+| Softmax<br>Softmax | 122 | 122 | 87 (71.31%) | 82 (67.21%) | 2.853× | — | — |
+| 归一化<br>Normalization | 166 | 122 | 89 (53.61%) | 86 (51.81%) | 3.328× | — | — |
+| 激活<br>Activation | 444 | 384 | 233 (52.48%) | 219 (49.32%) | 5.232× | — | — |
+| 张量拼接<br>Tensor concatenation | 26 | 26 | 26 (100.00%) | 26 (100.00%) | 0.268× | — | — |
+| 张量变换<br>Tensor transforms | 76 | 0 | 0 (0.00%) | 0 (0.00%) | — | — | — |
+| 逐元素运算<br>Elementwise operations | 42 | 21 | 7 (16.67%) | 5 (11.90%) | 2.151× | — | — |
+| 统计运算<br>Reduction operations | 42 | 42 | 31 (73.81%) | 30 (71.43%) | 2.694× | — | — |
+| 训练辅助<br>Training helpers | 95 | 5 | 5 (5.26%) | 5 (5.26%) | 0.522× | — | — |
+| 注意力<br>Attention | 106 | 98 | 53 (50.00%) | 50 (47.17%) | 45.608× | — | — |
+| MoE | 113 | 46 | 39 (34.51%) | 38 (33.63%) | 1.785× | — | — |
+| Embedding | 69 | 69 | 60 (86.96%) | 60 (86.96%) | 3.864× | — | — |
+| Dropout | 58 | 58 | 52 (89.66%) | 52 (89.66%) | 5.132× | — | — |
+| 损失<br>Losses | 53 | 0 | 0 (0.00%) | 0 (0.00%) | — | — | — |
+| 训练工具<br>Training utilities | 14 | 3 | 2 (14.29%) | 2 (14.29%) | 2.552× | — | — |
+| **其他合计<br>Other total** | **1528** | **1098** | **769 (50.33%)** | **725 (47.45%)** | **45.608×** | — | — |

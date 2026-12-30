@@ -1,0 +1,84 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Weight { float w[]; };
+layout(set = 0, binding = 2, std430) buffer Output { float y[]; };
+layout(push_constant) uniform Params
+{
+    uint count, c, h, w, k, fc, kh, kw, oh, ow, ph, pw, sh, sw, dh, dw, groups, mode, aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint op, n, nan;
+    float gamma, delta;
+}
+p;
+
+// Multiply a 64-site NCHW patch by a strip of 64 filters.
+// Cooperative loads leave the channel and spatial tails zero-padded.
+shared float inputTile[16][64];
+shared float filterTile[16][64];
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint tile = gl_WorkGroupID.x * 64;
+    uint area = p.oh * p.ow;
+    uint first = gl_WorkGroupID.y * 64;
+    uint pos = tile + lane % 64;
+    uint batch = pos / area;
+    uint row = pos % area / p.ow * p.sh, col = pos % p.ow * p.sw;
+    uint u = lane % 16, v = lane / 16;
+    precise vec4 sums[8];
+    [[unroll]] for (uint j = 0; j < 8; ++j) { sums[j] = vec4(0); }
+    for (uint i = 0; i < p.c * 9; i += 16)
+    {
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            uint a = lane / 64 + j * 2;
+            uint f = i + a;
+            uint h = row + f % 9 / 3 - 1, w0 = col + f % 3 - 1;
+            float xval = 0;
+            if (batch < p.n && f < p.c * 9 && h < p.h && w0 < p.w)
+            {
+                xval = x[VKDNN_INDEX(p.aOffset + ((batch * p.c + f / 9) * p.h + h) * p.w + w0)];
+            }
+            inputTile[a][lane % 64] = xval;
+            uint outCh = lane / 16 + j * 8;
+            uint tap = i + lane % 16;
+            float wval = 0;
+            if (first + outCh < p.k && tap < p.c * 9)
+            {
+                wval = w[VKDNN_INDEX(p.bOffset + (first + outCh) * p.c * 9 + tap)];
+            }
+            filterTile[lane % 16][outCh] = wval;
+        }
+        barrier();
+        [[unroll]] for (uint t = 0; t < 16; ++t)
+        {
+            vec4 values = vec4(inputTile[t][u], inputTile[t][u + 16], inputTile[t][u + 32], inputTile[t][u + 48]);
+            [[unroll]] for (uint j = 0; j < 8; ++j)
+            {
+                sums[j] = fma(values, vec4(filterTile[t][v + j * 8]), sums[j]);
+            }
+        }
+        barrier();
+    }
+    [[unroll]] for (uint t = 0; t < 4; ++t)
+    {
+        uint site = tile + u + t * 16;
+        uint n = site / area;
+        [[unroll]] for (uint j = 0; j < 8; ++j)
+        {
+            uint oc = first + v + j * 8;
+            if (n < p.n && oc < p.k)
+            {
+                uint dst = p.cOffset + (n * p.k + oc) * area + site % area;
+                precise float value = p.alpha * sums[j][t];
+                if (p.beta != 0) { value += p.beta * y[VKDNN_INDEX(dst)]; }
+                y[VKDNN_INDEX(dst)] = value;
+            }
+        }
+    }
+}
