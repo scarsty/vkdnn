@@ -30,7 +30,7 @@ static float decodeBf16(uint16_t value)
 }
 
 static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOperation_t tb,
-    int m, int n, int k, int batches, bool aligned, float beta)
+    int m, int n, int k, int batches, bool aligned, float beta, float alpha = 0.75f)
 {
     const int offset = aligned ? 0 : 1;
     const int lda = (ta == VKBLAS_OP_N ? m : k) + offset;
@@ -68,7 +68,6 @@ static void bf16Numerical(vkblasHandle_t handle, vkblasOperation_t ta, vkblasOpe
     std::vector<uint16_t> narrow(c.size());
     std::transform(c.begin(), c.end(), narrow.begin(), roundBf16);
     auto expected = c;
-    constexpr float alpha = 0.75f;
     for (int batch = 0; batch < batches; ++batch)
     {
         for (int col = 0; col < n; ++col)
@@ -1031,6 +1030,34 @@ int main()
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 35, 47, 50176, 1, false, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 63, 16, 8192, 1, true, -0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 16, 64, 4096, 1, true, 0);
+    // Aligned Tensor Core fragments, including uneven K slices and nonzero beta.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 64, 256, 1024, 1, true, 0);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 48, 32, 208, 3, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 32, 64, 48, 2, true, 0.25f);
+    // Partial subgroup fragments on both axes, including an incomplete K slice.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 95, 29, 517, 1, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 32, 111, 512, 3, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 73, 31, 256, 1, true, 0);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_T, 49, 57, 383, 1, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_T, 16, 48, 496, 1, true, 0.25f);
+    // Partial columns and long, contiguous NT reductions.
+    // A partial K panel and a partial column panel in the specialized NN kernels.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 320, 455, 289, 1, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 640, 615, 576, 1, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 768, 93, 320, 1, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 16, 32, 393216, 1, true, 0);
+    // Specialized transposes with partial columns, partial K and nonzero beta.
+    // Independent partial stacks for multi-batch input gradients and both NT panel orientations.
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 256, 288, 384, 4, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 1280, 109, 811, 1, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 192, 768, 3584, 1, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 768, 192, 3584, 1, true, 0.25f);
+    // Deep narrow reduction and a three-way NN split with a partial column tile.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 16, 32, 4096, 1, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 768, 688, 1296, 1, true, 0.0f);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 512, 527, 512, 1, true, -0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 768, 768, 528, 1, true, 0.25f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 384, 384, 3232, 1, true, -0.25f);
     // Batched split-K with a partial tile, transposed inputs and an existing output.
     bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 32, 16, 4096, 4, true, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 31, 37, 1056, 3, true, -0.25f);
@@ -1039,6 +1066,12 @@ int main()
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 128, 192, 511, 1, true, -0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 384, 352, 3104, 1, true, 0.25f);
     bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_N, 512, 784, 1280, 1, true, -0.25f);
+    // Split reduction into FP32 partials, including a partial output column panel.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 768, 512, 1568, 1, true, 0.f, 1.f);
+    bf16Numerical(handle, VKBLAS_OP_T, VKBLAS_OP_N, 384, 944, 2048, 1, true, 0.f, 1.f);
+    // A long single-panel gradient uses parallel merging. The shorter one uses narrow tiles.
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 96, 96, 16416, 1, true, 0.f, 1.f);
+    bf16Numerical(handle, VKBLAS_OP_N, VKBLAS_OP_T, 512, 512, 3104, 1, true, 0.f, 1.f);
     bf16LongReduction(handle, true, 2048);
     bf16LongReduction(handle, false, 2048);
     bf16LongReduction(handle, false, 1024);

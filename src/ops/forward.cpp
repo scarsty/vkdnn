@@ -1588,9 +1588,9 @@ vkdnnStatus_t vkdnnLinearForwardBFloat16(vkdnnHandle_t handle, uint32_t rows, ui
             product.batches = 1;
             const uint64_t elements = uint64_t(rows) * cols;
             const bool fullTiles = cols % 64 == 0 && elements >= 1024 * 1024 && depth >= 128 && depth <= 4096 && depth % 64 == 0;
-            const bool compactTiles = rows >= 128 && elements >= 32768 && depth >= 32 && depth <= 1024 && depth % 8 == 0
-                && (cols % 64 || depth <= 128);
-            const bool splitTiles = depth > 1024 && depth <= 4096 && depth % 32 == 0 && cols % 8 == 0 && elements >= 32768 && elements <= 131072;
+            const bool compactTiles = (elements < 1024 * 1024 && (depth <= 1024 || (depth <= 2048 && elements >= 32768)))
+                || (rows >= 128 && cols % 64 && depth >= 32 && depth <= 1024 && depth % 8 == 0);
+            const bool splitTiles = depth > 2048 && depth <= 32768 && depth % 32 == 0 && cols % 8 == 0 && elements >= 32768 && elements <= 524288;
             if ((fullTiles || compactTiles || splitTiles) && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia)
             {
                 status = runtimeBf16Linear(handle->device, weight, input, output, bias, product);

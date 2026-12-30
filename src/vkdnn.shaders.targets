@@ -45,10 +45,13 @@
     <VkDnnShader Include="training_dropout_backward_bf16" Source="ops\training_pointwise.comp" Flags="-O -DTRAINING_DROPOUT_BACKWARD -DPACKED_BFLOAT16" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="point_conv_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="implicit_conv_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
+    <VkDnnShader Include="subgroup_conv_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="group_conv_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="expert_linear_bf16" TargetEnv="vulkan1.3" Flags="-O" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="bias_rows_bf16" ExtraInputs="ops\bfloat16.glsl" />
     <VkDnnShader Include="gemm_bf16_warp" TargetEnv="vulkan1.3" Flags="-O" />
+    <VkDnnShader Include="gemm_bf16_block" TargetEnv="vulkan1.3" Flags="-O" />
+    <VkDnnShader Include="gemm_bf16_block_bias" TargetEnv="vulkan1.3" Source="ops\gemm_bf16_block.comp" Flags="-O -DVKDNN_BF16_BIAS" />
     <VkDnnShader Include="gemm_bf16_workgroup_tail" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE" />
     <VkDnnShader Include="gemm_bf16_workgroup_rect" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_RECTANGULAR_TILE" />
     <VkDnnShader Include="attention_short_bf16" ExtraInputs="ops\bfloat16.glsl" />
@@ -92,18 +95,27 @@
     <VkDnnShader Include="gemm_bf16_workgroup_k128" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128" />
     <VkDnnShader Include="gemm_bf16_workgroup_static_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128 -DVKDNN_BF16_STATIC_NN" />
     <VkDnnShader Include="gemm_bf16_workgroup_bias" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS" />
-    <VkDnnShader Include="gemm_bf16_workgroup_bias_compact" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS" />
+    <VkDnnShader Include="gemm_bf16_workgroup_bias_wide" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS -DVKDNN_BF16_SINGLE_MATRIX" />
+    <VkDnnShader Include="gemm_bf16_workgroup_bias_compact" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_BIAS -DVKDNN_BF16_SINGLE_MATRIX" />
     <VkDnnShader Include="gemm_merge_bias" Source="ops\gemm_merge.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_BF16_BIAS" />
     <VkDnnShader Include="gemm_bf16_workgroup_full_tile" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16_workgroup_column_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_COLUMN_PANEL" />
-    <VkDnnShader Include="gemm_bf16_workgroup_single_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
-    <VkDnnShader Include="gemm_bf16_workgroup_compact_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
-    <VkDnnShader Include="gemm_bf16_workgroup_compact_wide_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
-    <VkDnnShader Include="gemm_bf16_workgroup_single_wide_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
-    <VkDnnShader Include="gemm_bf16_workgroup_short_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_SHORT_PANEL -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_NN" />
+    <VkDnnShader Include="gemm_bf16_workgroup_single_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_compact_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_compact_wide_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_COMPACT_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_edge_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_BF16_COMPACT_TILE -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX" />
+    <VkDnnShader Include="gemm_bf16_workgroup_single_nt" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NT -DVKDNN_BF16_SINGLE_MATRIX" />
+    <VkDnnShader Include="gemm_bf16_workgroup_single_tn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_TN -DVKDNN_BF16_SINGLE_MATRIX" />
+    <VkDnnShader Include="gemm_bf16_workgroup_single_wide_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_rect_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=128 -DVKDNN_BF16_RECTANGULAR_TILE -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX" />
+    <VkDnnShader Include="gemm_bf16_workgroup_short_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_SHORT_PANEL -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX" />
     <VkDnnShader Include="gemm_bf16_workgroup_static_nt" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NT" />
+    <VkDnnShader Include="gemm_bf16_workgroup_split_nn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=64 -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_SINGLE_MATRIX -DVKDNN_BF16_SPLIT_NN" />
+    <VkDnnShader Include="gemm_bf16_workgroup_shallow_nt" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NT" />
+    <VkDnnShader Include="gemm_bf16_workgroup_column_nt" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_NT -DVKDNN_BF16_WIDE_COLUMNS" />
+    <VkDnnShader Include="gemm_bf16_workgroup_static_tn" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_STATIC_TN" />
     <VkDnnShader Include="gemm_bf16_workgroup_large_tile" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
-    <VkDnnShader Include="gemm_bf16_workgroup_full_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_SINGLE_NN -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
+    <VkDnnShader Include="gemm_bf16_workgroup_full_panel" Source="ops\gemm_bf16_workgroup.comp" TargetEnv="vulkan1.3" Flags="-O -DVKDNN_K_TILE=32 -DVKDNN_BF16_LARGE_TILE -DVKDNN_BF16_SINGLE_MATRIX -DVKDNN_BF16_STATIC_NN -DVKDNN_BF16_FULL_TILE_UNDEFINED_CLAMP" />
     <VkDnnShader Include="gemm_bf16;gemm_bf16_cooperative;gemm_batched_nt_row_pair;gemm_batched_nn_row_pair;gemm_batched_tn_row_pair;gemm_batched_tn_vec2_load;gemm_batched_tn_vec2_epilogue" Flags="-O" />
     <VkDnnShader Include="convolution_tile" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1" />
     <VkDnnShader Include="convolution_winograd" Source="ops\convolution.comp" Flags="-DVKDNN_FORWARD_TILE=1 -DVKDNN_WINOGRAD_TILE=1" />

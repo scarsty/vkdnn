@@ -4,6 +4,7 @@
 #include "shader_constants.h"
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_bfloat16 : require
 #extension GL_KHR_memory_scope_semantics : require
@@ -32,9 +33,12 @@ layout(constant_id = 2) const uint reduction = 16;
 layout(constant_id = 3) const uint pitchA = 16;
 layout(constant_id = 4) const uint pitchB = 16;
 layout(constant_id = 5) const uint pitchC = 16;
-const uint tile=16;
-const uint subgroupCount=gl_WorkGroupSize.x / 32;
-const uint tileElements=tile*tile;
+layout(constant_id = 6) const bool batched = false;
+layout(constant_id = 7) const uint rows = 16;
+layout(constant_id = 8) const uint cols = 16;
+const uint tile = 16;
+const uint subgroupCount = gl_WorkGroupSize.x / 32;
+const uint tileElements = tile * tile;
 shared float partial[subgroupCount * tileElements];
 
 // Contiguous K slices let each subgroup load complete Tensor Core fragments.
@@ -42,35 +46,67 @@ shared float partial[subgroupCount * tileElements];
 void main()
 {
     uint row = gl_WorkGroupID.x * tile;
-    uint columns = p.n / tile;
-    uint col = (gl_WorkGroupID.y % columns) * tile;
-    uint batch = gl_WorkGroupID.y / columns;
-    uint aStart=p.aOffset+batch*p.strideA, bStart=p.bOffset+batch*p.strideB;
+    uint columns = (cols + tile - 1) / tile;
+    uint col = gl_WorkGroupID.y * tile;
+    uint batch = 0;
+    if (batched)
+    {
+        col = (gl_WorkGroupID.y % columns) * tile;
+        batch = gl_WorkGroupID.y / columns;
+    }
+    uint aStart = p.aOffset + batch * p.strideA, bStart = p.bOffset + batch * p.strideB;
+    // Clamp only the operand with an incomplete fragment or an unaligned pitch.
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> aLayout = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> bLayout = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    aLayout = setTensorLayoutDimensionNV(aLayout, reduction, rows);
+    bLayout = setTensorLayoutDimensionNV(bLayout, cols, reduction);
+    if (transposeA != 0) { aLayout = setTensorLayoutDimensionNV(aLayout, rows, reduction); }
+    if (transposeB != 0) { bLayout = setTensorLayoutDimensionNV(bLayout, reduction, cols); }
+    aLayout = setTensorLayoutStrideNV(aLayout, pitchA, 1);
+    bLayout = setTensorLayoutStrideNV(bLayout, pitchB, 1);
+    tensorViewNV<2, false, 1, 0> transpose = createTensorViewNV(2, false, 1, 0);
     TYPE_C acc = TYPE_C(0.0);
-    const uint step=tile*subgroupCount;
-    const uint span=(reduction+step-1)/step*tile;
+    const uint step = tile * subgroupCount;
+    const uint span = (reduction + step - 1) / step * tile;
     [[unroll]] for (uint k = 0; k < span; k += tile)
     {
         uint offset = k + gl_SubgroupID * span;
         if (reduction % step != 0 && offset >= reduction) { break; }
         TYPE_A left;
         TYPE_B right;
-        if (transposeA == 0) { coopMatLoad(left, a, VKDNN_INDEX(aStart + row + offset * pitchA), pitchA, cm); }
+        if (((rows | reduction) % tile | (pitchA % 8)) != 0)
+        {
+            if (transposeA == 0) { coopMatLoadTensorNV(left, a, VKDNN_INDEX(aStart), sliceTensorLayoutNV(aLayout, offset, tile, row, tile), transpose); }
+            else
+            {
+                coopMatLoadTensorNV(left, a, VKDNN_INDEX(aStart), sliceTensorLayoutNV(aLayout, row, tile, offset, tile));
+            }
+        }
+        else if (transposeA == 0) { coopMatLoad(left, a, VKDNN_INDEX(aStart + row + offset * pitchA), pitchA, cm); }
         else
         {
             coopMatLoad(left, a, VKDNN_INDEX(aStart + offset + row * pitchA), pitchA, rm);
         }
-        if (transposeB == 0) { coopMatLoad(right, b, VKDNN_INDEX(bStart + offset + col * pitchB), pitchB, cm); }
+        if (((cols | reduction) % tile | (pitchB % 8)) != 0)
+        {
+            if (transposeB == 0) { coopMatLoadTensorNV(right, b, VKDNN_INDEX(bStart), sliceTensorLayoutNV(bLayout, col, tile, offset, tile), transpose); }
+            else
+            {
+                coopMatLoadTensorNV(right, b, VKDNN_INDEX(bStart), sliceTensorLayoutNV(bLayout, offset, tile, col, tile));
+            }
+        }
+        else if (transposeB == 0) { coopMatLoad(right, b, VKDNN_INDEX(bStart + offset + col * pitchB), pitchB, cm); }
         else
         {
             coopMatLoad(right, b, VKDNN_INDEX(bStart + col + offset * pitchB), pitchB, rm);
         }
         acc = coopMatMulAdd(left, right, acc);
     }
-    uint base = p.cOffset + batch*p.strideC + row + col * pitchC;
+    uint base = p.cOffset + batch * p.strideC + row + col * pitchC;
     coopMatStore(acc, partial, gl_SubgroupID * tileElements, tile, cm);
     barrier();
     uint i = gl_LocalInvocationIndex;
+    if ((rows % tile != 0 && row + i % tile >= rows) || (cols % tile != 0 && col + i / tile >= cols)) { return; }
     float sum = 0;
     for (uint j = 0; j < subgroupCount; j++) { sum += partial[j * tileElements + i]; }
     uint dest = base + i % tile + i / tile * pitchC;

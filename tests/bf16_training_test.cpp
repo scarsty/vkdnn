@@ -71,6 +71,30 @@ struct Buffer
     }
 };
 
+static void longBiasGradient(vkdnnHandle_t handle)
+{
+    constexpr int rows = 32769, channels = 19;
+    vkdnnTensorDescriptor_t input, output;
+    OK(vkdnnCreateTensorDescriptor(&input));
+    OK(vkdnnCreateTensorDescriptor(&output));
+    OK(vkdnnSetTensor4dDescriptor(input, VKDNN_TENSOR_NCHW, VKDNN_DATA_BFLOAT16, rows, channels, 1, 1));
+    OK(vkdnnSetTensor4dDescriptor(output, VKDNN_TENSOR_NCHW, VKDNN_DATA_BFLOAT16, 1, channels, 1, 1));
+    Buffer dy(rows * channels, true, 0), db(channels, true, 0);
+    std::vector<uint16_t> values(rows * channels);
+    for (int r = 0; r < rows; ++r)
+    {
+        for (int c = 0; c < channels; ++c) { values[r * channels + c] = Buffer::encode(r % 2 == 0 ? float(c + 1) : -float(c + 1)); }
+    }
+    RT(vkMemcpy(dy.data, values.data(), dy.bytes(), vkdnnMemcpyHostToDevice));
+    const float one = 1, zero = 0;
+    OK(vkdnnConvolutionBackwardBias(handle, &one, input, dy.data, &zero, output, db.data));
+    RT(vkDeviceSynchronize());
+    RT(vkMemcpy(values.data(), db.data, db.bytes(), vkdnnMemcpyDeviceToHost));
+    for (int c = 0; c < channels; ++c) { REQUIRE(values[c] == Buffer::encode(float(c + 1))); }
+    OK(vkdnnDestroyTensorDescriptor(output));
+    OK(vkdnnDestroyTensorDescriptor(input));
+}
+
 static void convolution(vkdnnHandle_t handle, bool narrow, int kernel, int c = 16, int k = 32, int width = 8, int stride = 1, int dilation = 1)
 {
     const auto type = narrow ? VKDNN_DATA_BFLOAT16 : VKDNN_DATA_FLOAT;
@@ -289,11 +313,11 @@ static void training(vkdnnHandle_t h)
     Buffer tailOffset(tailCols + 4, false, 0.75f), tailOutput(tailRows * tailCols, false, 0);
     OK(vkdnnLinearForwardBFloat16(h, tailRows, tailDepth, tailCols, tailInput.bf(), tailWeight.bf(), tailOffset.fp() + 4, tailOutput.fp()));
     tailOutput.check(12.75f);
-    constexpr uint32_t splitRows = 129, splitCols = 256, splitDepth = 1536;
+    constexpr uint32_t splitRows = 129, splitCols = 256, splitDepth = 3072;
     Buffer splitInput(splitRows * splitDepth, true, 0.5f), splitWeight(splitDepth * splitCols, true, 0.25f);
     Buffer splitBias(splitCols + 4, false, 0.75f), splitOutput(splitRows * splitCols, false, 0);
     OK(vkdnnLinearForwardBFloat16(h, splitRows, splitDepth, splitCols, splitInput.bf(), splitWeight.bf(), splitBias.fp() + 4, splitOutput.fp()));
-    splitOutput.check(192.75f);
+    splitOutput.check(384.75f);
 }
 
 static void softmaxGradient(vkdnnHandle_t handle)
@@ -466,10 +490,13 @@ int main()
             convolution(handle, true, 5, 45, 24, 68, 2);
             convolution(handle, true, 7, 128, 256, 79, 2);
             convolution(handle, true, 7, 64, 64, 81);
+            // Partial 16-pixel tile with multiple channel blocks.
+            convolution(handle, true, 4, 32, 32, 30);
             convolution(handle, true, 5, 48, 96, 28);
             convolution(handle, true, 3, 11, 1, 10);
         }
     }
+    longBiasGradient(handle);
     networkBf16(handle);
     basicTrainingBf16(handle);
     softmaxGradient(handle);

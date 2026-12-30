@@ -44,21 +44,23 @@ void store(uint i, float value)
     y[VKDNN_INDEX(p.co + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(value))).x);
 }
 
-// Each spatial tile is 1 x 32 in the gradient image. At stride two a
+// A 4 x 8 patch keeps narrow rows occupied. At stride two a
 // separate tile covers each parity of the input. The tensor layout clamps
 // negative coordinates and both spatial tails to zero.
 void tiledInputGradient()
 {
     uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    uint shiftY = op == CONV_OP_DX_SPLIT_WIDE ? p.sh - 1 : 0;
-    uint shiftX = op == CONV_OP_DX_SPLIT_WIDE ? p.sw - 1 : 0;
+    const uint tileWidth = op == CONV_OP_DX_PATCH ? 8u : 32u;
+    const uint tileHeight = 32u / tileWidth;
+    uint shiftY = op == CONV_OP_IMPLICIT_DX_WIDE ? 0 : p.sh - 1;
+    uint shiftX = op == CONV_OP_IMPLICIT_DX_WIDE ? 0 : p.sw - 1;
     uint sy = 1u << shiftY, sx = 1u << shiftX;
     uint phase = block & (sy * sx - 1);
     block >>= shiftX + shiftY;
-    uint tilesX = ((p.w - 1) >> (5 + shiftX)) + 1;
-    uint tilesY = ((p.h - 1) >> shiftY) + 1;
-    uint x = block % tilesX * 32 * sx + (phase & shiftX);
-    uint y0 = block / tilesX % tilesY * sy + (phase >> shiftX);
+    uint tilesX = ((p.w - 1) >> shiftX) / tileWidth + 1;
+    uint tilesY = ((p.h - 1) >> shiftY) / tileHeight + 1;
+    uint x = block % tilesX * tileWidth * sx + (phase & shiftX);
+    uint y0 = block / tilesX % tilesY * tileHeight * sy + (phase >> shiftX);
     block /= tilesX * tilesY;
     uint channels = (p.fc + 31) / 32;
     uint row = block % channels * 32, image = block / channels;
@@ -83,7 +85,7 @@ void tiledInputGradient()
                 coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB> rhs;
                 uint at = ((group * kh * kw + r * kw + s) * ((kg + 31) / 32 * 32) + k) * (channels * 32) + row;
                 coopMatLoad(lhs, filters, VKDNN_INDEX(at), channels * 32, gl_CooperativeMatrixLayoutColumnMajor);
-                coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(p.bo), sliceTensorLayoutNV(outputs, image, 1, k, 32, h, 1, w, 32));
+                coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(p.bo), sliceTensorLayoutNV(outputs, image, 1, k, 32, h, tileHeight, w, tileWidth));
                 sum = coopMatMulAdd(lhs, rhs, sum);
             }
         }
@@ -92,7 +94,7 @@ void tiledInputGradient()
     barrier();
     for (uint i = gl_LocalInvocationIndex; i < 1024; i += 128)
     {
-        uint c = row + i / 32, h = y0, w = x + i % 32 * sx;
+        uint c = row + i / 32, h = y0 + i % 32 / tileWidth * sy, w = x + i % tileWidth * sx;
         if (c < p.fc && h < p.h && w < p.w) { store(((image * p.fc + c) * p.h + h) * p.w + w, p.alpha * tile[i]); }
     }
 }
@@ -140,7 +142,7 @@ void main()
         tiledForward();
         return;
     }
-    if (op == CONV_OP_IMPLICIT_DX_WIDE || op == CONV_OP_DX_SPLIT_WIDE)
+    if (op == CONV_OP_IMPLICIT_DX_WIDE || op == CONV_OP_DX_SPLIT_WIDE || op == CONV_OP_DX_PATCH)
     {
         tiledInputGradient();
         return;

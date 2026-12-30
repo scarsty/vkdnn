@@ -1,0 +1,149 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#include "shader_constants.h"
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_bfloat16 : require
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+layout(local_size_x = 128) in;
+layout(binding = 2) buffer MatrixC { float c[]; };
+#ifdef VKDNN_BF16_BIAS
+layout(binding = 3) readonly buffer Bias { float bias[]; };
+#endif
+layout(push_constant) uniform Parameters
+{
+    uint m, n, k, lda, ldb, ldc, transa, transb;
+    uint aOffset, bOffset, cOffset;
+    float alpha, beta;
+    uint strideA, strideB, strideC, batches;
+#ifdef VKDNN_BF16_BIAS
+    uint biasOffset;
+#endif
+}
+p;
+#define TYPE_A coopmat<bfloat16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define TYPE_B coopmat<bfloat16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define TYPE_C coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+const int cm = gl_CooperativeMatrixLayoutColumnMajor, rm = gl_CooperativeMatrixLayoutRowMajor;
+
+layout(constant_id = 0) const uint transposeA = 0;
+layout(constant_id = 1) const uint transposeB = 0;
+layout(constant_id = 2) const uint reduction = 16;
+
+layout(constant_id = 3) const uint pitchA = 16;
+layout(constant_id = 4) const uint pitchB = 16;
+layout(constant_id = 5) const uint pitchC = 16;
+layout(constant_id = 6) const uint partitions = 1;
+layout(constant_id = 7) const uint outer = 128;
+layout(constant_id = 8) const uint cols = 16;
+const uint tile = 16;
+
+// Four warps share a square panel. Adjacent lanes copy 8 BF16 values
+// each, then load the matrix fragments in the operand's native layout.
+layout(binding = 0) readonly buffer VectorA { uvec4 av[]; };
+layout(binding = 1) readonly buffer VectorB { uvec4 bv[]; };
+const uint inner = 32, warpSide = outer / 2;
+const uint fragments = warpSide / tile;
+const uint vectors = outer * inner / (128 * 8);
+const uint pad = 8;
+shared uvec4 panelA[(inner + pad) * outer / 8];
+shared uvec4 panelB[(inner + pad) * outer / 8];
+void main()
+{
+    const uint columnGroups = (cols + outer - 1) / outer;
+    uint part = gl_WorkGroupID.y / columnGroups;
+    uint row = gl_WorkGroupID.x * outer, col = (gl_WorkGroupID.y % columnGroups) * outer;
+    uint first = part * inner;
+    const uint stepK = partitions * inner;
+    uint wr = gl_SubgroupID % 2 * warpSide, wc = gl_SubgroupID / 2 * warpSide;
+    TYPE_C acc[fragments * fragments];
+    [[unroll]] for (uint i = 0; i < fragments * fragments; ++i) { acc[i] = TYPE_C(0.0); }
+    const uint widthA = transposeA == 0 ? outer : inner;
+    const uint widthB = transposeB == 0 ? inner : outer;
+    uint lane = gl_LocalInvocationIndex;
+    uvec4 prefetchedA[vectors], prefetchedB[vectors];
+    [[unroll]] for (uint q = 0; q < vectors; q++)
+    {
+        uint j = (lane + 128 * q) * 8;
+        uint ai = (transposeA == 0 ? row + first * pitchA : first + row * pitchA) + j % widthA + j / widthA * pitchA;
+        uint bi = (transposeB == 0 ? first + col * pitchB : col + first * pitchB) + j % widthB + j / widthB * pitchB;
+        prefetchedA[q] = av[VKDNN_INDEX((p.aOffset + ai) / 8)];
+        if (cols % outer != 0 && col + j / widthB >= cols) { prefetchedB[q] = uvec4(0); }
+        else
+        {
+            prefetchedB[q] = bv[VKDNN_INDEX((p.bOffset + bi) / 8)];
+        }
+    }
+    for (uint k = first; k < reduction; k += stepK)
+    {
+        [[unroll]] for (uint q = 0; q < vectors; q++)
+        {
+            uint j = (lane + 128 * q) * 8;
+            panelA[(j + j / widthA * pad) / 8] = prefetchedA[q];
+            panelB[(j + j / widthB * pad) / 8] = prefetchedB[q];
+        }
+        if (k + stepK < reduction)
+        {
+            [[unroll]] for (uint q = 0; q < vectors; q++)
+            {
+                uint j = (lane + 128 * q) * 8;
+                uint ai = (transposeA == 0 ? row + (k + stepK) * pitchA : k + stepK + row * pitchA) + j % widthA + j / widthA * pitchA;
+                uint bi = (transposeB == 0 ? k + stepK + col * pitchB : col + (k + stepK) * pitchB) + j % widthB + j / widthB * pitchB;
+                prefetchedA[q] = av[VKDNN_INDEX((p.aOffset + ai) / 8)];
+                if (cols % outer != 0 && col + j / widthB >= cols) { prefetchedB[q] = uvec4(0); }
+                else
+                {
+                    prefetchedB[q] = bv[VKDNN_INDEX((p.bOffset + bi) / 8)];
+                }
+            }
+        }
+        barrier();
+        [[unroll]] for (uint step = 0; step < inner; step += tile)
+        {
+            TYPE_A left[fragments];
+            TYPE_B right[fragments];
+            [[unroll]] for (uint i = 0; i < fragments; i++)
+            {
+                uint r = wr + i * tile, c0 = wc + i * tile;
+                if (transposeA == 0) { coopMatLoad(left[i], panelA, (r + step * (outer + pad)) / 8, (outer + pad) / 8, cm); }
+                else
+                {
+                    coopMatLoad(left[i], panelA, (step + r * (inner + pad)) / 8, (inner + pad) / 8, rm);
+                }
+                if (transposeB == 0) { coopMatLoad(right[i], panelB, (step + c0 * (inner + pad)) / 8, (inner + pad) / 8, cm); }
+                else
+                {
+                    coopMatLoad(right[i], panelB, (c0 + step * (outer + pad)) / 8, (outer + pad) / 8, rm);
+                }
+            }
+            [[unroll]] for (uint j = 0; j < fragments; j++)
+            {
+                [[unroll]] for (uint i = 0; i < fragments; i++)
+                {
+                    uint t = j * fragments + i;
+                    acc[t] = coopMatMulAdd(left[i], right[j], acc[t]);
+                }
+            }
+        }
+        barrier();
+    }
+#ifdef VKDNN_BF16_BIAS
+    [[unroll]] for (uint i = 0; i < fragments; i++)
+    {
+        TYPE_C offset;
+        coopMatLoad(offset, bias, VKDNN_INDEX(p.biasOffset + row + wr + i * tile), 0u, cm);
+        [[unroll]] for (uint j = 0; j < fragments; j++) { acc[j * fragments + i] += offset; }
+    }
+#endif
+    [[unroll]] for (uint j = 0; j < fragments; ++j)
+    {
+        [[unroll]] for (uint i = 0; i < fragments; ++i)
+        {
+            if (cols % outer == 0 || col + wc + j * tile < cols) { coopMatStore(acc[j * fragments + i], c, VKDNN_INDEX(p.cOffset + part * p.strideC + row + wr + i * tile + (col + wc + j * tile) * pitchC), pitchC, cm); }
+        }
+    }
+}

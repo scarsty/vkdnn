@@ -232,6 +232,11 @@ vkdnn_shader("${implicit_conv_bf16_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/implicit_conv_bf16.comp" -o "${implicit_conv_bf16_spv}"
     DEPENDS src/ops/implicit_conv_bf16.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${implicit_conv_bf16_spv}")
+set(subgroup_conv_bf16_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/subgroup_conv_bf16_spv.inc")
+vkdnn_shader("${subgroup_conv_bf16_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/subgroup_conv_bf16.comp" -o "${subgroup_conv_bf16_spv}"
+    DEPENDS src/ops/subgroup_conv_bf16.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${subgroup_conv_bf16_spv}")
 set(group_conv_bf16_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/group_conv_bf16_spv.inc")
 vkdnn_shader("${group_conv_bf16_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/group_conv_bf16.comp" -o "${group_conv_bf16_spv}"

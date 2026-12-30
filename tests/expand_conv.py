@@ -11,7 +11,7 @@ def main():
     parser.add_argument("platform", choices=("nvidia", "amd"))
     args = parser.parse_args()
     betas = ("0", "1") if args.platform == "nvidia" else ("0",)
-    with Path(__file__).with_name("conv1000.csv").open(encoding="utf-8-sig", newline="") as f:
+    with Path(__file__).with_name("conv.csv").open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
         writer = csv.DictWriter(sys.stdout, reader.fieldnames, lineterminator="\n")
         writer.writeheader()

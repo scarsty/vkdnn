@@ -6,6 +6,7 @@
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint width = 32;
 layout(constant_id = 1) const bool merge = false;
+layout(constant_id = 2) const uint mergeColumns = 128;
 layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
 layout(binding = 1, std430) buffer Scratch { float partial[]; };
 layout(binding = 2, std430) writeonly buffer Output { uint16_t y[]; };
@@ -19,10 +20,32 @@ void main()
     float sum = 0;
     if (merge)
     {
-        uint col = gl_GlobalInvocationID.x;
-        if (col >= width) { return; }
-        for (uint i = 0; i < p.parts; i++) { sum += partial[VKDNN_INDEX(i * width + col)]; }
-        storeSum(col, sum);
+        // Divide long reductions between lanes so that one dependency chain
+        // does not serialize thousands of partial loads per output channel.
+        const uint rowsPerGroup = gl_WorkGroupSize.x / mergeColumns;
+        uint col = gl_WorkGroupID.x * mergeColumns + lane % mergeColumns;
+        if (col < width)
+        {
+            uint i = lane / mergeColumns;
+            if (rowsPerGroup > 1)
+            {
+                vec4 accum = vec4(0);
+                for (; i + 3 * rowsPerGroup < p.parts; i += 4 * rowsPerGroup)
+                {
+                    for (uint j = 0; j < 4; j++) { accum[j] += partial[VKDNN_INDEX((i + j * rowsPerGroup) * width + col)]; }
+                }
+                sum = dot(accum, vec4(1));
+            }
+            for (; i < p.parts; i += rowsPerGroup) { sum += partial[VKDNN_INDEX(i * width + col)]; }
+        }
+        if (rowsPerGroup > 1)
+        {
+            sums[lane] = sum;
+            barrier();
+            if (lane >= mergeColumns) { return; }
+            for (uint i = 1; i < rowsPerGroup; ++i) { sum += sums[lane + i * mergeColumns]; }
+        }
+        if (col < width) { storeSum(col, sum); }
         return;
     }
     uint col = gl_WorkGroupID.x * 32 + lane % 32;

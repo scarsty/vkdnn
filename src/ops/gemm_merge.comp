@@ -16,11 +16,32 @@ layout(push_constant) uniform Parameters
 }
 p;
 layout(constant_id = 0) const uint planeCount = 0;
+layout(constant_id = 1) const uint gradientParts = 0;
 shared float sums[256];
 void main()
 {
     uint index = gl_GlobalInvocationID.x;
     uint count = p.m * p.n;
+    // One lane per output for short stacks. Consecutive lanes read contiguous
+    // FP32 partials and never need a workgroup barrier.
+    if (gradientParts != 0)
+    {
+        if (index >= count) { return; }
+        float sum = partial[VKDNN_INDEX(index)];
+        for (uint part = 1; part < gradientParts; part++)
+        {
+            sum += partial[VKDNN_INDEX(index + part * count)];
+        }
+        uint row = index % p.m;
+        uint dest = p.cOffset + row + index / p.m * p.ldc;
+        float result = sum * p.alpha;
+#ifdef VKDNN_BF16_BIAS
+        result += bias[VKDNN_INDEX(p.bOffset + row)];
+#endif
+        if (p.beta != 0.0) { result += p.beta * c[VKDNN_INDEX(dest)]; }
+        c[VKDNN_INDEX(dest)] = result;
+        return;
+    }
     if (planeCount != 0)
     {
         if (index >= count) { return; }
