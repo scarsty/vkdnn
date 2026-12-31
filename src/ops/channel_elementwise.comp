@@ -158,6 +158,14 @@ void main()
         cv[VKDNN_INDEX(p.co / 4 + i)] = mix(result, vec4(uintBitsToFloat(0x7fc00000u)), greaterThan(floatBitsToUint(result) & uvec4(0x7fffffffu), uvec4(0x7f800000u)));
         return;
     }
+    if (mode == CHANNEL_SCALE_BROADCAST)
+    {
+        uint i = block * 128 + lane;
+        if (i >= p.count / 4) { return; }
+        float value = a[VKDNN_INDEX(p.ao + i / p.width)];
+        cv[VKDNN_INDEX(p.co / 4 + i)] = vec4(uintBitsToFloat(p.extra) * value);
+        return;
+    }
     if (mode == CHANNEL_SCALE_VECTOR)
     {
         uint i = block * 128 + lane;

@@ -116,7 +116,7 @@ vkdnnError_t basicTrainingDispatch(ContextHandle context, vkdnnMemory_t* memory,
             }
         }
     }
-    if (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && (p.op == BasicTrainingOp::addNumber || p.op == BasicTrainingOp::maximum)
+    if (context->isNvidiaVendor() && (p.op == BasicTrainingOp::addNumber || p.op == BasicTrainingOp::maximum)
         && ((p.count | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0)
     {
         uint32_t groups = (p.count / 4 - 1) / lanes + 1;

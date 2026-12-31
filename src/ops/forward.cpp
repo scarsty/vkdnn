@@ -247,7 +247,7 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
         const auto result = runtimeBf16SpatialMean(handle->device, x, nullptr, y, nullptr, xd->count, p.h * p.w, false);
         if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
     }
-    if (xd->type == VKDNN_DATA_BFLOAT16 && p.alpha == 1 && p.beta == 0 && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+    if (xd->type == VKDNN_DATA_BFLOAT16 && p.alpha == 1 && p.beta == 0 && vkdnn::isNvidiaVendor(handle->vendorId)
         && ((p.op == COMPUTE_POOLING_FORWARD && p.nan == VKDNN_NOT_PROPAGATE_NAN) || p.op == COMPUTE_SOFTMAX_FORWARD || p.op == COMPUTE_SOFTMAX_LOG_FORWARD))
     {
         ConvolutionParams q{};
@@ -272,7 +272,7 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
     }
     if (p.op == COMPUTE_ACTIVATION_FORWARD && xd->type == VKDNN_DATA_BFLOAT16
         && p.mode != VKDNN_ACTIVATION_SIN_STEP && p.alpha == 1 && p.beta == 0 && p.count % 4 == 0
-        && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+        && vkdnn::isNvidiaVendor(handle->vendorId)
         && (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y)) % 8 == 0)
     {
         return mapStatus(runtimeCompute(handle->device, x, xBytes / 2, y, xBytes / 2, p, allowExactInPlace, true));
@@ -391,7 +391,7 @@ vkdnnStatus_t executeConvolutionParams(vkdnnHandle_t handle, vkdnnDataType_t typ
         extraBytes = 0;
     }
     if (q.alpha == 0 && q.op == CONV_OP_DIRECT && q.kh == 5 && q.nan == CONV_ALGO_FORWARD_WINOGRAD) { q.nan = CONV_ALGO_DIRECT; }
-    if (type == VKDNN_DATA_BFLOAT16 && q.op == CONV_OP_BIAS && q.oh == 1 && q.ow == 1 && q.alpha == 1 && q.beta == 0 && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia)
+    if (type == VKDNN_DATA_BFLOAT16 && q.op == CONV_OP_BIAS && q.oh == 1 && q.ow == 1 && q.alpha == 1 && q.beta == 0 && vkdnn::isNvidiaVendor(handle->vendorId))
     {
         const auto status = runtimeBf16Reduction(handle->device, a, nullptr, out, nullptr, q, false);
         if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
@@ -403,13 +403,13 @@ vkdnnStatus_t executeConvolutionParams(vkdnnHandle_t handle, vkdnnDataType_t typ
     }
     if (type == VKDNN_DATA_BFLOAT16 && q.op == CONV_OP_SOFTMAX_BACKWARD && q.mode == VKDNN_SOFTMAX_MODE_INSTANCE
         && q.nan == VKDNN_SOFTMAX_ACCURATE && q.alpha == 1 && q.beta == 0 && q.n % 2 == 0 && q.count / q.n <= 64
-        && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+        && vkdnn::isNvidiaVendor(handle->vendorId)
         && (reinterpret_cast<uintptr_t>(a) | reinterpret_cast<uintptr_t>(b) | reinterpret_cast<uintptr_t>(out)) % 4 == 0)
     {
         const auto result = runtimeBf16SoftmaxGradient(handle->device, a, b, out, q);
         if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
     }
-    if (type == VKDNN_DATA_BFLOAT16 && q.alpha == 1 && q.beta == 0 && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+    if (type == VKDNN_DATA_BFLOAT16 && q.alpha == 1 && q.beta == 0 && vkdnn::isNvidiaVendor(handle->vendorId)
         && ((q.op == CONV_OP_POOL && q.nan == VKDNN_NOT_PROPAGATE_NAN) || q.op == CONV_OP_SOFTMAX_BACKWARD))
     {
         const auto result = runtimeBf16Reduction(handle->device, a, b, out, extra, q, true);
@@ -422,13 +422,13 @@ vkdnnStatus_t executeConvolutionParams(vkdnnHandle_t handle, vkdnnDataType_t typ
     if (type == VKDNN_DATA_BFLOAT16 && !timings && q.alpha != 0 && q.groups && q.fc
         && (implicitFilter || implicitForward || implicitData) && q.mode == VKDNN_CROSS_CORRELATION
         && (q.kh > 1 || q.kw > 1) && q.kh <= 11 && q.kw <= 11
-        && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia)
+        && vkdnn::isNvidiaVendor(handle->vendorId))
     {
         auto status = runtimeTensorConvBf16(handle->device, a, ab / 2, b, bb / 2, out, bytes / 2, q);
         if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
     }
     if (type == VKDNN_DATA_BFLOAT16 && !timings && q.alpha != 0 && q.kh == 1 && q.kw == 1 && q.groups && !q.ph && !q.pw && q.sh == q.sw && (q.sh == 1 || q.sh == 2)
-        && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia)
+        && vkdnn::isNvidiaVendor(handle->vendorId))
     {
         const bool forward = q.op == CONV_OP_DIRECT && (q.nan == CONV_ALGO_DIRECT || q.nan == CONV_ALGO_FORWARD_LOCAL);
         const bool dx = q.op == CONV_OP_DX && (q.nan == CONV_ALGO_DX_GATHER || q.nan == CONV_ALGO_GATHER);
@@ -573,7 +573,7 @@ vkdnn::ConvolutionDefaults vkdnn::convolutionDefaults(vkdnnHandle_t handle, vkdn
     // Workspace queries below validate the selected public algorithm. Never dereference unregistered descriptors.
     guarded(handle, [&]
         {
-            if (deviceVendorFromId(handle->vendorId) != DeviceVendor::Nvidia || convolutionOutput(convolution, x, filter, y) != VKDNN_STATUS_SUCCESS
+            if (!isNvidiaVendor(handle->vendorId) || convolutionOutput(convolution, x, filter, y) != VKDNN_STATUS_SUCCESS
                 || x->type != VKDNN_DATA_BFLOAT16 || convolution->mode != VKDNN_CROSS_CORRELATION || convolution->dh != 1 || convolution->dw != 1)
             {
                 return VKDNN_STATUS_SUCCESS;
@@ -781,10 +781,28 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
             // channel range when both channel tiles are at least 16. Keep
             // the precomputed route for smaller tiles because the panel has
             // a known tail error there.
-            if (handle->vendorId == 0x1002 && operation == ConvolutionOperation::Forward && parameters.kh == 3 && parameters.kw == 3
+            if (isAmdVendor(handle->vendorId) && operation == ConvolutionOperation::Forward && parameters.kh == 3 && parameters.kw == 3
                 && parameters.sh == 2 && parameters.sw == 2)
             {
                 const uint32_t preferred = parameters.k >= 16 ? CONV_ALGO_FORWARD_LOCAL : CONV_ALGO_FORWARD_PANEL_BATCH;
+                auto safe = std::find_if(timings.begin(), timings.end(), [preferred](const auto& item)
+                    {
+                        return item.first == preferred;
+                    });
+                if (safe != timings.end()) { std::rotate(timings.begin(), safe, safe + 1); }
+            }
+            // On AMD, dense padded 3x3 dX is particularly sensitive to the
+            // first Find result. The pair kernel is numerically identical to
+            // the direct path for this geometry and avoids the scalar packed
+            // route on large planes. Keep the preference narrow so unrelated
+            // dX shapes retain the measured order.
+            if (isAmdVendor(handle->vendorId) && operation == ConvolutionOperation::BackwardData
+                && parameters.groups == 1 && parameters.kh == 3 && parameters.kw == 3
+                && parameters.sh == 1 && parameters.sw == 1 && parameters.ph == 1 && parameters.pw == 1
+                && parameters.dh == 1 && parameters.dw == 1 && parameters.c >= 32 && parameters.c <= 512
+                && parameters.k >= 32 && parameters.k <= 256 && uint64_t(parameters.n) * parameters.h * parameters.w >= 16384)
+            {
+                const uint32_t preferred = CONV_ALGO_FORWARD_PANEL;
                 auto safe = std::find_if(timings.begin(), timings.end(), [preferred](const auto& item)
                     {
                         return item.first == preferred;
@@ -1155,7 +1173,7 @@ vkdnnStatus_t vkdnnActivationBackward(vkdnnHandle_t handle, vkdnnActivationDescr
             p.nan = a->nan;
             p.activationCoef = a->coef;
             const auto count = p.alpha == 0 ? 0 : xd->count;
-            if (xd->type == VKDNN_DATA_BFLOAT16 && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia
+            if (xd->type == VKDNN_DATA_BFLOAT16 && vkdnn::isNvidiaVendor(handle->vendorId)
                 && p.alpha == 1 && p.beta == 0 && count % 4 == 0
                 && (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y) | reinterpret_cast<uintptr_t>(dy) | reinterpret_cast<uintptr_t>(dx)) % 8 == 0)
             {
@@ -1591,7 +1609,7 @@ vkdnnStatus_t vkdnnLinearForwardBFloat16(vkdnnHandle_t handle, uint32_t rows, ui
             const bool compactTiles = (elements < 1024 * 1024 && (depth <= 1024 || (depth <= 2048 && elements >= 32768)))
                 || (rows >= 128 && cols % 64 && depth >= 32 && depth <= 1024 && depth % 8 == 0);
             const bool splitTiles = depth > 2048 && depth <= 32768 && depth % 32 == 0 && cols % 8 == 0 && elements >= 32768 && elements <= 524288;
-            if ((fullTiles || compactTiles || splitTiles) && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia)
+            if ((fullTiles || compactTiles || splitTiles) && vkdnn::isNvidiaVendor(handle->vendorId))
             {
                 status = runtimeBf16Linear(handle->device, weight, input, output, bias, product);
                 if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
@@ -2169,7 +2187,7 @@ vkdnnStatus_t vkdnnLayerNormForwardStatsBFloat16(vkdnnHandle_t handle, int rows,
             p.rows = rows;
             p.width = width;
             p.epsilon = epsilon;
-            if (width % 32 == 0 && width <= 2048 && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia)
+            if (width % 32 == 0 && width <= 2048 && vkdnn::isNvidiaVendor(handle->vendorId))
             {
                 auto status = runtimeRms(handle->device, p, x, scale, stats, nullptr, y, nullptr, false, true, bias, true, true);
                 if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
@@ -2201,7 +2219,7 @@ vkdnnStatus_t vkdnnLayerNormBackwardStatsBFloat16(vkdnnHandle_t handle, int rows
             RmsParams p{};
             p.rows = rows;
             p.width = width;
-            if (width % 32 == 0 && width <= 2048 && vkdnn::deviceVendorFromId(handle->vendorId) == vkdnn::DeviceVendor::Nvidia)
+            if (width % 32 == 0 && width <= 2048 && vkdnn::isNvidiaVendor(handle->vendorId))
             {
                 auto status = runtimeRms(handle->device, p, x, scale, stats, dy, dx, dscale, true, true, dbias, true, true);
                 if (status != vkdnnErrorNotSupported) { return mapStatus(status); }

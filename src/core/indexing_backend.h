@@ -115,7 +115,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
         const uint32_t gx = std::min(groups, limit);
         return dispatchBuffers(ctx, memory, 3, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, p.op, nullptr, p.input[0], height);
     }
-    if ((p.op == IndexingParams::TileForward || (p.op == IndexingParams::TileBackward && p.value == 0)) && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia
+    if ((p.op == IndexingParams::TileForward || (p.op == IndexingParams::TileBackward && p.value == 0)) && isNvidiaVendor(ctx->properties.vendorID)
         && ((p.offset[0] | p.offset[2] | p.input[0]) & 3u) == 0)
     {
         uint32_t groups = (p.count / 4 - 1) / 64 + 1;
@@ -126,7 +126,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     {
         constexpr uint32_t lanes = 64;
         const bool duplicateRows = p.output[1] == 2 * p.input[1];
-        const bool vectorRows = duplicateRows && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia && p.input[0] % 2 == 0 && p.offset[0] % 2 == 0 && p.offset[2] % 4 == 0;
+        const bool vectorRows = duplicateRows && isNvidiaVendor(ctx->properties.vendorID) && p.input[0] % 2 == 0 && p.offset[0] % 2 == 0 && p.offset[2] % 4 == 0;
         const uint32_t pairs = p.count / 2;
         uint32_t elements = duplicateRows ? pairs / 2 : pairs;
         if (vectorRows) { elements /= 2; }
@@ -143,7 +143,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     }
     const DispatchClear clear{ 2, size_t(p.offset[2]) * sizeof(float), size_t(clearElements) * sizeof(float) };
     const auto* preclear = clearElements ? &clear : nullptr;
-    if (p.op == IndexingParams::EmbedBackward && clearElements && (clearElements - 1) / 256 < limit && p.offset[2] % 4 == 0 && clearElements % 4 == 0 && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia)
+    if (p.op == IndexingParams::EmbedBackward && clearElements && (clearElements - 1) / 256 < limit && p.offset[2] % 4 == 0 && clearElements % 4 == 0 && isNvidiaVendor(ctx->properties.vendorID))
     {
         auto fill = p;
         fill.count = clearElements;
@@ -159,7 +159,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
             const uint32_t row[]{ tokens, p.input[0], p.offset[0], p.offset[1], p.offset[2], p.input[3] };
             if (p.op == IndexingParams::EmbedForward)
             {
-                const bool nvidia = deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Nvidia;
+                const bool nvidia = isNvidiaVendor(ctx->properties.vendorID);
                 const bool aligned = ((p.offset[0] | p.offset[2] | p.input[0]) & 3u) == 0;
                 if (nvidia && aligned && p.input[0] <= 128)
                 {
@@ -196,7 +196,7 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
     }
     // A single branch must preserve the same signed-zero additions as the pair.
     if (p.op == IndexingParams::RouteBackward && ctx->preserveFloat32
-        && deviceVendorFromId(ctx->properties.vendorID) == DeviceVendor::Amd)
+        && isAmdVendor(ctx->properties.vendorID))
     {
         return dispatchBuffers(ctx, memory, 3, routePairBackwardSpirv, &p, sizeof(p), x, y, 1);
     }

@@ -288,6 +288,7 @@
 #define CHANNEL_ROW_SUM_ALIGNED 12u
 #define CHANNEL_ROW_SUM_FINAL 13u
 #define CHANNEL_AVERAGE_SINGLE 14u
+#define CHANNEL_SCALE_BROADCAST 15u
 
 // stride3 row operations
 

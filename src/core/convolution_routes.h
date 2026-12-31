@@ -5,6 +5,9 @@
 
 namespace vkdnn
 {
+inline constexpr uint32_t kVendorIdNvidia = 0x10de;
+inline constexpr uint32_t kVendorIdAmd = 0x1002;
+
 enum class DeviceVendor : uint8_t
 {
     Unknown,
@@ -13,10 +16,13 @@ enum class DeviceVendor : uint8_t
     Other
 };
 
+constexpr bool isNvidiaVendor(uint32_t vendorId) { return vendorId == kVendorIdNvidia; }
+constexpr bool isAmdVendor(uint32_t vendorId) { return vendorId == kVendorIdAmd; }
+
 constexpr DeviceVendor deviceVendorFromId(uint32_t vendorId)
 {
-    if (vendorId == 0x10de) { return DeviceVendor::Nvidia; }
-    if (vendorId == 0x1002) { return DeviceVendor::Amd; }
+    if (vendorId == kVendorIdNvidia) { return DeviceVendor::Nvidia; }
+    if (vendorId == kVendorIdAmd) { return DeviceVendor::Amd; }
     return vendorId ? DeviceVendor::Other : DeviceVendor::Unknown;
 }
 

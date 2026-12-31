@@ -30,8 +30,8 @@ void main()
 {
     uint lane = gl_LocalInvocationIndex;
     uint columns = (p.n - 1) / 128 + 1;
-    uint batch = masked ? gl_WorkGroupID.y / columns : 0;
-    uint row = gl_WorkGroupID.x * 128, col = (masked ? gl_WorkGroupID.y % columns : gl_WorkGroupID.y) * 128;
+    uint batch = masked || transposeA ? gl_WorkGroupID.y / columns : 0;
+    uint row = gl_WorkGroupID.x * 128, col = (masked || transposeA ? gl_WorkGroupID.y % columns : gl_WorkGroupID.y) * 128;
     uint aStart = p.aOffset + batch * p.strideA, bStart = p.bOffset + batch * p.strideB;
     uint cStart = p.cOffset + batch * p.strideC;
     uint r = lane % 16, s = lane / 16;
@@ -52,16 +52,22 @@ void main()
             av[i] = !masked || (h < p.m && base + ay < p.k) ? a[VKDNN_INDEX(aStart + ai)] : 0;
             bv[i] = !masked || (j < p.n && base + by < p.k) ? b[VKDNN_INDEX(bStart + bi)] : 0;
         }
+        if (variant == GEMM_PANEL_TRANSPOSE_A)
+        {
+            ax ^= ay;
+            bx ^= by;
+        }
         rows[slot + ay][ax] = av;
         cols[slot + by][bx] = bv;
         // The other half is still available to lanes finishing the previous slab.
         barrier();
         [[unroll]] for (uint j = 0; j < 8; ++j)
         {
-            vec4 lo = rows[slot + j][r], hi = rows[slot + j][r + 16];
+            uint shift = variant == GEMM_PANEL_TRANSPOSE_A ? j : 0;
+            vec4 lo = rows[slot + j][r ^ shift], hi = rows[slot + j][(r + 16) ^ shift];
             [[unroll]] for (uint t = 0; t < 2; ++t)
             {
-                vec4 right = cols[slot + j][s + 16 * t];
+                vec4 right = cols[slot + j][(s + 16 * t) ^ shift];
                 [[unroll]] for (uint i = 0; i < 4; ++i)
                 {
                     sums[4 * t + i] = fma(lo, vec4(right[i]), sums[4 * t + i]);

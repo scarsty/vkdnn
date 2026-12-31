@@ -211,7 +211,7 @@ static bool batchGradApplyPlaneGrid(ContextHandle context, const Params& p, uint
     {
         return false;
     }
-    if (context->properties.vendorID != 0x10de) { return false; }
+    if (!context->isNvidiaVendor()) { return false; }
     const uint32_t planes = p.count / p.spatial;
     groups = (planes - 1) / 4 + 1;
     return (groups - 1) / limits.maxComputeWorkGroupCount[0] < limits.maxComputeWorkGroupCount[1];
@@ -354,8 +354,8 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             return dispatchBuffers(context, memory, bindings, lrnBackwardTileSpirv, &p, sizeof(p), x, y);
         }
     }
-    if ((deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd
-            || (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && p.op == BatchBackward))
+    if ((context->isAmdVendor()
+            || (context->isNvidiaVendor() && p.op == BatchBackward))
         && context->arithmeticSubgroupSupported && (p.op == BatchTrain || (p.op == BatchBackward && (p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0)) && p.activation == 0 && p.alpha == 1 && p.beta == 0 && p.spatial >= 128 && p.spatial <= 1024 && p.inner >= 1024 && p.inner <= 16384 && ((p.spatial | p.offset[0] | p.offset[1] | (p.op == BatchBackward ? p.offset[2] : 0u)) & 3u) == 0 && p.channels <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupSize[0] >= 512 && limits.maxComputeWorkGroupInvocations >= 512 && limits.maxComputeSharedMemorySize >= 4104)
     {
         static constexpr uint32_t strips32[] =
@@ -465,7 +465,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     }
     if (p.op == BatchInference && p.activation == 0 && p.spatial >= 128 && ((p.spatial | p.offset[0] | p.offset[1]) & 3u) == 0)
     {
-        const bool wide = p.spatial >= 512 && context->properties.vendorID == 0x10de
+        const bool wide = p.spatial >= 512 && context->isNvidiaVendor()
             && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
         auto vector = p;
         vector.counterLow = (p.spatial - 1) / (wide ? 512 : 256) + 1;
@@ -475,7 +475,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         constexpr uint32_t gridElementLimit = 96u * 1024 * 1024 / (2 * sizeof(float));
         const uint32_t tiles = vector.counterLow;
         const uint32_t batches = p.count / p.spatial / p.channels;
-        if (context->properties.vendorID == 0x10de && p.spatial % (wide ? 512 : 256) == 0 && (tiles & (tiles - 1)) == 0
+        if (context->isNvidiaVendor() && p.spatial % (wide ? 512 : 256) == 0 && (tiles & (tiles - 1)) == 0
             && tiles <= limits.maxComputeWorkGroupCount[0] / p.channels && batches <= limits.maxComputeWorkGroupCount[1] && p.beta == 0.0f && p.count <= gridElementLimit)
         {
             vector.counterLow = 0;
@@ -496,7 +496,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
                 &vector, sizeof(vector), x, y);
         }
     }
-    if (p.op == GroupBackward && (p.spatial >= 512 || (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd && p.spatial >= 256 && p.inner >= 8192) || (p.spatial >= 128 && (p.count / p.channels / p.spatial >= 16 || deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia))) && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
+    if (p.op == GroupBackward && (p.spatial >= 512 || (context->isAmdVendor() && p.spatial >= 256 && p.inner >= 8192) || (p.spatial >= 128 && (p.count / p.channels / p.spatial >= 16 || context->isNvidiaVendor()))) && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float))
     {
         const uint32_t x = std::min(p.owners, limits.maxComputeWorkGroupCount[0]);
         const uint32_t y = (p.owners - 1) / x + 1;
@@ -513,7 +513,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             const uint32_t samples = p.count / p.spatial;
             const uint32_t batch = samples / p.channels;
             // Split large groups by channel when too few groups can run concurrently.
-            if (((deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia && p.inner >= 16384) || (deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Amd && p.inner >= 8192)) && p.inner / p.spatial <= 256
+            if (((context->isNvidiaVendor() && p.inner >= 16384) || (context->isAmdVendor() && p.inner >= 8192)) && p.inner / p.spatial <= 256
                 && p.count / p.inner < 64 && samples <= limits.maxComputeWorkGroupCount[0] && samples * 2ull * sizeof(float) <= limits.maxStorageBufferRange)
             {
                 auto status = ensureBatchScratch(context, size_t(samples) * 2 * sizeof(float));
@@ -578,7 +578,7 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
             const uint32_t gx = std::min(groups, limits.maxComputeWorkGroupCount[0]);
             return dispatchBuffers(context, memory, bindings, dropoutBackwardBfloat16Spirv, &p, sizeof(p), gx, (groups - 1) / gx + 1, 0, nullptr, 1);
         }
-        const bool wide = !bf16Storage && p.op == DropoutBackward && p.count >= 512 && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
+        const bool wide = !bf16Storage && p.op == DropoutBackward && p.count >= 512 && context->isNvidiaVendor()
             && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
         const uint32_t groups = (p.count - 1) / (wide ? 512 : 256) + 1;
         const uint32_t x = std::min(groups, limits.maxComputeWorkGroupCount[0]);

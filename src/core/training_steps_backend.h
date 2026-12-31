@@ -69,7 +69,7 @@ constexpr uint32_t tiledRoute(TrainingStep op)
 
 vkdnnError_t dispatchShortAttentionBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p)
 {
-    if (!context->bf16CooperativeSupported || !context->softmaxSubgroupSupported || deviceVendorFromId(context->properties.vendorID) != DeviceVendor::Nvidia) { return vkdnnErrorNotSupported; }
+    if (!context->bf16CooperativeSupported || !context->softmaxSubgroupSupported || !context->isNvidiaVendor()) { return vkdnnErrorNotSupported; }
     static constexpr uint32_t bf32[] =
 #include "attention_short_bf16_spv.inc"
         ;
@@ -144,7 +144,8 @@ vkdnnError_t dispatchBf16Step(ContextHandle context, vkdnnMemory_t* buffers, con
 
 bool supportsNarrowExpertPanels(ContextHandle context)
 {
-    return deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia;
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    return vendor == DeviceVendor::Nvidia || vendor == DeviceVendor::Amd;
 }
 
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles)
@@ -315,9 +316,9 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
                 count = groups / 32 * (p.inner / 32);
                 // Split long shared-head reductions when there are too few independent output tiles.
                 const uint32_t depth = p.queries * p.groupSize;
-                if ((count < 256 || (nvidia && count < 768)) && depth >= 512 && depth % 256 == 0)
+                if ((count < 256 || (nvidia && count < 768)) && ((depth >= 512 && depth % 256 == 0) || (amdAttentionBackward && depth >= 256 && depth < 512 && depth % 128 == 0)))
                 {
-                    uint32_t parts = 2;
+                    uint32_t parts = amdAttentionBackward && depth < 512 ? depth / 32 : 2;
                     while (parts < (nvidia ? 32u : 16u) && count * parts < (nvidia ? 1536u : 512u) && depth % (128 * parts) == 0) { parts *= 2; }
                     const uint32_t elements = groups * p.inner;
                     const size_t bytes = size_t(elements) * parts * sizeof(float);
@@ -423,7 +424,9 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         const bool projection = p.op == S::expertPanel || p.op == S::expertLinear;
         const bool dx = p.op == S::expertPanelWideDX || p.op == S::expertDX;
         const bool dw = p.op == S::expertPanelDW || p.op == S::expertDW;
-        if ((nvidia || vendor == DeviceVendor::Amd) && (projection || dx || dw) && !p.queries && p.rows >= (nvidia && (!projection || p.width >= 64) ? 16ull : 64ull) * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0)
+        const bool wideProjection = vendor == DeviceVendor::Amd && projection && p.width >= 256;
+        const uint64_t minimumRows = wideProjection ? 32 : 64;
+        if ((nvidia || vendor == DeviceVendor::Amd) && (projection || dx || dw) && !p.queries && p.rows >= (nvidia && (!projection || p.width >= 64) ? 16ull : minimumRows) * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0)
         {
             uint32_t count = (p.rows / 32 + p.groupSize) * ((dx ? p.inner : p.width) / 32);
             uint32_t mode = dx ? MOE_EXPERT_PRODUCT_DX : MOE_EXPERT_PRODUCT;
@@ -437,7 +440,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
         }
         // Aligned SwiGLU reads four interleaved gate/value pairs per lane.
         StepParams stage = p;
-        if (p.op == TrainingStep::swiglu && deviceVendorFromId(context->properties.vendorID) == DeviceVendor::Nvidia
+        if (p.op == TrainingStep::swiglu && context->isNvidiaVendor()
             && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0)
         {
             stage.width = 4;
@@ -526,6 +529,7 @@ vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const S
             // group of query heads only at equal tile boundaries, accumulating dK/dV in order.
             const uint32_t scoreBytes = nvidia ? 32u << 20 : 8u << 20, partialBytes = nvidia ? 16u << 20 : 4u << 20;
             const bool grad = p.op == S::streamTiledGrad;
+            if (vendor == DeviceVendor::Amd && !grad && p.inner % 32 && p.inner <= 64 && p.queries > 64) { return vkdnnSuccess; }
             if (!nvidia && vendor != DeviceVendor::Amd && (p.width < 64 || (p.inner % 32 && (!grad || p.inner <= 64)))) { return vkdnnSuccess; }
             uint32_t groupRows = p.queries * p.groupSize;
             if (p.inner % 32 == 0 && (p.groupSize == 1 || p.queries % 32 == 0) && p.width % 32 == 0 && groupRows % 32 == 0)

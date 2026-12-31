@@ -17,10 +17,10 @@
 
 | 算子<br>Operator | 测试项数<br>Cases | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio |
 |---|---:|---:|---:|---:|
-| MM | 525 | 350 (66.7%) | 304 (57.9%) | 4.816× |
-| BMM | 525 | 303 (57.7%) | 267 (50.9%) | 12.124× |
-| AddMM | 600 | 474 (79.0%) | 417 (69.5%) | 1.906× |
-| **矩阵乘合计<br>Matrix multiplication total** | **1650** | **1127 (68.3%)** | **988 (59.9%)** | **12.124×** |
+| MM | 525 | 381 (72.6%) | 317 (60.4%) | 1.537× |
+| BMM | 525 | 347 (66.1%) | 290 (55.2%) | 1.624× |
+| AddMM | 600 | 485 (80.8%) | 417 (69.5%) | 1.510× |
+| **矩阵乘合计<br>Matrix multiplication total** | **1650** | **1213 (73.5%)** | **1024 (62.1%)** | **1.624×** |
 
 ### 其他算子 / Other operators
 
@@ -28,22 +28,24 @@
 |---|---:|---:|---:|---:|
 | 池化（MIOpen）<br>Pooling (MIOpen) | 102 | 102 (100.0%) | 99 (97.1%) | 1.01× |
 | Softmax（MIOpen）<br>Softmax (MIOpen) | 122 | 119 (97.5%) | 118 (96.7%) | 1.01× |
-| 归一化<br>Normalization | 166 | 164 (98.8%) | 164 (98.8%) | 3.914× |
+| 归一化<br>Normalization | 166 | 165 (99.4%) | 165 (99.4%) | 1.163× |
 | 激活<br>Activation | 444 | 441 (99.3%) | 435 (98.0%) | 1.11× |
 | 张量拼接<br>Tensor concatenation | 26 | 26 (100.0%) | 26 (100.0%) | 0.94× |
 | 张量变换<br>Tensor transforms | 76 | 76 (100.0%) | 76 (100.0%) | 0.94× |
 | 逐元素运算<br>Elementwise operations | 42 | 42 (100.0%) | 42 (100.0%) | 0.86× |
-| 统计运算<br>Reduction operations | 42 | 40 (95.2%) | 40 (95.2%) | 1.58× |
+| 统计运算<br>Reduction operations | 42 | 42 (100.0%) | 42 (100.0%) | 0.815× |
 | 训练辅助<br>Training helpers | 95 | 95 (100.0%) | 95 (100.0%) | 0.98× |
-| 注意力<br>Attention | 106 | 84 (79.2%) | 82 (77.4%) | 5.529× |
-| MoE | 113 | 109 (96.5%) | 107 (94.7%) | 1.445× |
+| 注意力<br>Attention | 106 | 106 (100.0%) | 105 (99.1%) | 1.070× |
+| MoE | 113 | 112 (99.1%) | 108 (95.6%) | 1.057× |
 | Embedding | 69 | 69 (100.0%) | 69 (100.0%) | 0.850× |
 | Dropout | 58 | 56 (96.6%) | 56 (96.6%) | 0.850× |
-| 损失<br>Losses | 53 | 52 (98.1%) | 51 (96.2%) | 1.829× |
+| 损失<br>Losses | 53 | 53 (100.0%) | 52 (98.1%) | 0.998× |
 | 训练工具<br>Training utilities | 14 | 14 (100.0%) | 14 (100.0%) | 0.60× |
-| **其他合计<br>Other total** | **1528** | **1489 (97.4%)** | **1474 (96.5%)** | **5.529×** |
+| **其他合计<br>Other total** | **1528** | **1518 (99.3%)** | **1502 (98.3%)** | **1.163×** |
 
 池化和 Softmax（含 LogSoftmax）直接对照 MIOpen，其余 1304 项均对照 PyTorch ROCm。
+
+矩阵乘 1,650 项现已由两份 AMD 逐项三轮结果合成。amd-matrix43 的 1,000 项与 matrixAMD31 的 650 项按清单的 ID、N、算子和方向一一对应且无重复。合成明细保存在 amd-matrix-synthesized.csv，达标仍按三轮倍率中位数不超过 1.1× 计算。
 
 Pooling and Softmax (including LogSoftmax) use MIOpen directly. The remaining 1,304 cases use PyTorch ROCm.
 
@@ -51,9 +53,9 @@ AMD 卷积按计划的 4500 项计算比例，4451 项完成三轮。3 项在 vk
 
 The AMD convolution table uses all 4,500 planned cases as the denominator. Of these, 4,451 completed three rounds. Three failed during vkdnn algorithm selection and 46 were incomplete. These 49 cases and 82 numerical mismatches do not count as passes or wins. The worst ratio uses only numerically verified cases. [Failure details](AMD.md)
 
-新增网络算子中，注意力有 22 项未达标。两项小张量 Dropout 前向未通过保留比例检查，已计入未达标项。详见 [AMD 性能报告](AMD.md)。
+两项小张量 Dropout 前向未通过保留比例检查，已计入未达标项。详见 [AMD 性能报告](AMD.md)。
 
-Among the added network cases, 22 attention cases missed the target. Two small Dropout forward cases failed the retained fraction check and count as failures. See the [AMD performance report](AMD.md).
+Two small Dropout forward cases failed the retained fraction check and count as failures. See the [AMD performance report](AMD.md).
 
 ## BF16
 
