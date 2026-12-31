@@ -35,6 +35,13 @@ struct ConvolutionRoutes
     bool preserveFloat32;
     DeviceVendor vendor = DeviceVendor::Unknown;
 
+    static constexpr uint32_t amdLargeStrideKernel = 11;
+    static constexpr uint32_t amdLargeStridePadding = 5;
+    static constexpr uint32_t amdPairedColumnChannels = 16;
+    static constexpr uint32_t amdPairedColumnMinFilters = 24;
+    static constexpr uint32_t amdPairedColumnMaxFilters = 48;
+    static constexpr uint64_t amdPairedColumnMinArea = 2048;
+
     // nan carries the internal algorithm selector for convolution.
     bool panel() const
     {
@@ -45,6 +52,29 @@ struct ConvolutionRoutes
     }
     bool dense() const { return panel() && p.groups == 1 && p.fc == p.c && p.dh == 1 && p.dw == 1; }
     bool unitStride() const { return p.sh == 1 && p.sw == 1; }
+    bool amdPairedColumns() const
+    {
+        return vendor == DeviceVendor::Amd
+            && p.op == uint32_t(ConvolutionOperation::BackwardData)
+            && p.groups == 1
+            && p.c == amdPairedColumnChannels
+            && p.k >= amdPairedColumnMinFilters
+            && p.k <= amdPairedColumnMaxFilters
+            && p.n >= 32
+            && p.kh == amdLargeStrideKernel
+            && p.kw == amdLargeStrideKernel
+            && p.sh == 2
+            && p.sw == 2
+            && p.ph == amdLargeStridePadding
+            && p.pw == amdLargeStridePadding
+            && p.w % 2 == 0
+            && p.h % 2 == 0
+            && p.dh == 1
+            && p.dw == 1
+            && uint64_t(p.h) * p.w >= amdPairedColumnMinArea
+            && p.mode == VKDNN_CROSS_CORRELATION
+            && panel();
+    }
     // A zero slice count leaves the existing candidates in place. One slice
     // writes the inverse transform directly, larger counts need a merge.
     uint32_t amdForwardTransformSlices() const

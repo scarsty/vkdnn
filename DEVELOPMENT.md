@@ -94,6 +94,7 @@
 
 - 不得改动其他厂家的选型规则。研发 AMD 时不得修改 NVIDIA 的选型、路由或适用条件，反之亦然；只有明确证明与厂商无关且不改变另一厂家行为的共享基础修复才可跨厂商修改。
 - C/C++、CUDA `.cu` 和 HIP `.hip` 文件使用 `clang-format.exe`，由 clang-format 自动查找工程配置。保留原有编码和 BOM，只格式化本次修改的文件，并执行 `clang-format.exe --dry-run --Werror <文件>`。
+- Windows 本工程固定使用 Visual Studio LLVM 自带的 `clang-format.exe`（VS2026 `VC\Tools\Llvm\x64\bin\clang-format.exe`）。不要使用 AMD ROCm 或其他 SDK 附带的 clang-format，因为版本差异可能无法解析 `C:\project\_clang-format`。
 - Vulkan GLSL `.comp` 文件使用 C++ 模式 clang-format，经标准输入并指定 `--assume-filename=shader.cpp`；必须覆盖 `RemoveSemicolon: false`，推荐：
   `clang-format.exe --style="{BasedOnStyle: InheritParentConfig, RemoveSemicolon: false}" --assume-filename=shader.cpp < input.comp > output.comp`
   检查时使用相同参数并加 `--dry-run --Werror`。格式化后必须重新编译 shader 并运行相关测试。

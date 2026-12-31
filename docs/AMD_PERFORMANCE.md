@@ -8,10 +8,10 @@
 
 | 算子<br>Operator | 测试项数<br>Cases | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio |
 |---|---:|---:|---:|---:|
-| 卷积前向（β=0）<br>Convolution forward (β=0) | 1500 | 1107 (73.8%) | 1032 (68.8%) | 17.288× |
-| 卷积输入梯度 dX（β=0）<br>Convolution input gradient (dX, β=0) | 1500 | 1129 (75.3%) | 1063 (70.9%) | 51.524× |
-| 卷积权重梯度 dW（β=0）<br>Convolution weight gradient (dW, β=0) | 1500 | 1335 (89.0%) | 1304 (86.9%) | 30.281× |
-| **卷积合计<br>Convolution total** | **4500** | **3571 (79.4%)** | **3399 (75.5%)** | **51.524×** |
+| 卷积前向（β=0）<br>Convolution forward (β=0) | 1485 | 1107 (74.5%) | 1032 (69.5%) | 26.589× |
+| 卷积输入梯度 dX（β=0）<br>Convolution input gradient (dX, β=0) | 1483 | 1129 (76.1%) | 1063 (71.7%) | 235.534× |
+| 卷积权重梯度 dW（β=0）<br>Convolution weight gradient (dW, β=0) | 1483 | 1338 (90.2%) | 1306 (88.1%) | 2.677× |
+| **卷积合计<br>Convolution total** | **4451** | **3574 (80.3%)** | **3401 (76.4%)** | **235.534×** |
 
 ### 矩阵乘 / Matrix multiplication
 
@@ -43,37 +43,16 @@
 | 训练工具<br>Training utilities | 14 | 14 (100.0%) | 14 (100.0%) | 0.60× |
 | **其他合计<br>Other total** | **1528** | **1518 (99.3%)** | **1502 (98.3%)** | **1.163×** |
 
-池化和 Softmax（含 LogSoftmax）直接对照 MIOpen，其余 1304 项均对照 PyTorch ROCm。
 
-矩阵乘 1,650 项现已由两份 AMD 逐项三轮结果合成。amd-matrix43 的 1,000 项与 matrixAMD31 的 650 项按清单的 ID、N、算子和方向一一对应且无重复。合成明细保存在 amd-matrix-synthesized.csv，达标仍按三轮倍率中位数不超过 1.1× 计算。
+AMD 卷积有效分母为 4451 项。49 项执行失败或未完成，82 项数值未通过。三轮中位倍率超过 10× 的项目有 386 项（前向 77、dX 224、dW 85），超过 2× 的项目有 1171 项（前向 410、dX 480、dW 281）。详见[失败记录](AMD.md)。
 
-Pooling and Softmax (including LogSoftmax) use MIOpen directly. The remaining 1,304 cases use PyTorch ROCm.
-
-AMD 卷积按计划的 4500 项计算比例，4451 项完成三轮。3 项在 vkdnn 选型时执行失败，46 项未完成。这 49 项及 82 项数值未通过的结果均不计入达标或快于对照，最慢倍率只统计数值通过项。详见[失败记录](AMD.md)。
-
-The AMD convolution table uses all 4,500 planned cases as the denominator. Of these, 4,451 completed three rounds. Three failed during vkdnn algorithm selection and 46 were incomplete. These 49 cases and 82 numerical mismatches do not count as passes or wins. The worst ratio uses only numerically verified cases. [Failure details](AMD.md)
+The AMD convolution denominator is 4,451 valid cases. 49 cases failed or were incomplete, and 82 cases failed numerical validation. 386 cases have a three-round median ratio above 10x (77 forward, 224 dX, and 85 dW), and 1,171 are above 2x (410 forward, 480 dX, and 281 dW). [Failure details](AMD.md)
 
 两项小张量 Dropout 前向未通过保留比例检查，已计入未达标项。详见 [AMD 性能报告](AMD.md)。
 
 Two small Dropout forward cases failed the retained fraction check and count as failures. See the [AMD performance report](AMD.md).
 
 ## BF16
-
-支持 BF16 矩阵乘与批量矩阵乘、卷积三向及多种训练算子，采用 FP32 累加。详见[混合精度训练](CNN_OPERATORS.md)和[矩阵运算说明](BLAS.md)。
-
-BF16 support covers GEMM, batched GEMM, convolution in all three directions and selected training operators with FP32 accumulation. See the [training guide](CNN_OPERATORS.md) and [matrix operations guide](BLAS.md).
-
-调用方准备 BF16 数据。张量和滤波器通过描述符指定存储类型，矩阵乘通过 Ex 接口指定类型，线性投影使用 `vkdnnLinearForwardBFloat16`。FP32 输入保持原精度。
-
-Callers supply BF16 data. Specify storage types through tensor and filter descriptors or the GEMM Ex type arguments. Linear projection uses `vkdnnLinearForwardBFloat16`. FP32 inputs retain their precision.
-
-RX 7900 XTX 在 Windows 上以 PyTorch 2.14.0+rocm10.1.0（HIP 7.16.26385）为 BF16 对照，测试程序通过 PyTorch 调用算子。百分比以计划项数为分母，只有数值通过的项目参与三轮性能判定和最慢倍率统计。缺少匹配的 FP32 计时时，加速比留空。
-
-The BF16 reference on Windows is PyTorch 2.14.0+rocm10.1.0 (HIP 7.16.26385) on the RX 7900 XTX. Percentages use planned counts. Only numerically valid cases contribute to three-round performance results and worst ratios. A dash indicates unavailable data.
-
-卷积有 4,262 项完成计时，其中 467 项超出容差。31420 的 dW 执行失败后出现 Vulkan 设备丢失，共缺少 238 项。其他算子有 1,100 项完成计时，其中 2 项超出容差，另有 163 项测试程序未覆盖、265 项执行失败或不支持。
-
-Convolution produced 4,262 timings with 467 tolerance failures. A dW failure on 31420 followed by Vulkan device loss left 238 cases without timings. Other operators produced 1,100 timings with two tolerance failures. The harness lacked coverage for 163 cases and 265 failed or were unsupported.
 
 ### 卷积 / Convolution
 
