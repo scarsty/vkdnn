@@ -4,12 +4,13 @@
 
 namespace vkdnn
 {
-inline bool supportsBf16Block(vkdnn::ContextHandle context, const GemmParams& params, uint32_t side = 128)
+inline bool supportsBf16Block(vkdnn::ContextHandle context, const GemmParams& params, uint32_t side = 128, bool allowBatch = false, bool tailColumns = false, bool maskedDepth = false)
 {
     const auto& limits = context->properties.limits;
     constexpr uint32_t depth = 32, padding = 8;
     const uint32_t panelBytes = 2 * side * (depth + padding) * sizeof(uint16_t);
-    return limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128 && context->bf16CompactTile && context->pointDwSubgroupSupported && limits.maxComputeSharedMemorySize >= panelBytes && params.batches == 1 && params.alpha == 1 && params.beta == 0 && params.m % side == 0 && params.n % 16 == 0 && (!params.transb || params.n % side == 0) && params.k % depth == 0 && params.k >= 384 && (params.aOffset | params.bOffset | params.lda | params.ldb) % 8 == 0 && (params.cOffset | params.ldc) % 4 == 0 && params.m / side <= limits.maxComputeWorkGroupCount[0] && (params.n - 1) / side < limits.maxComputeWorkGroupCount[1];
+    if (params.batches > 1 && (!allowBatch || (params.strideA | params.strideB) % 8 || params.strideC % 4 || uint64_t(params.batches) * ((params.n - 1) / side + 1) > limits.maxComputeWorkGroupCount[1])) { return false; }
+    return limits.maxComputeWorkGroupInvocations >= 128 && limits.maxComputeWorkGroupSize[0] >= 128 && context->bf16CompactTile && context->pointDwSubgroupSupported && limits.maxComputeSharedMemorySize >= panelBytes && params.alpha == 1 && params.beta == 0 && params.m % side == 0 && (params.n % 16 == 0 || tailColumns) && (!params.transb || params.n % side == 0) && ((params.k % depth == 0 && params.k >= 384) || maskedDepth) && (params.aOffset | params.bOffset | params.lda | params.ldb) % 8 == 0 && (params.cOffset | params.ldc) % 4 == 0 && params.m / side <= limits.maxComputeWorkGroupCount[0] && (params.n - 1) / side < limits.maxComputeWorkGroupCount[1];
 }
 
 inline constexpr uint32_t bf16PanelDepth = 32;
@@ -46,9 +47,10 @@ inline Bf16GemmPlan makeBf16GemmPlan(ContextHandle context, const GemmParams& pa
             squareParts = 4;
         }
     }
+    if (context->isNvidiaVendor() && context->bf16WorkgroupDepth >= 64 && context->bf16CompactTile && params.batches == 1 && !params.transa && params.transb && params.k >= 1536 && params.k <= 2048 && elements > 131072 && elements <= 196608 && params.m % 64 == 0 && params.n % 64 == 0 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256) { squareParts = 12; }
     // Keep each compact accumulator short. Long reductions need the bounded-depth panels below.
     const bool splitBatch = context->bf16CompactTile && params.batches >= 1 && params.k >= 480 && params.k <= 8192
-        && (params.batches > 1 || params.k <= 2048 || elements <= 16384) && (params.k >= 1024 || params.transa || (params.k % 64 != 0 && params.k < 768))
+        && (params.batches > 1 || params.k <= 2048 || elements <= 16384) && (params.k >= 1024 || params.transa || (context->isNvidiaVendor() && params.batches == 1 && params.transb && params.m <= 32 && params.k >= 768) || (params.k % 64 != 0 && params.k < 768))
         && (params.batches == 1 || uint64_t(params.ldc) * params.n == params.strideC) && elements <= 131072 / params.batches
         && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256;
     // Use a smaller output tile when a 64-wide panel would leave most of the
@@ -56,10 +58,35 @@ inline Bf16GemmPlan makeBf16GemmPlan(ContextHandle context, const GemmParams& pa
     const uint64_t grid = uint64_t((params.m - 1) / 64 + 1) * ((params.n - 1) / 64 + 1) * params.batches;
     const bool shortBatch = params.batches > 1 && grid <= 64 && params.k <= 512;
 
-    Bf16GemmPlan plan{ elements, grid, side, squareParts, narrowGradient, splitBatch };
-    if (supportsBf16Block(context, params, side))
+    // Use the entire batch to size NN panels. Smaller grids need more independent tiles.
+    const uint64_t outputTiles = elements / (128 * 128) * params.batches;
+    const bool denseNn = context->isNvidiaVendor() && !params.transa && !params.transb
+        && (params.m | params.n) % 128 == 0 && params.k >= 512
+        && (params.batches > 1 ? outputTiles >= 24 : (outputTiles >= 96 && outputTiles < 240) || elements >= 16777216);
+    if (denseNn) { side = outputTiles < 224 ? 64 : 128; }
+    // Split aligned gradients when 64x64 output tiles alone underfill the GPU.
+    const bool compactProduct = context->isNvidiaVendor() && params.batches == 1 && params.transa != params.transb
+        && elements >= 36ull * 64 * 64 && elements <= 144ull * 64 * 64 && params.k >= 768
+        && (params.transa || elements >= 64ull * 64 * 64) && params.k <= 2560
+        && (params.m | params.n) % 64 == 0 && params.k % 32 == 0;
+    const bool tailColumns = context->isNvidiaVendor() && params.batches == 1 && !params.transb && params.m % 64 == 0
+        && params.n % 16 && params.n >= 128 && params.n <= 768 && params.k >= 512 && params.k <= 8192
+        && elements >= 131072 && (params.transa || elements <= 327680 || (params.n >= 512 && elements <= 1048576)) && (grid < 320 || params.k >= 4096);
+    const bool shortNt = context->isNvidiaVendor() && !params.transa && params.transb && params.batches == 1
+        && (params.m | params.n) % 64 == 0 && params.k % 32 && params.k >= 192 && params.k < 768 && grid >= 64 && grid <= 160;
+    const bool smallTt = context->isNvidiaVendor() && params.transa && params.transb && params.batches == 1
+        && (params.m | params.n) % 32 == 0 && params.n <= 128 && grid >= 24 && grid <= 64 && params.k >= 1024 && params.k <= 4096;
+    if (smallTt) { side = 32; }
+    if (shortNt) { side = params.k < 256 ? 32 : 64; }
+    const bool largeTn = context->isNvidiaVendor() && params.batches == 1 && params.transa && !params.transb && params.k > 4096 && params.k <= 6144 && (params.m | params.n) % 256 == 0 && params.n >= params.m && grid >= 768 && grid <= 1024;
+    const bool shortNn = context->isNvidiaVendor() && params.batches == 1 && !params.transa && !params.transb
+        && (params.m | params.n) % 128 == 0 && grid >= 128 && grid <= 160 && params.k >= 384 && params.k <= 768;
+    if (shortNn || largeTn || compactProduct || tailColumns) { side = 64; }
+    if (tailColumns && params.transa && params.n >= 512 && params.m % 128 == 0 && grid >= 256 && grid <= 320 && params.k >= 4096) { side = 128; }
+    Bf16GemmPlan plan{ elements, grid, side, squareParts, narrowGradient || shortNn || compactProduct || tailColumns || shortNt || smallTt, splitBatch };
+    if (supportsBf16Block(context, params, side, denseNn, tailColumns, shortNt))
     {
-        plan.routes[plan.count++] = Bf16GemmRoute::Block;
+        plan.routes[plan.count++] = denseNn ? Bf16GemmRoute::DenseBlock : Bf16GemmRoute::Block;
     }
     // Eight subgroups share one 16x16 tile. Larger output grids favor the
     // workgroup kernels, which reuse more inputs across output elements.

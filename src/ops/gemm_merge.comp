@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 #include "shader_constants.h"
-layout(local_size_x = 256) in;
+layout(local_size_x = 256, local_size_x_id = 2) in;
 layout(binding = 0) readonly buffer Partial { float partial[]; };
 layout(binding = 1) buffer MatrixC { float c[]; };
 #ifdef VKDNN_BF16_BIAS
@@ -46,6 +46,10 @@ void main()
     {
         if (index >= count) { return; }
         float sum = partial[VKDNN_INDEX(index)] + partial[VKDNN_INDEX(index + count)];
+        if (planeCount == 8)
+        {
+            for (uint plane = 2; plane < planeCount; ++plane) { sum += partial[VKDNN_INDEX(index + plane * count)]; }
+        }
         if (planeCount == 3) { sum += partial[VKDNN_INDEX(index + 2 * count)]; }
         if (planeCount == 4) { sum += partial[VKDNN_INDEX(index + 2 * count)] + partial[VKDNN_INDEX(index + 3 * count)]; }
         c[VKDNN_INDEX(p.cOffset + index)] = sum;

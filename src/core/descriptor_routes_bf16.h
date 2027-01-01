@@ -30,7 +30,9 @@ inline bool bf16LinearTiles(uint32_t vendor, uint32_t rows, uint32_t cols, uint3
     const bool compactTiles = (elements < 1024 * 1024 && (depth <= 1024 || (depth <= 2048 && elements >= 32768)))
         || (rows >= 128 && cols % 64 && depth >= 32 && depth <= 1024 && depth % 8 == 0);
     const bool splitTiles = depth > 2048 && depth <= 32768 && depth % 32 == 0 && cols % 8 == 0 && elements >= 32768 && elements <= 524288;
-    return fullTiles || compactTiles || splitTiles;
+    const bool longProjection = (rows | cols) % 128 == 0 && depth > 4096 && depth <= 6144 && depth % 32 == 0
+        && elements >= 96ull * 128 * 128 && elements < 128ull * 128 * 128;
+    return fullTiles || compactTiles || splitTiles || longProjection;
 }
 
 template <class FilterEligibility>

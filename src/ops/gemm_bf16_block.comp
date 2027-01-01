@@ -56,48 +56,116 @@ void main()
 {
     const uint columnGroups = (cols + outer - 1) / outer;
     uint part = gl_WorkGroupID.y / columnGroups;
-    uint row = gl_WorkGroupID.x * outer, col = (gl_WorkGroupID.y % columnGroups) * outer;
-    uint first = part * inner;
+    uint x = gl_WorkGroupID.x, y = gl_WorkGroupID.y % columnGroups;
+    // Reuse the same group of A panels across columns of short TN reductions.
+    // A complete stripe keeps the permutation bijective even at the column tail.
+    const uint stripe = 8;
+    if (gl_NumWorkGroups.x % stripe == 0 && transposeA != 0 && transposeB == 0 && outer == 64
+        && partitions == 4 && cols % tile != 0 && reduction <= 1024)
+    {
+        uint index = x + y * gl_NumWorkGroups.x;
+        x = index / (stripe * columnGroups) * stripe + index % stripe;
+        y = index / stripe % columnGroups;
+    }
+    uint row = x * outer, col = y * outer;
+    // Y spans either K partitions or independent batch matrices.
+    uint batch = partitions == 1 ? part : 0;
+    uint first = partitions == 1 ? 0 : part * inner;
+    uint baseA = p.aOffset + batch * p.strideA;
+    uint baseB = p.bOffset + batch * p.strideB;
     const uint stepK = partitions * inner;
-    uint wr = gl_SubgroupID % 2 * warpSide, wc = gl_SubgroupID / 2 * warpSide;
+    // A one-column TN remainder needs only one output fragment per warp.
+    // Broadcast B with a zero stride and clamp the store to the valid column.
+    bool singleColumn = p.n % outer == 1 && transposeA != 0 && transposeB == 0
+        && outer == 64 && partitions == 4 && reduction % stepK == 0;
+    if (singleColumn && col == cols - 1)
+    {
+        uint r = row + gl_SubgroupID * tile;
+        TYPE_C sum = TYPE_C(0.0);
+        for (uint k = first; k < reduction; k += stepK)
+        {
+            [[unroll]] for (uint h = 0; h < inner; h += tile)
+            {
+                TYPE_A l;
+                TYPE_B v;
+                coopMatLoad(l, av, VKDNN_INDEX((baseA + r * pitchA + k + h) / 8), pitchA / 8, rm);
+                coopMatLoad(v, bv, VKDNN_INDEX((baseB + col * pitchB + k + h) / 8), 0u, cm);
+                sum = coopMatMulAdd(l, v, sum);
+            }
+        }
+        tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> dst = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+        dst = setTensorLayoutDimensionNV(dst, cols, p.m);
+        dst = setTensorLayoutStrideNV(dst, pitchC, 1);
+        dst = sliceTensorLayoutNV(dst, col, tile, r, tile);
+        tensorViewNV<2, false, 1, 0> transpose = createTensorViewNV(2, false, 1, 0);
+        coopMatStoreTensorNV(sum, c, VKDNN_INDEX(p.cOffset + part * p.strideC), dst, transpose);
+        return;
+    }
+    // For partial column tiles, assign neighboring warps to adjacent output columns.
+    const bool columnFirst = cols % tile != 0 && reduction <= 1024;
+    uint wr = (columnFirst ? gl_SubgroupID / 2 : gl_SubgroupID % 2) * warpSide;
+    uint wc = (columnFirst ? gl_SubgroupID % 2 : gl_SubgroupID / 2) * warpSide;
     TYPE_C acc[fragments * fragments];
     [[unroll]] for (uint i = 0; i < fragments * fragments; ++i) { acc[i] = TYPE_C(0.0); }
     const uint widthA = transposeA == 0 ? outer : inner;
     const uint widthB = transposeB == 0 ? inner : outer;
     uint lane = gl_LocalInvocationIndex;
+    // For two-way NT splits with a single K remainder, both panels use
+    // (outer + pad) * inner elements. Their unused space holds the two FP32 vectors.
+    const uint stopK = outer != 64 ? reduction : partitions != 2 ? reduction :
+        transposeA != 0 ? reduction : transposeB == 0 ? reduction :
+        reduction % 64 == 1 ? reduction - 1 : reduction;
     uvec4 prefetchedA[vectors], prefetchedB[vectors];
     [[unroll]] for (uint q = 0; q < vectors; q++)
     {
         uint j = (lane + 128 * q) * 8;
         uint ai = (transposeA == 0 ? row + first * pitchA : first + row * pitchA) + j % widthA + j / widthA * pitchA;
         uint bi = (transposeB == 0 ? first + col * pitchB : col + first * pitchB) + j % widthB + j / widthB * pitchB;
-        prefetchedA[q] = av[VKDNN_INDEX((p.aOffset + ai) / 8)];
-        if (cols % outer != 0 && col + j / widthB >= cols) { prefetchedB[q] = uvec4(0); }
+        bool pastK = stopK % inner != 0 && first + j / outer >= stopK;
+        prefetchedA[q] = pastK ? uvec4(0) : av[VKDNN_INDEX((baseA + ai) / 8)];
+        if (pastK || (cols % outer != 0 && !singleColumn && col + j / widthB >= cols)) { prefetchedB[q] = uvec4(0); }
         else
         {
-            prefetchedB[q] = bv[VKDNN_INDEX((p.bOffset + bi) / 8)];
+            prefetchedB[q] = bv[VKDNN_INDEX((baseB + bi) / 8)];
         }
     }
-    for (uint k = first; k < reduction; k += stepK)
+    // Stage the vectors before the first panel barrier to avoid an extra K iteration.
+    const uint edge = (outer + pad) * inner / 8;
+    if (part == 0 && stopK != reduction && lane < 8)
     {
+        uvec4 a = av[VKDNN_INDEX((baseA + stopK * pitchA + row) / 8 + lane)];
+        uvec4 b = bv[VKDNN_INDEX((baseB + stopK * pitchB + col) / 8 + lane)];
+        [[unroll]] for (uint i = 0; i < 2; ++i)
+        {
+            uvec2 l = i == 0 ? a.xy : a.zw;
+            uvec2 r = i == 0 ? b.xy : b.zw;
+            panelA[edge + lane * 2 + i] = uvec4(l.x << 16, l.x & 0xffff0000u, l.y << 16, l.y & 0xffff0000u);
+            panelB[edge + lane * 2 + i] = uvec4(r.x << 16, r.x & 0xffff0000u, r.y << 16, r.y & 0xffff0000u);
+        }
+    }
+    for (uint offset = 0; offset < stopK; offset += stepK)
+    {
+        uint k = offset + first;
+        if (stopK % stepK != 0 && k >= stopK) { break; }
         [[unroll]] for (uint q = 0; q < vectors; q++)
         {
             uint j = (lane + 128 * q) * 8;
             panelA[(j + j / widthA * pad) / 8] = prefetchedA[q];
             panelB[(j + j / widthB * pad) / 8] = prefetchedB[q];
         }
-        if (k + stepK < reduction)
+        if ((stopK % stepK == 0 ? offset : k) + stepK < stopK)
         {
             [[unroll]] for (uint q = 0; q < vectors; q++)
             {
                 uint j = (lane + 128 * q) * 8;
                 uint ai = (transposeA == 0 ? row + (k + stepK) * pitchA : k + stepK + row * pitchA) + j % widthA + j / widthA * pitchA;
                 uint bi = (transposeB == 0 ? k + stepK + col * pitchB : col + (k + stepK) * pitchB) + j % widthB + j / widthB * pitchB;
-                prefetchedA[q] = av[VKDNN_INDEX((p.aOffset + ai) / 8)];
-                if (cols % outer != 0 && col + j / widthB >= cols) { prefetchedB[q] = uvec4(0); }
+                bool pastK = stopK % inner != 0 && k + stepK + j / outer >= stopK;
+                prefetchedA[q] = pastK ? uvec4(0) : av[VKDNN_INDEX((baseA + ai) / 8)];
+                if (pastK || (cols % outer != 0 && !singleColumn && col + j / widthB >= cols)) { prefetchedB[q] = uvec4(0); }
                 else
                 {
-                    prefetchedB[q] = bv[VKDNN_INDEX((p.bOffset + bi) / 8)];
+                    prefetchedB[q] = bv[VKDNN_INDEX((baseB + bi) / 8)];
                 }
             }
         }
@@ -129,7 +197,21 @@ void main()
                 }
             }
         }
-        barrier();
+        if (offset + stepK < stopK) { barrier(); }
+    }
+    if (part == 0 && stopK != reduction)
+    {
+        [[unroll]] for (uint j = 0; j < fragments; j++)
+        {
+            TYPE_C bTail;
+            coopMatLoad(bTail, panelB, edge + (wc + j * tile) / 4, 0u, rm);
+            [[unroll]] for (uint i = 0; i < fragments; i++)
+            {
+                TYPE_C aTail;
+                coopMatLoad(aTail, panelA, edge + (wr + i * tile) / 4, 0u, cm);
+                acc[j * fragments + i] += aTail * bTail;
+            }
+        }
     }
 #ifdef VKDNN_BF16_BIAS
     [[unroll]] for (uint i = 0; i < fragments; i++)
@@ -143,7 +225,16 @@ void main()
     {
         [[unroll]] for (uint i = 0; i < fragments; ++i)
         {
-            if (cols % outer == 0 || col + wc + j * tile < cols) { coopMatStore(acc[j * fragments + i], c, VKDNN_INDEX(p.cOffset + part * p.strideC + row + wr + i * tile + (col + wc + j * tile) * pitchC), pitchC, cm); }
+            if (cols % tile != 0 && col + wc + j * tile < cols && col + wc + (j + 1) * tile > cols)
+            {
+                tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> dst = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+                dst = setTensorLayoutDimensionNV(dst, cols, p.m);
+                dst = setTensorLayoutStrideNV(dst, pitchC, 1);
+                dst = sliceTensorLayoutNV(dst, col + wc + j * tile, tile, row + wr + i * tile, tile);
+                tensorViewNV<2, false, 1, 0> transpose = createTensorViewNV(2, false, 1, 0);
+                coopMatStoreTensorNV(acc[j * fragments + i], c, VKDNN_INDEX(p.cOffset + part * p.strideC), dst, transpose);
+            }
+            else if (cols % outer == 0 || col + wc + j * tile < cols) { coopMatStore(acc[j * fragments + i], c, VKDNN_INDEX(p.cOffset + part * p.strideC + row + wr + i * tile + (col + wc + j * tile) * pitchC), pitchC, cm); }
         }
     }
 }

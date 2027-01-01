@@ -53,6 +53,7 @@ struct Bf16ConvPlan
 
 enum class Bf16GemmRoute
 {
+    DenseBlock,
     Block,
     Warp,
     WideTn,

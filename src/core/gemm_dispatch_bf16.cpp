@@ -10,15 +10,17 @@ vkdnnError_t vkdnn::bf16LinearBuffers(ContextHandle context, vkdnnMemory_t a, vk
     const uint32_t gx = (params.m - 1) / tile + 1, gy = (params.n - 1) / tile + 1;
     if (context->bf16WorkgroupDepth < 64 || (compact && !context->bf16CompactTile) || (params.aOffset | params.bOffset) % 8 || (params.cOffset | biasOffset) % 4 || gy > limits.maxComputeWorkGroupCount[1] || gx > limits.maxComputeWorkGroupCount[0]) { return vkdnnErrorNotSupported; }
     const uint64_t outputSize = uint64_t(params.m) * params.n;
+    const bool splitBias = context->isNvidiaVendor() && params.m % 64 == 0 && params.n >= 128 && params.n <= 512 && outputSize >= 360448 && outputSize <= 524288 && params.k >= 1024 && params.k <= 2048 && supportsBf16Block(context, params, 64, false, true);
     const bool edgeProjection = params.m % 64 && params.k >= 1280 && params.k <= 2048 && params.n >= 96 && outputSize >= 65536 && outputSize <= 262144;
-    if (compact && (params.k > 2048 || edgeProjection))
+    if (compact && (params.k > 2048 || edgeProjection || splitBias))
     {
         // Split the long dot products and apply feature bias only after merging FP32 sums.
         const uint32_t elements = params.m * params.n;
         const uint32_t rows = (params.m - 1) / 64 + 1, columns = (params.n - 1) / 64 + 1;
         uint32_t parts = std::max((params.k - 1) / 2048 + 1, std::min((params.k + 511) / 512, 1 + 511 / (rows * columns)));
         // A square projection with few output tiles needs more parallel K slices.
-        if (edgeProjection) { parts = 8; }
+        if (splitBias) { parts = 504 / (rows * columns); }
+        else if (edgeProjection) { parts = 8; }
         else if (rows * columns <= 32 && params.m >= 128 && params.n >= 128 && params.k <= 8192) { parts = 16; }
         const size_t bytes = size_t(parts) * elements * sizeof(float);
         if (parts < 2 || bytes > limits.maxStorageBufferRange || columns * parts > limits.maxComputeWorkGroupCount[1]
@@ -40,7 +42,16 @@ vkdnnError_t vkdnn::bf16LinearBuffers(ContextHandle context, vkdnnMemory_t a, vk
         partial.cOffset = 0;
         vkdnnMemory_t inputs[] = { a, b, context->convolutionPartial };
         const auto* panel = parts == 16 && context->bf16WorkgroupDepth >= 128 && params.k >= 4096 && rows * columns <= 32 ? gemmBf16WorkgroupDeepKSpirv : gemmBf16WorkgroupWideKSpirv;
-        status = dispatchBuffers(context, inputs, 3, panel, &partial, sizeof(partial), rows, columns * parts, 0, nullptr, 0, parts);
+        if (splitBias)
+        {
+            partial.batches = parts;
+            partial.ldc = params.m;
+            status = dispatchBuffers(context, inputs, 3, gemmBf16Block, &partial, sizeof(partial), rows, columns * parts, 64);
+        }
+        else
+        {
+            status = dispatchBuffers(context, inputs, 3, panel, &partial, sizeof(partial), rows, columns * parts, 0, nullptr, 0, parts);
+        }
         if (status != vkdnnSuccess) { return status; }
         auto merge = params;
         merge.bOffset = biasOffset;
@@ -63,7 +74,11 @@ vkdnnError_t vkdnn::bf16LinearBuffers(ContextHandle context, vkdnnMemory_t a, vk
     };
     const LinearPush push{ params, biasOffset };
     vkdnnMemory_t io[] = { a, b, c, bias };
-    if (supportsBf16Block(context, params) && outputSize >= 240ull * 128 * 128 && params.k >= 1024)
+    if (context->isNvidiaVendor() && outputSize >= 24ull * 128 * 128 && outputSize < 156ull * 128 * 128 && params.k >= 1024 && (params.m | params.n) % 128 == 0 && supportsBf16Block(context, params, 64))
+    {
+        return dispatchBuffers(context, io, 4, gemmBf16BlockBias, &push, sizeof(push), params.m / 64, (params.n - 1) / 64 + 1, 64);
+    }
+    if (supportsBf16Block(context, params) && outputSize >= 240ull * 128 * 128 && (params.k >= 1024 || context->isNvidiaVendor()))
     {
         return dispatchBuffers(context, io, 4, gemmBf16BlockBias, &push, sizeof(push), params.m / 128, (params.n - 1) / 128 + 1, 128);
     }
@@ -89,18 +104,25 @@ std::optional<vkdnnError_t> dispatchBlock(ContextHandle context, vkdnnMemory_t a
     const uint64_t tiles = uint64_t(gx) * gy;
     // The three-fragment panel needs a deeper grid to amortize shared-memory staging.
     const bool direct = side == 96 ? tiles >= 512 : tiles >= 240 && (params.transa || params.transb || elements < 16777216);
-    if (direct)
+    if (direct && !(narrowGradient && !params.transa && !params.transb && params.n % 16))
     {
         vkdnnMemory_t io[] = { a, b, c };
         return dispatchBuffers(context, io, 3, gemmBf16Block, &params, sizeof(params), gx, gy, side);
     }
     const bool longGradient = params.transb && params.k >= 16384 && tiles < 24;
-    const bool splitProjection = side == 128 && tiles >= 24 && tiles < 240 && params.k >= 1536 && (params.transb || (params.transa && params.m <= 16384 && (params.k >= 2048 || tiles >= 128)) || (!params.transa && params.k >= 8192 && tiles >= 96));
-    if (longGradient || splitProjection || (side == 64 && narrowGradient))
+    const bool splitProjection = side == 128 && tiles >= 24 && tiles < 240 && params.k >= 1536 && (params.transb || (params.transa && params.m <= 16384 && (params.k >= 2048 || tiles >= 128)) || (!params.transa && ((params.k >= 8192 && tiles >= 96) || (context->isNvidiaVendor() && params.k >= 4096 && params.k <= 6144 && tiles >= 64 && tiles < 96))));
+    if (longGradient || splitProjection || (side <= 64 && narrowGradient))
     {
         // Budget more parallel groups for smaller accumulators and long NN reductions.
         uint32_t target = 336;
-        if (side != 128) { target = 504; }
+        if (side == 128 && params.n % 16) { target = 360; }
+        else if (params.k % 32 || (!params.transa && !params.transb && params.k <= 768 && params.n % 16 == 0)) { target = 336; }
+        else if (side == 64 && params.n % 16)
+        {
+            // Avoid excessive merge traffic for short reductions with a partial last column tile.
+            target = params.k <= 768 ? 384 : 672;
+        }
+        else if (side != 128) { target = 504; }
         else if (!params.transa && !params.transb) { target = 672; }
         const uint32_t parts = std::max(2u, target / uint32_t(tiles));
         const auto bytes = elements * parts * sizeof(float);
@@ -122,6 +144,19 @@ std::optional<vkdnnError_t> dispatchBlock(ContextHandle context, vkdnnMemory_t a
                 merge.transa = GEMM_MERGE_PITCHED_SUM;
                 merge.transb = parts;
                 vkdnnMemory_t out[] = { context->convolutionPartial, c };
+                // Dense FP32 planes can be summed directly without pitched output indexing.
+                const bool denseTail = parts == 8 && params.transa && !params.transb && params.n % 16 && params.k <= 768;
+                if (context->isNvidiaVendor() && params.ldc == params.m && side == 64 && (denseTail || (parts <= 4 && params.k <= 1024 && tiles >= 128 && tiles <= 160)))
+                {
+                    // Keep the 256-element grid for short two-plane reductions. On NVIDIA
+                    // it benchmarks faster with 384 lanes and the excess groups exit at the bounds check.
+                    constexpr uint32_t wideMerge = 384, gridWidth = 256;
+                    if (parts == 2 && !params.transa && params.n % 64 == 0 && params.k <= 768 && limits.maxComputeWorkGroupInvocations >= wideMerge && limits.maxComputeWorkGroupSize[0] >= wideMerge)
+                    {
+                        return dispatchBuffers(context, out, 2, gemmMergeSpirv, &merge, sizeof(merge), uint32_t((elements + gridWidth - 1) / gridWidth), 1, parts, nullptr, 0, wideMerge);
+                    }
+                    return dispatchBuffers(context, out, 2, gemmMergeSpirv, &merge, sizeof(merge), uint32_t((elements + 255) / 256), 1, parts);
+                }
                 if (parts > 16) { return dispatchBuffers(context, out, 2, gemmMergeSpirv, &merge, sizeof(merge), uint32_t((elements + 31) / 32), 1); }
                 return dispatchBuffers(context, out, 2, gemmMergeSpirv, &merge, sizeof(merge), uint32_t((elements + 255) / 256), 1, 0, nullptr, parts);
             }
@@ -508,6 +543,15 @@ vkdnnError_t vkdnn::bf16GemmBuffers(ContextHandle context, vkdnnMemory_t a, vkdn
     {
         switch (plan.routes[i])
         {
+        case Bf16GemmRoute::DenseBlock:
+        {
+            // The block shader specializes batches as the number of K partitions.
+            // One partition lets each Y slice address an independent matrix.
+            auto product = params;
+            product.batches = 1;
+            vkdnnMemory_t io[] = { a, b, c };
+            return dispatchBuffers(context, io, 3, gemmBf16Block, &product, sizeof(product), params.m / plan.side, params.n / plan.side * params.batches, plan.side);
+        }
         case Bf16GemmRoute::Block:
         {
             if (auto result = dispatchBlock(context, a, b, c, params, plan)) { return *result; }
