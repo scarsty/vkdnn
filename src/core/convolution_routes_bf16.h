@@ -1,0 +1,142 @@
+#pragma once
+#include "compute_internal.h"
+#include "context_internal.h"
+#include <algorithm>
+#include <array>
+
+namespace vkdnn
+{
+// Selection is independent of FP32 candidates. Resource checks run on every dispatch.
+inline Bf16ConvolutionFlags classifyBf16Convolution(const ConvolutionParams& p, uint32_t workgroupDepth, bool subgroupSupported)
+{
+    const bool patch = p.kh > 1 || p.kw > 1;
+    const bool dw = p.op == CONV_OP_FILTER;
+    const bool dx = p.op == CONV_OP_DX;
+    const uint32_t kg = p.k / p.groups;
+    const uint32_t depth = p.fc * p.kh * p.kw;
+    const bool narrowFilter = dw && depth >= 64 && (kg >= 4 || p.kh > 7 || p.kw > 7);
+    const bool sparseGroup = patch && dx && kg <= 8 && (kg < 8 || p.fc < 16) && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1 && p.kh * p.kw <= 49 && (kg <= 4 || p.kh * p.kw <= 9 || p.kh != p.kw);
+    const bool longForward = p.op == CONV_OP_DIRECT && kg >= 2 && depth >= 64 && (kg >= 4 || uint64_t(p.n) * p.oh * p.ow <= 32768);
+    const bool shortPointFilter = dw && p.n == 1 && kg <= 64 && p.fc <= 64 && p.oh * p.ow <= 128;
+    const bool scalar = patch ? (sparseGroup || (kg < 8 && !narrowFilter && !longForward) || depth < 16) : (shortPointFilter || (p.fc <= 4 && kg <= 4));
+    const uint32_t plane = p.oh * p.ow;
+    const uint32_t sites = p.n * plane;
+    // One warp covers 16 channels. For larger filters, transpose once to
+    // make the channel vector contiguous across overlapping image windows.
+    const uint32_t taps = p.kh * p.kw;
+    const uint32_t inputChannels = dx ? kg : p.fc;
+    const uint32_t outputChannels = dx ? p.fc : kg;
+    const uint32_t rowWidth = dx ? p.w : p.ow;
+    constexpr uint32_t largeFilterTapThreshold = 100;
+    constexpr uint32_t wideOutputSiteThreshold = 32768;
+    const bool smallPatch = taps == 9 && std::min(kg, p.fc) <= 16 && std::max(kg, p.fc) <= 32 && (!dx || (p.n >= 8 && plane < 8192 && (kg <= 16 || sites >= 16384)));
+    // A packed row is rounded up to 16 pixels. When the halo or the channel
+    // tail dominates the input, keep the existing gather or panel product.
+    const bool narrowInput = inputChannels <= 32 && outputChannels <= 64 && (taps <= 49 || outputChannels <= 32 || dx);
+    const bool mediumInput = inputChannels <= 48 && (outputChannels <= 32 || outputChannels % 16 == 0)
+        && (dx ? ((p.n >= 8 && (plane >= 256 || outputChannels > 48)) || taps >= largeFilterTapThreshold) : (outputChannels <= 32 && (p.n >= 8 || sites >= wideOutputSiteThreshold) && p.dw == 1));
+    const bool wideInput = !dx && inputChannels <= 64 && outputChannels <= 32 && sites >= 16384 && inputChannels % 16 == 0;
+    const bool packedPatch = !smallPatch && taps >= 9 && rowWidth >= 12 && p.h >= 9 && (narrowInput || mediumInput || wideInput)
+        && (!dx || (p.dh == 1 || kg <= 16 || sites >= 4096)) && (p.n >= 8 || sites >= 4096 || taps >= largeFilterTapThreshold || !dx)
+        && !(dx && taps == 9 && p.fc < kg && kg > 16);
+    const bool subgroupPatch = patch && !dw && !scalar && p.sh == 1 && p.sw == 1 && subgroupSupported && sites >= 1024 && kg >= 16 && p.fc >= 16 && p.fc <= 96 && kg <= 96 && (smallPatch || packedPatch) && p.groups == 1;
+    // Packing amortizes its extra reads when a patch is reused by several
+    // channel tiles, or when a deep filter spans enough reduction panels.
+    const bool vectorPanels = kg >= 32 && sites >= 768 && (sites >= 4096 || depth >= 1024 || (kg >= 96 && sites >= 2048));
+    const bool reusePatches = vectorPanels || (plane % 4 == 0 && kg >= 64 && depth >= 1024 && (sites >= 384 || depth >= 3072)) || kg >= 256 || (kg >= 192 && sites >= 512)
+        || (kg >= 112 && ((sites >= 1024 && depth >= 1024) || (sites >= 512 && depth >= 3072)))
+        || (kg >= 128 && sites >= 768 && p.kh == 3 && p.kw == 3);
+    const bool packForward = p.op == CONV_OP_DIRECT && ((kg >= 128 && (kg >= 384 || depth >= 3072 || (kg >= 192 && sites >= 512) || sites >= 2304 || plane < 16)) || (vectorPanels && (kg > 32 || depth >= 1024) && p.kh * p.kw >= 4 && (depth >= 512 || sites <= 32768 || kg >= 96)));
+    const bool packPoint = !patch && !dx && p.sh == 2 && kg >= 128 && depth >= 128 && sites >= 128 && (dw ? (kg >= 192 || depth >= 192) : (depth >= 192 || plane <= 32));
+    const bool packedProduct = packPoint || (patch && ((dw && reusePatches) || packForward) && (depth >= 512 || (vectorPanels && depth >= 256)) && sites >= 128);
+    // At unit stride each image already stores both pointwise operands as contiguous matrices.
+    const bool directProduct = !patch && dw && p.sh == 1 && p.sw == 1 && kg >= 64 && p.fc >= 64 && (kg >= 96 || p.fc >= 96) && (plane >= 256 || (p.n >= 4 && plane >= 128)) && p.n <= 32;
+    const bool regularGrid = kg % 32 == 0 && p.sh == p.sw;
+    const bool asymmetricGrid = p.sh != p.sw && sites >= 4096;
+    const bool dilatedGrid = p.sh == 1 && p.sw == 1 && (p.dh > 1 || p.dw > 1);
+    // On narrow images, padding channel and spatial tails together wastes most of a tile.
+    const bool wideImage = p.w >= 24 * p.sw && (kg <= 64 || p.fc >= 64);
+    const bool shortRow = kg <= 32 && p.w >= 24 && p.fc >= 24;
+    const bool evenDilation = (p.sh == 2 && !(p.dh % 2)) || (p.sw == 2 && !(p.dw % 2));
+    const bool stridedGrid = (p.sh == 2 || p.sw == 2) && p.fc >= 16 && sites >= 2048 && p.kh * p.kw <= 49
+        && (wideImage || (shortRow && !evenDilation) || (evenDilation && p.w >= 32 && sites >= 8192));
+    const bool fullGrid = (regularGrid || asymmetricGrid || dilatedGrid) && !evenDilation && p.fc % 32 == 0 && p.w >= 24 * p.sw && p.kh * p.kw <= 49;
+    // Repack filters only when enough images reuse the same spatial patch.
+    // Narrow gradient rows leave most lanes idle in a 1x32 tile.
+    const bool compactChannels = kg >= 16 && kg <= 32 && p.fc >= 24;
+    const bool compactDilated = kg > 32 && kg <= 64 && p.fc >= 32 && evenDilation && sites >= 16384;
+    const bool patchDx = patch && dx && !scalar && (compactChannels || compactDilated) && p.sh == 2 && p.sw <= 2 && p.n >= 64 && sites >= 4096 && p.kh * p.kw >= 9 && p.w < 24 * p.sw && plane >= 32;
+    const bool tiledDx = (subgroupPatch && dx) || patchDx || (patch && dx && !scalar && (fullGrid || stridedGrid) && kg >= 16 && kg <= 128 && p.sh <= 2 && p.sw <= 2 && plane >= 64);
+    // Form dY * W as a stack of FP32 patches, then fold overlapping taps into dX.
+    const bool parityFold = p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1;
+    constexpr uint32_t patchLimit = 16u * 1024 * 1024;
+    const uint64_t elements = uint64_t(sites) * depth;
+    const bool splitFold = parityFold && elements > patchLimit && elements <= 4ull * patchLimit && kg >= 32;
+    const bool denseFold = p.kh * p.kw <= 49 && (kg >= 64 || (p.kh * p.kw <= 9 && (kg >= 32 || uint64_t(sites) * depth <= 4u * 1024 * 1024)) || (kg >= 32 && p.sh == 1));
+    bool phases = false;
+    if (patch && dx && !scalar && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1 && p.fc >= 16 && kg >= 8)
+    {
+        const uint64_t phaseDepth = uint64_t(kg) * ((p.kh + 1) / 2) * ((p.kw + 1) / 2);
+        const uint64_t phaseSites = uint64_t((p.h + 1) / 2) * ((p.w + 1) / 2);
+        const uint64_t phaseTiles = uint64_t(p.n) * p.groups * ((p.fc + 31) / 32) * ((phaseSites + 31) / 32);
+        phases = phaseDepth <= 128 || (phaseTiles <= 64 && phaseDepth <= 256);
+    }
+    const bool wideFilter = patch && dw && !scalar && kg >= 64 && depth >= 1024 && p.kh * p.kw >= 12 && uint64_t(p.n) * p.oh * p.ow >= 1024;
+    // Avoid a half-empty second panel on widths divisible by three compact tiles.
+    const bool tripleFilter = wideFilter && workgroupDepth >= 96 && kg % 96 == 0 && kg % 64 != 0;
+    // Reuse each spatial input panel for two output channel tiles.
+    const bool wideForward = patch && p.op == CONV_OP_DIRECT && workgroupDepth >= 64 && kg > 32 && (kg <= 48 || (kg % 64 == 0 && depth >= 768 && sites > 8192)) && depth >= 128 && sites >= 512;
+    const bool tiledForward = (subgroupPatch && !dx) || (patch && p.op == CONV_OP_DIRECT && p.fc % 32 == 0 && p.fc <= 128 && kg >= 8 && kg <= 128 && p.sw == 1 && p.ow >= 24 && sites >= 2048 && (sites >= 4096 || depth >= 1024) && (p.kh * p.kw < 49 || sites >= 16384));
+    uint32_t rowTile = wideFilter || wideForward ? 64 : 32;
+    if (tripleFilter) { rowTile = 96; }
+    const bool product = !subgroupPatch && workgroupDepth >= 64 && p.groups == 1 && (packedProduct || directProduct);
+    const bool fold = !subgroupPatch && !(tiledDx && (p.sh == 2 || p.sw == 2 || plane >= 8192)) && patch && dx && p.groups == 1 && kg >= 16 && p.fc >= 8 && plane >= 32
+        && (splitFold || (elements <= patchLimit && (denseFold || (parityFold && (plane >= 96 || p.n <= 32)))));
+    return { patch, dw, dx, kg, depth, sparseGroup, scalar, plane, sites, taps, inputChannels, outputChannels, rowWidth, packedPatch, subgroupPatch, packedProduct, directProduct, patchDx, tiledDx, parityFold, patchLimit, phases, wideFilter, tripleFilter, wideForward, tiledForward, rowTile, product, fold };
+}
+
+inline bool supportsBf16Direct(const ConvolutionParams& p, const Bf16ConvolutionFlags& flags)
+{
+    if (flags.patch && flags.dx && !flags.scalar && !flags.phases && !flags.tiledDx)
+    {
+        // Strided dX creates a sparse panel. Keep the gather kernel for sparse or underfilled tiles.
+        const uint64_t reduction = uint64_t(flags.kg) * p.kh * p.kw;
+        const bool dilated = p.dh != 1 || p.dw != 1;
+        const bool wideSpatial = uint64_t(p.h) * p.w >= 1024;
+        const bool narrowChannels = p.fc >= 8 && p.fc <= 32 && flags.kg >= 8 && flags.kg <= 16 && (reduction <= 512 || (flags.kg < 16 && reduction <= 1024));
+        const bool fullChannels = p.fc >= 16 && flags.kg >= 16 && (reduction <= 512 || (dilated && wideSpatial && reduction <= 1024));
+        if (p.sh != 1 || p.sw != 1 || !(narrowChannels || fullChannels)) { return false; }
+    }
+    if (flags.patch && flags.dx && flags.scalar && !flags.sparseGroup && flags.kg > 4) { return false; }
+    if (flags.patch && flags.scalar)
+    {
+        const uint64_t scalarTaps = p.kh * p.kw;
+        if (flags.dw && uint64_t(p.n) * p.oh * p.ow > 8192 && !(flags.kg == 1 && scalarTaps <= 16)) { return false; }
+        if (p.op == CONV_OP_DIRECT && p.fc * scalarTaps > 64) { return false; }
+        if (p.op == CONV_OP_DX && !flags.sparseGroup && !(flags.kg <= 2 && p.sh <= 2 && p.sw <= 2 && scalarTaps <= 9) && uint64_t(p.count) * (p.k / p.groups) * scalarTaps > 1024 * 1024) { return false; }
+    }
+    return true;
+}
+
+inline Bf16ConvPlan makeBf16ConvPlan(const ConvolutionParams& p, uint32_t workgroupDepth, bool subgroupSupported)
+{
+    Bf16ConvPlan plan{ classifyBf16Convolution(p, workgroupDepth, subgroupSupported) };
+    if (plan.flags.product) { plan.routes[plan.count++] = Bf16ConvRoute::Product; }
+    if (plan.flags.fold) { plan.routes[plan.count++] = Bf16ConvRoute::Fold; }
+    if (supportsBf16Direct(p, plan.flags)) { plan.routes[plan.count++] = Bf16ConvRoute::Direct; }
+    return plan;
+}
+
+// Only immutable classification is cached. Buffer alignment, scratch limits and dispatch errors are per call.
+inline Bf16ConvPlan bf16ConvPlan(ContextHandle context, const ConvolutionParams& p)
+{
+    const auto depth = context->bf16WorkgroupDepth;
+    const bool subgroup = context->pointDwSubgroupSupported;
+    return context->bf16ConvRoutes.lookup({ p.count, p.dh, p.dw, p.fc, p.groups, p.h, p.k, p.kh, p.kw, p.n, p.oh, p.op,
+                                              p.ow, p.sh, p.sw, p.w, depth, uint32_t(subgroup) },
+        [&]
+        {
+            return makeBf16ConvPlan(p, depth, subgroup);
+        });
+}
+}    // namespace vkdnn

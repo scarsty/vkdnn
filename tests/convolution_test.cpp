@@ -242,6 +242,10 @@ int main()
     // Dense stride-two patch folds: aligned GEMM, channel tails, clipped
     // borders, direct projection with a short final K block and RGB input.
     checkTiles(64, 64, 11, 15, 5, 5, 2, 0, 0);
+    // AMD dX mapping neighbors for the large stride-two 30440 geometry.
+    checkTiles(16, 32, 64, 47, 11, 11, 2, 5, 5);
+    checkTiles(16, 32, 64, 48, 11, 11, 2, 5, 5);
+    checkTiles(16, 32, 64, 49, 11, 11, 2, 5, 5);
     checkTiles(64, 64, 11, 13, 3, 3, 2, 0, 0, 1, 1, 0, 0, 0.f);
     checkTiles(17, 35, 23, 25, 5, 5, 2, 2, 2);
     // Rectangular folds shift the lattice independently on odd-padded axes.

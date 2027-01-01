@@ -341,7 +341,58 @@ if(VKDNN_BUILD_STATIC)
 else()
     set(VKDNN_LIBRARY_TYPE SHARED)
 endif()
-add_library(vkdnn ${VKDNN_LIBRARY_TYPE} src/core/vkdnn.cpp src/core/runtime.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${CONVOLUTION_STRIDE2_PROTO_SPV}" "${CONVOLUTION_STRIDE2_PROTO_INDEX64_SPV}" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "${CONVOLUTION_STRIDE2_DENSE_SPV}" "${CONVOLUTION_STRIDE2_DENSE_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_DENSE_SHORT_SPV}" "${CONVOLUTION_STRIDE2_DENSE_SHORT_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_WINOGRAD_SPV}" "${CONVOLUTION_STRIDE2_WINOGRAD_INDEX64_SPV}" "" "" "" "" "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PACKED_SPV}" "${CONVOLUTION_DX_STRIDE2_PACKED_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_INDEX64_SPV}" "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_SPV}" "${CONVOLUTION_DW_DEPTHWISE3_SPV}" "${CONVOLUTION_FORWARD_GROUP4_SPV}" "${CONVOLUTION_DX_WIDE_WINDOW_SPV}" "${CONVOLUTION_DX_WIDE_WINDOW_INDEX64_SPV}" "${CONVOLUTION_HORIZONTAL_ROW_SPV}" "${CONVOLUTION_SHALLOW_PATCH_SPV}" "${CONVOLUTION_GROUP_PAIR_SPV}" "${CONVOLUTION_GROUP_PATCH_SPV}" "${CONVOLUTION_SLIDING_ROWS_SPV}" "${CONVOLUTION_NARROW_WINOGRAD_SPV}" "${CONVOLUTION_HORIZONTAL_VECTOR_SPV}" "${CONVOLUTION_BATCH_PAIR_SPV}" "${CONVOLUTION_SHALLOW_PAIR_SPV}" "${CONVOLUTION_DX_PHASE_PAIR_SPV}" "${CONVOLUTION_DX_PHASE_QUAD_SPV}" "${CONVOLUTION_DX_NARROW_PAIR_SPV}" "${CONVOLUTION_FORWARD_WINDOW_SPV}" "${CONVOLUTION_DW_HORIZONTAL_STRIP_SPV}" "${CONVOLUTION_DW_GROUP_PANEL_SPV}" "${CONVOLUTION_DW_PLANE_TILE_SPV}" "${CONVOLUTION_DW_SLIDING_ROWS_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_WIDE_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_WIDE_INDEX64_SPV}" "${CONVOLUTION_DW_STRIPE_SPV}" "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_INDEX64_SPV}" "${CONVOLUTION_DW_DEPTHWISE3_INDEX64_SPV}" "${CONVOLUTION_FORWARD_GROUP4_INDEX64_SPV}" "${CONVOLUTION_HORIZONTAL_ROW_INDEX64_SPV}" "${CONVOLUTION_SHALLOW_PATCH_INDEX64_SPV}" "${CONVOLUTION_GROUP_PAIR_INDEX64_SPV}" "${CONVOLUTION_GROUP_PATCH_INDEX64_SPV}" "${CONVOLUTION_SLIDING_ROWS_INDEX64_SPV}" "${CONVOLUTION_NARROW_WINOGRAD_INDEX64_SPV}" "${CONVOLUTION_HORIZONTAL_VECTOR_INDEX64_SPV}" "${CONVOLUTION_BATCH_PAIR_INDEX64_SPV}" "${CONVOLUTION_SHALLOW_PAIR_INDEX64_SPV}" "${CONVOLUTION_DX_PHASE_PAIR_INDEX64_SPV}" "${CONVOLUTION_DX_PHASE_QUAD_INDEX64_SPV}" "${CONVOLUTION_DX_NARROW_PAIR_INDEX64_SPV}" "${CONVOLUTION_FORWARD_WINDOW_INDEX64_SPV}" "${CONVOLUTION_DW_HORIZONTAL_STRIP_INDEX64_SPV}" "${CONVOLUTION_DW_GROUP_PANEL_INDEX64_SPV}" "${CONVOLUTION_DW_PLANE_TILE_INDEX64_SPV}" "${CONVOLUTION_DW_SLIDING_ROWS_INDEX64_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_INDEX64_SPV}" "${CONVOLUTION_DW_STRIPE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_INDEX64_SPV}" "" "" "" "" "${BACKWARD_SPV}")
+add_library(vkdnn ${VKDNN_LIBRARY_TYPE} src/core/vkdnn.cpp src/core/ctc_backend.cpp src/core/runtime.cpp src/core/convolution_routes_common.cpp src/core/pooling_routes.cpp src/core/pooling_dispatch.cpp src/core/softmax_routes.cpp src/core/softmax_dispatch.cpp src/core/activation_routes.cpp src/core/activation_dispatch.cpp src/core/normalization_routes.cpp src/core/normalization_dispatch.cpp src/core/absmax_backend.cpp
+    src/core/convolution_dispatch_common.cpp
+    src/core/convolution_panels.cpp
+    src/core/convolution_projection.cpp
+    src/core/convolution_panel_routes.cpp
+    src/core/convolution_shader_routes.cpp
+    src/core/convolution_scalar_panel.cpp
+    src/core/convolution_transform_dispatch.cpp
+    src/core/convolution_transform_routes.cpp
+    src/core/convolution_scalar_routes.cpp
+    src/core/convolution_execution.cpp
+    src/core/convolution_candidate_core.cpp
+    src/core/convolution_candidate_panels.cpp
+    src/core/convolution_candidate_patch.cpp
+    src/core/convolution_candidate_gradients.cpp
+    src/core/convolution_candidate_partial.cpp
+    src/core/convolution_candidate_transforms.cpp
+    src/core/convolution_entry.cpp
+    src/core/convolution_verify_routes.cpp
+    src/core/convolution_dispatch_nvidia.cpp
+    src/core/convolution_dispatch_amd.cpp
+    src/core/convolution_dispatch_bf16.cpp
+    src/core/gemm_dispatch_common.cpp
+    src/core/gemm_dispatch_default.cpp
+    src/core/gemm_shader_routes.cpp
+    src/core/gemm_dispatch_nt.cpp
+    src/core/gemm_dispatch_reduction.cpp
+    src/core/gemm_dispatch_batch.cpp
+    src/core/gemm_dispatch_amd.cpp
+    src/core/gemm_dispatch_nvidia.cpp
+    src/core/gemm_dispatch_bf16.cpp
+    src/core/reduction_dispatch_bf16.cpp
+    src/core/linear_dispatch.cpp
+    src/core/linear_routes.cpp
+    src/core/spatial_dispatch.cpp
+    src/core/spatial_routes.cpp
+    src/core/compute_dispatch_bf16.cpp
+    src/core/compute_dispatch.cpp
+    src/core/compute_routes.cpp
+    src/core/basic_training_backend.cpp
+    src/core/indexing_backend.cpp
+    src/core/indexing_routes.cpp
+    src/core/local_attention_backend.cpp
+    src/core/matrix_data_loss_backend.cpp
+    src/core/moe_backend.cpp
+    src/core/roi_align_backend.cpp
+    src/core/routing_embedding_backend.cpp
+    src/core/training_backend.cpp
+    src/core/training_routes.cpp
+    src/core/training_steps_backend.cpp
+    src/core/training_steps_routes.cpp
+    src/core/gemm_routes_common.cpp src/core/gemm_routes_amd.cpp src/core/gemm_routes_nvidia.cpp src/core/convolution_routes_amd.cpp src/core/convolution_routes_nvidia.cpp src/ops/cnn_stubs.cpp src/ops/forward.cpp src/ops/gemm.cpp "${FORWARD_SPV}" "${GEMM_SPV}" "${CONVOLUTION_SPV}" "${CONVOLUTION_TILE_SPV}" "${CONVOLUTION_DW_SPV}" "${CONVOLUTION_STRIDE2_PROTO_SPV}" "${CONVOLUTION_STRIDE2_PROTO_INDEX64_SPV}" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "${CONVOLUTION_STRIDE2_DENSE_SPV}" "${CONVOLUTION_STRIDE2_DENSE_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_DENSE_SHORT_SPV}" "${CONVOLUTION_STRIDE2_DENSE_SHORT_INDEX64_SPV}" "${CONVOLUTION_STRIDE2_WINOGRAD_SPV}" "${CONVOLUTION_STRIDE2_WINOGRAD_INDEX64_SPV}" "" "" "" "" "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_WIDE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PACKED_SPV}" "${CONVOLUTION_DX_STRIDE2_PACKED_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_LONG_INDEX64_SPV}" "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_SPV}" "${CONVOLUTION_DW_DEPTHWISE3_SPV}" "${CONVOLUTION_FORWARD_GROUP4_SPV}" "${CONVOLUTION_DX_WIDE_WINDOW_SPV}" "${CONVOLUTION_DX_WIDE_WINDOW_INDEX64_SPV}" "${CONVOLUTION_HORIZONTAL_ROW_SPV}" "${CONVOLUTION_SHALLOW_PATCH_SPV}" "${CONVOLUTION_GROUP_PAIR_SPV}" "${CONVOLUTION_GROUP_PATCH_SPV}" "${CONVOLUTION_SLIDING_ROWS_SPV}" "${CONVOLUTION_NARROW_WINOGRAD_SPV}" "${CONVOLUTION_HORIZONTAL_VECTOR_SPV}" "${CONVOLUTION_BATCH_PAIR_SPV}" "${CONVOLUTION_SHALLOW_PAIR_SPV}" "${CONVOLUTION_DX_PHASE_PAIR_SPV}" "${CONVOLUTION_DX_PHASE_QUAD_SPV}" "${CONVOLUTION_DX_NARROW_PAIR_SPV}" "${CONVOLUTION_FORWARD_WINDOW_SPV}" "${CONVOLUTION_DW_HORIZONTAL_STRIP_SPV}" "${CONVOLUTION_DW_GROUP_PANEL_SPV}" "${CONVOLUTION_DW_PLANE_TILE_SPV}" "${CONVOLUTION_DW_SLIDING_ROWS_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_WIDE_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_WIDE_INDEX64_SPV}" "${CONVOLUTION_DW_STRIPE_SPV}" "${CONVOLUTION_DW_STRIDE2_DEPTHWISE_INDEX64_SPV}" "${CONVOLUTION_DW_DEPTHWISE3_INDEX64_SPV}" "${CONVOLUTION_FORWARD_GROUP4_INDEX64_SPV}" "${CONVOLUTION_HORIZONTAL_ROW_INDEX64_SPV}" "${CONVOLUTION_SHALLOW_PATCH_INDEX64_SPV}" "${CONVOLUTION_GROUP_PAIR_INDEX64_SPV}" "${CONVOLUTION_GROUP_PATCH_INDEX64_SPV}" "${CONVOLUTION_SLIDING_ROWS_INDEX64_SPV}" "${CONVOLUTION_NARROW_WINOGRAD_INDEX64_SPV}" "${CONVOLUTION_HORIZONTAL_VECTOR_INDEX64_SPV}" "${CONVOLUTION_BATCH_PAIR_INDEX64_SPV}" "${CONVOLUTION_SHALLOW_PAIR_INDEX64_SPV}" "${CONVOLUTION_DX_PHASE_PAIR_INDEX64_SPV}" "${CONVOLUTION_DX_PHASE_QUAD_INDEX64_SPV}" "${CONVOLUTION_DX_NARROW_PAIR_INDEX64_SPV}" "${CONVOLUTION_FORWARD_WINDOW_INDEX64_SPV}" "${CONVOLUTION_DW_HORIZONTAL_STRIP_INDEX64_SPV}" "${CONVOLUTION_DW_GROUP_PANEL_INDEX64_SPV}" "${CONVOLUTION_DW_PLANE_TILE_INDEX64_SPV}" "${CONVOLUTION_DW_SLIDING_ROWS_INDEX64_SPV}" "${CONVOLUTION_DW_WAVE_ROWS_INDEX64_SPV}" "${CONVOLUTION_DW_STRIPE_INDEX64_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_SPV}" "${CONVOLUTION_DX_STRIDE2_PHASE_INDEX64_SPV}" "" "" "" "" "${BACKWARD_SPV}")
 set(RMS_BACKWARD_DX_SPV "${CMAKE_CURRENT_BINARY_DIR}/generated/rms_backward_dx_spv.inc")
 vkdnn_shader("${RMS_BACKWARD_DX_SPV}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.2 -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/rms_backward_dx.comp" -o "${RMS_BACKWARD_DX_SPV}"
@@ -892,8 +943,18 @@ install(FILES include/vkdnn/vkdnn.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vkd
 # Localized MSVC include scanning may miss the generated SPIR-V headers.
 # Each shader rule emits the normal and wide-index headers together.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
-    get_target_property(shader_headers vkdnn SOURCES)
-    list(FILTER shader_headers INCLUDE REGEX "_spv[.]inc$")
-    list(FILTER shader_headers EXCLUDE REGEX "_index64_spv[.]inc$")
-    set_property(SOURCE src/core/vkdnn.cpp APPEND PROPERTY OBJECT_DEPENDS "${shader_headers}")
+    get_target_property(vkdnn_sources vkdnn SOURCES)
+    foreach(source IN LISTS vkdnn_sources)
+        if(NOT source MATCHES "[.]cpp$")
+            continue()
+        endif()
+        get_filename_component(source_path "${source}" ABSOLUTE)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_path}")
+        file(STRINGS "${source_path}" shader_includes REGEX "^ *#include .*_spv[.]inc")
+        foreach(line IN LISTS shader_includes)
+            string(REGEX MATCH "[A-Za-z0-9_]+_spv[.]inc" header "${line}")
+            set_property(SOURCE "${source}" APPEND PROPERTY OBJECT_DEPENDS
+                "${CMAKE_CURRENT_BINARY_DIR}/generated/${header}")
+        endforeach()
+    endforeach()
 endif()

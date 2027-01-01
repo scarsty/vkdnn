@@ -414,6 +414,59 @@ static void basicTrainingBf16(vkdnnHandle_t h)
     REQUIRE(vkdnnRmsPropUpdateBFloat16(h, n, x.bf(), y.fp(), grad.bf(), 0.75f, 0) != VKDNN_STATUS_SUCCESS);
 }
 
+static void moeReductionsBf16(vkdnnHandle_t h)
+{
+    constexpr int tokens = 5, experts = 64, width = 67, slots = tokens * experts;
+    Buffer logits(slots, true, 0), ids(slots, false, 0), weights(slots, true, -1), grad(slots, true, 1), dx(slots, true, 2);
+    std::vector<int32_t> indices(slots);
+    for (int i = 0; i < slots; ++i) { indices[i] = i % experts; }
+    RT(vkMemcpy(ids.data, indices.data(), ids.bytes(), vkdnnMemcpyHostToDevice));
+    const auto* map = static_cast<const int32_t*>(ids.data);
+    OK(vkdnnMoeGateForwardBFloat16(h, tokens, experts, experts, logits.bf(), map, weights.bf()));
+    weights.check(1.0f / experts);
+    OK(vkdnnMoeGateBackwardBFloat16(h, tokens, experts, experts, weights.bf(), map, grad.bf(), dx.bf(), 0.5f));
+    dx.check(1);
+    Buffer x(slots * width, true, 1), dy(tokens * width, true, 1), expertGrad(slots * width, true, 0), dw(slots, true, -1);
+    OK(vkdnnMoeCombineBackwardBFloat16(h, tokens, experts, width, x.bf(), weights.bf(), dy.bf(), expertGrad.bf(), dw.bf(), nullptr, 0));
+    expertGrad.check(1.0f / experts);
+    dw.check(width);
+    Buffer offsets(experts + 1, false, 0), scratch(tokens, false, 0), loss(1, false, 0);
+    for (int i = 0; i <= experts; ++i) { indices[i] = i * tokens; }
+    RT(vkMemcpy(offsets.data, indices.data(), offsets.bytes(), vkdnnMemcpyHostToDevice));
+    OK(vkdnnMoeBalanceLossBFloat16(h, tokens, experts, experts, logits.bf(), static_cast<const int32_t*>(offsets.data), 1, scratch.fp(), loss.fp(), dx.bf(), 0));
+    loss.check(1);
+    dx.check(0);
+}
+
+static void reductionRowsBf16(vkdnnHandle_t handle)
+{
+    constexpr int outer = 131, width = 67;
+    for (int inner : { 1, 3 })
+    {
+        const int rows = outer * inner;
+        Buffer input(rows * width, true, 0), output(rows + 2, true, -1);
+        std::vector<uint16_t> values(input.size);
+        std::vector<uint16_t> expected(output.size, Buffer::encode(-1));
+        for (int row = 0; row < rows; ++row)
+        {
+            int sum = 0;
+            for (int j = 0; j < width; ++j)
+            {
+                const int value = (row + j) % 11 - 5;
+                values[(row / inner * width + j) * inner + row % inner] = Buffer::encode(float(value));
+                sum += value;
+            }
+            expected[row + 1] = Buffer::encode(float(sum));
+        }
+        RT(vkMemcpy(input.data, values.data(), input.bytes(), vkdnnMemcpyHostToDevice));
+        OK(vkdnnReduceAxisBFloat16(handle, VKDNN_REDUCE_TENSOR_ADD, outer, width, inner, input.bf(), output.bf() + 1));
+        RT(vkDeviceSynchronize());
+        std::vector<uint16_t> actual(output.size);
+        RT(vkMemcpy(actual.data(), output.data, output.bytes(), vkdnnMemcpyDeviceToHost));
+        REQUIRE(actual == expected);
+    }
+}
+
 static void networkBf16(vkdnnHandle_t h)
 {
     Buffer x(8, true, 1), dx(8, true, 2), y(32, true, 0), dy(32, true, 1);
@@ -504,6 +557,8 @@ int main()
     vkdnnStream_t stream;
     RT(vkStreamCreate(&stream));
     OK(vkdnnSetStream(handle, stream));
+    moeReductionsBf16(handle);
+    reductionRowsBf16(handle);
     convolution(handle, true, 1);
     OK(vkdnnSetStream(handle, nullptr));
     RT(vkStreamDestroy(stream));

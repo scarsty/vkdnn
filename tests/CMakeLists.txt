@@ -88,6 +88,12 @@ target_compile_features(vkdnn_cnn_forward_test PRIVATE cxx_std_17)
 add_test(NAME vkdnn.cnn_forward COMMAND vkdnn_cnn_forward_test)
 set_tests_properties(vkdnn.cnn_forward PROPERTIES SKIP_RETURN_CODE 77)
 
+add_executable(vkdnn_bf16_route_cache_test bf16_route_cache_test.cpp)
+target_include_directories(vkdnn_bf16_route_cache_test PRIVATE ../src/core ../include)
+target_link_libraries(vkdnn_bf16_route_cache_test PRIVATE Vulkan::Vulkan)
+target_compile_features(vkdnn_bf16_route_cache_test PRIVATE cxx_std_17)
+add_test(NAME vkdnn.bf16_route_cache COMMAND vkdnn_bf16_route_cache_test)
+
 add_executable(vkdnn_bf16_training_test bf16_training_test.cpp)
 target_link_libraries(vkdnn_bf16_training_test PRIVATE vkdnn)
 target_compile_features(vkdnn_bf16_training_test PRIVATE cxx_std_17)
@@ -142,3 +148,19 @@ if(WIN32)
     )
     set_target_properties(vkdnn_cnn_backward_test vkdnn_convolution_bias_chunk_test vkdnn_reverse_pool_backward_test vkdnn_rms_backward_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
+
+add_executable(vkdnn_route_measurement_test route_measurement_test.cpp)
+target_include_directories(vkdnn_route_measurement_test PRIVATE ../src/core ../include)
+target_link_libraries(vkdnn_route_measurement_test PRIVATE Vulkan::Vulkan)
+target_compile_features(vkdnn_route_measurement_test PRIVATE cxx_std_17)
+add_test(NAME vkdnn.route_measurement COMMAND vkdnn_route_measurement_test)
+
+add_executable(vkdnn_convolution_candidates_test convolution_candidates_test.cpp
+    ../src/core/convolution_verify_routes.cpp
+    ../src/core/convolution_routes_common.cpp
+    ../src/core/convolution_routes_amd.cpp
+    ../src/core/convolution_routes_nvidia.cpp)
+target_include_directories(vkdnn_convolution_candidates_test PRIVATE ../src/core ../include)
+target_link_libraries(vkdnn_convolution_candidates_test PRIVATE Vulkan::Vulkan)
+target_compile_features(vkdnn_convolution_candidates_test PRIVATE cxx_std_17)
+add_test(NAME vkdnn.convolution_candidates COMMAND vkdnn_convolution_candidates_test)

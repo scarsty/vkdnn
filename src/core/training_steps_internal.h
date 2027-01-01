@@ -96,7 +96,7 @@ struct StepBuffers
     uint32_t count[10];
     uint32_t windowHint = 0;
 };
-vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool directBf16 = false);
+vkdnnError_t runSteps(int device, StepParams p, const StepBuffers& data, bool directBf16 = false, vkdnn::RouteAttempt* attempt = nullptr);
 vkdnnError_t dispatchShortAttentionBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p);
 vkdnnError_t dispatchExpertBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p);
 vkdnnError_t dispatchMoeBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups);

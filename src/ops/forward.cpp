@@ -1,4 +1,5 @@
 #include "../core/convolution_routes.h"
+#include "../core/descriptor_routes_bf16.h"
 #include "../core/matrix_data_loss_internal.h"
 #include "../core/training_steps_internal.h"
 #include "vkdnn/vkdnn.h"
@@ -196,13 +197,6 @@ vkdnnError_t tensorCompute(vkdnnHandle_t handle, vkdnnDataType_t type, TensorInp
     return runtimeConvertData(handle->device, count, buffers[3].data, VKDNN_DATA_FLOAT, output, type);
 }
 
-template <class Params>
-bool isSpatialMean(const Params& p)
-{
-    return p.mode != VKDNN_POOLING_MAX && p.nan == VKDNN_NOT_PROPAGATE_NAN && !p.ph && !p.pw
-        && p.kh == p.h && p.kw == p.w && p.alpha == 1 && p.beta == 0;
-}
-
 vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescriptor_t xd, const void* x,
     const void* beta, vkdnnTensorDescriptor_t yd, void* y, ComputeParams p, bool allowExactInPlace = false)
 {
@@ -242,13 +236,14 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
     size_t xBytes = size_t(xd->count) * 4;
     if (p.op == COMPUTE_SET_TENSOR) { xBytes = 0; }
     if ((p.op == COMPUTE_ACTIVATION_FORWARD || p.op == COMPUTE_ELEMENTWISE) && p.alpha == 0) { xBytes = 0; }
-    if (xd->type == VKDNN_DATA_BFLOAT16 && p.op == COMPUTE_POOLING_FORWARD && isSpatialMean(p))
+    const auto bf16 = xd->type == VKDNN_DATA_BFLOAT16 ? vkdnn::planBf16Forward(handle->vendorId, p, x, y) : vkdnn::Bf16ForwardPlan{};
+    if (bf16.spatialMean)
     {
-        const auto result = runtimeBf16SpatialMean(handle->device, x, nullptr, y, nullptr, xd->count, p.h * p.w, false);
-        if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
+        vkdnn::RouteAttempt attempt;
+        const auto result = runtimeBf16SpatialMean(handle->device, x, nullptr, y, nullptr, xd->count, p.h * p.w, false, attempt);
+        if (!attempt.canFallback(result)) { return mapStatus(result); }
     }
-    if (xd->type == VKDNN_DATA_BFLOAT16 && p.alpha == 1 && p.beta == 0 && vkdnn::isNvidiaVendor(handle->vendorId)
-        && ((p.op == COMPUTE_POOLING_FORWARD && p.nan == VKDNN_NOT_PROPAGATE_NAN) || p.op == COMPUTE_SOFTMAX_FORWARD || p.op == COMPUTE_SOFTMAX_LOG_FORWARD))
+    if (bf16.reduction)
     {
         ConvolutionParams q{};
         q.op = p.op == COMPUTE_POOLING_FORWARD ? CONV_OP_POOL : CONV_OP_SOFTMAX_BACKWARD;
@@ -267,13 +262,11 @@ vkdnnStatus_t execute(vkdnnHandle_t handle, const void* alpha, vkdnnTensorDescri
         q.pw = p.pw;
         q.mode = p.mode;
         q.nan = p.nan;
-        const auto result = runtimeBf16Reduction(handle->device, x, nullptr, y, nullptr, q, false);
-        if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
+        vkdnn::RouteAttempt attempt;
+        const auto result = runtimeBf16Reduction(handle->device, x, nullptr, y, nullptr, q, false, attempt);
+        if (!attempt.canFallback(result)) { return mapStatus(result); }
     }
-    if (p.op == COMPUTE_ACTIVATION_FORWARD && xd->type == VKDNN_DATA_BFLOAT16
-        && p.mode != VKDNN_ACTIVATION_SIN_STEP && p.alpha == 1 && p.beta == 0 && p.count % 4 == 0
-        && vkdnn::isNvidiaVendor(handle->vendorId)
-        && (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y)) % 8 == 0)
+    if (bf16.activation)
     {
         return mapStatus(runtimeCompute(handle->device, x, xBytes / 2, y, xBytes / 2, p, allowExactInPlace, true));
     }
@@ -391,57 +384,38 @@ vkdnnStatus_t executeConvolutionParams(vkdnnHandle_t handle, vkdnnDataType_t typ
         extraBytes = 0;
     }
     if (q.alpha == 0 && q.op == CONV_OP_DIRECT && q.kh == 5 && q.nan == CONV_ALGO_FORWARD_WINOGRAD) { q.nan = CONV_ALGO_DIRECT; }
-    if (type == VKDNN_DATA_BFLOAT16 && q.op == CONV_OP_BIAS && q.oh == 1 && q.ow == 1 && q.alpha == 1 && q.beta == 0 && vkdnn::isNvidiaVendor(handle->vendorId))
+    const auto bf16 = type == VKDNN_DATA_BFLOAT16 ? vkdnn::planBf16Descriptor(handle->vendorId, q, a, b, out, timings != nullptr) : vkdnn::Bf16DescriptorPlan{};
+    if (bf16.bias)
     {
-        const auto status = runtimeBf16Reduction(handle->device, a, nullptr, out, nullptr, q, false);
-        if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
+        vkdnn::RouteAttempt attempt;
+        const auto status = runtimeBf16Reduction(handle->device, a, nullptr, out, nullptr, q, false, attempt);
+        if (!attempt.canFallback(status)) { return mapStatus(status); }
     }
-    if (type == VKDNN_DATA_BFLOAT16 && q.op == CONV_OP_POOL && isSpatialMean(q))
+    if (bf16.spatialMean)
     {
-        const auto result = runtimeBf16SpatialMean(handle->device, a, b, out, extra, q.count, q.h * q.w, true);
-        if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
+        vkdnn::RouteAttempt attempt;
+        const auto result = runtimeBf16SpatialMean(handle->device, a, b, out, extra, q.count, q.h * q.w, true, attempt);
+        if (!attempt.canFallback(result)) { return mapStatus(result); }
     }
-    if (type == VKDNN_DATA_BFLOAT16 && q.op == CONV_OP_SOFTMAX_BACKWARD && q.mode == VKDNN_SOFTMAX_MODE_INSTANCE
-        && q.nan == VKDNN_SOFTMAX_ACCURATE && q.alpha == 1 && q.beta == 0 && q.n % 2 == 0 && q.count / q.n <= 64
-        && vkdnn::isNvidiaVendor(handle->vendorId)
-        && (reinterpret_cast<uintptr_t>(a) | reinterpret_cast<uintptr_t>(b) | reinterpret_cast<uintptr_t>(out)) % 4 == 0)
+    if (bf16.softmaxGradient)
     {
-        const auto result = runtimeBf16SoftmaxGradient(handle->device, a, b, out, q);
-        if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
+        vkdnn::RouteAttempt attempt;
+        const auto result = runtimeBf16SoftmaxGradient(handle->device, a, b, out, q, attempt);
+        if (!attempt.canFallback(result)) { return mapStatus(result); }
     }
-    if (type == VKDNN_DATA_BFLOAT16 && q.alpha == 1 && q.beta == 0 && vkdnn::isNvidiaVendor(handle->vendorId)
-        && ((q.op == CONV_OP_POOL && q.nan == VKDNN_NOT_PROPAGATE_NAN) || q.op == CONV_OP_SOFTMAX_BACKWARD))
+    if (bf16.reduction)
     {
-        const auto result = runtimeBf16Reduction(handle->device, a, b, out, extra, q, true);
-        if (result != vkdnnErrorNotSupported) { return mapStatus(result); }
+        vkdnn::RouteAttempt attempt;
+        const auto result = runtimeBf16Reduction(handle->device, a, b, out, extra, q, true, attempt);
+        if (!attempt.canFallback(result)) { return mapStatus(result); }
     }
-    // Build patches in shared memory for dense contractions. Small groups use direct gathers.
-    const bool implicitForward = q.op == CONV_OP_DIRECT && (q.nan == CONV_ALGO_DIRECT || q.nan == CONV_ALGO_FORWARD_LOCAL);
-    const bool implicitFilter = q.op == CONV_OP_FILTER && q.nan == CONV_ALGO_GATHER;
-    const bool implicitData = q.op == CONV_OP_DX && q.nan == CONV_ALGO_GATHER;
-    if (type == VKDNN_DATA_BFLOAT16 && !timings && q.alpha != 0 && q.groups && q.fc
-        && (implicitFilter || implicitForward || implicitData) && q.mode == VKDNN_CROSS_CORRELATION
-        && (q.kh > 1 || q.kw > 1) && q.kh <= 11 && q.kw <= 11
-        && vkdnn::isNvidiaVendor(handle->vendorId))
+    if (bf16.tensor)
     {
-        auto status = runtimeTensorConvBf16(handle->device, a, ab / 2, b, bb / 2, out, bytes / 2, q);
-        if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
+        vkdnn::RouteAttempt attempt;
+        const auto status = runtimeTensorConvBf16(handle->device, a, ab / 2, b, bb / 2, out, bytes / 2, q, attempt);
+        if (!attempt.canFallback(status)) { return mapStatus(status); }
     }
-    if (type == VKDNN_DATA_BFLOAT16 && !timings && q.alpha != 0 && q.kh == 1 && q.kw == 1 && q.groups && !q.ph && !q.pw && q.sh == q.sw && (q.sh == 1 || q.sh == 2)
-        && vkdnn::isNvidiaVendor(handle->vendorId))
-    {
-        const bool forward = q.op == CONV_OP_DIRECT && (q.nan == CONV_ALGO_DIRECT || q.nan == CONV_ALGO_FORWARD_LOCAL);
-        const bool dx = q.op == CONV_OP_DX && (q.nan == CONV_ALGO_DX_GATHER || q.nan == CONV_ALGO_GATHER);
-        const bool dw = q.op == CONV_OP_FILTER && (q.nan == CONV_ALGO_GATHER || q.nan == CONV_ALGO_POINT_DW_SUBGROUP || q.nan == CONV_ALGO_POINT_BATCH_FILTER);
-        if (forward || dx || dw)
-        {
-            auto status = runtimeTensorConvBf16(handle->device, a, ab / 2, b, bb / 2, out, bytes / 2, q);
-            if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
-        }
-    }
-    if (type == VKDNN_DATA_BFLOAT16 && q.alpha != 0 && q.groups == 1 && q.kh == 1 && q.kw == 1
-        && q.sh == 1 && q.sw == 1 && !q.ph && !q.pw
-        && ((q.op == CONV_OP_DIRECT && q.nan == CONV_ALGO_DIRECT) || (q.op == CONV_OP_DX && (timings || q.nan == CONV_ALGO_DX_GATHER))))
+    if (bf16.pointProduct)
     {
         const bool dx = q.op == CONV_OP_DX;
         GemmParams product{};
@@ -573,58 +547,17 @@ vkdnn::ConvolutionDefaults vkdnn::convolutionDefaults(vkdnnHandle_t handle, vkdn
     // Workspace queries below validate the selected public algorithm. Never dereference unregistered descriptors.
     guarded(handle, [&]
         {
-            if (!isNvidiaVendor(handle->vendorId) || convolutionOutput(convolution, x, filter, y) != VKDNN_STATUS_SUCCESS
-                || x->type != VKDNN_DATA_BFLOAT16 || convolution->mode != VKDNN_CROSS_CORRELATION || convolution->dh != 1 || convolution->dw != 1)
+            if (convolutionOutput(convolution, x, filter, y) != VKDNN_STATUS_SUCCESS
+                || x->type != VKDNN_DATA_BFLOAT16)
             {
                 return VKDNN_STATUS_SUCCESS;
             }
-            if (specializedConvolution(x, filter, convolution))
-            {
-                // Transform setup dominates short channel reductions and small images.
-                const uint64_t sites = uint64_t(y->n) * y->h * y->w;
-                const bool smallChannels = x->c <= 4 || filter->k <= 32;
-                const bool vectorPatches = sites % 4 == 0 && sites >= 4096 && x->c >= 32 && filter->k >= 32
-                    && sites * (9ull * x->c + filter->k) <= 28ull * 1024 * 1024;
-                if (!vectorPatches && !smallChannels && !(sites <= 2048 && x->c <= 128))
+            const auto params = backwardParams(x, filter, convolution, y, uint32_t(ConvolutionOperation::Forward));
+            result = bf16ConvolutionDefaults(handle->vendorId, params, filter->count, specializedConvolution(x, filter, convolution),
+                pointPanelGeometry(filter, convolution), [&](vkdnnConvolutionBwdFilterAlgo_t algorithm)
                 {
-                    result.forward = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
-                }
-                const bool packedFilter = sites >= 768 && x->c >= 64 && filter->k >= 128
-                    && ((sites <= 2048 && (x->c <= 320 || filter->k >= 384)) || (sites <= 4096 && filter->k >= 192 && x->c <= 128));
-                if (!(vectorPatches || smallChannels || packedFilter || (sites <= 2048 && x->c <= 64 && filter->k <= 64)))
-                {
-                    result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED;
-                }
-                const bool shortGradient = sites <= 2048 && x->c >= 16 && x->c <= 128 && filter->k >= 16 && filter->k <= 128;
-                const bool foldGradient = x->c >= 8 && filter->k >= 16 && y->h * y->w >= 32 && sites * x->c <= (16u * 1024 * 1024) / 9;
-                if (!shortGradient && !foldGradient) { result.data = VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED; }
-            }
-            else if (pointPanelGeometry(filter, convolution))
-            {
-                result.data = VKDNN_CONVOLUTION_BWD_DATA_ALGO_0;
-                if (filterAlgorithm(VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP, x, filter, convolution))
-                {
-                    result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP;
-                }
-            }
-            // Short grouped filters have few independent weights. Split long spatial reductions
-            // across workgroups when the filter has too little parallelism for gather.
-            else if (convolution->groups > 1 && uint64_t(y->n) * y->h * y->w >= 8192
-                && ((filter->h == 1 && filter->w == 1 && filter->count <= 512)
-                    || (uint64_t(filter->h) * filter->w == 3 && filter->count <= 288))
-                && filterAlgorithm(VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64, x, filter, convolution))
-            {
-                result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64;
-            }
-            else if (convolution->groups > 1 && filterAlgorithm(VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH, x, filter, convolution))
-            {
-                result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH;
-            }
-            else if (convolution->groups == 1 && convolution->sh == 2 && convolution->sw == 2
-                && filter->h == filter->w && (filter->h == 1 || filter->h == 3))
-            {
-                result.forward = VKDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
-            }
+                    return filterAlgorithm(algorithm, x, filter, convolution);
+                });
             return VKDNN_STATUS_SUCCESS;
         });
     return result;
@@ -659,11 +592,12 @@ vkdnnStatus_t vkdnnGetConvolutionBackwardFilterWorkspaceSize(vkdnnHandle_t handl
             if (s != VKDNN_STATUS_SUCCESS) { return s; }
             if (!bytes) { return VKDNN_STATUS_BAD_PARAM; }
             if (!filterAlgorithm(algo, x, f, p)) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            if (algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH)
+            const bool batch = algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_BATCH;
+            if (batch || (x->type == VKDNN_DATA_FLOAT && algo == VKDNN_CONVOLUTION_BWD_FILTER_ALGO_POINT_DW_SUBGROUP))
             {
                 auto q = backwardParams(x, f, p, y, CONV_OP_FILTER);
                 q.count = f->count;
-                q.nan = CONV_ALGO_POINT_BATCH_FILTER;
+                q.nan = batch ? CONV_ALGO_POINT_BATCH_FILTER : CONV_ALGO_POINT_DW_SUBGROUP;
                 s = mapStatus(runtimeCheckPointPanel(handle->device, q));
                 if (s != VKDNN_STATUS_SUCCESS) { return s; }
             }
@@ -777,35 +711,12 @@ vkdnnStatus_t findConvolution(vkdnnHandle_t handle, vkdnnTensorDescriptor_t x, v
                 operation == ConvolutionOperation::Forward && requested == 1);
             if (status != VKDNN_STATUS_SUCCESS) { return status; }
             if (timings.empty()) { return VKDNN_STATUS_NOT_SUPPORTED; }
-            // AMD's stride-two 3x3 panel is correct for the tested dense
-            // channel range when both channel tiles are at least 16. Keep
-            // the precomputed route for smaller tiles because the panel has
-            // a known tail error there.
-            if (isAmdVendor(handle->vendorId) && operation == ConvolutionOperation::Forward && parameters.kh == 3 && parameters.kw == 3
-                && parameters.sh == 2 && parameters.sw == 2)
+            const auto preference = vkdnn::amdConvolutionFindPreference(parameters, operation, vkdnn::deviceVendorFromId(handle->vendorId));
+            if (preference.enabled)
             {
-                const uint32_t preferred = parameters.k >= 16 ? CONV_ALGO_FORWARD_LOCAL : CONV_ALGO_FORWARD_PANEL_BATCH;
-                auto safe = std::find_if(timings.begin(), timings.end(), [preferred](const auto& item)
+                auto safe = std::find_if(timings.begin(), timings.end(), [algorithm = preference.algorithm](const auto& item)
                     {
-                        return item.first == preferred;
-                    });
-                if (safe != timings.end()) { std::rotate(timings.begin(), safe, safe + 1); }
-            }
-            // On AMD, dense padded 3x3 dX is particularly sensitive to the
-            // first Find result. The pair kernel is numerically identical to
-            // the direct path for this geometry and avoids the scalar packed
-            // route on large planes. Keep the preference narrow so unrelated
-            // dX shapes retain the measured order.
-            if (isAmdVendor(handle->vendorId) && operation == ConvolutionOperation::BackwardData
-                && parameters.groups == 1 && parameters.kh == 3 && parameters.kw == 3
-                && parameters.sh == 1 && parameters.sw == 1 && parameters.ph == 1 && parameters.pw == 1
-                && parameters.dh == 1 && parameters.dw == 1 && parameters.c >= 32 && parameters.c <= 512
-                && parameters.k >= 32 && parameters.k <= 256 && uint64_t(parameters.n) * parameters.h * parameters.w >= 16384)
-            {
-                const uint32_t preferred = CONV_ALGO_FORWARD_PANEL;
-                auto safe = std::find_if(timings.begin(), timings.end(), [preferred](const auto& item)
-                    {
-                        return item.first == preferred;
+                        return item.first == algorithm;
                     });
                 if (safe != timings.end()) { std::rotate(timings.begin(), safe, safe + 1); }
             }
@@ -1173,9 +1084,8 @@ vkdnnStatus_t vkdnnActivationBackward(vkdnnHandle_t handle, vkdnnActivationDescr
             p.nan = a->nan;
             p.activationCoef = a->coef;
             const auto count = p.alpha == 0 ? 0 : xd->count;
-            if (xd->type == VKDNN_DATA_BFLOAT16 && vkdnn::isNvidiaVendor(handle->vendorId)
-                && p.alpha == 1 && p.beta == 0 && count % 4 == 0
-                && (reinterpret_cast<uintptr_t>(x) | reinterpret_cast<uintptr_t>(y) | reinterpret_cast<uintptr_t>(dy) | reinterpret_cast<uintptr_t>(dx)) % 8 == 0)
+            if (xd->type == VKDNN_DATA_BFLOAT16 && p.alpha == 1 && p.beta == 0
+                && vkdnn::bf16PackedBuffers(handle->vendorId, count, x, y, dy, dx))
             {
                 return mapStatus(runtimeActivationBackward(handle->device, x, y, dy, dx, size_t(count) * sizeof(uint16_t), p, true));
             }
@@ -1604,15 +1514,11 @@ vkdnnStatus_t vkdnnLinearForwardBFloat16(vkdnnHandle_t handle, uint32_t rows, ui
             product.k = product.ldb = depth;
             product.alpha = 1;
             product.batches = 1;
-            const uint64_t elements = uint64_t(rows) * cols;
-            const bool fullTiles = cols % 64 == 0 && elements >= 1024 * 1024 && depth >= 128 && depth <= 4096 && depth % 64 == 0;
-            const bool compactTiles = (elements < 1024 * 1024 && (depth <= 1024 || (depth <= 2048 && elements >= 32768)))
-                || (rows >= 128 && cols % 64 && depth >= 32 && depth <= 1024 && depth % 8 == 0);
-            const bool splitTiles = depth > 2048 && depth <= 32768 && depth % 32 == 0 && cols % 8 == 0 && elements >= 32768 && elements <= 524288;
-            if ((fullTiles || compactTiles || splitTiles) && vkdnn::isNvidiaVendor(handle->vendorId))
+            if (vkdnn::bf16LinearTiles(handle->vendorId, rows, cols, depth))
             {
-                status = runtimeBf16Linear(handle->device, weight, input, output, bias, product);
-                if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
+                vkdnn::RouteAttempt attempt;
+                status = runtimeBf16Linear(handle->device, weight, input, output, bias, product, attempt);
+                if (!attempt.canFallback(status)) { return mapStatus(status); }
             }
             status = runtimeBf16Gemm(handle->device, weight, size_t(cols) * depth * sizeof(uint16_t),
                 input, size_t(rows) * depth * sizeof(uint16_t), output, bytes, product, false);
@@ -2187,10 +2093,11 @@ vkdnnStatus_t vkdnnLayerNormForwardStatsBFloat16(vkdnnHandle_t handle, int rows,
             p.rows = rows;
             p.width = width;
             p.epsilon = epsilon;
-            if (width % 32 == 0 && width <= 2048 && vkdnn::isNvidiaVendor(handle->vendorId))
+            if (vkdnn::bf16LayerNormRows(handle->vendorId, p))
             {
-                auto status = runtimeRms(handle->device, p, x, scale, stats, nullptr, y, nullptr, false, true, bias, true, true);
-                if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
+                vkdnn::RouteAttempt attempt;
+                auto status = runtimeRms(handle->device, p, x, scale, stats, nullptr, y, nullptr, false, true, bias, true, true, &attempt);
+                if (!attempt.canFallback(status)) { return mapStatus(status); }
             }
             const size_t count = size_t(rows) * width;
             return mapStatus(tensorCompute(handle, VKDNN_DATA_BFLOAT16, { x, count }, {}, {}, y, count, 0, false,
@@ -2219,10 +2126,11 @@ vkdnnStatus_t vkdnnLayerNormBackwardStatsBFloat16(vkdnnHandle_t handle, int rows
             RmsParams p{};
             p.rows = rows;
             p.width = width;
-            if (width % 32 == 0 && width <= 2048 && vkdnn::isNvidiaVendor(handle->vendorId))
+            if (vkdnn::bf16LayerNormRows(handle->vendorId, p))
             {
-                auto status = runtimeRms(handle->device, p, x, scale, stats, dy, dx, dscale, true, true, dbias, true, true);
-                if (status != vkdnnErrorNotSupported) { return mapStatus(status); }
+                vkdnn::RouteAttempt attempt;
+                auto status = runtimeRms(handle->device, p, x, scale, stats, dy, dx, dscale, true, true, dbias, true, true, &attempt);
+                if (!attempt.canFallback(status)) { return mapStatus(status); }
             }
             const size_t count = size_t(rows) * width;
             return mapStatus(tensorCompute(handle, VKDNN_DATA_BFLOAT16, { x, count }, { dy, count }, {}, dx, count, 0, false,
@@ -2454,8 +2362,9 @@ vkdnnStatus_t vkdnnOpTensor(vkdnnHandle_t handle, vkdnnOpTensorDescriptor_t d,
                 && !equal(b, c) && ap != bp)
             {
                 const vkdnn::StepParams step{ vkdnn::TrainingStep::addBroadcast, c->count, c->h, c->w, c->c };
-                const auto result = vkdnn::runSteps(handle->device, step, { { ap, bp, cp }, { a->count, b->count, c->count } }, true);
-                if (result != vkdnnErrorNotSupported && result != vkdnnErrorInvalidValue) { return mapStatus(result); }
+                vkdnn::RouteAttempt attempt;
+                const auto result = vkdnn::runSteps(handle->device, step, { { ap, bp, cp }, { a->count, b->count, c->count } }, true, &attempt);
+                if (!attempt.canFallback(result) && (attempt.recorded || result != vkdnnErrorInvalidValue)) { return mapStatus(result); }
             }
             const size_t ac = p.gamma == 0 ? 0 : a->count;
             const size_t bc = p.delta == 0 ? 0 : b->count;

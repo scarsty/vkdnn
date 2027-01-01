@@ -8,6 +8,7 @@
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint op = TRAIN_OP_GATE;
 layout(constant_id = 1) const uint slots = 1;
+layout(constant_id = 2) const uint rowsPerGroup = 1;
 layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
 layout(binding = 1, std430) readonly buffer Weights { uint16_t w[]; };
 layout(binding = 1, std430) readonly buffer Indices { int ids[]; };
@@ -39,20 +40,20 @@ void gate(uint row, uint lane)
     if (op == TRAIN_OP_GATE)
     {
         float peak = uintBitsToFloat(0xff800000u);
-        for (uint j = lane; j < slots; j += 32)
+        for (uint j = lane; j < slots; j += gl_SubgroupSize)
         {
             uint id = idAt(first + j);
             if (id < p.dim) { peak = max(peak, inputAt(base + id)); }
         }
         peak = subgroupMax(peak);
         float sum = 0;
-        for (uint j = lane; j < slots; j += 32)
+        for (uint j = lane; j < slots; j += gl_SubgroupSize)
         {
             uint id = idAt(first + j);
             if (id < p.dim) { sum += exp(inputAt(base + id) - peak); }
         }
         sum = subgroupAdd(sum);
-        for (uint j = lane; j < slots; j += 32)
+        for (uint j = lane; j < slots; j += gl_SubgroupSize)
         {
             uint id = idAt(first + j);
             float value = 0;
@@ -62,12 +63,12 @@ void gate(uint row, uint lane)
         return;
     }
     float mean = 0;
-    for (uint j = lane; j < slots; j += 32)
+    for (uint j = lane; j < slots; j += gl_SubgroupSize)
     {
         if (idAt(first + j) < p.dim) { mean += inputAt(first + j) * otherAt(first + j); }
     }
     mean = subgroupAdd(mean);
-    for (uint i = lane; i < p.dim; i += 32)
+    for (uint i = lane; i < p.dim; i += gl_SubgroupSize)
     {
         float result = 0;
         for (uint j = 0; j < slots; ++j)
@@ -81,10 +82,10 @@ void balance(uint row, uint lane)
 {
     uint base = row * slots;
     float peak = uintBitsToFloat(0xff800000u);
-    for (uint i = lane; i < slots; i += 32) { peak = max(peak, inputAt(base + i)); }
+    for (uint i = lane; i < slots; i += gl_SubgroupSize) { peak = max(peak, inputAt(base + i)); }
     peak = subgroupMax(peak);
     float sum = 0, weighted = 0;
-    for (uint i = lane; i < slots; i += 32)
+    for (uint i = lane; i < slots; i += gl_SubgroupSize)
     {
         float value = exp(inputAt(base + i) - peak);
         sum += value;
@@ -94,7 +95,7 @@ void balance(uint row, uint lane)
     float mean = subgroupAdd(weighted) / sum;
     float factor = p.coefficient * float(slots) / (float(p.rows) * float(p.rows) * float(p.dim));
     if (lane == 0) { partial[VKDNN_INDEX(p.co + row)] = mean * factor; }
-    for (uint i = lane; i < slots; i += 32)
+    for (uint i = lane; i < slots; i += gl_SubgroupSize)
     {
         float count = float(idAt(i + 1) - idAt(i));
         writeAt(base + i, factor * (count - mean) * exp(inputAt(base + i) - peak) / sum);
@@ -103,12 +104,14 @@ void balance(uint row, uint lane)
 void main()
 {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    uint row = group * 4 + gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    bool reduction = op == TRAIN_OP_WEIGHT_GRAD || op == TRAIN_OP_GATE || op == TRAIN_OP_GATE_GRAD || op == TRAIN_OP_BALANCE;
+    if (reduction && gl_SubgroupID >= rowsPerGroup) { return; }
+    uint row = group * rowsPerGroup + gl_SubgroupID, lane = gl_SubgroupInvocationID;
     if (op == TRAIN_OP_WEIGHT_GRAD)
     {
         if (row >= p.rows * slots) { return; }
         float sum = 0;
-        for (uint j = lane; j < p.dim; j += 32) { sum += inputAt(row * p.dim + j) * otherAt(row / slots * p.dim + j); }
+        for (uint j = lane; j < p.dim; j += gl_SubgroupSize) { sum += inputAt(row * p.dim + j) * otherAt(row / slots * p.dim + j); }
         sum = subgroupAdd(sum);
         if (lane == 0) { writeAt(row, sum); }
         return;

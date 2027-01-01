@@ -29,7 +29,10 @@ void main()
     uint x = gl_LocalInvocationID.x, y = gl_LocalInvocationID.y;
     uint row = gl_GlobalInvocationID.x, col = (gl_WorkGroupID.y % tiles) * 16 + y;
     uint aBase = p.aOffset + batch * p.strideA, bBase = p.bOffset + batch * p.strideB;
-    float sum = 0.0;
+    // Compensate accumulated tile rounding on long reductions.
+    const bool compensate = p.k >= 4096;
+    precise float sum = 0.0;
+    precise float correction = 0.0;
     for (uint start = 0; start < p.k; start += 16)
     {
         uint ak = start + y, bk = start + x;
@@ -47,7 +50,19 @@ void main()
         tileA[y][x] = av;
         tileB[y][x] = bv;
         barrier();
-        for (uint j = 0; j < 16; ++j) { sum = fma(tileA[j][x], tileB[y][j], sum); }
+        float partial = compensate ? 0.0 : sum;
+        for (uint j = 0; j < 16; ++j) { partial = fma(tileA[j][x], tileB[y][j], partial); }
+        if (compensate)
+        {
+            precise float adjusted = partial - correction;
+            precise float next = sum + adjusted;
+            correction = isinf(next) ? 0.0 : (next - sum) - adjusted;
+            sum = next;
+        }
+        else
+        {
+            sum = partial;
+        }
         barrier();
     }
     if (row < p.m && col < p.n)

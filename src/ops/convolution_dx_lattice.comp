@@ -7,7 +7,7 @@
 layout(local_size_x = 64) in;
 layout(binding = 0, std430) readonly buffer Weight { float weights[]; };
 layout(binding = 1, std430) readonly buffer Gradient { float dy[]; };
-layout(binding = 2, std430) writeonly buffer Output { float dx[]; };
+layout(binding = 2, std430) buffer Output { float dx[]; };
 layout(push_constant) uniform Params
 {
     uint count, c, h, w, k, fc, kh, kw, oh, ow;
@@ -15,7 +15,8 @@ layout(push_constant) uniform Params
     float alpha, beta;
     uint op, n, nan;
     float gamma, delta;
-} p;
+}
+p;
 
 // Each parity of a 16x16 input region needs an 8x8 gradient tile plus a halo.
 // Up to six taps per axis, with filters transposed to make channels contiguous.
@@ -42,7 +43,10 @@ void main()
     uint row = lane % 8, col = (lane / 8 % 2) * 4;
     uint c = lane / 16 * 4;
     precise vec4 sums[4];
-    for (uint j = 0; j < 4; ++j) sums[j] = vec4(0);
+    for (uint j = 0; j < 4; ++j)
+    {
+        sums[j] = vec4(0);
+    }
     for (uint k = g * kg; k < (g + 1) * kg; ++k)
     {
         barrier();
@@ -63,16 +67,24 @@ void main()
         barrier();
         for (uint r = 0; r < rows; ++r)
         {
-            if (top + row + r >= p.oh) continue;
+            if (top + row + r >= p.oh)
+            {
+                continue;
+            }
             [[unroll]] for (uint s = 0; s < 6; ++s)
             {
-                if (s >= cols) continue;
+                if (s >= cols)
+                {
+                    continue;
+                }
                 uint a = (row + r) * 13 + col + s;
-                vec4 v = vec4(tile[a], tile[a+1], tile[a+2], tile[a+3]);
+                vec4 v = vec4(tile[a], tile[a + 1], tile[a + 2], tile[a + 3]);
                 uint b = (r * cols + s) * 16 + c;
-                bvec4 valid = lessThan(left + col + s + uvec4(0,1,2,3), uvec4(p.ow));
+                bvec4 valid = lessThan(left + col + s + uvec4(0, 1, 2, 3), uvec4(p.ow));
                 [[unroll]] for (uint j = 0; j < 4; ++j)
-                    sums[j] = mix(sums[j], fma(v, vec4(coeff[b+j]), sums[j]), valid);
+                {
+                    sums[j] = mix(sums[j], fma(v, vec4(coeff[b + j]), sums[j]), valid);
+                }
             }
         }
     }
@@ -80,12 +92,22 @@ void main()
     for (uint j = 0; j < 4; ++j)
     {
         uint ch = first + c + j;
-        if (ch >= p.fc || y >= p.h) continue;
+        if (ch >= p.fc || y >= p.h)
+        {
+            continue;
+        }
         uint base = p.cOffset + (((n * p.groups + g) * p.fc + ch) * p.h + y) * p.w;
         for (uint i = 0; i < 4; ++i)
         {
             uint xx = x + 2 * (col + i);
-            if (xx < p.w) dx[VKDNN_INDEX(base + xx)] = sums[j][i];
+            if (xx >= p.w)
+            {
+                continue;
+            }
+            // Each parity owns disjoint outputs. Read the old gradient only for beta one.
+            float value = sums[j][i];
+            if (p.beta == 1.0) { value += dx[VKDNN_INDEX(base + xx)]; }
+            dx[VKDNN_INDEX(base + xx)] = value;
         }
     }
 }

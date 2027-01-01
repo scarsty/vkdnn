@@ -1,5 +1,5 @@
+#include "context_internal.h"
 #include "profile_internal.h"
-#include "runtime_internal.h"
 
 #include <cstring>
 #include <limits>
@@ -90,8 +90,9 @@ StreamExec resolveStream(Runtime& state, int device, ContextHandle fallback)
 }
 
 template <typename Prepare, typename Execute>
-vkdnnError_t runOnStream(Prepare&& prepare, Execute&& execute)
+vkdnnError_t runOnStream(Prepare&& prepare, Execute&& execute, RouteAttempt* attempt = nullptr)
 {
+    if (attempt) { attempt->recorded = false; }
     try
     {
         StreamExec exec{};
@@ -102,6 +103,13 @@ vkdnnError_t runOnStream(Prepare&& prepare, Execute&& execute)
             if (status != vkdnnSuccess) { return status; }
         }
         std::lock_guard<std::mutex> streamLock(*exec.mutex);
+        if (attempt)
+        {
+            return attempt->run(exec.context->recordedWork, [&]
+                {
+                    return execute(exec.context);
+                });
+        }
         return execute(exec.context);
     } catch (const std::bad_alloc&) { return vkdnnErrorMemoryAllocation; } catch (const std::length_error&)
     {
@@ -300,7 +308,7 @@ vkdnnError_t runtimeActivationBackward(int device, const void* x, const void* y,
         });
 }
 
-vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra, bool stats, bool bf16)
+vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scale, const void* inverse, const void* dy, void* output, void* auxiliary, bool backward, bool layer, const void* extra, bool stats, bool bf16, vkdnn::RouteAttempt* attempt)
 {
     const auto width = [&](int slot) -> size_t
     {
@@ -371,8 +379,12 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
                         buffers[i] = mems[srcIdx];
                         lp.offset[i] = uint32_t(offsets[srcIdx] / width(srcIdx));
                     }
-                    auto status = layerRows(ctx, buffers, lp, bf16);
-                    if (stats || status != vkdnnErrorNotSupported)
+                    RouteAttempt rows;
+                    auto status = rows.run(ctx->recordedWork, [&]
+                        {
+                            return layerRows(ctx, buffers, lp, bf16);
+                        });
+                    if (stats || !rows.canFallback(status))
                     {
                         return status;
                     }
@@ -407,7 +419,8 @@ vkdnnError_t runtimeRms(int device, RmsParams p, const void* x, const void* scal
             result = dispatch(RMS_MODE_SCALE_UPSTREAM, p.rows, 5, 1, 2, 4);
             if (result != vkdnnSuccess) { return result; }
             return dispatch(RMS_MODE_INPUT_GRADIENT, p.rows, 0, 4, 2, 2);
-        });
+        },
+        attempt);
 }
 
 vkdnnError_t vkdnn::runtimeCtc(int device, const void* const* addresses, const size_t* elements, CtcParams p)
@@ -615,7 +628,7 @@ struct ProductExtra
 
 template <class Params, class Dispatch>
 vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
-    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4, size_t outputElementBytes = 4, size_t extraElementBytes = 4, ProductExtra* binding = nullptr)
+    void* c, size_t cBytes, Params params, Dispatch dispatch, const void* extra = nullptr, size_t extraBytes = 0, bool exactAlias = false, size_t inputElementBytes = 4, size_t outputElementBytes = 4, size_t extraElementBytes = 4, ProductExtra* binding = nullptr, RouteAttempt* attempt = nullptr)
 {
     vkdnnMemory_t mems[3]{};
     return runOnStream(
@@ -661,7 +674,8 @@ vkdnnError_t runtimeProduct(int device, const void* a, size_t aBytes, const void
         [&](ContextHandle ctx)
         {
             return dispatch(ctx, mems[0], mems[1], mems[2], params);
-        });
+        },
+        attempt);
 }
 
 vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
@@ -671,14 +685,14 @@ vkdnnError_t runtimeGemm(int device, const void* a, size_t aBytes, const void* b
     return runtimeProduct(device, a, aBytes, b, bBytes, c, cBytes, params, gemmBuffers);
 }
 
-vkdnnError_t runtimeBf16Linear(int device, const uint16_t* weight, const uint16_t* input, float* output, const float* bias, GemmParams params)
+vkdnnError_t runtimeBf16Linear(int device, const uint16_t* weight, const uint16_t* input, float* output, const float* bias, GemmParams params, vkdnn::RouteAttempt& attempt)
 {
     ProductExtra binding;
     return runtimeProduct(device, weight, size_t(params.m) * params.k * 2, input, size_t(params.n) * params.k * 2, output, size_t(params.m) * params.n * 4, params, [&](auto ctx, auto a, auto b, auto c, const GemmParams& p)
         {
             return bf16LinearBuffers(ctx, a, b, c, binding.memory, p, binding.offset);
         },
-        bias, size_t(params.m) * 4, false, 2, 4, 4, &binding);
+        bias, size_t(params.m) * 4, false, 2, 4, 4, &binding, &attempt);
 }
 vkdnnError_t runtimeBf16Gemm(int device, const void* a, size_t aBytes, const void* b, size_t bBytes,
     void* c, size_t cBytes, GemmParams params, bool narrow)
@@ -762,11 +776,11 @@ vkdnnError_t runtimeCheckPointPanel(int device, const ConvolutionParams& params)
         });
 }
 
-vkdnnError_t runtimeTensorConvBf16(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* out, size_t outBytes, ConvolutionParams p)
+vkdnnError_t runtimeTensorConvBf16(int device, const void* a, size_t aBytes, const void* b, size_t bBytes, void* out, size_t outBytes, ConvolutionParams p, vkdnn::RouteAttempt& attempt)
 {
-    return runtimeProduct(device, a, aBytes, b, bBytes, out, outBytes, p, tensorConvBf16Buffers, nullptr, 0, false, sizeof(uint16_t), sizeof(uint16_t));
+    return runtimeProduct(device, a, aBytes, b, bBytes, out, outBytes, p, tensorConvBf16Buffers, nullptr, 0, false, sizeof(uint16_t), sizeof(uint16_t), 4, nullptr, &attempt);
 }
-vkdnnError_t runtimeBf16Reduction(int device, const void* x, const void* dy, void* out, const void* saved, ConvolutionParams params, bool backward)
+vkdnnError_t runtimeBf16Reduction(int device, const void* x, const void* dy, void* out, const void* saved, ConvolutionParams params, bool backward, vkdnn::RouteAttempt& attempt)
 {
     const bool pooling = params.op == CONV_OP_POOL;
     const size_t full = size_t(params.count) * sizeof(uint16_t) * (params.op == CONV_OP_BIAS ? params.n : 1);
@@ -776,9 +790,9 @@ vkdnnError_t runtimeBf16Reduction(int device, const void* x, const void* dy, voi
         {
             return bf16ReductionBuffers(ctx, input, grad, output, p, backward);
         },
-        saved, backward && pooling ? reduced : 0, params.op == CONV_OP_SOFTMAX_BACKWARD && !backward, 2, 2, 2);
+        saved, backward && pooling ? reduced : 0, params.op == CONV_OP_SOFTMAX_BACKWARD && !backward, 2, 2, 2, nullptr, &attempt);
 }
-vkdnnError_t runtimeBf16SpatialMean(int device, const void* x, const void* dy, void* out, const void* saved, uint32_t count, uint32_t plane, bool backward)
+vkdnnError_t runtimeBf16SpatialMean(int device, const void* x, const void* dy, void* out, const void* saved, uint32_t count, uint32_t plane, bool backward, vkdnn::RouteAttempt& attempt)
 {
     ConvolutionParams params{};
     params.count = count;
@@ -789,14 +803,14 @@ vkdnnError_t runtimeBf16SpatialMean(int device, const void* x, const void* dy, v
         {
             return bf16SpatialMeanBuffers(ctx, input, grad, output, p, backward);
         },
-        saved, backward ? reduced : 0, false, 2, 2, 2);
+        saved, backward ? reduced : 0, false, 2, 2, 2, nullptr, &attempt);
 }
 
-vkdnnError_t runtimeBf16SoftmaxGradient(int device, const void* y, const void* dy, void* dx, ConvolutionParams params)
+vkdnnError_t runtimeBf16SoftmaxGradient(int device, const void* y, const void* dy, void* dx, ConvolutionParams params, vkdnn::RouteAttempt& attempt)
 {
     // Adjacent BF16 pairs occupy one word. runtimeProduct supplies word offsets.
     const size_t bytes = size_t(params.count) * sizeof(uint16_t);
-    return runtimeProduct(device, y, bytes, dy, bytes, dx, bytes, params, bf16SoftmaxGradientBuffers);
+    return runtimeProduct(device, y, bytes, dy, bytes, dx, bytes, params, bf16SoftmaxGradientBuffers, nullptr, 0, false, 4, 4, 4, nullptr, &attempt);
 }
 
 vkdnnError_t runtimeConvolution(int device, const void* x, size_t xBytes, const void* w, size_t wBytes,

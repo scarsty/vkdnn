@@ -15,10 +15,8 @@ vkdnnError_t destroyStreamContext(ContextHandle);
 vkdnnError_t synchronizeContext(ContextHandle);
 vkdnnError_t queryContext(ContextHandle);
 vkdnnError_t setExecutionMode(ContextHandle, vkdnnExecutionMode);
-#ifdef VKDNN_WINDOW_TIMING
 vkdnnError_t windowBegin(ContextHandle);
 vkdnnError_t windowEnd(ContextHandle, double*);
-#endif
 vkdnnError_t allocateMemory(ContextHandle, vkdnnMemory_t*, size_t);
 vkdnnError_t freeMemory(ContextHandle, vkdnnMemory_t);
 vkdnnError_t copyHtoD(ContextHandle, vkdnnMemory_t, size_t, const void*, size_t, bool);

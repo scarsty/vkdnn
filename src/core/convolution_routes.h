@@ -1,33 +1,39 @@
 #pragma once
 #include "compute_internal.h"
+#include "device_vendor.h"
 #include <algorithm>
 #include <vulkan/vulkan.h>
 
 namespace vkdnn
 {
-inline constexpr uint32_t kVendorIdNvidia = 0x10de;
-inline constexpr uint32_t kVendorIdAmd = 0x1002;
-
-enum class DeviceVendor : uint8_t
-{
-    Unknown,
-    Nvidia,
-    Amd,
-    Other
-};
-
-constexpr bool isNvidiaVendor(uint32_t vendorId) { return vendorId == kVendorIdNvidia; }
-constexpr bool isAmdVendor(uint32_t vendorId) { return vendorId == kVendorIdAmd; }
-
-constexpr DeviceVendor deviceVendorFromId(uint32_t vendorId)
-{
-    if (vendorId == kVendorIdNvidia) { return DeviceVendor::Nvidia; }
-    if (vendorId == kVendorIdAmd) { return DeviceVendor::Amd; }
-    return vendorId ? DeviceVendor::Other : DeviceVendor::Unknown;
-}
-
 // These conditions only admit candidates. Allocation, tuning, and dispatch
 // remain in the caller so an unsupported candidate can fall through.
+struct ConvolutionRouteFlags
+{
+    bool amd = false;
+    bool nvidia = false;
+    bool forward = false;
+    bool backwardData = false;
+    bool backwardFilter = false;
+    bool unitStride = false;
+    bool strideTwo = false;
+    bool pointwise = false;
+    bool squareThree = false;
+    bool dense = false;
+    bool grouped = false;
+    bool depthwise = false;
+    bool channelsAligned32 = false;
+    bool panelEligible = false;
+};
+
+struct ConvolutionFindPreference
+{
+    bool enabled = false;
+    uint32_t algorithm = 0;
+};
+
+ConvolutionFindPreference amdConvolutionFindPreference(const ConvolutionParams& params, ConvolutionOperation operation, DeviceVendor vendor);
+
 struct ConvolutionRoutes
 {
     const ConvolutionParams& p;
@@ -51,7 +57,51 @@ struct ConvolutionRoutes
             && (p.nan == uint32_t(CONV_ALGO_DIRECT) || p.nan == uint32_t(CONV_ALGO_GATHER));
     }
     bool dense() const { return panel() && p.groups == 1 && p.fc == p.c && p.dh == 1 && p.dw == 1; }
+    constexpr bool matchesSquare(uint32_t kernel, uint32_t stride, uint32_t padding) const
+    {
+        return p.kh == kernel && p.kw == kernel && p.sh == stride && p.sw == stride
+            && p.ph == padding && p.pw == padding;
+    }
+    ConvolutionRouteFlags classify() const
+    {
+        ConvolutionRouteFlags flags;
+        flags.amd = vendor == DeviceVendor::Amd;
+        flags.nvidia = vendor == DeviceVendor::Nvidia;
+        flags.forward = p.op == uint32_t(ConvolutionOperation::Forward);
+        flags.backwardData = p.op == uint32_t(ConvolutionOperation::BackwardData);
+        flags.backwardFilter = p.op == uint32_t(ConvolutionOperation::BackwardFilter);
+        flags.unitStride = p.sh == 1 && p.sw == 1;
+        flags.strideTwo = p.sh == 2 && p.sw == 2;
+        flags.pointwise = p.kh == 1 && p.kw == 1;
+        flags.squareThree = p.kh == 3 && p.kw == 3;
+        flags.grouped = p.groups > 1;
+        flags.depthwise = p.groups == p.c && p.c == p.k && p.fc == 1;
+        flags.channelsAligned32 = p.c % 32 == 0 && p.k % 32 == 0;
+        flags.panelEligible = panel();
+        flags.dense = flags.panelEligible && !flags.grouped && p.fc == p.c && p.dh == 1 && p.dw == 1;
+        return flags;
+    }
     bool unitStride() const { return p.sh == 1 && p.sw == 1; }
+    bool amdDirectPatchTransform() const
+    {
+        return vendor == DeviceVendor::Amd && p.op != uint32_t(ConvolutionOperation::BackwardData)
+            && p.groups == 1 && p.c >= 32 && p.k >= 32 && matchesSquare(3, 1, 0) && p.dh == 1 && p.dw == 1;
+    }
+    bool nvidiaRectGradient() const
+    {
+        return vendor == DeviceVendor::Nvidia && p.kh != p.kw
+            && p.op == uint32_t(ConvolutionOperation::BackwardData)
+            && p.ph < p.kh && p.pw < p.kw && p.sh <= 2 && p.sw <= 2
+            && p.dh == 1 && p.dw == 1 && p.kh <= 16 && p.kw <= 16
+            && p.fc >= 4 && p.k / p.groups >= 4 && p.n <= 256 && p.c <= 1024 && p.k <= 1024
+            && uint64_t(p.n) * p.groups * ((p.fc + 63) / 64) <= limits.maxComputeWorkGroupCount[1];
+    }
+    bool nvidiaCompactGroupInput() const
+    {
+        return vendor == DeviceVendor::Nvidia && p.op == uint32_t(ConvolutionOperation::BackwardData)
+            && p.w <= 16 && p.fc > 8 && p.fc <= 16 && p.groups > 1
+            && p.k / p.groups >= 20 && p.k / p.groups < 64;
+    }
     bool amdPairedColumns() const
     {
         return vendor == DeviceVendor::Amd
@@ -206,7 +256,7 @@ struct ConvolutionRoutes
         const bool amdInputPanel = vendor == DeviceVendor::Amd && p.groups == 1 && unitStride() && p.n <= 16
             && p.kh >= 2 && p.kw >= 2 && p.kh * p.kw <= 36 && uint64_t(p.h) * p.w <= 1024
             && ((p.kh != p.kw && p.fc >= 64) || (p.k <= 8 && p.kh >= 5));
-        const bool rectGradient = ((vendor == DeviceVendor::Nvidia && p.kh != p.kw) || amdInputPanel)
+        const bool rectGradient = (nvidiaRectGradient() || amdInputPanel)
             && p.op == uint32_t(ConvolutionOperation::BackwardData) && p.ph < p.kh && p.pw < p.kw
             && p.sh <= 2 && p.sw <= 2 && p.dh == 1 && p.dw == 1 && p.kh <= 16 && p.kw <= 16
             && p.fc >= 4 && p.k / p.groups >= 4 && p.n <= 256 && p.c <= 1024 && p.k <= 1024
@@ -292,8 +342,7 @@ struct ConvolutionRoutes
     // spatial positions instead when each group has a small output panel.
     bool compactGroupInput() const
     {
-        return vendor == DeviceVendor::Nvidia && p.op == uint32_t(ConvolutionOperation::BackwardData) && p.w <= 16 && p.fc > 8 && p.fc <= 16
-            && p.groups > 1 && p.k / p.groups >= 20 && p.k / p.groups < 64;
+        return nvidiaCompactGroupInput();
     }
     bool groupInputPanel() const
     {
@@ -352,12 +401,7 @@ struct ConvolutionRoutes
             && workgroup((2880 + 64 * 37) * sizeof(float))
             && (p.c == 3 || p.c % 4 == 0)
             && p.k % 16 == 0
-            && p.kh == 3
-            && p.kw == 3
-            && p.sw == 2
-            && p.sh == 2
-            && p.ph == 1
-            && p.pw == 1
+            && matchesSquare(3, 2, 1)
             && p.h == 2 * p.oh
             && p.w == 2 * p.ow
             && p.ow % 16 == 0;
@@ -462,14 +506,7 @@ struct ConvolutionRoutes
             && p.groups == 1
             && p.c == 3
             && p.k % 64 == 0
-            && p.kh == 7
-            && p.kw == 7
-            && p.dh == 1
-            && p.dw == 1
-            && p.ph == 3
-            && p.pw == 3
-            && p.sh == 2
-            && p.sw == 2;
+            && matchesSquare(7, 2, 3) && p.dh == 1 && p.dw == 1;
     }
     bool rgbCrop() const
     {
@@ -478,15 +515,7 @@ struct ConvolutionRoutes
             && p.h >= 4
             && p.w >= 4
             && p.bOffset % 4 == 0
-            && p.groups == 1
-            && p.kh == 4
-            && p.kw == 4
-            && p.sh == 2
-            && p.sw == 2
-            && p.dh == 1
-            && p.dw == 1
-            && p.ph == 3
-            && p.pw == 3
+            && p.groups == 1 && matchesSquare(4, 2, 3) && p.dh == 1 && p.dw == 1
             && p.c == 3
             && p.fc == 3
             && p.k % 16 == 0;
@@ -547,12 +576,7 @@ struct ConvolutionRoutes
         return dense()
             && p.op != uint32_t(ConvolutionOperation::BackwardFilter)
             && p.c <= 8
-            && p.kw == 4
-            && p.kh == 4
-            && p.sh == 4
-            && p.sw == 4
-            && p.ph == 0
-            && p.pw == 0
+            && matchesSquare(4, 4, 0)
             && p.h == uint64_t(p.oh) * 4
             && p.w == uint64_t(p.ow) * 4
             && (p.aOffset | p.bOffset | p.cOffset) % 4 == 0

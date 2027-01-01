@@ -10,12 +10,16 @@ static vkdnnStatus_t submitStep(vkdnnHandle_t handle, StepParams p, const StepBu
             return mapStatus(runSteps(handle->device, p, data));
         });
 }
-static vkdnnStatus_t submitDirectBf16Step(vkdnnHandle_t handle, StepParams p, const StepBuffers& data)
+static vkdnnStatus_t submitTrackedBf16Step(vkdnnHandle_t handle, StepParams p, const StepBuffers& data, vkdnn::RouteAttempt* attempt)
 {
     return guarded(handle, [&]
         {
-            return mapStatus(runSteps(handle->device, p, data, true));
+            return mapStatus(runSteps(handle->device, p, data, true, attempt));
         });
+}
+static vkdnnStatus_t submitDirectBf16Step(vkdnnHandle_t handle, StepParams p, const StepBuffers& data)
+{
+    return submitTrackedBf16Step(handle, p, data, nullptr);
 }
 // Only explicitly typed operands are staged. Masks, offsets, probabilities,
 // saved statistics, parameter gradients and optimizer state stay full precision.
@@ -110,8 +114,9 @@ static vkdnnStatus_t attentionStep(vkdnnHandle_t handle, vkdnnSdpaShape s, StepB
     {
         if (!backward && s.keys <= 128 && s.depth <= 64 && s.depth % 4 == 0 && (s.keys % 32 || s.depth % 32 || s.queries % 32))
         {
-            auto status = submitDirectBf16Step(handle, p, data);
-            if (status != VKDNN_STATUS_NOT_SUPPORTED) { return status; }
+            vkdnn::RouteAttempt attempt;
+            auto status = submitTrackedBf16Step(handle, p, data, &attempt);
+            if (status != VKDNN_STATUS_NOT_SUPPORTED || attempt.recorded) { return status; }
         }
         if (backward) { return submitBFloat16Step(handle, p, data, { 0, 1, 2, 4 }, { 6, 7, 8 }); }
         return submitBFloat16Step(handle, p, data, { 0, 1, 2 }, { 4 });
@@ -610,8 +615,9 @@ static vkdnnStatus_t expertStep(vkdnnHandle_t h, int rows, int experts, int inpu
     {
         if (!gated && data.address[2] && inputs % 64 == 0 && outputs % 64 == 0)
         {
-            auto result = submitDirectBf16Step(h, p, data);
-            if (result != VKDNN_STATUS_NOT_SUPPORTED) { return result; }
+            vkdnn::RouteAttempt attempt;
+            auto result = submitTrackedBf16Step(h, p, data, &attempt);
+            if (result != VKDNN_STATUS_NOT_SUPPORTED || attempt.recorded) { return result; }
         }
         if (backward) { return submitBFloat16Step(h, p, data, { 0, 1, 3 }, { 6 }); }
         return submitBFloat16Step(h, p, data, { 0, 1 }, { 3 });
