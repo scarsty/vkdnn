@@ -1,3 +1,4 @@
+#include "context_internal.h"
 #include "pooling_routes.h"
 #include <algorithm>
 namespace vkdnn
@@ -105,7 +106,7 @@ vkdnnError_t dispatchPoolingBackward(ContextHandle context, const OperatorDevice
 }
 vkdnnError_t dispatchPoolingBf16(ContextHandle context, uint32_t limit, vkdnnMemory_t* buffers, const ConvolutionParams& p, bool backward)
 {
-    const auto [jobs, gx, gy, pairs, plane, averagePair] = planPoolingBf16(limit, p, backward);
+    const auto [jobs, gx, gy, pairs, plane, averagePair] = planPoolingBf16(limit, p, backward, deviceVendorFromId(context->properties.vendorID));
     if (!gx)
     {
         return vkdnnErrorNotSupported;
@@ -118,7 +119,14 @@ vkdnnError_t dispatchPoolingBf16(ContextHandle context, uint32_t limit, vkdnnMem
         ;
     static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
 
-    uint32_t push[] = { jobs, p.aOffset, p.bOffset, p.cOffset, p.h, p.oh, p.ow, p.ph, p.pw, p.sh, p.sw, p.mode, uint32_t(pairs), uint32_t(plane), uint32_t(averagePair) };
+    const bool wide = context->isNvidiaVendor() && !backward && pairs && p.mode == POOL_MAXIMUM
+        && jobs >= 128 * 1024 && ((p.w | p.aOffset) & 7u) == 0 && p.cOffset % 4 == 0;
+    uint32_t push[] = { jobs, p.aOffset, p.bOffset, p.cOffset, p.h, p.oh, p.ow, p.ph, p.pw, p.sh, p.sw, p.mode, uint32_t(pairs), uint32_t(plane), uint32_t(averagePair), uint32_t(wide) };
+    if (wide)
+    {
+        const uint32_t groups = (jobs - 1) / 512 + 1;
+        return dispatchBuffers(context, buffers, 3, narrow, push, sizeof(push), std::min(groups, limit), (groups - 1) / limit + 1, p.w, nullptr, p.kh, p.kw, false, p.ow);
+    }
     return dispatchBuffers(context, buffers, 3, narrow, push, sizeof(push), gx, gy, p.w, nullptr, p.kh, p.kw, false, backward ? 0 : p.ow);
 }
 

@@ -8,6 +8,7 @@
 layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint width = 32;
 layout(constant_id = 1) const uint stage = LAYER_STAGE_FORWARD;
+layout(constant_id = 2) const uint mergeLanes = 0;
 layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
 layout(binding = 0, std430) readonly buffer PartialInput { vec2 partials[]; };
 layout(binding = 1, std430) readonly buffer Weights { float scale[]; };
@@ -92,6 +93,22 @@ void main()
     }
     if (stage == LAYER_STAGE_MERGE_PARAMETERS)
     {
+        if (mergeLanes == 32)
+        {
+            uint col = gl_WorkGroupID.x * 4 + gl_SubgroupID;
+            vec2 total = vec2(0);
+            for (uint r = gl_SubgroupInvocationID; r < (p.rows + 127) / 128; r += 32)
+            {
+                total += partials[VKDNN_INDEX(r * width + col)];
+            }
+            total = subgroupAdd(total);
+            if (gl_SubgroupInvocationID == 0)
+            {
+                dw[VKDNN_INDEX(p.off[3] + col)] = total.x;
+                bias[VKDNN_INDEX(p.off[6] + col)] = total.y;
+            }
+            return;
+        }
         uint col = gl_GlobalInvocationID.x;
         if (col >= width) { return; }
         vec2 total = vec2(0);

@@ -51,7 +51,9 @@ static vkdnnError_t layerRowsBf16(ContextHandle context, vkdnnMemory_t* buffers,
         if (status != vkdnnSuccess) { return status; }
         io[0] = scratch;
         io[3] = buffers[3];
-        status = dispatchBuffers(context, io, 7, narrow, &p, sizeof(p), (p.width + 127) / 128, 1, p.width, nullptr, LAYER_STAGE_MERGE_PARAMETERS);
+        const bool parallelMerge = context->isNvidiaVendor() && parts >= 128;
+        const uint32_t mergeGroups = parallelMerge ? p.width / 4 : (p.width + 127) / 128;
+        status = dispatchBuffers(context, io, 7, narrow, &p, sizeof(p), mergeGroups, 1, p.width, nullptr, LAYER_STAGE_MERGE_PARAMETERS, parallelMerge ? 32u : 0u);
         if (status != vkdnnSuccess) { return status; }
     }
     return dispatchBuffers(context, buffers, 7, narrow, &p, sizeof(p), plan.x, plan.y, p.width, nullptr, p.backward ? LAYER_STAGE_INPUT_GRADIENT : LAYER_STAGE_FORWARD);

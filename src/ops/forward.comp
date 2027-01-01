@@ -45,6 +45,9 @@ float realPower(float base, float e)
     return negative && odd ? -result : result;
 }
 #ifdef BF16_STORAGE
+layout(constant_id = 0) const uint elements = 1;
+layout(binding = 0, std430) readonly buffer PackedInput { uvec2 packedX[]; };
+layout(binding = 1, std430) writeonly buffer PackedOutput { uvec2 packedY[]; };
 layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
 layout(binding = 1, std430) writeonly buffer Output { uint16_t y[]; };
 void main()
@@ -52,6 +55,15 @@ void main()
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (group > (p.count - 1) / 64) { return; }
     uint i = group * 64 + gl_LocalInvocationIndex;
+    if (elements == 4)
+    {
+        if (i >= p.count / 4) { return; }
+        vec4 base = unpackBfloat16(packedX[VKDNN_INDEX(p.xOffset / 4 + i)]) + p.beta;
+        vec4 value = vec4(realPower(base.x, p.alpha), realPower(base.y, p.alpha),
+            realPower(base.z, p.alpha), realPower(base.w, p.alpha));
+        packedY[VKDNN_INDEX(p.yOffset / 4 + i)] = packBfloat16(value);
+        return;
+    }
     if (i >= p.count) { return; }
     float v = uintBitsToFloat(uint(x[VKDNN_INDEX(p.xOffset + i)]) << 16);
     float value = realPower(v + p.beta, p.alpha);

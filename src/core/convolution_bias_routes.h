@@ -25,10 +25,9 @@ inline ConvolutionBiasPlan planConvolutionBias(const ConvolutionParams& p, const
     if (preserve && p.oh == 1 && p.ow == 1 && p.count == p.k && p.alpha == 1 && p.beta == 0 && threads >= 128)
     {
         const auto vendor = deviceVendorFromId(properties.vendorID);
-        const bool amd = vendor == DeviceVendor::Amd;
         if (p.k >= 1024 && p.n <= 128)
         {
-            plan.columns = amd && p.k % 16 == 0 && p.n >= 16 && threads >= 256 && limits.maxComputeSharedMemorySize >= 1024 && p.k / 16 <= grid;
+            plan.columns = vendor == DeviceVendor::Amd && p.k % 16 == 0 && p.n >= 16 && threads >= 256 && limits.maxComputeSharedMemorySize >= 1024 && p.k / 16 <= grid;
             plan.rowSum = (p.k - 1) / 128 < grid;
         }
         // A missing split buffer falls through to the adjacent-channel reduction.
@@ -39,7 +38,7 @@ inline ConvolutionBiasPlan planConvolutionBias(const ConvolutionParams& p, const
         }
         if (p.k >= 512 && p.n >= 128 && threads >= 256)
         {
-            const uint32_t channels = amd && p.k >= 4096 ? 16 : (p.k >= 8192 && p.n <= 512 ? 32 : 8);
+            const uint32_t channels = vendor == DeviceVendor::Amd && p.k >= 4096 ? 16 : (p.k >= 8192 && p.n <= 512 ? 32 : 8);
             if ((p.k - 1) / channels < grid) { plan.channels = channels; }
         }
     }

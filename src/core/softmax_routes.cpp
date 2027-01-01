@@ -19,9 +19,8 @@ static bool useSoftmaxStrips(const OperatorDevice& device, uint32_t rows, uint32
 }
 static bool useSoftmaxSubgroup(const OperatorDevice& device, uint32_t rows, uint32_t width, uint32_t offsets)
 {
-    const bool nvidia = (device.vendor == DeviceVendor::Nvidia);
-    return device.softmaxSubgroupSupported && width >= (nvidia ? softmaxLanes / 2 : softmaxLanes)
-        && width <= softmaxLanes * (nvidia ? 12 : softmaxRegistersPerLane)
+    return device.softmaxSubgroupSupported && width >= (device.vendor == DeviceVendor::Nvidia ? softmaxLanes / 2 : softmaxLanes)
+        && width <= softmaxLanes * (device.vendor == DeviceVendor::Nvidia ? 12 : softmaxRegistersPerLane)
         && ((width | offsets) % softmaxVectorWidth == 0 || width % softmaxVectorWidth != 0) && rows >= 512;
 }
 

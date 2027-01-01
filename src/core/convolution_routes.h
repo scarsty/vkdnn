@@ -10,8 +10,6 @@ namespace vkdnn
 // remain in the caller so an unsupported candidate can fall through.
 struct ConvolutionRouteFlags
 {
-    bool amd = false;
-    bool nvidia = false;
     bool forward = false;
     bool backwardData = false;
     bool backwardFilter = false;
@@ -65,8 +63,6 @@ struct ConvolutionRoutes
     ConvolutionRouteFlags classify() const
     {
         ConvolutionRouteFlags flags;
-        flags.amd = vendor == DeviceVendor::Amd;
-        flags.nvidia = vendor == DeviceVendor::Nvidia;
         flags.forward = p.op == uint32_t(ConvolutionOperation::Forward);
         flags.backwardData = p.op == uint32_t(ConvolutionOperation::BackwardData);
         flags.backwardFilter = p.op == uint32_t(ConvolutionOperation::BackwardFilter);

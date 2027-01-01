@@ -154,7 +154,7 @@ endif()
 foreach(module training_normalization training_batch_inference_vec4 training_batch_inference_vec4_128 training_batch_inference_vec4_batch training_batch_inference_vec4_batch_128 training_group_forward_vec4 training_group_backward_vec4 training_pointwise
         training_lrn_forward_vec4 training_lrn_backward_tile training_lrn_forward_window training_lrn_backward_terms
         training_batch_grad_apply_plane training_dropout_forward training_dropout_backward training_dropout_backward_128
-        training_dropout_forward_bf16 training_dropout_backward_bf16 activation_extended_backward_bf16 activation_unary_bf16 activation_unary_native_bf16 activation_extended_backward_native_bf16 softmax_gradient_bf16 spatial_mean_bf16 basic_training_bf16 training_steps_bf16 prelu_bf16 concat_channels_bf16 permute_bf16 moe_training_bf16 indexing_bf16 spatial_bf16 loss_mean_bf16 cross_entropy_bf16 absmax_bf16 forward_bf16 group_norm_bf16 local_attention_bf16 pooling_bf16 softmax_rows_bf16 layer_rows_bf16 attention_short_bf16 bias_rows_bf16)
+        training_dropout_forward_bf16 training_dropout_forward_bf16_128 training_dropout_backward_bf16 activation_extended_backward_bf16 activation_unary_bf16 activation_unary_native_bf16 activation_extended_backward_native_bf16 softmax_gradient_bf16 spatial_mean_bf16 basic_training_bf16 training_steps_bf16 prelu_bf16 concat_channels_bf16 permute_bf16 moe_training_bf16 indexing_bf16 spatial_bf16 loss_mean_bf16 cross_entropy_bf16 absmax_bf16 forward_bf16 group_norm_bf16 local_attention_bf16 pooling_bf16 softmax_rows_bf16 layer_rows_bf16 attention_short_bf16 attention_gradient_bf16 bias_rows_bf16)
     set(source "src/ops/${module}.comp")
     set(flags)
     if(module MATCHES "^(loss_mean|cross_entropy|absmax|forward|local_attention)_bf16$")
@@ -190,9 +190,12 @@ foreach(module training_normalization training_batch_inference_vec4 training_bat
     elseif(module STREQUAL "activation_extended_backward_bf16")
         set(source src/ops/activation_extended_backward.comp)
         set(flags -DPACKED_BFLOAT16)
-    elseif(module STREQUAL "training_dropout_forward_bf16")
+    elseif(module STREQUAL "training_dropout_forward_bf16" OR module STREQUAL "training_dropout_forward_bf16_128")
         set(source src/ops/training_pointwise.comp)
         set(flags -DTRAINING_DROPOUT_FORWARD -DPACKED_BFLOAT16)
+        if(module STREQUAL "training_dropout_forward_bf16_128")
+            list(APPEND flags -DTRAINING_DROPOUT_FORWARD_128)
+        endif()
     elseif(module STREQUAL "training_dropout_backward_bf16")
         set(source src/ops/training_pointwise.comp)
         set(flags -DTRAINING_DROPOUT_BACKWARD -DPACKED_BFLOAT16)
@@ -247,6 +250,16 @@ vkdnn_shader("${expert_linear_bf16_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/expert_linear_bf16.comp" -o "${expert_linear_bf16_spv}"
     DEPENDS src/ops/expert_linear_bf16.comp VERBATIM)
 target_sources(vkdnn PRIVATE "${expert_linear_bf16_spv}")
+set(attention_matrix_bf16_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/attention_matrix_bf16_spv.inc")
+vkdnn_shader("${attention_matrix_bf16_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/attention_matrix_bf16.comp" -o "${attention_matrix_bf16_spv}"
+    DEPENDS src/ops/attention_matrix_bf16.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${attention_matrix_bf16_spv}")
+set(attention_stream_gradient_bf16_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/attention_stream_gradient_bf16_spv.inc")
+vkdnn_shader("${attention_stream_gradient_bf16_spv}"
+    COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/attention_stream_gradient_bf16.comp" -o "${attention_stream_gradient_bf16_spv}"
+    DEPENDS src/ops/attention_stream_gradient_bf16.comp VERBATIM)
+target_sources(vkdnn PRIVATE "${attention_stream_gradient_bf16_spv}")
 set(batch_train_plane_spv "${CMAKE_CURRENT_BINARY_DIR}/generated/training_batch_train_plane_spv.inc")
 vkdnn_shader("${batch_train_plane_spv}"
     COMMAND "${VKDNN_GLSLC}" --target-env=vulkan1.3 -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/src/ops/training_batch_train_plane.comp" -o "${batch_train_plane_spv}"

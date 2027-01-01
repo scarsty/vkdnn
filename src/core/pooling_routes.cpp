@@ -299,7 +299,7 @@ PoolPlan planPoolingBackward(const OperatorDevice& device, const ConvolutionPara
     return { PoolKernel::Direct, groups, groupsY, op };
 }
 
-PoolBf16Plan planPoolingBf16(uint32_t limit, const ConvolutionParams& p, bool backward)
+PoolBf16Plan planPoolingBf16(uint32_t limit, const ConvolutionParams& p, bool backward, DeviceVendor vendor)
 {
     if (!limit || p.kh > 7 || p.kw > 7 || p.sh > 7 || p.sw > 7 || p.ph >= p.kh || p.pw >= p.kw) { return {}; }
     const bool pairs = p.kh == 2 && p.kw == 2 && p.sh == 2 && p.sw == 2 && !p.ph && !p.pw && p.w % 2 == 0 && p.h % 2 == 0 && ((p.aOffset | p.cOffset) & 1u) == 0;
@@ -309,7 +309,11 @@ PoolBf16Plan planPoolingBf16(uint32_t limit, const ConvolutionParams& p, bool ba
     if (averagePair) { jobs /= 2; }
     const bool overlap = backward && !pairs && p.mode == POOL_MAXIMUM;
     uint32_t groups = (jobs - 1) / 128 + 1;
-    const bool plane = overlap && p.sh == 2 && p.sw == 2 && p.kh % 2 && p.kw % 2 && p.ph == p.kh / 2 && p.pw == p.kw / 2 && p.h % 2 == 0 && p.w % 2 == 0 && p.oh * p.ow <= 256 && p.cOffset % 2 == 0;
+    const bool centered = p.kh % 2 && p.kw % 2 && p.ph == p.kh / 2 && p.pw == p.kw / 2;
+    const bool unpadded = vendor == DeviceVendor::Nvidia && p.kh == 3 && p.kw == 3 && !p.ph && !p.pw;
+    const bool compactPlane = vendor == DeviceVendor::Nvidia && overlap && centered && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
+        && p.h * p.w <= 512 && p.h == p.oh && p.w == p.ow;
+    const bool plane = compactPlane || (overlap && p.sh == 2 && p.sw == 2 && (centered || unpadded) && p.h % 2 == 0 && p.w % 2 == 0 && p.oh * p.ow <= 256 && p.cOffset % 2 == 0);
     if (plane) { groups = p.count / (p.h * p.w); }
     else if (overlap) { groups = (p.count / (p.h * p.w)) * ((p.w + 15) / 16) * ((p.h + 7) / 8); }
     const uint32_t gx = std::min(groups, limit);

@@ -7,6 +7,7 @@ layout(constant_id = 0) const uint mode = PRELU_ROUTE_SCALAR_FORWARD;
 #ifdef PRELU_BF16
 #extension GL_EXT_shader_16bit_storage : require
 #include "bfloat16.glsl"
+layout(constant_id = 1) const uint slopePack = 0;
 layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
 layout(binding = 1, std430) buffer Output { uint16_t y[]; };
 layout(binding = 0, std430) readonly buffer Input4 { uvec2 x4[]; };
@@ -68,6 +69,19 @@ void main()
         {
             for (uint j = lane; j < p.position; j += 128) { sum += slope[VKDNN_INDEX(group * p.position + j)]; }
         }
+#ifdef PRELU_BF16
+        else if (slopePack == 4)
+        {
+            uint begin = group * (width / 4);
+            for (uint j = lane; j < width / 4; j += 128)
+            {
+                vec4 v = decodeVector(x4[VKDNN_INDEX(p.offsets[0] / 4 + begin + j)]);
+                vec4 grad = decodeVector(dy4[VKDNN_INDEX(p.offsets[3] / 4 + begin + j)]);
+                vec4 terms = mix(vec4(0), v * grad, lessThanEqual(v, vec4(0)));
+                sum += (terms.x + terms.y) + (terms.z + terms.w);
+            }
+        }
+#endif
         else
         {
             uint channel = group;

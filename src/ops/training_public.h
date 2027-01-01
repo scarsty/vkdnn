@@ -31,6 +31,15 @@ vkdnnError_t runTraining(vkdnnHandle_t handle, vkdnnDataType_t type, Params p, A
     const float beta = dropout ? 0 : p.beta;
     if (type == VKDNN_DATA_BFLOAT16)
     {
+        const bool batch = (p.op == BatchTrain && p.flags == 2u)
+            || (p.op == BatchBackward && p.flags == 2u && p.alphaParam == 1 && p.betaParam == 0);
+        if (batch && !p.activation && p.alpha == 1 && p.beta == 0 && p.inner >= 1024 && p.inner <= 16384
+            && bf16PackedBuffers(handle->vendorId, p.spatial, args[0].address, args[1].address, args[output].address))
+        {
+            RouteAttempt attempt;
+            auto status = run(handle->device, p, args, true, &attempt);
+            if (!attempt.canFallback(status)) { return status; }
+        }
         if (dropout && bf16PackedBuffers(handle->vendorId, p.count, args[0].address, args[1].address))
         {
             return run(handle->device, p, args, true);

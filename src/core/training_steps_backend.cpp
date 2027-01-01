@@ -94,7 +94,7 @@ vkdnnError_t dispatchExpertBf16(ContextHandle context, vkdnnMemory_t* buffers, c
 #include "expert_linear_bf16_index64_spv.inc"
         ;
     static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
-    return dispatchBuffers(context, buffers, 4, narrow, &p, sizeof(p), plan.x, plan.y, plan.first, nullptr, plan.second, plan.third);
+    return dispatchBuffers(context, buffers, 4, narrow, &p, sizeof(p), plan.x, plan.y, plan.first, nullptr, plan.second, plan.third, false, plan.fourth);
 }
 vkdnnError_t dispatchMoeBf16(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups)
 {
@@ -121,7 +121,7 @@ vkdnnError_t dispatchBf16Step(ContextHandle context, vkdnnMemory_t* buffers, con
 #include "training_steps_bf16_index64_spv.inc"
         ;
     static constexpr ShaderBinary code[] = { code32, code64 };
-    return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), plan.x, plan.y, plan.first, nullptr, plan.second, plan.third);
+    return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), plan.x, plan.y, plan.first, nullptr, plan.second, plan.third, false, plan.fourth);
 }
 
 vkdnnError_t dispatchStep(ContextHandle context, vkdnnMemory_t* buffers, const StepParams& p, uint32_t groups, bool* usedTiles)
@@ -741,12 +741,143 @@ vkdnnError_t dispatchTrainingSequence(ContextHandle ctx, StepParams p, const Ste
     {
         return layout.bytes[i];
     };
+    const bool savedGradient = attention && p.op == Step::scoreGrad && p.groupSize > 1 && (p.inner > 64 || p.width > 128);
+    if (attention && (p.op == Step::streamDelta || savedGradient))
+    {
+        const auto& limits = ctx->properties.limits;
+        const uint32_t heads = p.rows / p.queries;
+        const uint32_t queries = (p.queries + 31) / 32, keys = (p.width + 31) / 32;
+        const uint32_t products = (queries + 2 * keys) * ((p.inner + 31) / 32);
+        // Large shared KV groups accumulate per-head FP32 partials before a final reduction.
+        const bool splitHeads = !savedGradient && p.groupSize > 1 && p.queries > 256;
+        const uint32_t merge = splitHeads ? (2 * p.width * p.inner + 127) / 128 : 0;
+        const uint64_t bytes = uint64_t(heads) * queries * keys * 32 * 32 * 2 * sizeof(uint16_t)
+            + (splitHeads ? uint64_t(heads) * 2 * p.width * p.inner * sizeof(float) : 0);
+        if (!ctx->isNvidiaVendor() || !ctx->bf16CompactTile || !ctx->softmaxSubgroupSupported
+            || limits.maxPerStageDescriptorStorageBuffers < 7 || limits.maxDescriptorSetStorageBuffers < 7 || limits.maxPerStageResources < 7
+            || limits.maxComputeSharedMemorySize < 8192 || heads > limits.maxComputeWorkGroupCount[1]
+            || std::max({ queries * keys, products, savedGradient ? queries * 8 : merge }) > limits.maxComputeWorkGroupCount[0]
+            || bytes > std::min<uint64_t>(32u << 20, limits.maxStorageBufferRange)) { return vkdnnErrorNotSupported; }
+        for (unsigned i = 0; i < 9; ++i)
+        {
+            if (i != 3 && offsets[i] % 16) { return vkdnnErrorNotSupported; }
+            if (i < 4) { p.offset[i] = uint32_t(offsets[i] / width(i)); }
+            else if (i < 8) { p.extra[i - 4] = uint32_t(offsets[i] / width(i)); }
+        }
+        // Standard attention supplies dY and FP32 scratch in place of Y and dY.
+        const unsigned upstream = savedGradient ? 4 : 5;
+        const unsigned auxiliary = savedGradient ? 5 : 4;
+        p.extra[0] = uint32_t(offsets[auxiliary] / width(auxiliary));
+        p.extra[1] = uint32_t(offsets[upstream] / width(upstream));
+        p.parts = uint32_t(offsets[8] / width(8));
+        auto status = reservePartial(ctx, size_t(bytes), PartialPolicy::TryNext);
+        if (status != vkdnnSuccess) { return status; }
+        static constexpr uint32_t grad32[] =
+#include "attention_stream_gradient_bf16_spv.inc"
+            ;
+        static constexpr uint32_t grad64[] =
+#include "attention_stream_gradient_bf16_index64_spv.inc"
+            ;
+        static constexpr ShaderBinary code[] = { grad32, grad64 };
+        vkdnnMemory_t scores[] = { mems[0], mems[1], mems[2], mems[3], mems[auxiliary], mems[upstream], ctx->convolutionPartial };
+        status = dispatchBuffers(ctx, scores, 7, code, &p, sizeof(p), queries * keys, heads, uint32_t(savedGradient ? Step::scoreGrad : Step::streamTiledGrad), nullptr, p.width, p.inner, false, p.groupSize);
+        if (status != vkdnnSuccess) { return status; }
+        if (savedGradient)
+        {
+            status = dispatchBuffers(ctx, scores, 7, code, &p, sizeof(p), queries * 8, heads, uint32_t(Step::normalize), nullptr, p.width, p.inner, false, p.groupSize);
+            if (status != vkdnnSuccess) { return status; }
+        }
+        vkdnnMemory_t gradients[] = { mems[0], mems[1], mems[6], mems[7], mems[8], mems[upstream], ctx->convolutionPartial };
+        status = dispatchBuffers(ctx, gradients, 7, code, &p, sizeof(p), products, heads,
+            uint32_t(splitHeads ? Step::streamProduct : Step::streamProductDQ), nullptr, p.width, p.inner, false, p.groupSize);
+        if (!splitHeads || status != vkdnnSuccess) { return status; }
+        return dispatchBuffers(ctx, gradients, 7, code, &p, sizeof(p), merge, heads / p.groupSize, uint32_t(Step::streamProductDKV), nullptr, p.width, p.inner, false, p.groupSize);
+    }
+    if (attention && p.op == Step::scoreGrad && p.width <= 128)
+    {
+        const auto& limits = ctx->properties.limits;
+        const uint32_t keyRows = data.count[1] / p.inner;
+        const uint32_t splits = p.groupSize > 1 ? 8 : 1;
+        const uint32_t keyGroups = keyRows / (128 / splits / (p.inner / 4));
+        if (!ctx->isNvidiaVendor() || !ctx->storageBuffer16BitAccess || !ctx->softmaxSubgroupSupported
+            || limits.maxComputeSharedMemorySize < 12 * 128 * sizeof(float)
+            || limits.maxPerStageDescriptorStorageBuffers < 6 || limits.maxDescriptorSetStorageBuffers < 6 || limits.maxPerStageResources < 6
+            || std::max(p.rows / 4, keyGroups) > limits.maxComputeWorkGroupCount[0] || ((offsets[0] | offsets[2] | offsets[4] | offsets[7] | offsets[8]) & 7)) { return vkdnnErrorNotSupported; }
+        static constexpr uint32_t grad32[] =
+#include "attention_gradient_bf16_spv.inc"
+            ;
+        static constexpr uint32_t grad64[] =
+#include "attention_gradient_bf16_index64_spv.inc"
+            ;
+        static constexpr ShaderBinary code[] = { grad32, grad64 };
+        auto gradient = [&](Step op, uint32_t groups, int a, int b, int c, int output)
+        {
+            vkdnnMemory_t buffers[] = { mems[a], mems[b], mems[c], mems[3], mems[5], mems[output] };
+            const int slots[] = { a, b, c, 3 };
+            for (unsigned i = 0; i < 4; ++i) { p.offset[i] = uint32_t(offsets[slots[i]] / width(slots[i])); }
+            p.extra[0] = uint32_t(offsets[5] / width(5));
+            p.extra[1] = uint32_t(offsets[output] / width(output));
+            return dispatchBuffers(ctx, buffers, 6, code, &p, sizeof(p), groups, 1, uint32_t(op), nullptr, p.width, p.inner, false, op == Step::keyGrad ? splits : 1);
+        };
+        auto status = gradient(Step::queryGrad, p.rows / 4, 4, 2, 1, 6);
+        if (status != vkdnnSuccess) { return status; }
+        return gradient(Step::keyGrad, keyGroups, 0, 4, 8, 7);
+    }
     if (attention)
     {
         for (unsigned i = 0; i < 4; i++) { p.offset[i] = uint32_t(offsets[i] / width(i)); }
         if ((offsets[0] | offsets[1]) % 8) { return vkdnnErrorNotSupported; }
         p.extra[0] = uint32_t(offsets[4] / width(4));
-        return dispatchShortAttentionBf16(ctx, mems, p);
+        const bool streaming = p.op == Step::streamStats && (p.width > 128 || (p.inner == 64 && p.rows > 1024));
+        const uint32_t queryTiles = streaming ? (p.rows / p.queries) * ((p.queries + 31) / 32) : p.rows;
+        if (!streaming && p.width <= 128) { return dispatchShortAttentionBf16(ctx, mems, p); }
+        const auto& limits = ctx->properties.limits;
+        if (!ctx->isNvidiaVendor() || ctx->bf16WorkgroupDepth < 32 || !ctx->softmaxSubgroupSupported
+            || (streaming && !ctx->bf16CompactTile) || limits.maxComputeSharedMemorySize < (streaming ? 32 * ((p.width + 31) / 32 * 32) * 6 : 4112u)
+            || queryTiles > limits.maxComputeWorkGroupCount[0]
+            || ((offsets[0] | offsets[1] | offsets[2] | offsets[3] | offsets[4]) & 15)) { return vkdnnErrorNotSupported; }
+        static constexpr uint32_t matrix32[] =
+#include "attention_matrix_bf16_spv.inc"
+            ;
+        static constexpr uint32_t matrix64[] =
+#include "attention_matrix_bf16_index64_spv.inc"
+            ;
+        static constexpr ShaderBinary matrix[] = { matrix32, matrix64 };
+        if (p.op == Step::scoreGrad)
+        {
+            for (unsigned i = 5; i < 9; ++i)
+            {
+                if (offsets[i] % 16) { return vkdnnErrorNotSupported; }
+            }
+            auto product = [&](Step op, uint32_t x, uint32_t y, unsigned lhs, unsigned rhs, unsigned values, unsigned scores, unsigned out)
+            {
+                const unsigned slots[] = { lhs, rhs, values, scores };
+                vkdnnMemory_t io[] = { mems[lhs], mems[rhs], mems[values], mems[scores], mems[out] };
+                for (unsigned i = 0; i < 4; ++i) { p.offset[i] = uint32_t(offsets[slots[i]] / width(slots[i])); }
+                p.extra[0] = uint32_t(offsets[out] / width(out));
+                return dispatchBuffers(ctx, io, 5, matrix, &p, sizeof(p), x, y, uint32_t(op), nullptr, p.width, p.inner);
+            };
+            const uint32_t queries = p.rows / 64, keys = data.count[1] / p.inner / 64, depth = p.inner / 64;
+            auto status = product(Step::scores, queries, p.width / 64, 4, 2, 1, 5, 6);
+            if (status != vkdnnSuccess) { return status; }
+            status = product(Step::scoreGrad, p.rows, 1, 0, 1, 3, 5, 6);
+            if (status != vkdnnSuccess) { return status; }
+            status = product(Step::output, queries, depth, 0, 2, 1, 5, 6);
+            if (status != vkdnnSuccess) { return status; }
+            status = product(Step::keyGrad, keys, depth, 1, 2, 0, 5, 7);
+            if (status != vkdnnSuccess) { return status; }
+            return product(Step::valueGrad, keys, depth, 0, 1, 4, 3, 8);
+        }
+        auto stage = [&](Step op, uint32_t x, uint32_t y)
+        {
+            return dispatchBuffers(ctx, mems, 5, matrix, &p, sizeof(p), x, y, uint32_t(op), nullptr, p.width, p.inner);
+        };
+        if (streaming) { return stage(Step::streamStats, queryTiles, 1); }
+        auto status = stage(Step::scores, p.rows / 64, p.width / 64);
+        if (status != vkdnnSuccess) { return status; }
+        status = stage(Step::normalize, p.rows, 1);
+        if (status != vkdnnSuccess) { return status; }
+        return stage(Step::output, p.rows / 64, p.inner / 64);
     }
     if (expert)
     {

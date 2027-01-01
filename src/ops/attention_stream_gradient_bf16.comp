@@ -1,0 +1,202 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_EXT_bfloat16 : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#pragma use_vulkan_memory_model
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint stage = TRAIN_OP_STREAM_TILED_GRAD;
+layout(constant_id = 1) const uint keys = 64;
+layout(constant_id = 2) const uint depth = 64;
+layout(constant_id = 3) const uint headsPerKey = 1;
+layout(binding = 0) readonly buffer Queries { bfloat16_t q[]; };
+layout(binding = 1) readonly buffer Keys { bfloat16_t k[]; };
+layout(binding = 2) readonly buffer Values { bfloat16_t v[]; };
+layout(binding = 3) buffer Stats { float stats[]; };
+layout(binding = 4) readonly buffer Output { bfloat16_t y[]; };
+layout(binding = 4) buffer ScoreGradient { float dsBuffer[]; };
+layout(binding = 5) readonly buffer Gradient { bfloat16_t dy[]; };
+layout(binding = 6) buffer HeadGradients { float partials[]; };
+layout(binding = 6) buffer Workspace { bfloat16_t work[]; };
+layout(binding = 2) writeonly buffer QueryGradient { bfloat16_t dq[]; };
+layout(binding = 3) writeonly buffer KeyGradient { bfloat16_t dk[]; };
+layout(binding = 4) writeonly buffer ValueGradient { bfloat16_t dv[]; };
+layout(push_constant) uniform Params
+{
+    uint op, rows, width, inner, groupSize, queries, causal, off[4];
+    float scale, b1, b2, eps, decay, invFirst, invSecond;
+    uint yo, go, qo, ko, mask, heads, seedLow, seedHigh;
+    float dropout;
+    uint vo;
+}
+p;
+#define MATRIX_A coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseA>
+#define MATRIX_B coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB>
+#define MATRIX_C coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>
+#define MATRIX_Y coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>
+#define LAYOUT tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV>
+shared float logits[1024], products[1024];
+void main()
+{
+    uint head = gl_WorkGroupID.y;
+    uint queryTiles = (p.queries + 31) / 32;
+    uint keyTiles = (keys + 31) / 32;
+    uint stride = keyTiles * 32;
+    uint span = queryTiles * 32 * stride;
+    uint base = head * 2 * span;
+    // Two packed BF16 matrices occupy span FP32 words per head.
+    uint partialBase = span * (p.rows / p.queries);
+    uint plane = keys * depth;
+    if (stage == TRAIN_OP_STREAM_PRODUCT_DKV)
+    {
+        uint i = gl_GlobalInvocationID.x;
+        if (i >= 2 * plane) { return; }
+        float total = 0;
+        for (uint h = 0; h < headsPerKey; ++h)
+        {
+            total += partials[VKDNN_INDEX(partialBase + (head * headsPerKey + h) * 2 * plane + i)];
+        }
+        if (i < plane) { dk[VKDNN_INDEX(p.ko + head * plane + i)] = bfloat16_t(total); }
+        else { dv[VKDNN_INDEX(p.vo + head * plane + (i - plane))] = bfloat16_t(total); }
+        return;
+    }
+    uint qBase = head * p.queries * depth, kBase = head / headsPerKey * keys * depth;
+    LAYOUT queries = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    LAYOUT values = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    queries = setTensorLayoutDimensionNV(queries, p.queries, depth);
+    values = setTensorLayoutDimensionNV(values, keys, depth);
+    tensorViewNV<2, false, 1, 0> trans = createTensorViewNV(2, false, 1, 0);
+    if (stage == TRAIN_OP_NORMALIZE)
+    {
+        uint r = gl_WorkGroupID.x * 4 + gl_SubgroupID;
+        uint lane = gl_SubgroupInvocationID;
+        float prob[8], dp[8];
+        float delta = 0;
+        for (uint j = 0; j < keyTiles; ++j)
+        {
+            uint c = j * 32 + lane;
+            uint idx = (head * p.queries + r) * keys + c;
+            prob[j] = 0;
+            dp[j] = 0;
+            if (r < p.queries && c < keys)
+            {
+                prob[j] = stats[VKDNN_INDEX(p.off[3] + idx)];
+                dp[j] = dsBuffer[VKDNN_INDEX(p.yo + idx)];
+                delta += prob[j] * dp[j];
+            }
+        }
+        delta = subgroupAdd(delta);
+        for (uint j = 0; j < keyTiles; ++j)
+        {
+            uint c = j * 32 + lane;
+            uint at = base + r * stride + c;
+            float ds = p.scale * prob[j] * (dp[j] - delta);
+            if (r < p.queries && c < keys) { dsBuffer[VKDNN_INDEX(p.yo + (head * p.queries + r) * keys + c)] = ds; }
+            work[VKDNN_INDEX(at)] = bfloat16_t(ds);
+            work[VKDNN_INDEX(at + span)] = bfloat16_t(prob[j]);
+        }
+        return;
+    }
+    if (stage == TRAIN_OP_STREAM_TILED_GRAD || stage == TRAIN_OP_SCORE_GRAD)
+    {
+        uint row = gl_WorkGroupID.x / keyTiles * 32;
+        uint col = gl_WorkGroupID.x % keyTiles * 32;
+        MATRIX_C score = MATRIX_C(0.0), grad = MATRIX_C(0.0);
+        for (uint j = 0; j < depth; j += 32)
+        {
+            MATRIX_A a;
+            MATRIX_B b;
+            if (stage == TRAIN_OP_STREAM_TILED_GRAD)
+            {
+                coopMatLoadTensorNV(a, q, VKDNN_INDEX(p.off[0] + qBase), sliceTensorLayoutNV(queries, row, 32, j, 32));
+                coopMatLoadTensorNV(b, k, VKDNN_INDEX(p.off[1] + kBase), sliceTensorLayoutNV(values, col, 32, j, 32), trans);
+                score = coopMatMulAdd(a, b, score);
+            }
+            coopMatLoadTensorNV(a, dy, VKDNN_INDEX(p.go + qBase), sliceTensorLayoutNV(queries, row, 32, j, 32));
+            coopMatLoadTensorNV(b, v, VKDNN_INDEX(p.off[2] + kBase), sliceTensorLayoutNV(values, col, 32, j, 32), trans);
+            grad = coopMatMulAdd(a, b, grad);
+        }
+        if (stage == TRAIN_OP_SCORE_GRAD)
+        {
+            LAYOUT outputLayout = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+            outputLayout = setTensorLayoutDimensionNV(outputLayout, p.queries, keys);
+            coopMatStoreTensorNV(grad, dsBuffer, VKDNN_INDEX(p.yo + head * p.queries * keys), sliceTensorLayoutNV(outputLayout, row, 32, col, 32));
+            return;
+        }
+        coopMatStore(score, logits, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatStore(grad, products, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+        barrier();
+        uint lane = gl_SubgroupInvocationID;
+        for (uint i = gl_SubgroupID; i < 32; i += 4)
+        {
+            uint r = row + i;
+            float prob = 0, ds = 0;
+            if (r < p.queries)
+            {
+                uint stat = p.off[3] + (head * p.queries + r) * 3;
+                float delta = 0;
+                for (uint j = lane; j < depth; j += 32)
+                {
+                    uint idx = qBase + r * depth + j;
+                    delta += float(y[VKDNN_INDEX(p.yo + idx)]) * float(dy[VKDNN_INDEX(p.go + idx)]);
+                }
+                delta = subgroupAdd(delta);
+                if (col == 0 && lane == 0) { stats[VKDNN_INDEX(stat + 2)] = delta; }
+                if (col + lane < keys && (p.causal == 0 || col + lane <= r))
+                {
+                    prob = exp(logits[i * 32 + lane] * p.scale - stats[VKDNN_INDEX(stat)]) * stats[VKDNN_INDEX(stat + 1)];
+                    ds = prob * p.scale * (products[i * 32 + lane] - delta);
+                }
+            }
+            uint at = base + r * stride + col + lane;
+            work[VKDNN_INDEX(at)] = bfloat16_t(ds);
+            work[VKDNN_INDEX(at + span)] = bfloat16_t(prob);
+        }
+        return;
+    }
+    // dQ uses dS, dK uses its transpose, dV uses transposed probabilities.
+    uint tile = gl_WorkGroupID.x / ((depth + 31) / 32);
+    uint col = gl_WorkGroupID.x % ((depth + 31) / 32) * 32;
+    bool query = tile < queryTiles;
+    bool split = stage == TRAIN_OP_STREAM_PRODUCT;
+    if (!split && !query && head % headsPerKey != 0) { return; }
+    bool value = tile >= queryTiles + keyTiles;
+    uint row = (query ? tile : (tile - queryTiles) % keyTiles) * 32;
+    MATRIX_C sum = MATRIX_C(0.0);
+    uint rows = query ? keys : p.queries;
+    for (uint part = 0; part < (query || split ? 1u : headsPerKey); ++part)
+    {
+        uint partBase = qBase + part * p.queries * depth;
+        for (uint j = 0; j < rows; j += 32)
+        {
+            MATRIX_A a;
+            MATRIX_B b;
+            if (query)
+            {
+                coopMatLoad(a, work, VKDNN_INDEX(base + row * stride + j), stride, gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoadTensorNV(b, k, VKDNN_INDEX(p.off[1] + kBase), sliceTensorLayoutNV(values, j, 32, col, 32));
+            }
+            else
+            {
+                coopMatLoad(a, work, VKDNN_INDEX(base + part * 2 * span + (value ? span : 0) + j * stride + row), stride, gl_CooperativeMatrixLayoutColumnMajor);
+                if (value) { coopMatLoadTensorNV(b, dy, VKDNN_INDEX(p.go + partBase), sliceTensorLayoutNV(queries, j, 32, col, 32)); }
+                else { coopMatLoadTensorNV(b, q, VKDNN_INDEX(p.off[0] + partBase), sliceTensorLayoutNV(queries, j, 32, col, 32)); }
+            }
+            sum = coopMatMulAdd(a, b, sum);
+        }
+    }
+    if (split && !query)
+    {
+        uint offset = partialBase + (2 * head + (value ? 1 : 0)) * plane;
+        coopMatStoreTensorNV(sum, partials, VKDNN_INDEX(offset), sliceTensorLayoutNV(values, row, 32, col, 32));
+        return;
+    }
+    MATRIX_Y result = MATRIX_Y(sum);
+    if (query) { coopMatStoreTensorNV(result, dq, VKDNN_INDEX(p.qo + qBase), sliceTensorLayoutNV(queries, row, 32, col, 32)); }
+    else if (value) { coopMatStoreTensorNV(result, dv, VKDNN_INDEX(p.vo + kBase), sliceTensorLayoutNV(values, row, 32, col, 32)); }
+    else { coopMatStoreTensorNV(result, dk, VKDNN_INDEX(p.ko + kBase), sliceTensorLayoutNV(values, row, 32, col, 32)); }
+}

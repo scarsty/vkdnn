@@ -11,8 +11,6 @@ struct DefaultExecution
     const VkPhysicalDeviceProperties& properties = context->properties;
     const VkPhysicalDeviceLimits& limits = properties.limits;
     const DeviceVendor vendor = deviceVendorFromId(properties.vendorID);
-    const bool amdDevice = vendor == DeviceVendor::Amd;
-    const bool nvidiaDevice = vendor == DeviceVendor::Nvidia;
     static constexpr uint32_t outputTile = 64, reductionTile = 32, lanes = 128;
     static constexpr uint32_t sharedBytes = 2 * outputTile * reductionTile * sizeof(float);
     static constexpr uint32_t nnSharedBytes = sharedBytes + 4 * reductionTile * sizeof(float);

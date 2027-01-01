@@ -384,7 +384,7 @@ vkdnnStatus_t executeConvolutionParams(vkdnnHandle_t handle, vkdnnDataType_t typ
         extraBytes = 0;
     }
     if (q.alpha == 0 && q.op == CONV_OP_DIRECT && q.kh == 5 && q.nan == CONV_ALGO_FORWARD_WINOGRAD) { q.nan = CONV_ALGO_DIRECT; }
-    const auto bf16 = type == VKDNN_DATA_BFLOAT16 ? vkdnn::planBf16Descriptor(handle->vendorId, q, a, b, out, timings != nullptr) : vkdnn::Bf16DescriptorPlan{};
+    const auto bf16 = type == VKDNN_DATA_BFLOAT16 ? vkdnn::planBf16Descriptor(vkdnn::deviceVendorFromId(handle->vendorId), q, a, b, out, timings != nullptr) : vkdnn::Bf16DescriptorPlan{};
     if (bf16.bias)
     {
         vkdnn::RouteAttempt attempt;

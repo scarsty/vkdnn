@@ -35,7 +35,7 @@ vkdnnError_t DefaultExecution::dispatchBatch()
         const uint32_t variant = batchPanelRoute(params, routes.columnsTail, false);
         return dispatchBuffers(context, buffers, 3, panel, &params, sizeof(params), params.m / 32, ((params.n + 31) / 32) * params.batches, variant);
     }
-    if (amdDevice)
+    if (vendor == DeviceVendor::Amd)
     {
         if (auto result = tryAmdBatchStrip(context, buffers, params)) { return *result; }
     }

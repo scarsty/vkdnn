@@ -40,9 +40,8 @@ TrainingRoutes classifyTrainingRoutes(ContextHandle context, const Params& p)
 {
     TrainingRoutes r{};
     const auto& limits = context->properties.limits;
-    const bool nvidia = context->isNvidiaVendor();
-    const bool amd = context->isAmdVendor();
-    const bool wide = nvidia && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    const bool wide = vendor == DeviceVendor::Nvidia && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128;
     if (p.op == DropoutBackward)
     {
         r.wideDropout = wide && p.count >= 512;
@@ -53,7 +52,7 @@ TrainingRoutes classifyTrainingRoutes(ContextHandle context, const Params& p)
         const bool backward = p.op == BatchBackward;
         const bool unitScale = p.alpha == 1 && p.beta == 0 && p.activation == 0;
         const bool aligned = ((p.spatial | p.offset[0] | p.offset[1] | (backward ? p.offset[2] : 0u)) & 3u) == 0;
-        r.channelStrips = (amd || (nvidia && backward)) && context->arithmeticSubgroupSupported
+        r.channelStrips = (vendor == DeviceVendor::Amd || (vendor == DeviceVendor::Nvidia && backward)) && context->arithmeticSubgroupSupported
             && (!backward || ((p.flags & 2u) && p.alphaParam == 1 && p.betaParam == 0)) && unitScale
             && p.spatial >= 128 && p.spatial <= 1024 && p.inner >= 1024 && p.inner <= 16384 && aligned
             && p.channels <= limits.maxComputeWorkGroupCount[0] && limits.maxComputeWorkGroupSize[0] >= 512
@@ -72,17 +71,17 @@ TrainingRoutes classifyTrainingRoutes(ContextHandle context, const Params& p)
         const uint32_t tiles = (p.spatial - 1) / span + 1;
         r.inferenceTiles = tiles;
         constexpr uint32_t gridElementLimit = 96u * 1024 * 1024 / (2 * sizeof(float));
-        r.gridInference = nvidia && p.spatial % span == 0 && (tiles & (tiles - 1)) == 0
+        r.gridInference = vendor == DeviceVendor::Nvidia && p.spatial % span == 0 && (tiles & (tiles - 1)) == 0
             && tiles <= limits.maxComputeWorkGroupCount[0] / p.channels && p.count / p.spatial / p.channels <= limits.maxComputeWorkGroupCount[1]
             && p.beta == 0 && p.count <= gridElementLimit;
     }
     else if (p.op == GroupBackward && p.spatial >= 128)
     {
         const uint32_t samples = p.count / p.spatial;
-        r.vectorGradient = (p.spatial >= 512 || (amd && p.spatial >= 256 && p.inner >= 8192) || samples / p.channels >= 16 || nvidia)
+        r.vectorGradient = (p.spatial >= 512 || (vendor == DeviceVendor::Amd && p.spatial >= 256 && p.inner >= 8192) || samples / p.channels >= 16 || vendor == DeviceVendor::Nvidia)
             && ((p.spatial | p.offset[0] | p.offset[1] | p.offset[2]) & 3u) == 0 && context->preserveFloat32
             && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeSharedMemorySize >= 2 * 256 * sizeof(float);
-        r.splitGradient = r.vectorGradient && ((nvidia && p.inner >= 16384) || (amd && p.inner >= 8192)) && p.inner / p.spatial <= 256
+        r.splitGradient = r.vectorGradient && ((vendor == DeviceVendor::Nvidia && p.inner >= 16384) || (vendor == DeviceVendor::Amd && p.inner >= 8192)) && p.inner / p.spatial <= 256
             && p.count / p.inner < 64 && samples <= limits.maxComputeWorkGroupCount[0] && samples * 2ull * sizeof(float) <= limits.maxStorageBufferRange;
     }
     return r;
@@ -92,7 +91,8 @@ BasicTrainingPlan planBasicTrainingBf16(ContextHandle context, const BasicTraini
 {
     const auto& limits = context->properties.limits;
     if (!context->storageBuffer16BitAccess || limits.maxPerStageDescriptorStorageBuffers < 5 || limits.maxDescriptorSetStorageBuffers < 5 || limits.maxPerStageResources < 5) { return {}; }
-    const bool vector = (p.op == BasicTrainingOp::maximum || p.op == BasicTrainingOp::addNumber)
+    const bool packedNvidia = context->isNvidiaVendor() && (p.op == BasicTrainingOp::l1Backward || p.op == BasicTrainingOp::klBackward || (p.op == BasicTrainingOp::reparamForward && p.offset[3] % 4 == 0));
+    const bool vector = (packedNvidia || p.op == BasicTrainingOp::maximum || p.op == BasicTrainingOp::addNumber)
         && ((p.count | p.offset[0] | p.offset[1] | p.offset[2]) % 4 == 0);
     const uint32_t elements = vector ? 4 : 1;
     const uint32_t groups = (p.count / elements - 1) / 128 + 1;

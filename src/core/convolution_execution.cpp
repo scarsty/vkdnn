@@ -14,12 +14,12 @@ vkdnnError_t convolutionCandidate(ContextHandle context, vkdnnMemory_t x, vkdnnM
     const ConvolutionRoutes routes{ params, context->properties.limits, context->preserveFloat32,
         deviceVendorFromId(context->properties.vendorID) };
     const auto routeFlags = routes.classify();
-    if (routeFlags.amd)
+    if (routes.vendor == DeviceVendor::Amd)
     {
         auto status = tryAmdSpecialConvolutionRoutes(context, x, w, y, params, routes, routeFlags);
         if (status != vkdnnErrorNotSupported) { return status; }
     }
-    if (routeFlags.nvidia)
+    if (routes.vendor == DeviceVendor::Nvidia)
     {
         auto status = tryNvidiaSpecialConvolutionRoutes(context, x, w, y, params, routes, routeFlags);
         if (status != vkdnnErrorNotSupported) { return status; }

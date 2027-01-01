@@ -1,0 +1,209 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "indexing.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_EXT_bfloat16 : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#pragma use_vulkan_memory_model
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint stage = TRAIN_OP_SCORES;
+layout(constant_id = 1) const uint keys = 512;
+layout(constant_id = 2) const uint depth = 128;
+layout(binding = 0) readonly buffer Queries { bfloat16_t q[]; };
+layout(binding = 1) readonly buffer Keys { bfloat16_t k[]; };
+layout(binding = 2) readonly buffer Values { bfloat16_t v[]; };
+layout(binding = 2) readonly buffer Saved { vec4 saved[]; };
+layout(binding = 3) buffer Probs { float probs[]; };
+layout(binding = 3) buffer Vectors { vec4 packedProbs[]; };
+layout(binding = 4) writeonly buffer Result { bfloat16_t y[]; };
+layout(push_constant) uniform Params
+{
+    uint op, rows, width, inner, groupSize, queries, causal, off[4];
+    float scale, b1, b2, eps, decay, invFirst, invSecond;
+    uint outOffset;
+}
+p;
+// One workgroup owns 32 queries and keeps the entire probability tile on chip.
+const uint pitch = (keys + 31) / 32 * 32;
+// Standard SDPA only needs four reduction slots and a 64 x 32 weight panel.
+shared float logits[stage == TRAIN_OP_STREAM_STATS ? 32 * pitch : 4];
+shared bfloat16_t normalized[stage == TRAIN_OP_STREAM_STATS ? 32 * pitch : 64 * 32];
+#define MATRIX_A coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseA>
+#define MATRIX_B coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB>
+#define MATRIX_C coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>
+#define MATRIX_Y coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>
+void streamForward()
+{
+    uint tiles = (p.queries + 31) / 32;
+    uint head = gl_WorkGroupID.x / tiles;
+    uint row = gl_WorkGroupID.x % tiles * 32;
+    uint first = head * p.queries + row;
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> qa = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> kb = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    qa = setTensorLayoutDimensionNV(qa, p.queries, depth);
+    kb = setTensorLayoutDimensionNV(kb, keys, depth);
+    tensorViewNV<2, false, 1, 0> trans = createTensorViewNV(2, false, 1, 0);
+    uint base = head / p.groupSize * keys * depth;
+    for (uint col = 0; col < keys; col += 32)
+    {
+        MATRIX_C sum = MATRIX_C(0.0);
+        for (uint j = 0; j < depth; j += 32)
+        {
+            MATRIX_A a;
+            MATRIX_B b;
+            coopMatLoadTensorNV(a, q, VKDNN_INDEX(p.off[0] + head * p.queries * depth), sliceTensorLayoutNV(qa, row, 32, j, 32));
+            coopMatLoadTensorNV(b, k, VKDNN_INDEX(p.off[1] + base), sliceTensorLayoutNV(kb, col, 32, j, 32), trans);
+            sum = coopMatMulAdd(a, b, sum);
+        }
+        coopMatStore(sum, logits, col, pitch, gl_CooperativeMatrixLayoutRowMajor);
+    }
+    barrier();
+    uint lane = gl_SubgroupInvocationID;
+    for (uint r = gl_SubgroupID; r < 32; r += 4)
+    {
+        float z[8];
+        float peak = uintBitsToFloat(0xff800000u);
+        for (uint i = 0; i < pitch / 32; ++i)
+        {
+            uint col = lane + i * 32;
+            z[i] = col >= keys || (p.causal != 0 && col > row + r) ? uintBitsToFloat(0xff800000u) : logits[r * pitch + col] * p.scale;
+            peak = max(peak, z[i]);
+        }
+        peak = subgroupMax(peak);
+        float total = 0;
+        for (uint i = 0; i < pitch / 32; ++i)
+        {
+            z[i] = exp(z[i] - peak);
+            total += z[i];
+        }
+        float inv = 1.0 / subgroupAdd(total);
+        if (lane == 0 && row + r < p.queries)
+        {
+            uint at = p.off[3] + (first + r) * 3;
+            probs[VKDNN_INDEX(at)] = peak;
+            probs[VKDNN_INDEX(at + 1)] = inv;
+            probs[VKDNN_INDEX(at + 2)] = 0;
+        }
+        for (uint i = 0; i < pitch / 32; ++i) { normalized[r * pitch + i * 32 + lane] = bfloat16_t(z[i] * inv); }
+    }
+    barrier();
+    for (uint col = 0; col < depth; col += 32)
+    {
+        MATRIX_C sum = MATRIX_C(0.0);
+        for (uint j = 0; j < keys; j += 32)
+        {
+            MATRIX_A a;
+            MATRIX_B b;
+            coopMatLoad(a, normalized, j, pitch, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoadTensorNV(b, v, VKDNN_INDEX(p.off[2] + base), sliceTensorLayoutNV(kb, j, 32, col, 32));
+            sum = coopMatMulAdd(a, b, sum);
+        }
+        MATRIX_Y result = MATRIX_Y(sum);
+        coopMatStoreTensorNV(result, y, VKDNN_INDEX(p.outOffset + head * p.queries * depth), sliceTensorLayoutNV(qa, row, 32, col, 32));
+    }
+}
+void main()
+{
+    if (stage == TRAIN_OP_STREAM_STATS)
+    {
+        streamForward();
+        return;
+    }
+    uint lane = gl_LocalInvocationIndex;
+    if (stage == TRAIN_OP_SCORE_GRAD)
+    {
+        uint i = gl_WorkGroupID.x * (keys / 4) + lane;
+        vec4 prob = vec4(0), grad = vec4(0);
+        if (lane < keys / 4)
+        {
+            prob = saved[VKDNN_INDEX(p.off[2] / 4 + i)];
+            grad = packedProbs[VKDNN_INDEX(p.off[3] / 4 + i)];
+        }
+        float sum = subgroupAdd(dot(prob, grad));
+        if (gl_SubgroupInvocationID == 0) { logits[gl_SubgroupID] = sum; }
+        barrier();
+        float delta = logits[0] + logits[1] + logits[2] + logits[3];
+        if (lane < keys / 4) { packedProbs[VKDNN_INDEX(p.off[3] / 4 + i)] = p.scale * prob * (grad - delta); }
+        return;
+    }
+    if (stage == TRAIN_OP_NORMALIZE)
+    {
+        uint row = gl_WorkGroupID.x;
+        uint at = (p.off[3] + row * keys) / 4 + lane;
+        float low = uintBitsToFloat(0xff800000u);
+        vec4 z = vec4(low);
+        if (lane < keys / 4)
+        {
+            z = packedProbs[VKDNN_INDEX(at)] * p.scale;
+            if (p.causal != 0)
+            {
+                z = mix(z, vec4(low), greaterThan(4 * lane + uvec4(0, 1, 2, 3), uvec4(row % p.queries)));
+            }
+        }
+        float peak = subgroupMax(max(max(z.x, z.y), max(z.z, z.w)));
+        if (gl_SubgroupInvocationID == 0) { logits[gl_SubgroupID] = peak; }
+        barrier();
+        peak = max(max(logits[0], logits[1]), max(logits[2], logits[3]));
+        barrier();
+        vec4 w = exp(z - peak);
+        float sum = subgroupAdd(dot(w, vec4(1)));
+        if (gl_SubgroupInvocationID == 0) { logits[gl_SubgroupID] = sum; }
+        barrier();
+        if (lane < keys / 4) { packedProbs[VKDNN_INDEX(at)] = w / (logits[0] + logits[1] + logits[2] + logits[3]); }
+        return;
+    }
+    uint row = gl_WorkGroupID.x * 64;
+    uint col = gl_WorkGroupID.y * 64;
+    uint base = row / p.queries / p.groupSize * keys * depth;
+    bool scores = stage == TRAIN_OP_SCORES;
+    bool transposed = stage == TRAIN_OP_KEY_GRAD || stage == TRAIN_OP_VALUE_GRAD;
+    uint first = row / keys * p.queries;
+    if (transposed) { base = first * depth; }
+    coopmat<float, gl_ScopeWorkgroup, 64, 64, gl_MatrixUseAccumulator> acc = coopmat<float, gl_ScopeWorkgroup, 64, 64, gl_MatrixUseAccumulator>(0.0);
+    for (uint j = 0; j < (scores ? depth : (transposed ? p.queries : keys)); j += 32)
+    {
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, 64, 32, gl_MatrixUseA> a;
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 64, gl_MatrixUseB> b;
+        if (scores)
+        {
+            coopMatLoad(a, q, VKDNN_INDEX(p.off[0] + row * depth + j), depth, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(b, k, VKDNN_INDEX(p.off[1] + base + col * depth + j), depth, gl_CooperativeMatrixLayoutColumnMajor);
+        }
+        else if (transposed)
+        {
+            // Transpose a contiguous FP32 panel while feeding the two shared gradients.
+            for (uint i = lane; i < 2048; i += 128)
+            {
+                uint at = (first + j + i / 64) * keys + row % keys + i % 64;
+                normalized[i] = bfloat16_t(probs[VKDNN_INDEX(p.off[3] + at)]);
+            }
+            barrier();
+            coopMatLoad(a, normalized, 0u, 64u, gl_CooperativeMatrixLayoutColumnMajor);
+            barrier();
+            coopMatLoad(b, v, VKDNN_INDEX(p.off[2] + base + j * depth + col), depth, gl_CooperativeMatrixLayoutRowMajor);
+        }
+        else
+        {
+            // Keep the saved probabilities in FP32 for backward.
+            for (uint i = lane; i < 2048; i += 128)
+            {
+                normalized[i] = bfloat16_t(probs[VKDNN_INDEX(p.off[3] + (row + i / 32) * keys + j + i % 32)]);
+            }
+            barrier();
+            coopMatLoad(a, normalized, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+            barrier();
+            coopMatLoad(b, v, VKDNN_INDEX(p.off[2] + base + j * depth + col), depth, gl_CooperativeMatrixLayoutRowMajor);
+        }
+        acc = coopMatMulAdd(a, b, acc);
+    }
+    if (scores)
+    {
+        coopMatStore(acc, probs, VKDNN_INDEX(p.off[3] + row * keys + col), keys, gl_CooperativeMatrixLayoutRowMajor);
+        return;
+    }
+    coopmat<bfloat16_t, gl_ScopeWorkgroup, 64, 64, gl_MatrixUseAccumulator> result = coopmat<bfloat16_t, gl_ScopeWorkgroup, 64, 64, gl_MatrixUseAccumulator>(acc);
+    coopMatStore(result, y, VKDNN_INDEX(p.outOffset + row * depth + col), depth, gl_CooperativeMatrixLayoutRowMajor);
+}

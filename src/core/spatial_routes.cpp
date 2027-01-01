@@ -55,7 +55,9 @@ std::optional<SpatialLossPlan> planSpatialLoss(ContextHandle context, const Spat
     if (!context->preserveFloat32 || limits.maxComputeWorkGroupInvocations < 128 || limits.maxComputeWorkGroupSize[0] < 128) { return std::nullopt; }
     const bool gradient = p.op == spatialValue(SpatialOperation::IndexedCrossEntropyBackward);
     const bool l1 = p.op == spatialValue(SpatialOperation::L1LossMean);
-    const bool parallel = !bf16 && gradient && p.c >= 64 && (context->isNvidiaVendor() || context->isAmdVendor());
+    // Small spatial grids need more parallelism across classes.
+    const bool parallel = gradient && p.c >= 64
+        && (bf16 ? context->isNvidiaVendor() && p.count <= 2048 : context->isNvidiaVendor() || context->isAmdVendor());
     const uint32_t mode = l1 ? LOSS_L1_PARTIAL : (p.c >= 128 || parallel ? LOSS_INDEXED_CHANNEL_REDUCTION : LOSS_INDEXED_SCALAR);
     const uint32_t groups = mode == LOSS_INDEXED_CHANNEL_REDUCTION ? p.count : (p.count - 1) / 128 + 1;
     const uint32_t finish = l1 && context->isAmdVendor() ? LOSS_MERGE_COMPENSATED : LOSS_MERGE;

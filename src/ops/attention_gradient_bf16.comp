@@ -1,0 +1,124 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "bfloat16.glsl"
+#include "indexing.glsl"
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint stage = TRAIN_OP_QUERY_GRAD;
+layout(constant_id = 1) const uint keys = 64;
+layout(constant_id = 2) const uint depth = 32;
+layout(binding = 0, std430) readonly buffer Left { uvec2 a[]; };
+layout(binding = 1, std430) readonly buffer Right { uvec2 b[]; };
+layout(binding = 5, std430) writeonly buffer PackedGradient { uvec2 packedGrad[]; };
+layout(binding = 2, std430) writeonly buffer PackedValue { uvec2 packedValue[]; };
+layout(binding = 2, std430) buffer KeyOrValueGradient { uint16_t kv[]; };
+layout(binding = 3, std430) readonly buffer Probabilities { float prob[]; };
+layout(binding = 4, std430) buffer ScoreGradient { float ds[]; };
+layout(binding = 5, std430) writeonly buffer Gradient { uint16_t grad[]; };
+layout(push_constant) uniform Params
+{
+    uint op, rows, width, inner, groupSize, queries, causal, off[4];
+    float scale, b1, b2, eps, decay, invFirst, invSecond;
+    uint scratchOffset, outOffset;
+}
+p;
+layout(constant_id = 3) const uint splits = 1;
+shared vec4 partialK[splits == 1 ? 1 : 128], partialV[splits == 1 ? 1 : 128];
+shared float tile[4 * 128];
+void main()
+{
+    uint lane = gl_SubgroupInvocationID;
+    uint row = gl_WorkGroupID.x * 4 + gl_SubgroupID;
+    if (stage == TRAIN_OP_QUERY_GRAD)
+    {
+        uint base = row / p.queries / p.groupSize * keys;
+        uint start = gl_SubgroupID * keys;
+        // Only full causal suffixes can be skipped. All lanes write scratch.
+        uint visible = p.causal == 0 ? keys : min(keys, row % p.queries + 1);
+        float products[4], probs[4];
+        float dotSum = 0;
+        for (uint i = 0; i < keys / 32; ++i)
+        {
+            uint col = lane + i * 32;
+            if (i * 32 >= visible)
+            {
+                products[i] = probs[i] = 0;
+                continue;
+            }
+            vec4 acc = vec4(0);
+            for (uint j = 0; j < depth / 4; ++j)
+            {
+                vec4 dy = unpackBfloat16(a[VKDNN_INDEX((p.off[0] + row * depth) / 4 + j)]);
+                vec4 value = unpackBfloat16(b[VKDNN_INDEX((p.off[1] + (base + col) * depth) / 4 + j)]);
+                acc += dy * value;
+            }
+            products[i] = dot(acc, vec4(1));
+            probs[i] = prob[VKDNN_INDEX(p.off[3] + row * keys + col)];
+            dotSum += products[i] * probs[i];
+        }
+        dotSum = subgroupAdd(dotSum);
+        for (uint i = 0; i < keys / 32; ++i)
+        {
+            uint col = lane + i * 32;
+            float g = p.scale * probs[i] * (products[i] - dotSum);
+            tile[start + col] = g;
+            ds[VKDNN_INDEX(p.scratchOffset + row * keys + col)] = g;
+        }
+        barrier();
+        for (uint j = lane; j < depth; j += 32)
+        {
+            vec4 dq = vec4(0);
+            for (uint i = 0; i < visible; i += 4)
+            {
+                for (uint t = 0; t < 4; ++t)
+                {
+                    float key = uintBitsToFloat(uint(kv[VKDNN_INDEX(p.off[2] + (base + i + t) * depth + j)]) << 16);
+                    dq[t] += tile[start + i + t] * key;
+                }
+            }
+            grad[VKDNN_INDEX(p.outOffset + row * depth + j)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(dot(dq, vec4(1))))).x);
+        }
+        return;
+    }
+    // Adjacent lanes process consecutive keys, sharing the same query and dY rows.
+    uint vectors = depth / 4;
+    uint part = gl_LocalInvocationIndex / (128 / splits);
+    uint col = gl_LocalInvocationIndex % (128 / splits) / vectors;
+    uint j = gl_LocalInvocationIndex % vectors;
+    uint keyRow = gl_WorkGroupID.x * (128 / splits / vectors) + col;
+    // K and V are shared by consecutive query heads. Accumulate the whole
+    // group before rounding, skipping only the first head's causal prefix.
+    uint count = p.queries * p.groupSize;
+    uint first = keyRow / keys * count;
+    vec4 dk = vec4(0), dv = vec4(0);
+    // A four-row block before this key contributes zero to both gradients.
+    uint skip = p.causal == 0 ? 0 : (keyRow % keys) / 4 * 4;
+    for (uint i = first + skip + 4 * part; i < first + count; i += 4 * splits)
+    {
+        for (uint t = 0; t < 4; ++t)
+        {
+            uint at = (i + t) * keys + keyRow % keys;
+            vec4 query = unpackBfloat16(a[VKDNN_INDEX(p.off[0] / 4 + (i + t) * vectors + j)]);
+            vec4 dy = unpackBfloat16(b[VKDNN_INDEX(p.off[1] / 4 + (i + t) * vectors + j)]);
+            dk += ds[VKDNN_INDEX(p.scratchOffset + at)] * query;
+            dv += prob[VKDNN_INDEX(p.off[3] + at)] * dy;
+        }
+    }
+    if (splits > 1)
+    {
+        partialK[gl_LocalInvocationIndex] = dk;
+        partialV[gl_LocalInvocationIndex] = dv;
+        barrier();
+        if (part != 0) { return; }
+        for (uint i = 1; i < splits; ++i)
+        {
+            uint at = gl_LocalInvocationIndex + i * (128 / splits);
+            dk += partialK[at];
+            dv += partialV[at];
+        }
+    }
+    packedGrad[VKDNN_INDEX(p.outOffset / 4 + keyRow * vectors + j)] = packBfloat16(dk);
+    packedValue[VKDNN_INDEX(p.off[2] / 4 + keyRow * vectors + j)] = packBfloat16(dv);
+}

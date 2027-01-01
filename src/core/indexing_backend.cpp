@@ -106,10 +106,10 @@ vkdnnError_t indexingDispatch(ContextHandle ctx, vkdnnMemory_t* memory, const In
 #include "indexing_bf16_index64_spv.inc"
             ;
         static constexpr ShaderBinary code[] = { code32, code64 };
-        const auto plan = planBf16Indexing(p);
+        const auto plan = planBf16Indexing(p, deviceVendorFromId(ctx->properties.vendorID));
         const uint32_t groups = (plan.jobs - 1) / 128 + 1;
         const uint32_t gx = std::min(groups, limit);
-        return dispatchBuffers(ctx, memory, 3, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, p.op, nullptr, p.input[0], plan.height);
+        return dispatchBuffers(ctx, memory, 3, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, p.op, nullptr, p.input[0], plan.height, false, plan.elements);
     }
     const auto routes = classifyIndexingRoutes(deviceVendorFromId(ctx->properties.vendorID), ctx->preserveFloat32, ctx->storageFloat32AtomicAdd, limit, p, clearElements);
     if (routes.tileMode != INDEX_VECTOR_SCALAR)

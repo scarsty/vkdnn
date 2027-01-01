@@ -7,6 +7,7 @@ layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint op = INDEX_MASK;
 layout(constant_id = 1) const uint width = 1;
 layout(constant_id = 2) const uint height = 1;
+layout(constant_id = 3) const uint elements = 1;
 layout(binding = 0, std430) readonly buffer Input { uint16_t src[]; };
 layout(binding = 1, std430) readonly buffer Indices { float ids[]; };
 layout(binding = 2, std430) buffer Output { uint16_t dst[]; };
@@ -29,6 +30,31 @@ void main()
     if (group > (p.count - 1) / 128) { return; }
     uint i = group * 128 + gl_LocalInvocationIndex;
     if (i >= p.count) { return; }
+    if (elements == 8)
+    {
+        if (i >= p.count / 8) { return; }
+        uint start = i * 8;
+        if (op == INDEX_MASK)
+        {
+            int diagonal = int(start % width) - int(start / width % height);
+            if (diagonal + 7 <= p.argument) { return; }
+            uint bits = encode(p.value);
+            if (diagonal > p.argument) { packedDst[VKDNN_INDEX(p.dstOffset / 8 + i)] = uvec4(bits | (bits << 16)); }
+            else
+            {
+                for (uint k = uint(p.argument - diagonal + 1); k < 8; ++k)
+                {
+                    dst[VKDNN_INDEX(p.dstOffset + start + k)] = uint16_t(bits);
+                }
+            }
+            return;
+        }
+        uint plane = start / (p.ow * p.oh);
+        uint source = plane / p.oc % p.batch * p.ic + plane % p.oc % p.ic;
+        uint at = (source * height + start / p.ow % height) * width + start % width;
+        packedDst[VKDNN_INDEX(p.dstOffset / 8 + i)] = packedSrc[VKDNN_INDEX((p.srcOffset + at) / 8)];
+        return;
+    }
     uint j = p.dstOffset + i;
     if (op == INDEX_MASK)
     {
@@ -37,6 +63,21 @@ void main()
     }
     if (op == INDEX_EMBED_FORWARD)
     {
+        if (elements == 32)
+        {
+            uint token = i / 32;
+            if (token >= p.count / width) { return; }
+            float id = ids[VKDNN_INDEX(p.idsOffset + token)];
+            uint row = p.batch;
+            if (id > -1 && id < 2147483648.0) { row = uint(int(id)); }
+            for (uint col = i % 32; col < width; col += 32)
+            {
+                uint bits = 0;
+                if (row < p.batch) { bits = uint(src[VKDNN_INDEX(p.srcOffset + row * width + col)]); }
+                dst[VKDNN_INDEX(p.dstOffset + token * width + col)] = uint16_t(bits);
+            }
+            return;
+        }
         // Embedding uses the second specialization dimension for elements per load.
         if (i >= p.count / height) { return; }
         float id = ids[VKDNN_INDEX(p.idsOffset + i / (width / height))];

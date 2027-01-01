@@ -7,17 +7,17 @@ namespace vkdnn::gemm
 {
 Result DefaultExecution::tryNtPanels(bool preferColumn)
 {
-    if (params.batches <= 1 && params.transa == 0 && params.transb == 1 && params.alpha == 1 && params.beta == 0 && params.lda == params.m && params.ldb == params.n && params.ldc == params.m && params.m >= 512 && params.n >= 512 && (params.k >= 17 || (nvidiaDevice && params.k >= 9)) && params.k <= 128 && ((params.aOffset | params.bOffset | params.cOffset | params.m | params.n) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128 && context->preserveFloat32 && (params.m - 1) / 64 < limits.maxComputeWorkGroupCount[0] && (params.n - 1) / 64 < limits.maxComputeWorkGroupCount[1])
+    if (params.batches <= 1 && params.transa == 0 && params.transb == 1 && params.alpha == 1 && params.beta == 0 && params.lda == params.m && params.ldb == params.n && params.ldc == params.m && params.m >= 512 && params.n >= 512 && (params.k >= 17 || (vendor == DeviceVendor::Nvidia && params.k >= 9)) && params.k <= 128 && ((params.aOffset | params.bOffset | params.cOffset | params.m | params.n) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384 && limits.maxComputeWorkGroupSize[0] >= 128 && limits.maxComputeWorkGroupInvocations >= 128 && context->preserveFloat32 && (params.m - 1) / 64 < limits.maxComputeWorkGroupCount[0] && (params.n - 1) / 64 < limits.maxComputeWorkGroupCount[1])
     {
         vkdnnMemory_t io[] = { a, b, c };
-        if (amdDevice)
+        if (vendor == DeviceVendor::Amd)
         {
             if (auto result = tryAmdNtSquare(context, io, params)) { return *result; }
         }
         // For complete depth slabs and column tiles, only the row tail needs masking.
-        const bool amdHalfPanel = amdDevice && params.m % 128 == 0 && params.n % 128 == 64;
-        const bool amdRowTail = amdDevice && params.m % 64 != 0 && params.k >= 96;
-        const bool fullColumns = (nvidiaDevice || amdHalfPanel || amdRowTail) && params.n % 64 == 0 && params.k % 32 == 0 && uint64_t(params.m) * params.n <= 2097152;
+        const bool amdHalfPanel = vendor == DeviceVendor::Amd && params.m % 128 == 0 && params.n % 128 == 64;
+        const bool amdRowTail = vendor == DeviceVendor::Amd && params.m % 64 != 0 && params.k >= 96;
+        const bool fullColumns = (vendor == DeviceVendor::Nvidia || amdHalfPanel || amdRowTail) && params.n % 64 == 0 && params.k % 32 == 0 && uint64_t(params.m) * params.n <= 2097152;
         uint32_t variant = GEMM_NT_REGISTER_TAIL_NARROW;
         if (amdHalfPanel && fullColumns && params.k > 32 && params.k <= 80)
         {
@@ -40,8 +40,8 @@ Result DefaultExecution::tryNtPanels(bool preferColumn)
         const bool singlePanel = alignedPanel && elements >= 1048576 && params.k <= 8192 && params.k > 512;
         const uint32_t panels = elements / (128 * 128);
 
-        const auto nv = nvidiaDevice ? classifyNvidiaNtPanels(limits, params, alignedPanel, panels, elements) : NvidiaNtPanels{};
-        const auto amd = amdDevice ? classifyAmdNtPanels(limits, params, alignedPanel, panels) : AmdNtPanels{};
+        const auto nv = vendor == DeviceVendor::Nvidia ? classifyNvidiaNtPanels(limits, params, alignedPanel, panels, elements) : NvidiaNtPanels{};
+        const auto amd = vendor == DeviceVendor::Amd ? classifyAmdNtPanels(limits, params, alignedPanel, panels) : AmdNtPanels{};
         if (amd.row)
         {
             static constexpr uint32_t nt32[] =
@@ -71,7 +71,7 @@ Result DefaultExecution::tryNtPanels(bool preferColumn)
             vkdnnMemory_t io[] = { a, b, c };
             // A compact panel increases parallelism below 128 full workgroups.
             const uint32_t columns = params.n % 96 == 0 && elements <= 128 * 128 * 128 ? 96 : 128;
-            if (amdDevice)
+            if (vendor == DeviceVendor::Amd)
             {
                 if (auto result = tryAmdNtColumnPanels(context, io, params, columns)) { return *result; }
             }
@@ -119,7 +119,7 @@ Result DefaultExecution::tryNtPanels(bool preferColumn)
             parts = std::min(parts, limits.maxComputeWorkGroupCount[1] / ((params.n + 63) / 64));
             if (parts < 2) { parts = 2; }
         }
-        const auto nvidiaExecution = nvidiaDevice ? planNvidiaNtSplit(limits, params, nv, parts, mediumWide) : NvidiaNtExecution{ parts };
+        const auto nvidiaExecution = vendor == DeviceVendor::Nvidia ? planNvidiaNtSplit(limits, params, nv, parts, mediumWide) : NvidiaNtExecution{ parts };
         parts = nvidiaExecution.parts;
         const auto longGrid = nvidiaExecution.longGrid;
         const auto fullStrip = nvidiaExecution.fullStrip;

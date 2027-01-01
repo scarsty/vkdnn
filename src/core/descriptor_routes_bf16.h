@@ -107,13 +107,12 @@ struct Bf16DescriptorPlan
     bool bias, spatialMean, softmaxGradient, reduction, tensor, pointProduct;
 };
 
-inline Bf16DescriptorPlan planBf16Descriptor(uint32_t vendor, const ConvolutionParams& q, const void* a, const void* b, const void* out, bool timing)
+inline Bf16DescriptorPlan planBf16Descriptor(DeviceVendor vendor, const ConvolutionParams& q, const void* a, const void* b, const void* out, bool timing)
 {
     Bf16DescriptorPlan plan{};
-    const bool nvidia = isNvidiaVendor(vendor);
     const bool pool = q.op == CONV_OP_POOL;
     plan.spatialMean = pool && isSpatialMean(q);
-    if (nvidia && q.alpha == 1 && q.beta == 0)
+    if (vendor == DeviceVendor::Nvidia && q.alpha == 1 && q.beta == 0)
     {
         const bool softmax = q.op == CONV_OP_SOFTMAX_BACKWARD;
         plan.bias = q.op == CONV_OP_BIAS && q.oh == 1 && q.ow == 1;
@@ -128,7 +127,7 @@ inline Bf16DescriptorPlan planBf16Descriptor(uint32_t vendor, const ConvolutionP
     const bool dx = q.op == CONV_OP_DX;
     const bool filter = q.op == CONV_OP_FILTER;
     plan.pointProduct = point && q.groups == 1 && q.sh == 1 && (direct || (dx && (timing || q.nan == CONV_ALGO_DX_GATHER)));
-    if (!nvidia || timing) { return plan; }
+    if (vendor != DeviceVendor::Nvidia || timing) { return plan; }
     const bool common = direct || (q.op == CONV_OP_DIRECT && q.nan == CONV_ALGO_FORWARD_LOCAL)
         || ((filter || dx) && q.nan == CONV_ALGO_GATHER);
     if (point && (q.sh == 1 || q.sh == 2))

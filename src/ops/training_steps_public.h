@@ -112,7 +112,20 @@ static vkdnnStatus_t attentionStep(vkdnnHandle_t handle, vkdnnSdpaShape s, StepB
     p.scale = s.scale;
     if (bf16)
     {
-        if (!backward && s.keys <= 128 && s.depth <= 64 && s.depth % 4 == 0 && (s.keys % 32 || s.depth % 32 || s.queries % 32))
+        // Aligned shapes can use the tiled fallback, but small score matrices favor one group per row.
+        const bool aligned = ((s.keys | s.depth | s.queries) & 31) == 0;
+        const bool shortRows = s.keys <= 128 && s.depth <= 64 && s.depth % 4 == 0
+            && (!aligned || probs <= 128 * 1024 || (s.depth <= 32 && rows <= 4608));
+        const bool matrix = rows >= 8192 && s.keys >= 384 && s.keys <= 512 && s.keys % 128 == 0 && s.queries % 64 == 0 && s.depth == 128;
+        // Each KV tile reduces all query rows in its head group serially.
+        const bool tiledGradient = group > 1 && group <= 12 && s.queries >= 64 && s.queries <= 384
+            && s.keys >= 64 && s.keys <= 256 && group * s.queries <= 24u * s.keys
+            && s.depth % 8 == 0 && ((s.depth >= 72 && s.depth <= 96) || (s.depth >= 32 && s.depth <= 64 && s.keys > 128 && s.queries <= 128));
+        const bool sharedHeads = group > 1 && group <= 8 && s.queries <= 512 / group && rows <= 4096;
+        const bool gradient = s.keys <= 128 && s.keys % 32 == 0 && s.queries % 4 == 0 && s.queries <= 128
+            && ((group == 1 && ((s.depth == 32 && rows <= 4608) || (s.depth == 64 && rows <= 512)))
+                || (sharedHeads && (s.depth == 32 || s.depth == 64)));
+        if (handle && isNvidiaVendor(handle->vendorId) && (backward ? (gradient || tiledGradient || (matrix && group == 1 && !s.causal)) : (shortRows || matrix)))
         {
             vkdnn::RouteAttempt attempt;
             auto status = submitTrackedBf16Step(handle, p, data, &attempt);
@@ -451,6 +464,21 @@ static vkdnnStatus_t streamingAttention(vkdnnHandle_t h, const vkdnnSdpaOptions*
     p.heads = s.heads;
     if (bf16)
     {
+        const bool shortRows = s.keys <= 128 && s.depth <= 64 && s.depth % 4 == 0 && (rows <= 1024 || (s.depth <= 48 && rows <= 4096));
+        const bool tiled = s.keys >= 32 && s.keys <= 256 && s.queries >= 32 && rows > 1024 && (s.depth == 64 || (s.depth % 8 == 0 && s.depth >= 32 && s.depth <= 80 && s.keys > 128));
+        // Each shared K/V tile reduces all query heads serially.
+        const bool grouped = p.groupSize > 1 && p.groupSize <= 12 && s.queries <= 1536 / p.groupSize
+            && (!s.causal || s.queries <= 128 || s.depth < 64);
+        const bool splitHeads = p.groupSize >= 4 && p.groupSize <= 12 && s.queries > 256 && s.queries <= 384
+            && s.keys >= 64 && s.keys <= 256 && s.depth >= 32 && s.depth <= 64 && s.depth % 8 == 0;
+        const bool gradient = (p.groupSize == 1 || grouped) && s.queries >= 16 && s.queries <= 256 && s.keys >= 16 && s.keys <= 256
+            && s.depth >= 32 && s.depth <= 128 && s.depth % 8 == 0;
+        if (h && isNvidiaVendor(h->vendorId) && !p.mask && !p.dropout && (backward ? (gradient || splitHeads) : (shortRows || tiled)))
+        {
+            RouteAttempt attempt;
+            auto status = submitTrackedBf16Step(h, p, data, &attempt);
+            if (status != VKDNN_STATUS_NOT_SUPPORTED || attempt.recorded) { return status; }
+        }
         if (backward) { return submitBFloat16Step(h, p, data, { 0, 1, 2, 4, 5 }, { 6, 7, 8 }); }
         return submitBFloat16Step(h, p, data, { 0, 1, 2 }, { 4 });
     }
@@ -613,7 +641,8 @@ static vkdnnStatus_t expertStep(vkdnnHandle_t h, int rows, int experts, int inpu
     StepParams p{ backward ? TrainingStep::expertDX : TrainingStep::expertLinear, uint32_t(rows), uint32_t(outputs), uint32_t(inputs), uint32_t(experts), uint32_t(gated), uint32_t(!data.address[2]) };
     if (bf16)
     {
-        if (!gated && data.address[2] && inputs % 64 == 0 && outputs % 64 == 0)
+        const int alignment = h && isNvidiaVendor(h->vendorId) ? 32 : 64;
+        if (!gated && data.address[2] && inputs % alignment == 0 && outputs % alignment == 0)
         {
             vkdnn::RouteAttempt attempt;
             auto result = submitTrackedBf16Step(h, p, data, &attempt);

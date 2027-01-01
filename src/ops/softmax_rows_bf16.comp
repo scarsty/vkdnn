@@ -13,7 +13,8 @@ layout(binding = 2, std430) writeonly buffer Output { uint16_t y[]; };
 layout(constant_id = 0) const uint width = 32;
 layout(constant_id = 1) const uint stride = 1;
 layout(constant_id = 2) const bool backward = false;
-layout(constant_id = 3) const bool logarithmic = false;
+layout(constant_id = 3) const uint variant = 0;
+const bool logarithmic = (variant & 1u) != 0;
 layout(binding = 0, std430) readonly buffer PairInput { uint wordsX[]; };
 layout(binding = 1, std430) readonly buffer PairGradient { uint wordsDy[]; };
 layout(binding = 2, std430) writeonly buffer PairOutput { uint wordsY[]; };
@@ -28,6 +29,49 @@ float readX(uint i) { return uintBitsToFloat(uint(x[VKDNN_INDEX(p.a + i)]) << 16
 float readGrad(uint i) { return uintBitsToFloat(uint(dy[VKDNN_INDEX(p.b + i)]) << 16); }
 void writeOut(uint i, float v) { y[VKDNN_INDEX(p.c + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(v))).x); }
 
+// Four short rows or two longer rows per subgroup. Keep masked lanes in both reductions.
+void forwardRows(uint group)
+{
+    uint count = width <= 32 ? 4 : 2;
+    uint row = (group * 4 + gl_SubgroupID) * count;
+    if (row >= p.rows) { return; }
+    uint lane = gl_SubgroupInvocationID;
+    uint base = row * width + lane;
+    vec4 v = vec4(uintBitsToFloat(0xff800000u));
+    if (width <= 32)
+    {
+        if (lane < width)
+        {
+            v = vec4(readX(base), readX(base + width), readX(base + 2 * width), readX(base + 3 * width));
+        }
+        vec4 shifted = v - subgroupMax(v);
+        vec4 weight = exp(shifted);
+        vec4 sum = subgroupAdd(weight);
+        vec4 result = logarithmic ? shifted - log(sum) : weight / sum;
+        if (lane < width)
+        {
+            writeOut(base, result.x);
+            writeOut(base + width, result.y);
+            writeOut(base + 2 * width, result.z);
+            writeOut(base + 3 * width, result.w);
+        }
+        return;
+    }
+    v.xy = vec2(readX(base), readX(base + width));
+    if (lane + 32 < width) { v.zw = vec2(readX(base + 32), readX(base + width + 32)); }
+    vec2 peak = subgroupMax(max(v.xy, v.zw));
+    vec4 shifted = v - peak.xyxy;
+    vec4 weight = exp(shifted);
+    vec2 sum = subgroupAdd(weight.xy + weight.zw);
+    vec4 result = logarithmic ? shifted - log(sum).xyxy : weight / sum.xyxy;
+    writeOut(base, result.x);
+    writeOut(base + width, result.y);
+    if (lane + 32 < width)
+    {
+        writeOut(base + 32, result.z);
+        writeOut(base + width + 32, result.w);
+    }
+}
 // Two consecutive rows occupy exactly width packed words, including odd widths.
 void shortRows(uint group)
 {
@@ -184,7 +228,8 @@ void main()
     }
     if (stride == 1 && width <= 64 && p.paired)
     {
-        shortRows(group);
+        if ((variant & 2u) != 0) { forwardRows(group); }
+        else { shortRows(group); }
         return;
     }
     // Adjacent invocations cover adjacent pixels for short NCHW channel reductions.

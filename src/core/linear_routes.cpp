@@ -5,7 +5,7 @@ namespace vkdnn
 ShortLinearPlan planShortLinear(ContextHandle context, const ConvolutionParams& p, bool bias)
 {
     ShortLinearPlan r{};
-    const bool nvidia = context->isNvidiaVendor();
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
     const uint32_t tiles = (p.w + 63) / 64;
     uint32_t groups = tiles * ((p.k + 63) / 64);
     uint32_t parts = 1;
@@ -15,7 +15,7 @@ ShortLinearPlan planShortLinear(ContextHandle context, const ConvolutionParams& 
     {
         parts = (p.k <= 32 && p.c % 512 == 0) ? 16 : 8;
     }
-    if (bias && nvidia && p.w % 128 == 0 && p.k % 128 == 0 && groups >= 16 && groups <= 20
+    if (bias && vendor == DeviceVendor::Nvidia && p.w % 128 == 0 && p.k % 128 == 0 && groups >= 16 && groups <= 20
         && p.c >= 4096 && p.c <= 8192 && p.c % 1024 == 0 && context->properties.limits.maxComputeSharedMemorySize >= 32768
         && context->properties.limits.maxComputeWorkGroupInvocations >= 256 && context->properties.limits.maxComputeWorkGroupSize[0] >= 256)
     {
@@ -35,7 +35,7 @@ ShortLinearPlan planShortLinear(ContextHandle context, const ConvolutionParams& 
 
         const auto& device = context->properties;
         const auto& limits = device.limits;
-        if (p.w % 128 == 0 && p.k > 96 && p.k <= 128 && nvidia && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256)
+        if (p.w % 128 == 0 && p.k > 96 && p.k <= 128 && vendor == DeviceVendor::Nvidia && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256)
         {
             // Estimate useful workgroups per wave on the 170-SM reference device.
             // Bound serial accumulation to fewer than 64 slabs and prefer fewer
@@ -72,7 +72,7 @@ ShortLinearPlan planShortLinear(ContextHandle context, const ConvolutionParams& 
     if (parts <= 1) { return r; }
     uint32_t fixedDepth = 0;
     uint32_t variant = p.w % 64 ? LINEAR_VECTOR_KIND_SPLIT_TAIL : LINEAR_VECTOR_KIND_SPLIT;
-    if (bias && variant == LINEAR_VECTOR_KIND_SPLIT_TAIL && !padded && p.c / parts <= 256 && nvidia)
+    if (bias && variant == LINEAR_VECTOR_KIND_SPLIT_TAIL && !padded && p.c / parts <= 256 && vendor == DeviceVendor::Nvidia)
     {
         fixedDepth = p.c / parts;
     }
@@ -159,34 +159,33 @@ LinearRoutes classifyLinearRoutes(ContextHandle context, const SpatialParams& p)
 {
     LinearRoutes r{};
     const auto& limits = context->properties.limits;
-    const bool nvidia = context->isNvidiaVendor();
-    r.biasVector = nvidia && p.w % 4 == 0 && p.count <= 32768 && p.c <= 128 && p.c % 8 == 0;
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    r.biasVector = vendor == DeviceVendor::Nvidia && p.w % 4 == 0 && p.count <= 32768 && p.c <= 128 && p.c % 8 == 0;
     if (r.biasVector) { return r; }
-    const bool amd = context->isAmdVendor();
-    const bool splitLinear = nvidia || amd;
+    const bool splitLinear = vendor == DeviceVendor::Nvidia || vendor == DeviceVendor::Amd;
     const bool narrowLinear = splitLinear && p.w >= 16 && p.w < 128 && p.h <= 128 && p.c >= 1024 && p.c % 64 == 0;
-    r.shortGrid = p.w % 4 == 0 && (p.w >= 128 || narrowLinear) && p.w <= 4096 && p.c >= 256 && (p.c <= 8192 || (p.c <= 65536 && p.h <= 128)) && (p.c % 64 == 0 || (p.c % 4 == 0 && p.c >= 1024 && p.c <= 8192 && p.h <= 32 && p.w % 64 == 0 && nvidia)) && p.h >= 9 && p.h <= 8192 && ((p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384;
+    r.shortGrid = p.w % 4 == 0 && (p.w >= 128 || narrowLinear) && p.w <= 4096 && p.c >= 256 && (p.c <= 8192 || (p.c <= 65536 && p.h <= 128)) && (p.c % 64 == 0 || (p.c % 4 == 0 && p.c >= 1024 && p.c <= 8192 && p.h <= 32 && p.w % 64 == 0 && vendor == DeviceVendor::Nvidia)) && p.h >= 9 && p.h <= 8192 && ((p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16384;
     // Full output vectors allow the bias to be applied directly in the register tile.
     // A residual 32-row block leaves half of a 64-row tile idle.
     // For long sequences use three row vectors per lane instead.
-    const bool rows96 = nvidia && p.w % 32 == 0 && p.w % 64 != 0 && p.w >= 96 && p.h >= 8192 && p.c <= 65536 && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256 && (p.w - 1) / 96 < limits.maxComputeWorkGroupCount[0] && (p.h - 1) / 128 < limits.maxComputeWorkGroupCount[1];
+    const bool rows96 = vendor == DeviceVendor::Nvidia && p.w % 32 == 0 && p.w % 64 != 0 && p.w >= 96 && p.h >= 8192 && p.c <= 65536 && limits.maxComputeSharedMemorySize >= 32768 && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256 && (p.w - 1) / 96 < limits.maxComputeWorkGroupCount[0] && (p.h - 1) / 128 < limits.maxComputeWorkGroupCount[1];
     r.rows96 = rows96;
     r.panel = (rows96 || (p.w % 64 == 0 && p.w >= 128)) && p.c % 32 == 0 && p.c >= 128 && p.h >= 128 && p.h <= UINT32_MAX - 64 && ((p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3) == 0 && limits.maxComputeSharedMemorySize >= 16384;
     if (r.panel) { return r; }
     r.shortBatch = p.h <= 8 && p.w >= 512 && p.w <= 16384 && p.c >= 256 && p.c <= 65536;
-    r.narrowRows = nvidia && p.w < 128 && p.w % 4 != 0 && p.h <= 128 && p.c >= 1024 && p.c <= 32768 && !(p.w >= 16 && p.h >= 16 && p.h <= 64 && p.c >= 4096 && p.c <= 16384);
+    r.narrowRows = vendor == DeviceVendor::Nvidia && p.w < 128 && p.w % 4 != 0 && p.h <= 128 && p.c >= 1024 && p.c <= 32768 && !(p.w >= 16 && p.h >= 16 && p.h <= 64 && p.c >= 4096 && p.c <= 16384);
     const bool narrowOutput = p.w >= 16 && p.w <= 128 && p.h >= 16 && p.h <= 512;
     const bool partialOutput = p.w > 128 && p.w < 256 && p.w % 64 != 0 && p.h >= 256 && p.h <= 768 && p.c <= 256;
     r.narrowSplit = splitLinear && (narrowOutput || partialOutput)
         && p.c >= 192 && (p.c <= 1024 || (p.h <= 64 && p.w % 4 != 0 && p.c >= 4096 && p.c <= 16384))
         && limits.maxComputeSharedMemorySize >= 32 * (65 + 33) * sizeof(float);
-    r.featureTail = (nvidia || (amd && p.c < 256)) && p.w >= 64 && p.w % 64 == 0 && p.h >= 128
+    r.featureTail = (vendor == DeviceVendor::Nvidia || (vendor == DeviceVendor::Amd && p.c < 256)) && p.w >= 64 && p.w % 64 == 0 && p.h >= 128
         && p.c >= 96 && p.c <= 8192 && p.c % 32 != 0 && ((p.offset[0] | p.offset[2] | p.offset[3]) & 3u) == 0
         && limits.maxComputeSharedMemorySize >= 16384 && p.w / 64 <= limits.maxComputeWorkGroupCount[0]
         && (p.h - 1) / 64 < limits.maxComputeWorkGroupCount[1];
     r.wideTail = r.featureTail && p.w % 128 == 0 && p.c >= 512 && p.h >= 512 && limits.maxComputeSharedMemorySize >= 32768
         && limits.maxComputeWorkGroupInvocations >= 256 && limits.maxComputeWorkGroupSize[0] >= 256;
-    r.shortTail = r.featureTail && amd && uint64_t(p.h) * p.w <= 131072;
+    r.shortTail = r.featureTail && vendor == DeviceVendor::Amd && uint64_t(p.h) * p.w <= 131072;
     uint32_t kind = LINEAR_ROUTE_PADDED;
     if (p.c % 24 == 0 && p.offset[1] % 4 == 0)
     {

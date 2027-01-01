@@ -12,8 +12,9 @@ layout(constant_id = 1) const uint perGroup = 128;
 layout(constant_id = 2) const uint extent = 1;
 layout(binding = 2, std430) writeonly buffer BroadcastVector { uvec2 outputWords[]; };
 layout(binding = 0, std430) readonly buffer GatePairs { uvec4 gatePairs[]; };
-layout(binding = 0, std430) readonly buffer SourceVector { uvec2 src[]; };
+layout(binding = 0, std430) buffer SourceVector { uvec2 src[]; };
 layout(binding = 1, std430) buffer TargetVector { uvec2 dst[]; };
+layout(constant_id = 3) const uint reductionPack = 0;
 shared float sums[128];
 
 layout(binding = 0, std430) buffer First { uint16_t a[]; };
@@ -51,17 +52,33 @@ void reduceAxis(uint group)
     uint base = (row / p.inner) * p.inner * extent + row % p.inner;
     float result = operation == TRAIN_OP_MAXIMUM ? uintBitsToFloat(0xff800000u) : 0.0;
     bool hasNan = false;
-    for (uint j = contiguous ? gl_SubgroupInvocationID : 0; j < extent; j += contiguous ? 32 : 1)
+    if (reductionPack == 4)
     {
-        float v = readInput(base + j * p.inner);
-        if (operation == TRAIN_OP_MAXIMUM)
+        for (uint j = gl_SubgroupInvocationID; j < extent / 4; j += 32)
         {
-            hasNan = hasNan || isnan(v);
-            result = max(result, v);
+            vec4 values = unpackBfloat16(src[VKDNN_INDEX((p.ao + row * extent) / 4 + j)]);
+            if (operation == TRAIN_OP_MAXIMUM)
+            {
+                hasNan = hasNan || any(isnan(values));
+                result = max(result, max(max(values.x, values.y), max(values.z, values.w)));
+            }
+            else { result += operation == TRAIN_OP_NORM ? dot(values, values) : dot(values, vec4(1)); }
         }
-        else
+    }
+    else
+    {
+        for (uint j = contiguous ? gl_SubgroupInvocationID : 0; j < extent; j += contiguous ? 32 : 1)
         {
-            result += operation == TRAIN_OP_NORM ? v * v : v;
+            float v = readInput(base + j * p.inner);
+            if (operation == TRAIN_OP_MAXIMUM)
+            {
+                hasNan = hasNan || isnan(v);
+                result = max(result, v);
+            }
+            else
+            {
+                result += operation == TRAIN_OP_NORM ? v * v : v;
+            }
         }
     }
     if (contiguous)
@@ -90,6 +107,18 @@ void main()
     if (operation <= TRAIN_OP_NORM)
     {
         reduceAxis(group);
+        return;
+    }
+    if (operation == TRAIN_OP_CLIP && perGroup == 512)
+    {
+        if (i >= p.rows / 4) { return; }
+        float n = norm[VKDNN_INDEX(p.bo)];
+        if (n >= 0 && !isinf(n))
+        {
+            uint at = p.ao / 4 + i;
+            vec4 x = unpackBfloat16(src[VKDNN_INDEX(at)]);
+            src[VKDNN_INDEX(at)] = packBfloat16(x * min(1.0, p.scale / (n + 1e-6)));
+        }
         return;
     }
     if (operation == TRAIN_OP_ADD_BROADCAST && perGroup == 512)

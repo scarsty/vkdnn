@@ -6,7 +6,7 @@ namespace vkdnn
 {
 vkdnnError_t dispatch(ContextHandle, vkdnnMemory_t*, const Params&, bool bf16Storage);
 
-vkdnnError_t run(int device, Params p, const Argument (&args)[8], bool bf16Storage)
+vkdnnError_t run(int device, Params p, const Argument (&args)[8], bool bf16Storage, RouteAttempt* attempt)
 {
     vkdnnMemory_t memory[8]{};
     return runOnStream(
@@ -24,7 +24,7 @@ vkdnnError_t run(int device, Params p, const Argument (&args)[8], bool bf16Stora
                     continue;
                 }
                 ptr[i] = locate(state, args[i].address);
-                const size_t width = bf16Storage && (i < 2 || (p.op == GroupBackward && i == 2)) ? sizeof(uint16_t) : sizeof(float);
+                const size_t width = bf16Storage && (i < 2 || ((p.op == GroupBackward || p.op == BatchBackward) && i == 2)) ? sizeof(uint16_t) : sizeof(float);
                 const size_t bytes = size_t(args[i].elements) * width;
                 lengths[i] = bytes;
                 if (!fits(ptr[i], bytes) || ptr[i].offset % (p.op <= GroupBackward ? width : sizeof(float))) { return vkdnnErrorInvalidValue; }
@@ -46,6 +46,7 @@ vkdnnError_t run(int device, Params p, const Argument (&args)[8], bool bf16Stora
         [&](ContextHandle ctx)
         {
             return dispatch(ctx, memory, p, bf16Storage);
-        });
+        },
+        attempt);
 }
 }    //namespace vkdnn

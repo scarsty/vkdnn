@@ -61,9 +61,19 @@ vec4 evaluate(vec4 v)
     if (mode == ACT_TANH) { return one - v * v; }
     if (mode == ACT_GELU)
     {
+#ifdef NATIVE_BFLOAT16
+        // The tanh approximation equals sigmoid(2z). Bound the cubic well
+        // outside the transition region and preserve nonfinite inputs.
+        vec4 a = mix(clamp(v, -16.0, 16.0), v, greaterThanEqual(floatBitsToUint(v) & 0x7fffffffu, uvec4(0x7f800000u)));
+        vec4 u = 0.044715 * a * a;
+        vec4 z = 1.5957691216 * a;
+        vec4 prob = one / (one + exp(-z * (one + u)));
+        return prob * (one + (one - prob) * z * (one + 3.0 * u));
+#else
         vec4 z = 0.7978845608 * (v + 0.044715 * v * v * v);
         vec4 t = tanh(z);
         return 0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * 0.7978845608 * (1.0 + 3.0 * 0.044715 * v * v);
+#endif
     }
     if (mode == ACT_GELU_ERF) { return vec4(geluNormal(v.x, true), geluNormal(v.y, true), geluNormal(v.z, true), geluNormal(v.w, true)); }
     bvec4 bad = nanBits(v);

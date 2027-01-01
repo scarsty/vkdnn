@@ -7,8 +7,11 @@ layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint op = SPATIAL_ROPE_FORWARD;
 layout(constant_id = 1) const uint width = 1;
 layout(constant_id = 2) const uint height = 1;
+layout(constant_id = 3) const uint elements = 1;
 layout(binding = 0, std430) readonly buffer Input { uint16_t src[]; };
 layout(binding = 1, std430) buffer Output { uint16_t dst[]; };
+layout(binding = 0, std430) readonly buffer PackedInput { uvec2 packedSrc[]; };
+layout(binding = 1, std430) buffer PackedOutput { uvec2 packedDst[]; };
 layout(binding = 2, std430) buffer Table { float tab[]; };
 layout(binding = 3, std430) readonly buffer Sine { float sn[]; };
 layout(push_constant) uniform Params
@@ -36,6 +39,18 @@ float coordinate(uint pos, uint extent, uint outSize)
 void main()
 {
     uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 128 + gl_LocalInvocationIndex;
+    if (elements == 4 && op == SPATIAL_FIRST_TOKEN_BACKWARD)
+    {
+        if (i >= p.count / 4) { return; }
+        uint base = i * 4, row = base / width, col = base % width;
+        vec4 value = vec4(0);
+        if (row % height == 0)
+        {
+            value = unpackBfloat16(packedSrc[VKDNN_INDEX(p.offsets[0] / 4 + (row / height) * width / 4 + col / 4)]);
+        }
+        packedDst[VKDNN_INDEX(p.offsets[1] / 4 + i)] = packBfloat16(value);
+        return;
+    }
     if (i >= p.count) { return; }
     if (op == SPATIAL_ROPE_FORWARD || op == SPATIAL_ROPE_BACKWARD)
     {

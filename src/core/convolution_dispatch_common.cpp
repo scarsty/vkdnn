@@ -3,7 +3,7 @@
 using namespace vkdnn;
 vkdnnError_t tryCommonDepthwiseRoutes(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_t w, vkdnnMemory_t y, const ConvolutionParams& params, const ConvolutionRoutes& routes, const ConvolutionRouteFlags& routeFlags)
 {
-    if ((routeFlags.nvidia || routeFlags.amd) && routeFlags.panelEligible && routes.workgroup(20992) && params.op <= uint32_t(ConvolutionOperation::BackwardData)
+    if ((routes.vendor == DeviceVendor::Nvidia || routes.vendor == DeviceVendor::Amd) && routeFlags.panelEligible && routes.workgroup(20992) && params.op <= uint32_t(ConvolutionOperation::BackwardData)
         && params.groups == params.c && params.c == params.k && params.fc == 1 && !(routeFlags.backwardData && routeFlags.pointwise) && (params.op != uint32_t(ConvolutionOperation::Forward) || uint64_t(params.oh) * params.ow > 32 || !params.ph || params.kh >= 5)
         && !(routeFlags.squareThree && params.sh == params.sw && (params.ph || params.pw || uint64_t(params.oh) * params.ow < 64))
         && !routes.depthwisePlane()

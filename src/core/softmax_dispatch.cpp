@@ -1,3 +1,4 @@
+#include "context_internal.h"
 #include "softmax_routes.h"
 #include <algorithm>
 namespace vkdnn
@@ -124,8 +125,11 @@ vkdnnError_t dispatchSoftmaxBf16(ContextHandle context, uint32_t limit, vkdnnMem
         ;
     static constexpr vkdnn::ShaderBinary narrow[] = { bf32, bf64 };
 
+    const bool rowsForward = context->isNvidiaVendor() && !backward && paired
+        && width >= 16 && width < 64 && rows > 4096 && rows <= 8192 && rows % 4 == 0 && gy == 1;
+    const uint32_t groups = rowsForward && width <= 32 ? (gx + 1) / 2 : gx;
     uint32_t push[] = { rows, p.aOffset, p.bOffset, p.cOffset, uint32_t(paired) };
-    return dispatchBuffers(context, buffers, 3, narrow, push, sizeof(push), gx, gy, width, nullptr, stride, uint32_t(backward), false, uint32_t(p.nan == VKDNN_SOFTMAX_LOG));
+    return dispatchBuffers(context, buffers, 3, narrow, push, sizeof(push), groups, gy, width, nullptr, stride, uint32_t(backward), false, (rowsForward ? 2u : 0u) | uint32_t(p.nan == VKDNN_SOFTMAX_LOG));
 }
 
 }    // namespace vkdnn

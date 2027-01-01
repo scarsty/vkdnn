@@ -15,40 +15,25 @@ layout(binding = 0) readonly buffer Left { bfloat16_t a[]; };
 layout(binding = 1) readonly buffer Right { bfloat16_t b[]; };
 layout(binding = 2) readonly buffer Bounds { int offsets[]; };
 layout(binding = 3) writeonly buffer Result { float dw[]; };
+layout(binding = 3) writeonly buffer PackedResult { bfloat16_t packedOutput[]; };
 layout(binding = 3) writeonly buffer Narrow { uvec2 y[]; };
 layout(push_constant) uniform Params { uint operation, rows, width, inner, experts, gated, dense, ao, bo, co, od; }
 p;
 uint edge(uint e) { return uint(clamp(offsets[VKDNN_INDEX(p.co + e)], 0, int(p.rows))); }
-shared float tile[64 * 64];
-void main()
+// Negative counts assign a fixed grid to each expert. Positive counts are
+// estimates for the virtual grid. Zero retains the wide panel.
+layout(constant_id = 3) const int grid = 0;
+// -1 selects one wide tile, -2 two prefetched tiles. Other fixed grids encode -(tiles + 2).
+const uint blocksPerExpert = uint(grid < -2 ? -2 - grid : (grid < 0 ? -grid : grid));
+const uint side = grid == 0 || grid == -1 ? 64 : 32;
+const bool direct = blocksPerExpert > 1;
+shared float tile[side * side];
+void project(uint e, uint row, uint first, uint tokens)
 {
-    uint block = gl_WorkGroupID.x;
-    uint col = gl_WorkGroupID.y * 64;
-    uint e = 0, row = 0;
+    uint col = gl_WorkGroupID.y * side;
+
     bool weights = op == TRAIN_OP_EXPERT_DW;
     bool forward = op == TRAIN_OP_EXPERT_LINEAR;
-    if (weights)
-    {
-        e = block / (outputs / 64);
-        row = block % (outputs / 64) * 64;
-    }
-    else
-    {
-        // Insert a virtual tile at each boundary so that unaligned experts never share writes.
-        uint hi = p.experts;
-        while (e + 1 < hi)
-        {
-            uint mid = (e + hi) / 2;
-            if (edge(mid) / 64 + mid <= block) { e = mid; }
-            else
-            {
-                hi = mid;
-            }
-        }
-        row = (block - e - edge(e) / 64) * 64;
-    }
-    uint first = edge(e), end = edge(e + 1);
-    uint tokens = max(first, end) - first;
     if (!weights && row >= tokens) { return; }
     uint depth = forward ? inputs : outputs;
     uint columns = forward ? outputs : inputs;
@@ -64,26 +49,62 @@ void main()
         lb = setTensorLayoutDimensionNV(lb, outputs, inputs);
     }
     tensorViewNV<2, false, 1, 0> trans = createTensorViewNV(2, false, 1, 0);
-    coopmat<float, gl_ScopeWorkgroup, 64, 64, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, 64, 64, gl_MatrixUseAccumulator>(0.0);
+    coopmat<float, gl_ScopeWorkgroup, side, side, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, side, side, gl_MatrixUseAccumulator>(0.0);
     for (uint k = 0; k < reduction; k += 32)
     {
-        coopmat<bfloat16_t, gl_ScopeWorkgroup, 64, 32, gl_MatrixUseA> lhs;
-        coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 64, gl_MatrixUseB> rhs;
-        if (weights) { coopMatLoadTensorNV(lhs, a, VKDNN_INDEX(left), sliceTensorLayoutNV(la, k, 32, row, 64), trans); }
-        else
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, side, 32, gl_MatrixUseA> lhs;
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, side, gl_MatrixUseB> rhs;
+        if (direct && weights && k + 32 <= tokens)
         {
-            coopMatLoadTensorNV(lhs, a, VKDNN_INDEX(left), sliceTensorLayoutNV(la, row, 64, k, 32));
+            coopMatLoad(lhs, a, VKDNN_INDEX(left + k * outputs + row), outputs, gl_CooperativeMatrixLayoutColumnMajor);
         }
-        if (forward) { coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(right), sliceTensorLayoutNV(lb, col, 64, k, 32), trans); }
+        else if (direct && !weights && row + side <= tokens)
+        {
+            coopMatLoad(lhs, a, VKDNN_INDEX(left + row * depth + k), depth, gl_CooperativeMatrixLayoutRowMajor);
+        }
+        else if (weights) { coopMatLoadTensorNV(lhs, a, VKDNN_INDEX(left), sliceTensorLayoutNV(la, k, 32, row, side), trans); }
         else
         {
-            coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(right), sliceTensorLayoutNV(lb, k, 32, col, 64));
+            coopMatLoadTensorNV(lhs, a, VKDNN_INDEX(left), sliceTensorLayoutNV(la, row, side, k, 32));
+        }
+        if (direct && forward)
+        {
+            coopMatLoad(rhs, b, VKDNN_INDEX(right + col * inputs + k), inputs, gl_CooperativeMatrixLayoutColumnMajor);
+        }
+        else if (direct && !forward && (!weights || k + 32 <= tokens))
+        {
+            coopMatLoad(rhs, b, VKDNN_INDEX(right + k * inputs + col), inputs, gl_CooperativeMatrixLayoutRowMajor);
+        }
+        else if (forward) { coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(right), sliceTensorLayoutNV(lb, col, side, k, 32), trans); }
+        else
+        {
+            coopMatLoadTensorNV(rhs, b, VKDNN_INDEX(right), sliceTensorLayoutNV(lb, k, 32, col, side));
         }
         sum = coopMatMulAdd(lhs, rhs, sum);
     }
     if (weights)
     {
-        coopMatStore(sum, dw, VKDNN_INDEX(p.od + (e * outputs + row) * inputs + col), inputs, gl_CooperativeMatrixLayoutRowMajor);
+        if ((inputs | outputs) % side == 0)
+        {
+            coopMatStore(sum, dw, VKDNN_INDEX(p.od + (e * outputs + row) * inputs + col), inputs, gl_CooperativeMatrixLayoutRowMajor);
+            return;
+        }
+        tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> dst = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+        dst = setTensorLayoutDimensionNV(dst, outputs, inputs);
+        coopMatStoreTensorNV(sum, dw, VKDNN_INDEX(p.od + e * outputs * inputs), sliceTensorLayoutNV(dst, row, side, col, side));
+        return;
+    }
+    if (side == 32 || (inputs | outputs) % side != 0)
+    {
+        tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> dst = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+        dst = setTensorLayoutDimensionNV(dst, tokens, columns);
+        coopmat<bfloat16_t, gl_ScopeWorkgroup, side, side, gl_MatrixUseAccumulator> packedSum = coopmat<bfloat16_t, gl_ScopeWorkgroup, side, side, gl_MatrixUseAccumulator>(sum);
+        if (direct && row + side <= tokens)
+        {
+            coopMatStore(packedSum, packedOutput, VKDNN_INDEX(p.od + (first + row) * columns + col), columns, gl_CooperativeMatrixLayoutRowMajor);
+            return;
+        }
+        coopMatStoreTensorNV(packedSum, packedOutput, VKDNN_INDEX(p.od + first * columns), sliceTensorLayoutNV(dst, row, side, col, side));
         return;
     }
     coopMatStore(sum, tile, 0u, 64u, gl_CooperativeMatrixLayoutRowMajor);
@@ -96,4 +117,92 @@ void main()
         vec4 v = vec4(tile[at], tile[at + 1], tile[at + 2], tile[at + 3]);
         y[VKDNN_INDEX((p.od + (first + r) * columns + col) / 4 + j % 16)] = packBfloat16(v);
     }
+}
+
+void main()
+{
+    uint block = gl_WorkGroupID.x;
+    uint e = 0, row = 0;
+    if (grid < 0)
+    {
+        // Prefetch the first weight tile before reading device offsets. Keep full
+        // two-tile panels on the direct load/store path.
+        if (grid == -2)
+        {
+            e = block / 2;
+            uint col = gl_WorkGroupID.y * 32;
+            uint right = p.bo + (e * outputs + col) * inputs;
+            coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB> rhs;
+            coopMatLoad(rhs, b, VKDNN_INDEX(right), inputs, gl_CooperativeMatrixLayoutColumnMajor);
+            uint first = edge(e), end = edge(e + 1);
+            uint tokens = max(first, end) - first;
+            uint left = p.ao + first * inputs;
+            row = block % 2 * 32;
+            if (row >= tokens) { return; }
+            tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> la = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+            la = setTensorLayoutDimensionNV(la, tokens, inputs);
+            coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator> sum = coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>(0.0);
+            for (uint k = 0; k < inputs; k += 32)
+            {
+                coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseA> lhs;
+                coopMatLoadTensorNV(lhs, a, VKDNN_INDEX(left), sliceTensorLayoutNV(la, row, 32, k, 32));
+                if (k > 0) { coopMatLoad(rhs, b, VKDNN_INDEX(right + k), inputs, gl_CooperativeMatrixLayoutColumnMajor); }
+                sum = coopMatMulAdd(lhs, rhs, sum);
+            }
+            tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> dst = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+            dst = setTensorLayoutDimensionNV(dst, tokens, outputs);
+            coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator> packedSum = coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>(sum);
+            coopMatStoreTensorNV(packedSum, packedOutput, VKDNN_INDEX(p.od + first * outputs), sliceTensorLayoutNV(dst, row, 32, col, 32));
+            for (row += 64; row < tokens; row += 64) { project(e, row, first, tokens); }
+            return;
+        }
+        e = block / blocksPerExpert;
+        uint first = edge(e), end = edge(e + 1);
+        uint tokens = max(first, end) - first;
+        // The actual device offsets can describe empty or oversized experts.
+        for (row = block % blocksPerExpert * side; row < tokens; row += blocksPerExpert * side)
+        {
+            project(e, row, first, tokens);
+            // A skewed expert can reuse the shared output tile.
+            if (side == 64) { barrier(); }
+        }
+        return;
+    }
+    bool weights = op == TRAIN_OP_EXPERT_DW;
+    if (weights)
+    {
+        uint rowTiles = (outputs + side - 1) / side;
+        e = block / rowTiles;
+        row = block % rowTiles * side;
+    }
+    else
+    {
+        // Insert a virtual tile at each boundary so that unaligned experts never share writes.
+        uint hi = p.experts;
+        if (direct)
+        {
+            // Verify the estimate against device offsets before bypassing the search.
+            uint guess = min(block / blocksPerExpert, p.experts - 1);
+            uint begin = edge(guess) / side + guess;
+            uint endBlock = edge(guess + 1) / side + guess + 1;
+            if (block >= begin && block < endBlock)
+            {
+                e = guess;
+                hi = guess + 1;
+            }
+        }
+        while (e + 1 < hi)
+        {
+            uint mid = (e + hi) / 2;
+            if (edge(mid) / side + mid <= block) { e = mid; }
+            else
+            {
+                hi = mid;
+            }
+        }
+        row = (block - e - edge(e) / side) * side;
+    }
+    uint first = edge(e), end = edge(e + 1);
+    uint tokens = max(first, end) - first;
+    project(e, row, first, tokens);
 }

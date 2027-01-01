@@ -9,6 +9,9 @@
 layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint plane = 1;
 layout(constant_id = 1) const uint rowsPerGroup = 1;
+layout(constant_id = 2) const uint elements = 1;
+layout(binding = 0, std430) readonly buffer PackedInput { uvec2 x4[]; };
+layout(binding = 2, std430) writeonly buffer PackedOutput { uvec2 result4[]; };
 layout(binding = 0, std430) readonly buffer Input { uint16_t x[]; };
 layout(binding = 1, std430) readonly buffer Gradient { uint16_t dy[]; };
 layout(binding = 2, std430) writeonly buffer Output { uint16_t result[]; };
@@ -36,6 +39,28 @@ void main()
     if (p.backward != 0)
     {
         uint i = group * 256 + gl_LocalInvocationIndex;
+        if (elements == 4)
+        {
+            if (i >= p.count / 4) { return; }
+            uint row = i * 4 / plane;
+            float grad = uintBitsToFloat(uint(dy[VKDNN_INDEX(p.dyOffset + row)]) << 16);
+            // A packed write can span two adjacent planes.
+            if (plane % 4 != 0 && (i * 4 + 3) / plane != row)
+            {
+                float next = uintBitsToFloat(uint(dy[VKDNN_INDEX(p.dyOffset + row + 1)]) << 16);
+                vec4 g = mix(vec4(grad), vec4(next), greaterThanEqual(uvec4(0, 1, 2, 3) + i * 4, uvec4((row + 1) * plane)));
+                vec4 v = unpackBfloat16(x4[VKDNN_INDEX(p.xOffset / 4 + i)]);
+                result4[VKDNN_INDEX(p.outOffset / 4 + i)] = packBfloat16(mix(g / float(plane), vec4(0), isnan(v)));
+                return;
+            }
+            uint bits = narrowBf16(uvec4(floatBitsToUint(grad / float(plane)))).x;
+            uvec2 src = x4[VKDNN_INDEX(p.xOffset / 4 + i)];
+            // Suppress each NaN independently, including NaNs with the sign bit set.
+            uvec2 lo = mix(uvec2(bits), uvec2(0), greaterThan(src & 0x7fffu, uvec2(0x7f80u)));
+            uvec2 hi = mix(uvec2(bits << 16), uvec2(0), greaterThan(src & 0x7fff0000u, uvec2(0x7f800000u)));
+            result4[VKDNN_INDEX(p.outOffset / 4 + i)] = lo | hi;
+            return;
+        }
         if (i >= p.count) { return; }
         float grad = uintBitsToFloat(uint(dy[VKDNN_INDEX(p.dyOffset + i / plane)]) << 16);
         storeMean(i, isnan(loadInput(i)) ? 0.0 : grad);
@@ -58,10 +83,23 @@ void main()
     uint row = small ? group * 8 + gl_SubgroupID : group;
     if (row >= p.count / plane) { return; }
     float sum = 0;
-    for (uint j = small ? gl_SubgroupInvocationID : gl_LocalInvocationIndex; j < plane; j += small ? 32 : 256)
+    if (elements == 4)
     {
-        float v = loadInput(row * plane + j);
-        sum += isnan(v) ? 0.0 : v;
+        vec4 acc = vec4(0);
+        for (uint j = gl_LocalInvocationIndex; j < plane / 4; j += 256)
+        {
+            vec4 v = unpackBfloat16(x4[VKDNN_INDEX((p.xOffset + row * plane) / 4 + j)]);
+            acc += mix(v, vec4(0), isnan(v));
+        }
+        sum = dot(acc, vec4(1));
+    }
+    else
+    {
+        for (uint j = small ? gl_SubgroupInvocationID : gl_LocalInvocationIndex; j < plane; j += small ? 32 : 256)
+        {
+            float v = loadInput(row * plane + j);
+            sum += isnan(v) ? 0.0 : v;
+        }
     }
     sum = subgroupAdd(sum);
     if (small)

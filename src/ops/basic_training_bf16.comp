@@ -16,7 +16,9 @@ layout(binding = 2, std430) buffer UpdateState { float updateSquareState[]; };
 
 layout(binding = 0, std430) readonly buffer InputVector { uvec2 firstWords[]; };
 layout(binding = 1, std430) buffer SecondVector { uvec2 secondWords[]; };
-layout(binding = 2, std430) writeonly buffer OutputVector { uvec2 outputWords[]; };
+layout(binding = 2, std430) buffer OutputVector { uvec2 outputWords[]; };
+layout(binding = 2, std430) readonly buffer NoiseVector { uvec2 noiseWords[]; };
+layout(binding = 3, std430) writeonly buffer SampleVector { uvec2 sampleWords[]; };
 layout(constant_id = 1) const uint elementsPerThread = 1;
 
 layout(push_constant) uniform Params
@@ -59,6 +61,29 @@ void main()
         if (operation == BASIC_TRAINING_ADD_NUMBER)
         {
             secondWords[VKDNN_INDEX(j)] = packBfloat16(p.alpha + unpackBfloat16(x) * p.beta);
+        }
+        else if (operation == BASIC_TRAINING_L1_BACKWARD)
+        {
+            uint dst = p.offset[2] / 4 + i;
+            vec4 old = unpackBfloat16(outputWords[VKDNN_INDEX(dst)]);
+            vec4 diff = unpackBfloat16(x) - unpackBfloat16(secondWords[VKDNN_INDEX(j)]);
+            vec4 direction = mix(vec4(0.0), vec4(1.0), greaterThan(diff, vec4(0.0)));
+            direction = mix(direction, vec4(-1.0), lessThan(diff, vec4(0.0)));
+            bvec4 nan = greaterThan(floatBitsToUint(old) & 0x7fffffffu, uvec4(0x7f800000u));
+            outputWords[VKDNN_INDEX(dst)] = packBfloat16(mix(p.beta * old + p.alpha * direction, old, nan));
+        }
+        else if (operation == BASIC_TRAINING_KL_BACKWARD)
+        {
+            vec4 old = unpackBfloat16(secondWords[VKDNN_INDEX(j)]);
+            vec4 grad = p.beta * old + p.alpha * 0.5 * (exp(unpackBfloat16(x)) - 1.0);
+            bvec4 nan = greaterThan(floatBitsToUint(old) & 0x7fffffffu, uvec4(0x7f800000u));
+            secondWords[VKDNN_INDEX(j)] = packBfloat16(mix(grad, old, nan));
+        }
+        else if (operation == BASIC_TRAINING_REPARAM_FORWARD)
+        {
+            vec4 logVariance = unpackBfloat16(secondWords[VKDNN_INDEX(j)]);
+            vec4 noise = unpackBfloat16(noiseWords[VKDNN_INDEX(p.offset[2] / 4 + i)]);
+            sampleWords[VKDNN_INDEX(p.offset[3] / 4 + i)] = packBfloat16(unpackBfloat16(x) + exp(logVariance * 0.5) * noise);
         }
         else
         {

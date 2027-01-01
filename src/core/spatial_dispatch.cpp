@@ -30,9 +30,12 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
 #include "spatial_bf16_index64_spv.inc"
             ;
         static constexpr ShaderBinary code[] = { code32, code64 };
-        const uint32_t groups = (p.count - 1) / 128 + 1;
+        const bool packed = context->isNvidiaVendor() && p.op == SPATIAL_FIRST_TOKEN_BACKWARD && p.beta == 0
+            && ((p.w | p.offset[0] | p.offset[1]) & 3u) == 0;
+        const uint32_t elements = packed ? 4 : 1;
+        const uint32_t groups = (p.count - 1) / (128 * elements) + 1;
         const uint32_t gx = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
-        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, p.op, nullptr, p.w, p.h);
+        return dispatchBuffers(context, buffers, 4, code, &p, sizeof(p), gx, (groups - 1) / gx + 1, p.op, nullptr, p.w, p.h, false, elements);
     }
     if ((p.op >= spatialValue(SpatialOperation::WarpForward) && p.op <= spatialValue(SpatialOperation::WarpBackwardFlow)) || p.op == spatialValue(SpatialOperation::WarpBackward))
     {
@@ -101,7 +104,9 @@ vkdnnError_t vkdnn::spatialBuffers(ContextHandle context, vkdnnMemory_t* buffers
         auto run = [&](uint32_t groups, uint32_t mode, vkdnnMemory_t* io)
         {
             const auto grid = std::min(groups, limit);
-            return dispatchBuffers(context, io, 4, bf16 ? narrow : code, &stage, sizeof(stage), grid, (groups - 1) / grid + 1, mode);
+            const bool packedSlope = bf16 && context->isNvidiaVendor() && mode == PRELU_ROUTE_SLOPE_GRADIENT
+                && p.count / p.c == p.w && ((p.w | p.offset[0] | p.offset[3]) & 3u) == 0;
+            return dispatchBuffers(context, io, 4, bf16 ? narrow : code, &stage, sizeof(stage), grid, (groups - 1) / grid + 1, mode, nullptr, packedSlope ? 4u : 0u);
         };
         if (p.op != spatialValue(SpatialOperation::PReluBackwardSlope))
         {

@@ -19,7 +19,7 @@ layout(binding = 2, std430) writeonly buffer PackedOutput { uint packedOut[]; };
 layout(push_constant) uniform Params
 {
     uint jobs, a, b, c, height, oh, ow, ph, pw, sh, sw, mode;
-    bool paired, wholePlane, averagePair;
+    bool paired, wholePlane, averagePair, wide;
 }
 p;
 
@@ -28,8 +28,10 @@ float readGrad(uint i) { return uintBitsToFloat(uint(dy[VKDNN_INDEX(p.b + i)]) <
 void writeOut(uint i, float v) { y[VKDNN_INDEX(p.c + i)] = uint16_t(narrowBf16(uvec4(floatBitsToUint(v))).x); }
 
 // Each 16 by 8 input tile needs at most (16+6) by (8+6) overlapping windows.
-shared uint winners[22 * 14];
-shared float grads[22 * 14];
+// Small stride-one planes store all window winners, including border windows.
+const uint windowCapacity = kh == 3 && kw == 3 ? 512 : 22 * 14;
+shared uint winners[windowCapacity];
+shared float grads[windowCapacity];
 
 // A compact stride-two plane fits entirely in shared memory. Each invocation
 // owns a horizontal input pair and gathers both gradients from the same halo.
@@ -37,11 +39,11 @@ void planeGradient(uint plane)
 {
     if (plane >= p.jobs / (width * p.height)) { return; }
     const uint cols = width / 2;
-    uint windows = cols * p.oh;
+    uint windows = p.ow * p.oh;
     uint base = plane * width * p.height;
     for (uint j = gl_LocalInvocationIndex; j < windows; j += 128)
     {
-        uint left = j % cols * 2 - kw / 2, top = j / cols * 2 - kh / 2;
+        uint left = j % p.ow * 2 - p.pw, top = j / p.ow * 2 - p.ph;
         float best = uintBitsToFloat(0xff800000u);
         uint winner = 0xffffffffu;
         for (uint a = 0; a < kh; a++)
@@ -63,6 +65,27 @@ void planeGradient(uint plane)
         grads[j] = readGrad(plane * windows + j);
     }
     barrier();
+    // Without padding a 2x2 cell overlaps the windows above and to the left.
+    if (kh == 3 && kw == 3 && p.ph == 0 && p.pw == 0)
+    {
+        for (uint cell = gl_LocalInvocationIndex; cell < cols * (p.height / 2); cell += 128)
+        {
+            uint row = cell / cols, col = cell % cols;
+            uint pair = cell + row * cols;
+            uvec4 idx = pair * 2 + uvec4(0, 1, width, width + 1);
+            vec4 g = vec4(0);
+            uint j = row * p.ow + col;
+            if (row > 0 && col > 0 && winners[j - p.ow - 1] == idx.x) { g.x = grads[j - p.ow - 1]; }
+            if (row > 0 && col < p.ow) { g.xy += mix(vec2(0), vec2(grads[j - p.ow]), equal(idx.xy, uvec2(winners[j - p.ow]))); }
+            if (row < p.oh && col > 0) { g.xz += mix(vec2(0), vec2(grads[j - 1]), equal(idx.xz, uvec2(winners[j - 1]))); }
+            if (row < p.oh && col < p.ow) { g += mix(vec4(0), vec4(grads[j]), equal(idx, uvec4(winners[j]))); }
+            uvec2 words = packBfloat16(g);
+            uint outPair = (p.c + base) / 2 + pair;
+            packedOut[VKDNN_INDEX(outPair)] = words.x;
+            packedOut[VKDNN_INDEX(outPair + cols)] = words.y;
+        }
+        return;
+    }
     // A centered 3x3 window at stride two only shares its right and bottom
     // edges. Gather four input gradients from at most four winning windows.
     if (kh == 3 && kw == 3)
@@ -238,18 +261,84 @@ void forwardWindow(uint i)
     writeOut(i, result);
 }
 
+layout(binding = 0, std430) readonly buffer WideRows { uvec4 rows[]; };
+layout(binding = 2, std430) writeonly buffer WideResults { uvec2 results[]; };
+void maxFour(uint i)
+{
+    if (i >= p.jobs / 4) { return; }
+    const uint pitch = max(forwardWidth / 4, 1u);
+    uint at = p.a / 8 + i + i / pitch * pitch;
+    uvec4 top = rows[VKDNN_INDEX(at)], bottom = rows[VKDNN_INDEX(at + pitch)];
+    vec4 a = uintBitsToFloat(top << 16), b = uintBitsToFloat(top & 0xffff0000u);
+    vec4 c = uintBitsToFloat(bottom << 16), d = uintBitsToFloat(bottom & 0xffff0000u);
+    vec4 low = vec4(uintBitsToFloat(0xff800000u));
+    vec4 best = max(max(mix(a, low, isnan(a)), mix(b, low, isnan(b))), max(mix(c, low, isnan(c)), mix(d, low, isnan(d))));
+    results[VKDNN_INDEX(p.c / 4 + i)] = packBfloat16(best);
+}
+
+void unitStrideGradient(uint plane)
+{
+    uint area = width * p.height;
+    if (plane >= p.jobs / area) { return; }
+    uint base = plane * area;
+    for (uint j = gl_LocalInvocationIndex; j < area; j += 128)
+    {
+        uint winner = 0xffffffffu;
+        float best = uintBitsToFloat(0xff800000u);
+        for (uint a = 0; a < 3; ++a)
+        {
+            uint row = j / width + a - 1;
+            if (row >= p.height) { continue; }
+            for (uint b = 0; b < 3; ++b)
+            {
+                uint col = j % width + b - 1;
+                if (col >= width) { continue; }
+                uint at = row * width + col;
+                float v = readX(base + at);
+                if (!isnan(v) && (winner == 0xffffffffu || v > best))
+                {
+                    winner = at;
+                    best = v;
+                }
+            }
+        }
+        winners[j] = winner;
+        grads[j] = readGrad(base + j);
+    }
+    barrier();
+    for (uint j = gl_LocalInvocationIndex; j < area; j += 128)
+    {
+        float sum = 0;
+        for (uint a = 0; a < 3; ++a)
+        {
+            uint row = j / width + a - 1;
+            if (row >= p.height) { continue; }
+            for (uint b = 0; b < 3; ++b)
+            {
+                uint col = j % width + b - 1;
+                if (col >= width) { continue; }
+                uint at = row * width + col;
+                if (winners[at] == j) { sum += grads[at]; }
+            }
+        }
+        writeOut(base + j, sum);
+    }
+}
+
 void main()
 {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (forwardWidth != 0)
     {
         uint index = group * 128 + gl_LocalInvocationIndex;
-        if (index < p.jobs) { forwardWindow(index); }
+        if (p.wide) { maxFour(index); }
+        else if (index < p.jobs) { forwardWindow(index); }
         return;
     }
     if (p.wholePlane)
     {
-        planeGradient(group);
+        if (p.sh == 1) { unitStrideGradient(group); }
+        else { planeGradient(group); }
         return;
     }
     if (!p.paired && p.mode == POOL_MAXIMUM)

@@ -49,7 +49,7 @@ enum class Bf16StepKernel
 };
 struct Bf16StepDispatch
 {
-    uint32_t x = 0, y = 0, first = 0, second = 0, third = 0;
+    uint32_t x = 0, y = 0, first = 0, second = 0, third = 0, fourth = 0;
 };
 Bf16StepDispatch planBf16Dispatch(ContextHandle context, const StepParams& p, Bf16StepKernel kernel, uint32_t groups = 0);
 }    //namespace vkdnn

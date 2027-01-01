@@ -29,7 +29,7 @@ Result DefaultExecution::tryReduction()
         const auto status = splitNarrowGemm(context, a, b, c, params);
         if (status != vkdnnErrorNotSupported) { return status; }
     }
-    if (nvidiaDevice)
+    if (vendor == DeviceVendor::Nvidia)
     {
         if (auto result = tryNvidiaThinReduction(context, a, b, c, params, thinAxis, outputCount)) { return *result; }
     }
@@ -65,7 +65,7 @@ Result DefaultExecution::tryReduction()
     const uint32_t minDepth = !params.transa && uint64_t(params.m) * params.n >= 4096 ? 6144 : 12288;
     // A K32 panel amortizes the merge on wider outputs even at medium reduction depths.
     const bool vectorA = !params.transa && ((params.m | params.lda | params.aOffset) & 3u) == 0;
-    const auto reduction = smallOutput && nvidiaDevice ? classifyNvidiaReduction(limits, params, vectorA) : NvidiaReductionPlan{};
+    const auto reduction = smallOutput && vendor == DeviceVendor::Nvidia ? classifyNvidiaReduction(limits, params, vectorA) : NvidiaReductionPlan{};
     const bool panel = reduction.panel;
     const bool rectangular = panel || (smallOutput && params.k >= minDepth && params.m >= 32 && params.n >= (params.transa ? 24u : 16u) && limits.maxComputeSharedMemorySize >= 16 * (17 + 9) * 4 * sizeof(float));
     // Dense row-major linear layers with an unaligned leading dimension.

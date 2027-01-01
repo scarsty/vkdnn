@@ -5,8 +5,8 @@ namespace vkdnn
 ConvolutionPatchPolicy convolutionPatchPolicy(const ConvolutionRoutes& routes, const ConvolutionRouteFlags& routeFlags)
 {
     ConvolutionPatchPolicy policy;
-    if (routeFlags.amd) { policy = amdPatchPolicy(routes, routeFlags); }
-    else if (routeFlags.nvidia) { policy = nvidiaPatchPolicy(routes, routeFlags); }
+    if (routes.vendor == DeviceVendor::Amd) { policy = amdPatchPolicy(routes, routeFlags); }
+    else if (routes.vendor == DeviceVendor::Nvidia) { policy = nvidiaPatchPolicy(routes, routeFlags); }
     else
     {
         policy.wideFilterPair = routes.p.fc <= 8;
@@ -18,9 +18,9 @@ ConvolutionPatchPolicy convolutionPatchPolicy(const ConvolutionRoutes& routes, c
 
 ConvolutionPanelPolicy convolutionPanelPolicy(const ConvolutionRoutes& routes, const ConvolutionRouteFlags& routeFlags, bool narrowPlane)
 {
-    if (routeFlags.amd) { return amdConvolutionPanels(routes, routeFlags, narrowPlane); }
+    if (routes.vendor == DeviceVendor::Amd) { return amdConvolutionPanels(routes, routeFlags, narrowPlane); }
     ConvolutionPanelPolicy policy;
-    if (routeFlags.nvidia && routeFlags.panelEligible)
+    if (routes.vendor == DeviceVendor::Nvidia && routeFlags.panelEligible)
     {
         policy.filterGradient = policy.filter = routeFlags.backwardFilter;
         policy.pointInput = routeFlags.backwardData;

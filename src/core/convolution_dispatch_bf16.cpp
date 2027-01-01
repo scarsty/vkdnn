@@ -136,42 +136,52 @@ std::optional<vkdnnError_t> dispatchFold(ContextHandle context, vkdnnMemory_t x,
     const auto& limits = context->properties.limits;
     const TensorConvPush single{ p, 1 };
     const uint32_t gx = (flags.plane + 63) / 64;
-    const uint32_t images = std::min(p.n, flags.patchLimit / flags.plane / flags.depth);
-    const uint64_t gy = uint64_t(images) * ((flags.depth + 63) / 64);
-    const size_t bytes = size_t(images) * flags.plane * flags.depth * sizeof(float);
-    if (images && gx <= limits.maxComputeWorkGroupCount[0] && gy <= limits.maxComputeWorkGroupCount[1] && bytes <= limits.maxStorageBufferRange)
+    const uint32_t capacity = flags.patchLimit / flags.plane / flags.taps;
+    const uint32_t channels = capacity >= p.fc ? p.fc : capacity / 64 * 64;
+    if (!channels || (channels < p.fc && (!context->isNvidiaVendor() || !flags.parityFold))) { return std::nullopt; }
+    const uint32_t images = std::min(p.n, capacity / channels);
+    const uint32_t columns = channels * flags.taps;
+    const uint64_t gy = uint64_t(images) * ((columns + 63) / 64);
+    const size_t bytes = size_t(images) * flags.plane * columns * sizeof(float);
+    if (gx <= limits.maxComputeWorkGroupCount[0] && gy <= limits.maxComputeWorkGroupCount[1] && bytes <= limits.maxStorageBufferRange)
     {
         auto status = reservePartial(context, bytes, PartialPolicy::TryNext);
         if (status == vkdnnSuccess)
         {
             GemmParams product{};
             product.m = product.lda = product.ldc = flags.plane;
-            product.n = product.ldb = flags.depth;
+            product.ldb = flags.depth;
             product.k = flags.kg;
             product.transb = 1;
-            product.bOffset = p.aOffset;
             product.alpha = 1;
             product.strideA = flags.plane * flags.kg;
-            product.strideC = flags.plane * flags.depth;
             vkdnnMemory_t inputs[] = { w, x, context->convolutionPartial };
             vkdnnMemory_t buffers[] = { x, w, y, context->convolutionPartial };
             const uint32_t kernel = flags.parityFold && p.kh * p.kw >= 6 ? CONV_OP_DX_FOLD_STRIDED : CONV_OP_FOLD;
-            // Fold one batch slice before reusing its FP32 workspace.
+            // Only split channels when an image cannot fit. Keep the original filter row stride.
             for (uint32_t first = 0; first < p.n; first += images)
             {
                 product.batches = std::min(p.n - first, images);
                 product.aOffset = p.bOffset + first * product.strideA;
-                const uint32_t groupsY = product.batches * ((flags.depth + 63) / 64);
-                status = dispatchBuffers(context, inputs, 3, gemmBf16WorkgroupSpirv, &product, sizeof(product), gx, groupsY, 0, nullptr, 1);
-                if (status != vkdnnSuccess) { return status; }
-                auto fold = single;
-                fold.params.n = product.batches;
-                fold.params.count = product.batches * (p.count / p.n);
-                fold.params.cOffset += first * (p.count / p.n);
-                const uint32_t blocks = (fold.params.count - 1) / 128 + 1;
-                const uint32_t mx = std::min(blocks, limits.maxComputeWorkGroupCount[0]);
-                status = dispatchBuffers(context, buffers, 4, groupCode, &fold, sizeof(fold), mx, (blocks - 1) / mx + 1, kernel, nullptr, p.kh, p.kw);
-                if (status != vkdnnSuccess) { return status; }
+                for (uint32_t base = 0; base < p.fc; base += channels)
+                {
+                    const uint32_t width = std::min(channels, p.fc - base);
+                    product.n = width * flags.taps;
+                    product.bOffset = p.aOffset + base * flags.taps;
+                    product.strideC = flags.plane * product.n;
+                    const uint32_t groupsY = product.batches * ((product.n + 63) / 64);
+                    status = dispatchBuffers(context, inputs, 3, gemmBf16WorkgroupSpirv, &product, sizeof(product), gx, groupsY, 0, nullptr, 1);
+                    if (status != vkdnnSuccess) { return status; }
+                    auto fold = single;
+                    fold.params.n = product.batches;
+                    fold.params.c = fold.params.fc = width;
+                    fold.params.count = product.batches * width * p.h * p.w;
+                    fold.params.cOffset += (first * p.c + base) * p.h * p.w;
+                    const uint32_t blocks = (fold.params.count - 1) / 128 + 1;
+                    const uint32_t mx = std::min(blocks, limits.maxComputeWorkGroupCount[0]);
+                    status = dispatchBuffers(context, buffers, 4, groupCode, &fold, sizeof(fold), mx, (blocks - 1) / mx + 1, kernel, nullptr, p.kh, p.kw);
+                    if (status != vkdnnSuccess) { return status; }
+                }
             }
             return vkdnnSuccess;
         }

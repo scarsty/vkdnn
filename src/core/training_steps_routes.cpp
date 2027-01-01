@@ -19,6 +19,7 @@ Bf16StepPlan planBf16Step(ContextHandle context, const StepParams& p)
     }
     if (p.op == TrainingStep::addBroadcast && ((p.rows | p.offset[0] | p.offset[2]) % 4 == 0)) { perGroup *= 4; }
     if (p.op == TrainingStep::accumulate && ((p.rows | p.offset[0] | p.offset[1]) % 4 == 0)) { perGroup *= 4; }
+    if (p.op == TrainingStep::clip && context->isNvidiaVendor() && p.rows >= 96 * 1024 && ((p.rows | p.offset[0]) & 3u) == 0) { perGroup *= 4; }
     if (p.op == TrainingStep::swiglu && p.offset[0] % 8 == 0 && (p.rows | p.offset[1]) % 4 == 0) { perGroup *= 4; }
     const uint32_t groups = (count - 1) / perGroup + 1;
     return { groups, perGroup, p.op == TrainingStep::addBroadcast ? p.inner : p.width };
@@ -32,10 +33,37 @@ Bf16StepDispatch planBf16Dispatch(ContextHandle context, const StepParams& p, Bf
     if (kernel == Bf16StepKernel::Expert)
     {
         if (!context->bf16WorkgroupDepth || limits.maxComputeSharedMemorySize < 64 * 64 * sizeof(float)) { return {}; }
+        if (((p.width | p.inner) % 64) && !context->isNvidiaVendor()) { return {}; }
         const uint32_t columns = p.op == TrainingStep::expertLinear ? p.width : p.inner;
-        groups = p.op == TrainingStep::expertDW ? p.groupSize * (p.width / 64) : p.rows / 64 + p.groupSize;
-        if (groups > maxX || columns / 64 > limits.maxComputeWorkGroupCount[1]) { return {}; }
-        return { groups, columns / 64, uint32_t(p.op), p.inner, p.width };
+        const bool compact = context->isNvidiaVendor() && context->bf16CompactTile;
+        // A wide tile avoids repeating weight loads for a partial second row tile.
+        // For dX, retain compact tiles when a large grid has low row utilization.
+        const bool wideDX = p.op == TrainingStep::expertDX && p.groupSize % 4 == 0 && p.rows >= 48 * p.groupSize
+            && (p.rows <= 896 || p.rows >= 56 * p.groupSize);
+        const bool singlePanel = compact && (p.op == TrainingStep::expertLinear || wideDX)
+            && p.groupSize >= 16 && p.groupSize <= 24 && p.rows > 32 * p.groupSize && p.rows < 64 * p.groupSize
+            && p.width >= 256 && p.width <= 384 && p.inner >= 192 && p.inner <= 256 && (p.width | p.inner) % 64 == 0;
+        const uint32_t tile = compact && !singlePanel ? 32 : 64;
+        const bool direct = p.rows >= 1024 && p.rows >= 32 * p.groupSize
+            && (p.op != TrainingStep::expertDW || p.groupSize > 8 || p.rows >= 256 * p.groupSize);
+        uint32_t blocksPerExpert = compact ? (direct ? p.rows / p.groupSize / tile + 1 : 1) : 0;
+        const uint32_t columnTiles = (columns + tile - 1) / tile;
+        groups = p.op == TrainingStep::expertDW ? p.groupSize * ((p.width + tile - 1) / tile) : p.rows / tile + p.groupSize;
+        // Narrow dX panels with many rows per expert benefit from the original virtual grid.
+        const bool strideDX = p.op == TrainingStep::expertDX && (p.groupSize <= 16 || p.rows < 64 * p.groupSize)
+            && (p.width <= 256 || p.rows >= 64 * p.groupSize);
+        if (compact && (p.op == TrainingStep::expertLinear || singlePanel || strideDX) && (p.rows >= 1024 || p.groupSize >= 16))
+        {
+            const uint32_t tiles = (p.rows - 1) / p.groupSize / tile + 1;
+            groups = tiles * p.groupSize;
+            // Reserve -1 for wide tiles and -2 for a pair of prefetched compact tiles.
+            const bool prefetch = p.op == TrainingStep::expertLinear && tiles == 2 && p.rows < 64 * p.groupSize
+                && p.width <= 128 && p.inner <= 256;
+            blocksPerExpert = uint32_t(singlePanel ? -1 : prefetch ? -2 :
+                                                                     -2 - int32_t(tiles));
+        }
+        if (groups > maxX || columnTiles > limits.maxComputeWorkGroupCount[1]) { return {}; }
+        return { groups, columnTiles, uint32_t(p.op), p.inner, p.width, blocksPerExpert };
     }
     if (!context->storageBuffer16BitAccess) { return {}; }
     Bf16StepDispatch plan{};
@@ -64,6 +92,11 @@ Bf16StepDispatch planBf16Dispatch(ContextHandle context, const StepParams& p, Bf
             groups = step.groups;
             plan.second = step.perGroup;
             plan.third = step.extent;
+            if (context->isNvidiaVendor() && p.op <= TrainingStep::norm && step.perGroup == 4
+                && p.width >= 128 && p.width <= 512 && ((p.width | p.offset[0]) & 3u) == 0)
+            {
+                plan.fourth = 4;
+            }
         }
     }
     if (!groups) { return {}; }
@@ -76,17 +109,16 @@ TrainingStepRoutes classifyTrainingStep(ContextHandle context, const StepParams&
 {
     using S = TrainingStep;
     TrainingStepRoutes r{};
-    const bool amd = context->isAmdVendor();
-    const bool nvidia = context->isNvidiaVendor();
-    const bool panels = amd || nvidia;
-    const bool subgroup = nvidia && context->biasChunkSupported;
+    const auto vendor = deviceVendorFromId(context->properties.vendorID);
+    const bool panels = vendor == DeviceVendor::Amd || vendor == DeviceVendor::Nvidia;
+    const bool subgroup = vendor == DeviceVendor::Nvidia && context->biasChunkSupported;
     const auto& limits = context->properties.limits;
     r.jointSupported = subgroup && limits.maxPerStageDescriptorStorageBuffers >= 6 && limits.maxDescriptorSetStorageBuffers >= 6 && limits.maxPerStageResources >= 6;
     r.narrowProjection = r.jointSupported && p.op == S::expertPanelShort && p.inner >= 128 && p.width < 64 && !p.queries && groups <= UINT32_MAX / 4;
     r.subgroupExpert = subgroup && (p.op == S::weightGrad || p.op == S::expertGrad) && p.inner >= 32 && p.inner <= 128;
     r.subgroupMerge = subgroup && p.width <= 512;
 
-    if (amd && p.op == S::add && p.width <= 4 && p.inner >= 64)
+    if (vendor == DeviceVendor::Amd && p.op == S::add && p.width <= 4 && p.inner >= 64)
     {
         r.reductionTiles = (p.rows - 1) / 64 + 1;
         r.reductionMode = TRAIN_ROUTE_WIDE_ADD;
@@ -94,7 +126,7 @@ TrainingStepRoutes classifyTrainingStep(ContextHandle context, const StepParams&
     else if (p.op <= S::norm && p.inner >= 32 && p.rows >= 4096 && p.width <= 128)
     {
         const bool splitNorm = p.op == S::norm && p.width <= 64 && p.width >= 32 && p.inner % 16 == 0;
-        if (nvidia || (amd && (splitNorm || p.rows >= 32768)))
+        if (vendor == DeviceVendor::Nvidia || (vendor == DeviceVendor::Amd && (splitNorm || p.rows >= 32768)))
         {
             r.reductionTiles = splitNorm ? p.rows / 16 : (p.rows - 1) / 64 + 1;
             r.reductionMode = TRAIN_ROUTE_REDUCTION_WIDE;
@@ -102,19 +134,19 @@ TrainingStepRoutes classifyTrainingStep(ContextHandle context, const StepParams&
             if (p.op == S::norm) { r.reductionMode = splitNorm ? TRAIN_ROUTE_REDUCTION_STATS : TRAIN_ROUTE_REDUCTION_NORM; }
         }
     }
-    r.vectorAdam = p.op == S::adamW && amd && p.rows >= 262144 && ((p.rows | p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0;
-    const bool backward = amd && p.op >= S::scoreGrad && p.op <= S::valueGrad;
-    r.specialized = nvidia || backward || (amd && (p.op == S::scores || p.op == S::output || p.op == S::sharedScores || p.op == S::sharedOutput));
+    r.vectorAdam = p.op == S::adamW && vendor == DeviceVendor::Amd && p.rows >= 262144 && ((p.rows | p.offset[0] | p.offset[1] | p.offset[2] | p.offset[3]) & 3u) == 0;
+    const bool backward = vendor == DeviceVendor::Amd && p.op >= S::scoreGrad && p.op <= S::valueGrad;
+    r.specialized = vendor == DeviceVendor::Nvidia || backward || (vendor == DeviceVendor::Amd && (p.op == S::scores || p.op == S::output || p.op == S::sharedScores || p.op == S::sharedOutput));
     r.extendedGradient = backward && p.inner >= 16 && p.width >= 16 && p.rows >= 128;
     if (p.op == S::keyGrad || p.op == S::valueGrad)
     {
         const uint32_t count = groups / 32 * (p.inner / 32);
         const uint32_t depth = p.queries * p.groupSize;
         const bool shortDepth = backward && depth >= 256 && depth < 512 && depth % 128 == 0;
-        if (count < (nvidia ? 768u : 256u) && ((depth >= 512 && depth % 256 == 0) || shortDepth))
+        if (count < (vendor == DeviceVendor::Nvidia ? 768u : 256u) && ((depth >= 512 && depth % 256 == 0) || shortDepth))
         {
             uint32_t parts = shortDepth ? depth / 32 : 2;
-            while (parts < (nvidia ? 32u : 16u) && count * parts < (nvidia ? 1536u : 512u) && depth % (128 * parts) == 0) { parts *= 2; }
+            while (parts < (vendor == DeviceVendor::Nvidia ? 32u : 16u) && count * parts < (vendor == DeviceVendor::Nvidia ? 1536u : 512u) && depth % (128 * parts) == 0) { parts *= 2; }
             r.attentionParts = parts;
         }
     }
@@ -122,8 +154,8 @@ TrainingStepRoutes classifyTrainingStep(ContextHandle context, const StepParams&
     const bool dx = p.op == S::expertPanelWideDX || p.op == S::expertDX;
     const bool dw = p.op == S::expertPanelDW || p.op == S::expertDW;
     uint64_t minimumRows = 64;
-    if (nvidia && (!projection || p.width >= 64)) { minimumRows = 16; }
-    else if (amd && projection && p.width >= 256) { minimumRows = 32; }
+    if (vendor == DeviceVendor::Nvidia && (!projection || p.width >= 64)) { minimumRows = 16; }
+    else if (vendor == DeviceVendor::Amd && projection && p.width >= 256) { minimumRows = 32; }
     if (panels && (projection || dx || dw) && !p.queries && p.rows >= minimumRows * p.groupSize && ((p.width | p.inner) & 31u) == 0 && ((p.offset[0] | p.offset[1] | p.offset[3]) & 3u) == 0)
     {
         r.expertTiles = (p.rows / 32 + p.groupSize) * ((dx ? p.inner : p.width) / 32);
@@ -134,29 +166,29 @@ TrainingStepRoutes classifyTrainingStep(ContextHandle context, const StepParams&
             r.expertMode = MOE_EXPERT_PRODUCT_DW;
         }
     }
-    r.vectorGate = p.op == S::swiglu && nvidia && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0;
-    r.scoreBytes = nvidia ? 32u << 20 : 8u << 20;
-    r.partialBytes = nvidia ? 16u << 20 : 4u << 20;
+    r.vectorGate = p.op == S::swiglu && vendor == DeviceVendor::Nvidia && ((p.rows | p.offset[0] | p.offset[3]) & 3u) == 0;
+    r.scoreBytes = vendor == DeviceVendor::Nvidia ? 32u << 20 : 8u << 20;
+    r.partialBytes = vendor == DeviceVendor::Nvidia ? 16u << 20 : 4u << 20;
     const bool grad = p.op == S::streamTiledGrad;
-    r.skipTiled = (amd && !grad && p.inner % 32 && p.inner <= 64 && p.queries > 64)
+    r.skipTiled = (vendor == DeviceVendor::Amd && !grad && p.inner % 32 && p.inner <= 64 && p.queries > 64)
         || (!panels && (p.width < 64 || (p.inner % 32 && (!grad || p.inner <= 64))));
     r.vectorGradient = panels && grad && p.inner % 4 == 0;
-    const bool wide = amd && context->layerStripSupported;
+    const bool wide = vendor == DeviceVendor::Amd && context->layerStripSupported;
     r.parallelPlan = (context->biasChunkSupported || wide) && p.rows >= 32 && p.op >= S::planCount && p.op <= S::planFill;
-    r.wideSelection = amd && (context->biasChunkSupported || context->layerStripSupported) && p.op == S::blocks && p.width <= 32 && p.inner <= 4;
-    r.chunkedPlan = (nvidia || wide) && r.parallelPlan && p.rows >= 2048 && p.width <= 128;
+    r.wideSelection = vendor == DeviceVendor::Amd && (context->biasChunkSupported || context->layerStripSupported) && p.op == S::blocks && p.width <= 32 && p.inner <= 4;
+    r.chunkedPlan = (vendor == DeviceVendor::Nvidia || wide) && r.parallelPlan && p.rows >= 2048 && p.width <= 128;
     return r;
 }
 
 TrainingLayout trainingLayout(TrainingStep op, bool directBf16)
 {
     using Step = TrainingStep;
-    const bool attention = directBf16 && op == Step::scores;
+    const bool attention = directBf16 && (op == Step::scores || op == Step::scoreGrad || op == Step::streamStats || op == Step::streamDelta);
     const bool expert = directBf16 && (op == Step::expertLinear || op == Step::expertDX);
     const bool moe = directBf16 && (op == Step::gate || op == Step::gateGrad || op == Step::reorder || op == Step::dispatchGrad || op == Step::combine || op == Step::expertGrad || op == Step::balance);
     const auto width = [&](unsigned i) -> size_t
     {
-        if (attention) { return i == 3 ? sizeof(float) : sizeof(uint16_t); }
+        if (attention) { return i == 3 || (op == Step::scoreGrad && i == 5) ? sizeof(float) : sizeof(uint16_t); }
         if (expert) { return i == 2 || i == 7 ? sizeof(float) : sizeof(uint16_t); }
         if (moe)
         {

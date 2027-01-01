@@ -136,7 +136,24 @@ inline Bf16ConvPlan bf16ConvPlan(ContextHandle context, const ConvolutionParams&
                                               p.ow, p.sh, p.sw, p.w, depth, uint32_t(subgroup) },
         [&]
         {
-            return makeBf16ConvPlan(p, depth, subgroup);
+            auto plan = makeBf16ConvPlan(p, depth, subgroup);
+            auto& flags = plan.flags;
+            // Slice dense dX by image when the full patch buffer exceeds the workspace.
+            // Small 3x3 planes also benefit when no direct candidate is available.
+            const bool smallPlane = flags.taps == 9 && flags.plane <= 8;
+            const bool unitFold = p.sh == 1 && p.sw == 1 && (smallPlane || flags.plane >= 32);
+            const bool strideFold = flags.parityFold && flags.plane >= 32 && uint64_t(flags.sites) * flags.depth > 4ull * flags.patchLimit;
+            if (!plan.count && context->isNvidiaVendor() && depth >= 64 && flags.dx && flags.patch && p.groups == 1
+                && (unitFold || strideFold) && p.dh == 1 && p.dw == 1 && flags.taps <= 49
+                && flags.kg >= 128 && p.fc >= 128 && flags.depth
+                && (flags.plane <= flags.patchLimit / flags.depth
+                    || (strideFold && p.fc % 64 == 0 && flags.plane <= flags.patchLimit / 64 / flags.taps))
+                && (flags.plane * flags.kg) % 8 == 0)
+            {
+                flags.fold = true;
+                plan.routes[plan.count++] = Bf16ConvRoute::Fold;
+            }
+            return plan;
         });
 }
 }    // namespace vkdnn

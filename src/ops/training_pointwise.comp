@@ -8,7 +8,7 @@
 spirv_execution_mode(capabilities = [4466], 4461, 32);
 #endif
 
-#if defined(TRAINING_DROPOUT_BACKWARD_128)
+#if defined(TRAINING_DROPOUT_BACKWARD_128) || defined(TRAINING_DROPOUT_FORWARD_128)
 layout(local_size_x = 128) in;
 #else
 layout(local_size_x = 64) in;

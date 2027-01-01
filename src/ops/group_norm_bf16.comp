@@ -110,12 +110,94 @@ void groupBackwardData(uint k, uint lane)
     }
 }
 
+layout(binding = 0, std430) readonly buffer PackedInput { uvec2 x4[]; };
+layout(binding = 1, std430) buffer PackedOutput { uvec2 y4[]; };
+layout(binding = 2, std430) writeonly buffer PackedGradient { uvec2 dx4[]; };
+
+// One workgroup reduces a channel across NCHW planes. Keep packed samples
+// in registers for the affine pass and accumulate all reductions in FP32.
+uint batchIndex(uint ch, uint j)
+{
+    uint span = plane / 4;
+    return (j / span * p.channels + ch) * span + j % span;
+}
+void batchChannel(uint ch, uint lane)
+{
+    const uint chunks = (inner + 1023) / 1024;
+    uvec2 inputs[16], gradients[16];
+    bool backward = op == TRAIN_OPERATION_BATCH_BACKWARD;
+    float mean = backward ? g[VKDNN_INDEX(p.offset[6] + ch)] : 0;
+    float inv = backward ? h[VKDNN_INDEX(p.offset[7] + ch)] : 0;
+    vec2 sum = vec2(0);
+    for (uint i = 0; i < chunks; ++i)
+    {
+        uint j = lane + i * 256;
+        if (j >= inner / 4) { break; }
+        uint at = batchIndex(ch, j);
+        inputs[i] = x4[VKDNN_INDEX(p.offset[0] / 4 + at)];
+        vec4 x = unpackBfloat16(inputs[i]);
+        if (backward)
+        {
+            gradients[i] = y4[VKDNN_INDEX(p.offset[1] / 4 + at)];
+            vec4 dy = unpackBfloat16(gradients[i]);
+            sum += vec2(dot(x - mean, dy), dot(dy, vec4(1)));
+        }
+        else { sum.x += dot(x, vec4(1)); }
+    }
+    sum = reducePair(sum, lane);
+    if (backward)
+    {
+        sum.x *= inv;
+        if (lane == 0)
+        {
+            e[VKDNN_INDEX(p.offset[4] + ch)] = sum.x;
+            f[VKDNN_INDEX(p.offset[5] + ch)] = sum.y;
+        }
+        sum /= float(inner);
+    }
+    else
+    {
+        mean = sum.x / float(inner);
+        float variance = 0;
+        for (uint i = 0; i < chunks; ++i)
+        {
+            if (lane + i * 256 >= inner / 4) { break; }
+            vec4 z = unpackBfloat16(inputs[i]) - mean;
+            variance += dot(z, z);
+        }
+        inv = inversesqrt(reducePair(vec2(variance, 0), lane).x / float(inner) + p.epsilon);
+        if (lane == 0)
+        {
+            g[VKDNN_INDEX(p.offset[6] + ch)] = mean;
+            h[VKDNN_INDEX(p.offset[7] + ch)] = inv;
+        }
+    }
+    float param = d[VKDNN_INDEX(p.offset[3] + ch)];
+    for (uint i = 0; i < chunks; ++i)
+    {
+        uint j = lane + i * 256;
+        if (j >= inner / 4) { break; }
+        uint at = batchIndex(ch, j);
+        vec4 norm = (unpackBfloat16(inputs[i]) - mean) * inv;
+        if (backward)
+        {
+            vec4 grad = (unpackBfloat16(gradients[i]) - sum.y - norm * sum.x) * (param * inv);
+            dx4[VKDNN_INDEX(p.offset[2] / 4 + at)] = packBfloat16(grad);
+        }
+        else
+        {
+            y4[VKDNN_INDEX(p.offset[1] / 4 + at)] = packBfloat16(norm * c[VKDNN_INDEX(p.offset[2] + ch)] + param);
+        }
+    }
+}
+
 void main()
 {
     uint owner = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (owner >= p.owners) { return; }
     uint lane = gl_LocalInvocationIndex;
-    if (op == TRAIN_OPERATION_GROUP_FORWARD) { groupForward(owner, lane); }
+    if (op == TRAIN_OPERATION_BATCH_TRAIN || op == TRAIN_OPERATION_BATCH_BACKWARD) { batchChannel(owner, lane); }
+    else if (op == TRAIN_OPERATION_GROUP_FORWARD) { groupForward(owner, lane); }
     else if (owner < p.channels) { groupBackwardParam(owner, lane); }
     else
     {

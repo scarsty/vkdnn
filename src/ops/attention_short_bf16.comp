@@ -48,11 +48,18 @@ void main()
     float sum = subgroupAdd(value);
     if (gl_SubgroupInvocationID == 0) { partial[gl_SubgroupID] = sum; }
     barrier();
-    value /= partial[0] + partial[1] + partial[2] + partial[3];
+    float inv = 1.0 / (partial[0] + partial[1] + partial[2] + partial[3]);
+    value *= inv;
+    if (p.op == TRAIN_OP_STREAM_STATS && lane == 0)
+    {
+        probs[VKDNN_INDEX(p.off[3] + row * 3)] = peak;
+        probs[VKDNN_INDEX(p.off[3] + row * 3 + 1)] = inv;
+        probs[VKDNN_INDEX(p.off[3] + row * 3 + 2)] = 0;
+    }
     if (lane < keys)
     {
         scores[lane] = value;
-        probs[VKDNN_INDEX(p.off[3] + row * keys + lane)] = value;
+        if (p.op == TRAIN_OP_SCORES) { probs[VKDNN_INDEX(p.off[3] + row * keys + lane)] = value; }
     }
     barrier();
     if (lane < depth)

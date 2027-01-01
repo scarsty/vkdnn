@@ -29,7 +29,7 @@ struct PoolBf16Plan
     uint32_t jobs, gx, gy;
     bool pairs, plane, averagePair;
 };
-PoolBf16Plan planPoolingBf16(uint32_t limit, const ConvolutionParams& p, bool backward);
+PoolBf16Plan planPoolingBf16(uint32_t limit, const ConvolutionParams& p, bool backward, DeviceVendor vendor);
 
 vkdnnError_t dispatchPoolingForward(ContextHandle context, const OperatorDevice& device, vkdnnMemory_t* buffers, const ComputeParams& params);
 vkdnnError_t dispatchPoolingBackward(ContextHandle context, const OperatorDevice& device, vkdnnMemory_t* buffers, const ConvolutionParams& params);

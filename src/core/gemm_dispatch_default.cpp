@@ -61,8 +61,8 @@ vkdnnError_t DefaultExecution::execute()
     // Keep full panels on the regular GEMM path when they fill the measured grid.
     // The earlier linear-layer paths are still useful for tails and small grids.
 
-    const auto flags = nvidiaDevice ? classifyNvidiaDefaultPanels(limits, params, groupsM, groupsN) : NvidiaDefaultPanels{};
-    if (nvidiaDevice)
+    const auto flags = vendor == DeviceVendor::Nvidia ? classifyNvidiaDefaultPanels(limits, params, groupsM, groupsN) : NvidiaDefaultPanels{};
+    if (vendor == DeviceVendor::Nvidia)
     {
         if (auto result = tryNvidiaDefaultPanels(context, a, b, c, params, groupsM, groupsN, flags.preferColumn))
         {
@@ -110,11 +110,11 @@ Result DefaultExecution::tryLinearAndTn(const NvidiaDefaultPanels& flags)
         auto status = shortLinearGrid(context, io, p, false);
         if (status != vkdnnErrorNotSupported) { return status; }
     }
-    if (amdDevice)
+    if (vendor == DeviceVendor::Amd)
     {
         if (auto result = tryAmdTnPanels(context, a, b, c, params)) { return *result; }
     }
-    if (nvidiaDevice)
+    if (vendor == DeviceVendor::Nvidia)
     {
         if (auto result = tryNvidiaTnStrips(context, a, b, c, params)) { return *result; }
     }
@@ -128,7 +128,7 @@ Result DefaultExecution::tryLinearAndTn(const NvidiaDefaultPanels& flags)
     }
     // A tall TN product with few columns benefits from independent depth slices.
     if (params.batches <= 1 && params.transa == 1 && !params.transb && params.alpha == 1 && params.beta == 0
-        && params.lda == params.k && params.ldb == params.k && params.ldc == params.m && params.m >= 512 && params.m <= 65536 && params.m % 4 == 0 && params.n <= 128 && ((params.m % 64 == 0 && params.n >= 16 && params.n % 4 == 0) || (nvidiaDevice && params.n >= 9 && params.n <= 32)) && params.k >= 768 && params.k <= 16384 && params.k % 4 == 0
+        && params.lda == params.k && params.ldb == params.k && params.ldc == params.m && params.m >= 512 && params.m <= 65536 && params.m % 4 == 0 && params.n <= 128 && ((params.m % 64 == 0 && params.n >= 16 && params.n % 4 == 0) || (vendor == DeviceVendor::Nvidia && params.n >= 9 && params.n <= 32)) && params.k >= 768 && params.k <= 16384 && params.k % 4 == 0
         && ((params.aOffset | params.bOffset | params.cOffset) & 3u) == 0 && limits.maxComputeSharedMemorySize >= 16896 && limits.maxComputeWorkGroupSize[0] >= 256 && limits.maxComputeWorkGroupInvocations >= 256 && context->preserveFloat32)
     {
         const uint32_t elements = params.m * params.n;
@@ -136,7 +136,7 @@ Result DefaultExecution::tryLinearAndTn(const NvidiaDefaultPanels& flags)
         // A fourth wave or a short reduction makes the wider tile less effective.
         constexpr uint32_t slices = 5;
         const uint32_t wideGroups = elements / (256 * 128) * slices;
-        if (nvidiaDevice && params.m % 256 == 0 && params.n % 128 == 0
+        if (vendor == DeviceVendor::Nvidia && params.m % 256 == 0 && params.n % 128 == 0
             && params.k % 16 == 0 && params.k >= 3968 && params.k <= 4608 && wideGroups >= 480 && wideGroups <= 510
             && limits.maxComputeSharedMemorySize >= 49152 && params.m / 256 <= limits.maxComputeWorkGroupCount[0] && slices <= limits.maxComputeWorkGroupCount[1])
         {
@@ -232,7 +232,7 @@ Result DefaultExecution::tryRegisterTiles(bool preferColumn)
                 // address kernel can process complete 128-row tiles without extra strips.
                 constexpr uint64_t gridLimit = 1020;
                 const bool useTallRows = squareGroups > gridLimit && uint64_t(tallGroups) * (groupsN / 2) <= gridLimit;
-                const bool useAddressPanels = nvidiaDevice && params.beta == 0.0f && a->address && b->address;
+                const bool useAddressPanels = vendor == DeviceVendor::Nvidia && params.beta == 0.0f && a->address && b->address;
                 if (limits.maxComputeSharedMemorySize >= rowPanelBytes && (useTallRows || useAddressPanels))
                 {
                     const uint32_t rowGroups = useTallRows ? tallGroups : groupsM / 2;
@@ -278,7 +278,7 @@ Result DefaultExecution::tryRegisterTiles(bool preferColumn)
             }
             const auto* tile = gemmNnRegisterTileSpirv;
             // On AMD wide grids the K16 loads lose throughput at 2 KiB column strides.
-            if (amdDevice && groupsM <= 6 && groupsN >= 96 && params.k >= 256 && params.k <= 768 && params.ldb == params.k)
+            if (vendor == DeviceVendor::Amd && groupsM <= 6 && groupsN >= 96 && params.k >= 256 && params.k <= 768 && params.ldb == params.k)
             {
                 tile = params.ldb % 512 == 0 ? gemmNnPlainSpirv : gemmNnK16Spirv;
             }

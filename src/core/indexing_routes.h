@@ -15,9 +15,9 @@ struct IndexingRouteFlags
 
 struct Bf16IndexingPlan
 {
-    uint32_t jobs, height;
+    uint32_t jobs, height, elements = 1;
 };
 
 IndexingRouteFlags classifyIndexingRoutes(DeviceVendor vendor, bool preserveFloat32, bool atomicAdd, uint32_t limit, const IndexingParams& p, uint32_t clearElements);
-Bf16IndexingPlan planBf16Indexing(const IndexingParams& p);
+Bf16IndexingPlan planBf16Indexing(const IndexingParams& p, DeviceVendor vendor);
 }    //namespace vkdnn

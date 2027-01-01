@@ -32,5 +32,5 @@ struct Argument
     uint32_t elements = 0;
 };
 
-vkdnnError_t run(int device, Params params, const Argument (&args)[8], bool bf16Storage = false);
+vkdnnError_t run(int device, Params params, const Argument (&args)[8], bool bf16Storage = false, RouteAttempt* attempt = nullptr);
 }    //namespace vkdnn

@@ -26,8 +26,6 @@ namespace vkdnn
 std::optional<ScalarPanelPlan> planScalarPanel(const ConvolutionRoutes& routes, bool general, bool batchPanel)
 {
     const auto& params = routes.p;
-    const bool amd = routes.vendor == DeviceVendor::Amd;
-    const bool nvidia = routes.vendor == DeviceVendor::Nvidia;
     const bool batchFilter = batchPanel && params.op == uint32_t(ConvolutionOperation::BackwardFilter);
     const bool batchForward = batchPanel && params.op == uint32_t(ConvolutionOperation::Forward);
     const bool spatial = general || params.kh == 3;
@@ -47,8 +45,8 @@ std::optional<ScalarPanelPlan> planScalarPanel(const ConvolutionRoutes& routes, 
     const bool groupedSplit = (params.fc >= 64 || (params.fc >= 32 && patchBlocks < 224)) && area <= 4096 && uint64_t(params.count) <= uint64_t(routes.limits.maxComputeWorkGroupCount[0]) * 64;
     // Combine short planes to keep 64-site tiles full. Long planes already
     // have enough independent tiles without remapping their image index.
-    const bool packValid = amd && params.groups == 1 && params.fc >= 32 && params.k >= 32 && routes.matchesSquare(3, 1, 0) && params.dh == 1 && params.dw == 1 && area <= 768;
-    const bool packBand = general && amd && params.op == uint32_t(ConvolutionOperation::Forward)
+    const bool packValid = routes.vendor == DeviceVendor::Amd && params.groups == 1 && params.fc >= 32 && params.k >= 32 && routes.matchesSquare(3, 1, 0) && params.dh == 1 && params.dw == 1 && area <= 768;
+    const bool packBand = general && routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::Forward)
         && params.groups == 1 && params.kh == 1 && params.kw == 7 && !params.ph && params.pw == 3 && params.dh == 1 && params.dw == 1 && params.sh == 1 && params.sw == 1
         && params.c >= 128 && params.c <= 256 && params.k >= 96 && params.k <= 160 && params.n >= 2 && params.n <= 4 && area >= 2048 && area <= 4096;
     const bool packImages = packBand || (batchForward && params.n > 1 && (packValid || area <= 384 || (area <= 768 && stageParams.c >= 1536)));
@@ -76,16 +74,16 @@ std::optional<ScalarPanelPlan> planScalarPanel(const ConvolutionRoutes& routes, 
         while (chunks < 32 && chunks * blocks < 320 && chunks * 128 <= area) { chunks *= 2; }
         // Split long spatial reductions on mid-sized grids to limit the time per workgroup.
         const uint32_t minBlocks = area >= 896 ? 320u : 512u;
-        if (!general && nvidia && params.groups == 1 && params.sh == 2 && params.kh == 3 && area >= 768 && blocks >= minBlocks && blocks < 1024)
+        if (!general && routes.vendor == DeviceVendor::Nvidia && params.groups == 1 && params.sh == 2 && params.kh == 3 && area >= 768 && blocks >= minBlocks && blocks < 1024)
         {
             chunks = 2;
         }
         if (params.groups > 1 && params.fc >= 96 && area >= 1024 && params.k / params.groups >= 64) { chunks = 4; }
     }
-    if (general && amd && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && params.groups > 1 && params.n <= 2 && params.kh == 7 && params.kw == 7 && params.fc >= 64 && params.k / params.groups >= 32 && area >= 512 && area <= 1024) { chunks = std::max(chunks, 2u); }
+    if (general && routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && params.groups > 1 && params.n <= 2 && params.kh == 7 && params.kw == 7 && params.fc >= 64 && params.k / params.groups >= 32 && area >= 512 && area <= 1024) { chunks = std::max(chunks, 2u); }
     // On short grouped planes one image cannot fill a reduction tile.
     // Combine images before accumulating the weight gradients.
-    const bool amdFilter = general && params.dh == 1 && params.dw == 1 && amd
+    const bool amdFilter = general && params.dh == 1 && params.dw == 1 && routes.vendor == DeviceVendor::Amd
         && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && params.sh == 1 && params.sw == 1;
     // Split long reductions over three independent spatial partitions per image.
     const bool groupedPanel = amdFilter && params.groups > 1 && params.n <= 4 && params.fc >= 64 && params.fc <= 128
@@ -108,9 +106,9 @@ std::optional<ScalarPanelPlan> planScalarPanel(const ConvolutionRoutes& routes, 
     // Stage a short plane in LDS. Large filters also amortize multiple
     // gradient strips over the same padded input.
     const auto& tileLimits = routes.limits;
-    const bool amdStrideFilter = crossImage && amd
+    const bool amdStrideFilter = crossImage && routes.vendor == DeviceVendor::Amd
         && params.groups == 1 && params.sh == 2 && params.sw == 2 && params.kh >= 5 && params.kw >= 5;
-    const bool groupedDw = general && amd && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && params.groups > 1;
+    const bool groupedDw = general && routes.vendor == DeviceVendor::Amd && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && params.groups > 1;
     const bool smallGroupPlane = groupedDw
         && params.k / params.groups >= 4 && params.k / params.groups <= 8 && params.sh == 1 && params.sw == 1
         && params.dh == 1 && params.dw == 1 && params.ph > 0 && params.kh >= 8 && params.kw >= 8 && params.kh <= 11 && params.kw <= 11
@@ -127,7 +125,7 @@ std::optional<ScalarPanelPlan> planScalarPanel(const ConvolutionRoutes& routes, 
     // or a compact filter panel with enough images to fill the device.
     const bool denseStrip = general && params.op == uint32_t(ConvolutionOperation::BackwardFilter) && params.sh == 1 && params.sw == 1
         && params.c >= 16 && params.n >= 4 && ((params.k >= 64 && params.kh * params.kw >= 81) || (params.n >= 16 && params.k <= 24 && params.kh * params.kw >= 64));
-    const bool stripTile = groupPlane || (amd && params.groups == 1 && (denseStrip || (batchFilter && params.n >= 16 && params.kh * params.kw >= 81)) && params.sh <= 2 && params.sw <= 2 && params.dh == 1 && params.dw == 1 && params.kh <= 11 && params.kw <= 11 && area > 80 && area <= 144 && params.k >= 16 && params.c && params.c <= tileLimits.maxComputeWorkGroupCount[0] && (2 * (params.h + 2ull * params.ph) * (params.w + 2ull * params.pw) + 32 * 33) * sizeof(float) <= tileLimits.maxComputeSharedMemorySize);
+    const bool stripTile = groupPlane || (routes.vendor == DeviceVendor::Amd && params.groups == 1 && (denseStrip || (batchFilter && params.n >= 16 && params.kh * params.kw >= 81)) && params.sh <= 2 && params.sw <= 2 && params.dh == 1 && params.dw == 1 && params.kh <= 11 && params.kw <= 11 && area > 80 && area <= 144 && params.k >= 16 && params.c && params.c <= tileLimits.maxComputeWorkGroupCount[0] && (2 * (params.h + 2ull * params.ph) * (params.w + 2ull * params.pw) + 32 * 33) * sizeof(float) <= tileLimits.maxComputeSharedMemorySize);
     const bool singlePlane = groupPlane || (stripTile && (params.n < 16 || params.c < 16));
     const bool planeTile = stripTile || (amdStrideFilter && params.n >= 32 && params.dh == 1 && params.dw == 1 && params.kh <= 11 && params.kw <= 11 && params.kh * params.kw >= 49 && area <= 80 && params.k >= 16 && params.c && params.c <= tileLimits.maxComputeWorkGroupCount[0] && (2 * (params.h + 2ull * params.ph) * (params.w + 2ull * params.pw) + 32 * area) * sizeof(float) <= tileLimits.maxComputeSharedMemorySize);
     if (crossImage || stripTile)

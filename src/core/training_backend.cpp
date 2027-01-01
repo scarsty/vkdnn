@@ -111,6 +111,13 @@ static constexpr uint32_t dropoutForwardBfloat16Spirv64[] =
 #include "training_dropout_forward_bf16_index64_spv.inc"
     ;
 static constexpr vkdnn::ShaderBinary dropoutForwardBfloat16Spirv[] = { dropoutForwardBfloat16Spirv32, dropoutForwardBfloat16Spirv64 };
+static constexpr uint32_t dropoutForwardBfloat16WideSpirv32[] =
+#include "training_dropout_forward_bf16_128_spv.inc"
+    ;
+static constexpr uint32_t dropoutForwardBfloat16WideSpirv64[] =
+#include "training_dropout_forward_bf16_128_index64_spv.inc"
+    ;
+static constexpr vkdnn::ShaderBinary dropoutForwardBfloat16WideSpirv[] = { dropoutForwardBfloat16WideSpirv32, dropoutForwardBfloat16WideSpirv64 };
 static constexpr uint32_t dropoutBackwardSpirv32[] =
 #include "training_dropout_backward_spv.inc"
     ;
@@ -231,8 +238,10 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
     {
         return vkdnnErrorNotSupported;
     }
-    if (bf16Storage && (p.op == GroupForward || p.op == GroupBackward))
+    const bool batch = p.op == BatchTrain || p.op == BatchBackward;
+    if (bf16Storage && (batch || p.op == GroupForward || p.op == GroupBackward))
     {
+        if (batch && (!context->isNvidiaVendor() || ((p.offset[0] | p.offset[1] | (p.op == BatchBackward ? p.offset[2] : 0u)) & 3u))) { return vkdnnErrorNotSupported; }
         if (!context->storageBuffer16BitAccess || limits.maxComputeWorkGroupInvocations < 256 || limits.maxComputeWorkGroupSize[0] < 256) { return vkdnnErrorNotSupported; }
         static constexpr uint32_t bf32[] =
 #include "group_norm_bf16_spv.inc"
@@ -536,7 +545,15 @@ vkdnnError_t dispatch(ContextHandle context, vkdnnMemory_t* memory, const Params
         const uint32_t y = (groups - 1) / x + 1;
         if (bf16Storage)
         {
-            const auto* shader = p.op == DropoutForward ? dropoutForwardBfloat16Spirv : dropoutBackwardBfloat16Spirv;
+            const bool wideForward = context->isNvidiaVendor() && p.op == DropoutForward && p.count >= 512
+                && ((p.count | p.offset[0] | p.offset[1]) & 7u) == 0;
+            const auto* shader = p.op == DropoutForward ? (wideForward ? dropoutForwardBfloat16WideSpirv : dropoutForwardBfloat16Spirv) : dropoutBackwardBfloat16Spirv;
+            if (wideForward)
+            {
+                const uint32_t groups = (p.count - 1) / 512 + 1;
+                const uint32_t gx = std::min(groups, limits.maxComputeWorkGroupCount[0]);
+                return dispatchBuffers(context, memory, bindings, shader, &p, sizeof(p), gx, (groups - 1) / gx + 1);
+            }
             return dispatchBuffers(context, memory, bindings, shader, &p, sizeof(p), x, y);
         }
         if (p.op == DropoutForward)

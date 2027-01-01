@@ -15,7 +15,11 @@ layout(push_constant) uniform Params
     float beta;
 }
 p;
-shared uint packedTile[256 * channels];
+layout(binding = 1, std430) writeonly buffer PackedOutput { uvec4 words[]; };
+layout(binding = 0, std430) readonly buffer PackedInput { uvec4 inputWords[]; };
+layout(binding = 0, std430) readonly buffer InputPairs { uvec2 pairsIn[]; };
+layout(binding = 1, std430) writeonly buffer OutputPairs { uvec2 pairsOut[]; };
+shared uint packedTile[route == LAYOUT_ROUTE_CHANNEL_PACK ? 256 * channels : 1];
 shared uint tile[32][33];
 void storeValue(uint i, uint bits)
 {
@@ -32,6 +36,43 @@ void main()
 {
     uint lane = gl_LocalInvocationIndex;
     uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 256 + lane;
+    if (route == LAYOUT_ROUTE_SPACE_TO_DEPTH || route == LAYOUT_ROUTE_DEPTH_TO_SPACE)
+    {
+        if (i >= p.count / 8) { return; }
+        uint plane = p.extent[0] / 4;
+        uint row = i / (channels / 4);
+        uint even = (i / (2 * plane)) * 4 * plane + (row & 1u) * 2 * plane
+            + ((row / 2) * (channels / 4)) % plane + i % (channels / 4);
+        if (route == LAYOUT_ROUTE_SPACE_TO_DEPTH)
+        {
+            uvec4 v = inputWords[VKDNN_INDEX(p.src / 8 + i)];
+            pairsOut[VKDNN_INDEX(p.dst / 4 + even)] = (v.xz & 65535u) | (v.yw << 16);
+            pairsOut[VKDNN_INDEX(p.dst / 4 + even + plane)] = (v.xz >> 16) | (v.yw & 0xffff0000u);
+        }
+        else
+        {
+            uvec2 a = pairsIn[VKDNN_INDEX(p.src / 4 + even)];
+            uvec2 b = pairsIn[VKDNN_INDEX(p.src / 4 + even + plane)];
+            uvec2 lo = (a & 65535u) | (b << 16);
+            uvec2 hi = (a >> 16) | (b & 0xffff0000u);
+            words[VKDNN_INDEX(p.dst / 8 + i)] = uvec4(lo.x, hi.x, lo.y, hi.y);
+        }
+        return;
+    }
+    if (route == LAYOUT_ROUTE_PAIR)
+    {
+        if (i >= p.count / 8) { return; }
+        uint span = p.extent[1];
+        uint first = p.src + (i * 8 % channels) * span + i * 8 / channels;
+        uvec4 packed;
+        for (uint k = 0; k < 4; ++k)
+        {
+            uint at = first + k * 2 * span;
+            packed[k] = uint(x[VKDNN_INDEX(at)]) | (uint(x[VKDNN_INDEX(at + span)]) << 16);
+        }
+        words[VKDNN_INDEX(p.dst / 8 + i)] = packed;
+        return;
+    }
     if (route == LAYOUT_ROUTE_BLOCK)
     {
         uint r = gl_WorkGroupID.x * 32, c = gl_WorkGroupID.y * 32;

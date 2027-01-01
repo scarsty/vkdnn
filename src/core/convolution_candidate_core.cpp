@@ -9,7 +9,7 @@ vkdnnError_t CandidateExecution::run()
     if (auto status = tryCommonDepthwiseRoutes(context, x, w, y, params, routes, routeFlags); status != vkdnnErrorNotSupported) { return status; }
     const bool narrowPlane = params.groups == 1 && params.fc <= 16 && params.k <= 16
         && uint64_t(params.n) * params.oh * params.ow >= 32768 && params.kh == params.kw && (params.kh <= 5 || ((params.h | params.w) & 1u));
-    if (routeFlags.amd)
+    if (routes.vendor == DeviceVendor::Amd)
     {
         if (auto status = tryAmdSpatialRoutes(context, x, w, y, params, routes, routeFlags, narrowPlane)) { return *status; }
     }
@@ -19,7 +19,7 @@ vkdnnError_t CandidateExecution::run()
     {
         return *status;
     }
-    if (routeFlags.amd)
+    if (routes.vendor == DeviceVendor::Amd)
     {
         if (auto status = tryAmdStrideRoutes(context, x, w, y, params, routes, routeFlags)) { return *status; }
     }

@@ -50,11 +50,13 @@ vkdnnError_t vkdnn::bf16SpatialMeanBuffers(ContextHandle context, vkdnnMemory_t 
     const uint32_t rows = p.count / p.w;
     uint32_t rowsPerGroup = 1;
     if (p.w <= 8) { rowsPerGroup = 256; }
-    else if (p.w <= 512) { rowsPerGroup = 8; }
-    const uint32_t groups = backward ? (p.count - 1) / 256 + 1 : (rows - 1) / rowsPerGroup + 1;
+    else if (p.w <= 512 || (context->isNvidiaVendor() && rows >= 1024 && p.w <= 1024)) { rowsPerGroup = 8; }
+    const bool packed = context->isNvidiaVendor() && (backward ? p.w >= 4 && ((p.count | p.aOffset | p.cOffset) & 3u) == 0 : rows < 128 && p.w >= 32768 && ((p.w | p.aOffset) & 3u) == 0);
+    const uint32_t elements = packed ? 4 : 1;
+    const uint32_t groups = backward ? (p.count - 1) / (256 * elements) + 1 : (rows - 1) / rowsPerGroup + 1;
     const uint32_t gx = std::min(groups, context->properties.limits.maxComputeWorkGroupCount[0]);
     uint32_t push[] = { p.count, p.aOffset, p.bOffset, p.cOffset, uint32_t(backward) };
-    return dispatchBuffers(context, buffers, 3, code, push, sizeof(push), gx, (groups - 1) / gx + 1, p.w, nullptr, rowsPerGroup);
+    return dispatchBuffers(context, buffers, 3, code, push, sizeof(push), gx, (groups - 1) / gx + 1, p.w, nullptr, rowsPerGroup, elements);
 }
 
 vkdnnError_t vkdnn::bf16SoftmaxGradientBuffers(ContextHandle context, vkdnnMemory_t y, vkdnnMemory_t dy, vkdnnMemory_t dx, const ConvolutionParams& params)
