@@ -35,6 +35,7 @@ struct Bf16ConvolutionFlags
     uint32_t rowTile;
     bool product;
     bool fold;
+    bool widePhase = false;
 };
 
 enum class Bf16ConvRoute

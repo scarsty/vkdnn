@@ -1,6 +1,7 @@
 #pragma once
 #include "compute_internal.h"
 #include "context_internal.h"
+#include "descriptor_routes_bf16.h"
 #include <algorithm>
 #include <array>
 
@@ -127,6 +128,15 @@ inline Bf16ConvPlan makeBf16ConvPlan(const ConvolutionParams& p, uint32_t workgr
     return plan;
 }
 
+// One subgroup accumulates a filter row in up to 15 registers per lane.
+inline bool bf16DepthwiseFilterRows(const ConvolutionParams& p, const Bf16ConvolutionFlags& flags)
+{
+    if (!flags.dw || p.fc != 1 || flags.kg != 1 || p.kw < 5 || p.kw > 15) { return false; }
+    if (p.kh >= 8 && p.kh <= 15) { return flags.sites >= 1024; }
+    // Small filters need enough spatial work to amortize the partial reduction.
+    return p.kh >= 5 && p.kh <= 7 && p.c <= 128 && flags.sites >= 768 && flags.sites <= 8192;
+}
+
 // Only immutable classification is cached. Buffer alignment, scratch limits and dispatch errors are per call.
 inline Bf16ConvPlan bf16ConvPlan(ContextHandle context, const ConvolutionParams& p)
 {
@@ -138,11 +148,152 @@ inline Bf16ConvPlan bf16ConvPlan(ContextHandle context, const ConvolutionParams&
         {
             auto plan = makeBf16ConvPlan(p, depth, subgroup);
             auto& flags = plan.flags;
+            if (context->isNvidiaVendor() && depth >= 64 && p.groups == 1 && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1)
+            {
+                // Long spatial reductions fill implicit filter tiles even with few output channels.
+                const bool narrowFilter = flags.dw && flags.scalar && flags.kg > 1 && flags.kg < 4 && p.fc >= 32 && flags.sites >= 16384;
+                // The subgroup store masks the incomplete channel tile.
+                const bool narrowDx = subgroup && flags.dx && p.fc >= 8 && p.fc < 16 && flags.kg >= 16 && flags.kg <= 32 && flags.sites >= 4096;
+                const bool narrowForward = p.op == CONV_OP_DIRECT && flags.kg == 3 && p.fc == 64 && flags.sites > 32768;
+                if (narrowFilter || narrowDx || narrowForward)
+                {
+                    flags.scalar = false;
+                    flags.fold = flags.packedPatch = false;
+                    flags.subgroupPatch = flags.tiledDx = narrowDx;
+                    plan.count = 1;
+                    plan.routes[0] = Bf16ConvRoute::Direct;
+                }
+                // For short spatial reductions, pack the spatial tail before the product.
+                if (flags.dw && (p.n == 1 || flags.plane == 16) && flags.sites >= 32 && (flags.sites < 128 || p.fc < 256) && flags.sites <= 256 && p.fc >= 192 && flags.kg >= 256)
+                {
+                    flags.product = flags.packedProduct = true;
+                    plan.count = 2;
+                    plan.routes[0] = Bf16ConvRoute::Product;
+                    plan.routes[1] = Bf16ConvRoute::Direct;
+                }
+            }
+            const bool evenGrid = p.sh == 2 && p.sw == 2 && p.dh == 2 && p.dw == 2
+                && p.k >= 8 && p.k <= 64 && p.fc <= 64 && flags.sites >= 8192;
+            // Four, two or one packed rows fill a 64-pixel fragment in each phase.
+            const bool narrowPhase = p.ow >= 7 && p.ow <= 16 - p.kw / 2 && p.oh >= 12 && p.oh <= 32
+                && p.kh == 7 && p.n >= 16 && p.n <= 64 && p.c >= 128 && p.c <= 384
+                && p.k >= 64 && p.k <= 128 && p.c % 64 == 0 && p.k % 32 == 0;
+            const bool widePhase = (p.kh == 3 || p.kh == 5) && p.oh >= 12 && p.oh <= 32 && p.n <= 64
+                && ((p.ow >= 24 && p.ow <= 28 && p.n >= 16 && p.c >= 128 && p.k >= 128 && p.c <= 384 && p.k <= 384 && (p.c | p.k) % 64 == 0)
+                    || (p.kh == 5 && p.n >= 2 && p.c >= 128 && p.c <= 384 && p.c % 64 == 0 && p.k >= 64 && p.k <= 128 && p.k % 32 == 0
+                        && ((p.ow >= 24 && p.ow <= 28) || (p.ow >= 48 && p.ow <= 60))));
+            if (context->isNvidiaVendor() && subgroup && depth >= 64 && flags.dx && flags.parityFold && p.groups == 1
+                && p.kh == p.kw && p.w == 2 * p.ow && p.h == 2 * p.oh && (narrowPhase || widePhase)
+                && (uint64_t(p.n) * (p.ow > 32 ? 64 : 32) * ((p.oh + 1) / 2 * 2 + p.kh) + uint64_t(flags.taps) * p.c) * p.k <= 32ull * 1024 * 1024)
+            {
+                flags.widePhase = flags.tiledDx = flags.subgroupPatch = flags.packedPatch = true;
+                flags.scalar = flags.patchDx = flags.fold = false;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
+            if (context->isNvidiaVendor() && depth >= 64 && flags.dx && bf16StemGradient(p))
+            {
+                flags.fold = true;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Fold;
+            }
+            // Vertical stride two keeps every column but only alternate filter rows.
+            if (context->isNvidiaVendor() && subgroup && flags.dx && p.groups == 1 && p.sh == 2 && p.sw == 1
+                && p.dh == 1 && p.dw == 1 && p.kh >= 3 && p.kh <= 9 && p.kw >= 3 && p.kw <= 9
+                && p.fc >= 16 && p.fc <= 128 && p.k >= 8 && p.k <= 48 && flags.sites >= 1024 && flags.sites <= 131072
+                && p.h <= 4096 && p.w <= 4096 && uint64_t(p.n) * ((p.h + 1) / 2 + p.kh) * ((p.w + 15) / 16 * 16 + p.kw - 1) <= 512 * 1024)
+            {
+                flags.tiledDx = flags.subgroupPatch = flags.packedPatch = true;
+                flags.scalar = flags.patchDx = flags.fold = false;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
+            // Pack dY once for all four stride-two phases. A third channel tile
+            // pays off only with enough spatial work and well-filled output tiles.
+            if (context->isNvidiaVendor() && subgroup && flags.dx && p.groups == 1 && (flags.parityFold || evenGrid)
+                && ((p.kh >= 5 && p.kw >= 5) || (evenGrid && p.kh >= 3 && p.kw >= 3))
+                && p.kh <= 15 && p.kw <= 15 && p.fc >= 16 && p.fc <= 80
+                && flags.sites >= 1024 && flags.sites <= 65536 && (p.fc <= 48 || flags.sites >= 8192)
+                && (evenGrid || (p.k >= 16 && (p.k <= 32 || (p.k <= 48 && p.fc >= 28 && flags.sites >= 8192))))
+                && p.h <= 4096 && p.w <= 4096
+                && uint64_t(p.n) * ((p.w + 31) / 32 * 16 + p.kw) * ((p.h + 1) / 2 + p.kh) <= 512 * 1024)
+            {
+                flags.tiledDx = flags.subgroupPatch = flags.packedPatch = true;
+                flags.scalar = flags.patchDx = flags.fold = false;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
+            if (context->isNvidiaVendor() && subgroup && depth >= 64 && !flags.dw && bf16CompactRows(p, flags.dx))
+            {
+                flags.tiledDx = flags.dx;
+                flags.tiledForward = !flags.dx;
+                flags.subgroupPatch = flags.packedPatch = true;
+                flags.scalar = flags.patchDx = flags.fold = false;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
+            // Batch short asymmetric rows into full spatial tiles.
+            if (context->isNvidiaVendor() && depth >= 64 && p.op == CONV_OP_DIRECT && p.groups == 1 && flags.taps == 3
+                && flags.plane <= 128 && flags.sites >= 4096 && p.fc >= 96 && p.k >= 64 && p.k < 128)
+            {
+                flags.product = flags.packedProduct = true;
+                plan.count = 2;
+                plan.routes[0] = Bf16ConvRoute::Product;
+                plan.routes[1] = Bf16ConvRoute::Direct;
+            }
+            // Pack spatially short images into one reduction instead of writing a full filter per image.
+            const bool compactPointFilter = p.sh == 1 && p.sw == 1 && (flags.plane <= 8 || (flags.plane <= 64 && (p.fc | p.k) % 64 == 0 && std::max(p.fc, p.k) >= 768));
+            const bool sampledPointFilter = p.sh == 2 && p.sw == 2 && flags.sites < 128 && p.fc >= 512 && p.k >= 512;
+            if (context->isNvidiaVendor() && depth >= 64 && flags.dw && !flags.patch && p.groups == 1
+                && (compactPointFilter || sampledPointFilter) && flags.sites >= 32 && p.fc >= 256 && p.k >= 256)
+            {
+                flags.product = flags.packedProduct = true;
+                plan.count = 2;
+                plan.routes[0] = Bf16ConvRoute::Product;
+                plan.routes[1] = Bf16ConvRoute::Direct;
+            }
+            const bool shortWideForward = p.sh == 1 && p.sw == 1 && ((p.kh == 3 && p.kw == 3 && flags.sites >= 16) || (!flags.patch && flags.plane < 16 && flags.sites >= 32));
+            if (context->isNvidiaVendor() && depth >= 64 && p.op == CONV_OP_DIRECT && p.groups == 1 && flags.sites < 128 && p.fc >= 256 && p.k >= 256
+                && (shortWideForward || (!flags.patch && p.sh == 2 && p.sw == 2)))
+            {
+                flags.product = flags.packedProduct = true;
+                plan.count = 2;
+                plan.routes[0] = Bf16ConvRoute::Product;
+                plan.routes[1] = Bf16ConvRoute::Direct;
+            }
+            if (context->isNvidiaVendor() && flags.dw && !flags.patch && p.groups == 1 && p.sh == 1 && p.sw == 1 && flags.kg <= 2 && p.fc <= 32 && flags.sites >= 8192)
+            {
+                flags.scalar = true;
+            }
+            if (context->isNvidiaVendor() && !flags.dw && (bf16SlidingRows(p, flags.dx) || bf16SampledRows(p, flags.dx)))
+            {
+                flags.tiledForward = !flags.dx;
+                flags.tiledDx = flags.dx;
+                flags.subgroupPatch = flags.patchDx = flags.scalar = false;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
+            if (context->isNvidiaVendor() && subgroup && flags.dx && p.groups == 1 && p.sh == 2 && p.sw == 2
+                && p.kh == 3 && p.kw == 3 && p.dh == 1 && p.dw == 1 && p.fc >= 8 && p.fc <= 16
+                && p.k >= 16 && p.k <= 32 && flags.sites >= 16384 && p.w >= 64)
+            {
+                flags.tiledDx = flags.subgroupPatch = true;
+                flags.scalar = flags.packedPatch = flags.patchDx = false;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
+            if (context->isNvidiaVendor() && flags.dw && bf16FilterRows(p))
+            {
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
             // Slice dense dX by image when the full patch buffer exceeds the workspace.
             // Small 3x3 planes also benefit when no direct candidate is available.
-            const bool smallPlane = flags.taps == 9 && flags.plane <= 8;
+            const bool smallPlane = flags.taps == 9 && (flags.plane <= 8 || (flags.plane < 32 && flags.sites >= 24 && flags.sites % 8 == 0));
             const bool unitFold = p.sh == 1 && p.sw == 1 && (smallPlane || flags.plane >= 32);
-            const bool strideFold = flags.parityFold && flags.plane >= 32 && uint64_t(flags.sites) * flags.depth > 4ull * flags.patchLimit;
+            const bool shortStride = flags.plane >= 16 && flags.plane < 32
+                && ((flags.taps == 9 && flags.kg >= 256 && p.fc >= 256) || (flags.sites >= 128 && (flags.taps == 9 || flags.taps == 25)));
+            const bool strideFold = flags.parityFold && (shortStride || (flags.plane >= 32 && uint64_t(flags.sites) * flags.depth > 4ull * flags.patchLimit));
             if (!plan.count && context->isNvidiaVendor() && depth >= 64 && flags.dx && flags.patch && p.groups == 1
                 && (unitFold || strideFold) && p.dh == 1 && p.dw == 1 && flags.taps <= 49
                 && flags.kg >= 128 && p.fc >= 128 && flags.depth
@@ -152,6 +303,20 @@ inline Bf16ConvPlan bf16ConvPlan(ContextHandle context, const ConvolutionParams&
             {
                 flags.fold = true;
                 plan.routes[plan.count++] = Bf16ConvRoute::Fold;
+            }
+            // A single gradient channel per group needs no channel reduction.
+            if (context->isNvidiaVendor() && flags.dx && flags.scalar && flags.kg == 1 && p.groups > 1
+                && p.fc <= 4 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+                && flags.taps >= 25 && flags.taps <= 64 && p.fc >= 2)
+            {
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
+            }
+            if (context->isNvidiaVendor() && context->pointDwSubgroupSupported && bf16DepthwiseFilterRows(p, flags))
+            {
+                flags.scalar = true;
+                plan.count = 1;
+                plan.routes[0] = Bf16ConvRoute::Direct;
             }
             return plan;
         });

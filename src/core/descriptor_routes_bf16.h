@@ -35,6 +35,122 @@ inline bool bf16LinearTiles(uint32_t vendor, uint32_t rows, uint32_t cols, uint3
     return fullTiles || compactTiles || splitTiles || longProjection;
 }
 
+inline bool bf16FilterRows(const ConvolutionParams& p)
+{
+    // One packed copy serves all five filter rows and both column parities.
+    if (p.groups == 1 && p.kh == 5 && p.kw == 5 && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1
+        && p.w == 2 * p.ow && p.h == 2 * p.oh && p.ow % 8 == 0 && p.ow >= 32 && p.c >= 32 && p.c <= 64
+        && p.k >= 32 && p.k <= 128 && (p.c | p.k) % 32 == 0 && uint64_t(p.n) * p.oh * p.ow >= 65536
+        && uint64_t(p.n) * p.c * p.h * p.w <= 48ull * 1024 * 1024) { return true; }
+    const bool small = p.c <= 128 && p.k <= 128;
+    const bool wideFive = p.kh == 5 && p.c <= 256 && p.k <= 128 && p.w >= 112;
+    // For full 256-channel tiles, amortize partial filter writes over a long batch.
+    const bool wideThree = p.kh == 3 && p.c >= 128 && p.k >= 128 && p.c <= 256 && p.k <= 256
+        && (p.c < 256 || p.k < 256 || p.n >= 64);
+    return p.groups == 1 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.kh == p.kw && (p.kh == 3 || p.kh == 5) && p.c >= 24 && p.k >= 24
+        && (small || ((wideFive || wideThree) && (p.c | p.k) % 32 == 0))
+        && ((p.w % 8 == 0 && p.ow % 8 == 0 && p.ow >= 32) || (p.kh == 5 && p.ow >= 24 && p.ow < 32)) && (p.kh == 5 || (p.w == p.ow && p.h == p.oh))
+        && uint64_t(p.n) * p.oh * p.ow >= (p.kh == 5 ? 32768u : 49152u);
+}
+
+inline bool bf16StemGradient(const ConvolutionParams& p)
+{
+    return p.groups == 1 && p.sh == p.sw && (p.sh == 1 || p.sh == 2) && p.dh == 1 && p.dw == 1 && p.kh == 3 && p.kw == 3
+        && p.c >= 1 && p.c <= 4 && (p.k == 32 || p.k == 64) && p.n <= 4 && uint64_t(p.oh) * p.ow >= (p.sh == 2 ? 512u : 4096u)
+        && uint64_t(p.oh) * p.ow * p.n <= 262144;
+}
+
+inline bool bf16SlidingRows(const ConvolutionParams& p, bool dx)
+{
+    const uint64_t sites = uint64_t(p.n) * p.oh * p.ow;
+    const bool singleImage = p.n == 1 && p.kh == 3 && p.w == p.ow && p.h == p.oh && p.ow >= 48
+        && p.c >= 64 && p.k >= 64 && p.c <= 128 && p.k <= 128 && ((p.c | p.k) & 31u) == 0;
+    const bool narrow = p.c == 32 || p.k == 32;
+    const bool narrowGradient = dx && p.ow >= 128 && p.kh == 3 && p.c == 32 && p.k >= 64 && p.k <= 128;
+    const bool padded = ((!dx && p.kh == 3 && p.k == 3 && p.c == 64 && sites > 32768) || (p.c >= 32 && p.k >= 32) || (!dx && p.kh == 3 && p.c >= 4 && p.k >= 96)) && p.c <= 128 && p.k <= 128 && sites >= 16384;
+    const uint32_t limit = p.kh == 3 ? 512 : 256;
+    if (dx && p.kh == 5 && p.c >= 256 && p.k >= 256 && p.w <= 64) { return false; }
+    return p.groups == 1 && p.kh == p.kw && (p.kh == 3 || p.kh == 5) && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.h >= p.oh && p.w >= p.ow && p.h - p.oh <= 4 && p.w - p.ow <= 4 && p.w >= 24 && sites >= (singleImage ? 8192u : narrow ? (narrowGradient ? 32768u : 65536u) :
+                                                                                                                                     16384u)
+        && p.c <= limit && p.k <= limit && ((p.c >= 64 || p.k >= 64) || (p.c == 48 && p.k == 48 && sites >= 32768)) && (padded || ((p.c | p.k) & 31u) == 0);
+}
+
+inline bool bf16SampledRows(const ConvolutionParams& p, bool dx)
+{
+    // Four output rows amortize the strided loads over a large spatial grid.
+    return !dx && p.groups == 1 && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1
+        && (p.kh == 3 || p.kh == 5) && p.kh == p.kw && p.c >= 32 && p.c <= 256 && p.c % 32 == 0
+        && p.k >= 64 && p.k <= (p.kh == 3 ? 192u : 256u) && p.k % 64 == 0
+        && p.h == 2 * p.oh && p.w == 2 * p.ow && p.ow >= 24 && uint64_t(p.n) * p.oh * p.ow >= 32768;
+}
+
+inline bool bf16CompactRows(const ConvolutionParams& p, bool dx)
+{
+    // Fold the group axis into the batch when each group fills a 64-channel tile.
+    if (dx && p.groups > 1 && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.fc == 64 && p.k / p.groups == 64 && p.h >= 8 && p.h <= 16 && p.w >= 8 && p.w <= 14
+        && p.ow <= 14 && p.n >= 4)
+    {
+        return (uint64_t(p.n) * 16 * ((p.h + 3) / 4 * 4 + 3) + 9ull * p.fc) * p.k <= 32ull * 1024 * 1024;
+    }
+    // Two rows, including their horizontal halos, fit in a 64-pixel fragment.
+    if (p.groups == 1 && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.w == p.ow && p.h == p.oh && p.ow >= 24 && p.ow <= 30 && p.oh >= 12 && p.oh <= 32 && p.n >= 4
+        && (p.c | p.k) % 64 == 0 && p.c >= 256 && p.k >= 256 && p.c <= 1536 && p.k <= 1536
+        && (p.n <= 16 || p.c != p.k || p.c >= 768))
+    {
+        const uint64_t sites = uint64_t(p.n) * 32 * ((p.oh + 1) / 2 * 2 + 3);
+        return (sites + 9ull * (dx ? p.c : p.k)) * (dx ? p.k : p.c) <= 56ull * 1024 * 1024;
+    }
+    // Long rows use contiguous 64-pixel tiles. Reserve one extra row for the final halo load.
+    if (!dx && p.groups == 1 && p.kh == 5 && p.kw == 5 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.ow >= 48 && p.ow <= 124 && p.oh >= 24 && p.oh <= 64 && p.n >= 4 && p.n <= 16
+        && (p.c | p.k) % 64 == 0 && p.c >= 256 && p.k >= 256 && p.c <= 768 && p.k <= 768 && (p.c > 256 || p.k > 256))
+    {
+        const uint64_t pitch = (p.ow + 67) / 64 * 64;
+        return (uint64_t(p.n) * pitch * (p.oh + 5) + 25ull * p.k) * p.c <= 32ull * 1024 * 1024;
+    }
+    if (!dx && p.groups == 1 && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.ow >= 7 && p.ow <= 14 && p.oh >= 7 && p.oh <= 16 && p.n >= 32 && p.n <= 128
+        && (p.c | p.k) % 64 == 0 && p.c >= 512 && p.c <= 2048 && p.k >= 512 && p.k <= 1024)
+    {
+        return (uint64_t(p.n) * 16 * ((p.oh + 3) / 4 * 4 + 3) + 9ull * p.k) * p.c <= (p.c > 1024 ? 48ull : 32ull) * 1024 * 1024;
+    }
+    // At pad two the final two zeros coincide with the next row's leading halo.
+    if (p.groups == 1 && p.kh == 5 && p.kw == 5 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.w == p.ow && p.h == p.oh && p.ow >= 7 && p.ow <= 14 && p.oh >= 7 && p.oh <= 16
+        && p.n >= 16 && p.n <= 128 && (p.c | p.k) % 64 == 0 && p.c >= 128 && p.k >= (dx ? 128u : 64u) && p.c <= 1536 && p.k <= 1024)
+    {
+        return (uint64_t(p.n) * 16 * ((p.oh + 3) / 4 * 4 + 5) + 25ull * (dx ? p.c : p.k)) * (dx ? p.k : p.c) <= ((p.c > 768 || p.k > 768) ? 48ull : 32ull) * 1024 * 1024;
+    }
+    // Fit two or four rows including the horizontal halo in one 64-pixel fragment.
+    if (p.groups == 1 && p.kh == 5 && p.kw == 5 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.ow >= 24 && p.ow <= 28 && p.oh >= 24 && p.oh <= 32 && p.n >= 8 && p.n <= 64
+        && ((p.c | p.k) & 63u) == 0 && p.c >= 128 && p.k >= 128 && p.c <= 768 && p.k <= 768
+        && (!dx || (p.h == p.oh && p.w == p.ow && p.c >= 256)))
+    {
+        return (uint64_t(p.n) * 32 * ((p.oh + 1) / 2 * 2 + 5) + 25ull * (dx ? p.c : p.k)) * (dx ? p.k : p.c) <= 32ull * 1024 * 1024;
+    }
+    if (p.groups != 1 || p.kh != 3 || p.kw != 3 || p.sh != 1 || p.sw != 1 || p.dh != 1 || p.dw != 1
+        || p.ow < 12 || p.ow > 14 || p.oh > 32 || p.n > 128
+        || ((p.c | p.k) & 63u) != 0) { return false; }
+    if (dx) { return p.h == p.oh && p.w == p.ow && p.n >= 32 && p.c >= 128 && p.c <= 384 && p.k >= 64 && p.k <= 192; }
+    return p.oh >= 7 && p.n >= 32 && p.c >= 64 && p.c <= 384 && p.k >= 64 && p.k <= 384;
+}
+
+inline bool bf16WideForwardPanel(const ConvolutionParams& p)
+{
+    const uint64_t plane = uint64_t(p.oh) * p.ow;
+    const uint64_t sites = plane * p.n;
+    // Keep the existing small vector panels. Larger images amortize packing only across wide channel tiles.
+    return p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1 && p.groups == 1
+        && plane <= 400 && sites > 4096 && p.c >= 384 && p.k >= 384
+        && sites * (9ull * p.c + p.k) > 28ull * 1024 * 1024
+        && sites * (9ull * p.c + 2ull * p.k) <= 112ull * 1024 * 1024;
+}
+
 template <class FilterEligibility>
 ConvolutionDefaults bf16ConvolutionDefaults(uint32_t vendor, const ConvolutionParams& p, uint32_t filterCount, bool specialized, bool point, FilterEligibility filterAlgorithm)
 {
@@ -47,19 +163,37 @@ ConvolutionDefaults bf16ConvolutionDefaults(uint32_t vendor, const ConvolutionPa
         const bool smallChannels = p.c <= 4 || p.k <= 32;
         const bool vectorPatches = sites % 4 == 0 && sites >= 4096 && p.c >= 32 && p.k >= 32
             && sites * (9ull * p.c + p.k) <= 28ull * 1024 * 1024;
-        if (!vectorPatches && !smallChannels && !(sites <= 2048 && p.c <= 128))
+        const bool shortWideForward = sites >= 16 && (sites <= 2048 || (sites <= 4096 && sites * (9ull * p.c + 2ull * p.k) <= 48ull * 1024 * 1024)) && p.c >= 192 && p.k >= 192 && p.groups == 1 && p.sh == 1 && p.sw == 1;
+        const bool smallImage = p.n == 1 && p.groups == 1 && p.sh == 1 && p.sw == 1 && sites <= 4096 && p.c == 64 && p.k == 64;
+        const bool midChannel = p.groups == 1 && p.sh == 1 && p.sw == 1 && p.c >= 64 && p.c <= 128 && p.k >= 32 && p.k <= 192 && sites >= 2048 && sites < 4096;
+        if (!midChannel && !smallImage && !bf16CompactRows(p, false) && !bf16SlidingRows(p, false) && !shortWideForward && !bf16WideForwardPanel(p) && !vectorPatches && !smallChannels && !(sites <= 2048 && p.c <= 128))
         {
             result.forward = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
         }
         const bool packedFilter = sites >= 768 && p.c >= 64 && p.k >= 128
-            && ((sites <= 2048 && (p.c <= 320 || p.k >= 384)) || (sites <= 4096 && p.k >= 192 && p.c <= 128));
-        if (!(vectorPatches || smallChannels || packedFilter || (sites <= 2048 && p.c <= 64 && p.k <= 64)))
+            && ((sites <= 2048 && (p.c <= 320 || p.k >= 384)) || (sites <= 4096 && p.k >= 192 && p.c <= 128)
+                || (sites > 2048 && sites <= 4096 && p.oh * p.ow >= 256 && p.c >= 192 && p.c <= 512 && p.k >= 192 && p.k <= 512));
+        const bool compactFilter = p.sh == 1 && p.sw == 1 && p.groups == 1 && ((p.n == 1 && sites <= 256) || (p.oh * p.ow <= 24 && sites <= 320)) && sites >= 32 && p.c >= 192 && p.k >= 256;
+        const bool largeFilter = p.groups == 1 && p.sh == 1 && p.sw == 1 && p.oh * p.ow <= 64 && filterCount > 16u * 1024 * 1024;
+        const bool longReduction = p.groups == 1 && p.sh == 1 && p.sw == 1
+            && ((sites >= 65536 && p.oh * p.ow <= 1024 && p.c == p.k && p.c >= 128 && p.c <= 192)
+                || (sites >= 262144 && p.n >= 64 && p.c == p.k && p.c >= 64 && p.c <= 128)
+                || (p.oh * p.ow <= 256 && sites >= 16384 && p.c >= 256 && p.c <= 384 && p.k >= 128 && p.k < p.c));
+        const bool singleImageFilter = p.n == 1 && p.groups == 1 && p.sh == 1 && p.sw == 1 && sites >= 128 && sites < 768
+            && p.c >= 64 && p.c <= 512 && p.k >= 64 && p.k <= 256;
+        if (!(singleImageFilter || bf16FilterRows(p) || longReduction || largeFilter || compactFilter || vectorPatches || smallChannels || packedFilter || (sites <= 4096 && p.c <= 64 && p.k <= 64)))
         {
             result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD_NONFUSED;
         }
         const bool shortGradient = sites <= 2048 && p.c >= 16 && p.c <= 128 && p.k >= 16 && p.k <= 128;
+        const bool tinyGradient = p.sh == 1 && p.sw == 1 && p.oh * p.ow < 32 && sites >= 24 && sites % 8 == 0 && p.c >= 128 && p.k >= 128;
         const bool foldGradient = p.c >= 8 && p.k >= 16 && p.oh * p.ow >= 32 && sites * p.c <= (16u * 1024 * 1024) / 9;
-        if (!shortGradient && !foldGradient) { result.data = VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED; }
+        const bool denseGradient = p.groups == 1 && p.sh == 1 && p.sw == 1 && p.c >= 384 && (p.k >= 384 || (p.k >= 192 && sites >= 16384))
+            && p.oh * p.ow >= 32 && p.oh * p.ow <= 400 && (p.oh * p.ow <= 64 || sites >= 16384 || sites * p.c > (16u * 1024 * 1024) / 9);
+        const bool longGradient = p.groups == 1 && p.sh == 1 && p.sw == 1 && sites >= 16384 && p.oh * p.ow <= 4096
+            && p.c >= 96 && p.c <= 256 && p.k >= 96 && p.k <= 256
+            && (p.oh * p.ow <= 2048 || p.k >= 192 || sites >= 262144);
+        if (!bf16StemGradient(p) && !bf16CompactRows(p, true) && !bf16SlidingRows(p, true) && !longGradient && !denseGradient && !tinyGradient && !shortGradient && !foldGradient) { result.data = VKDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD_NONFUSED; }
     }
     else if (point)
     {
@@ -73,7 +207,8 @@ ConvolutionDefaults bf16ConvolutionDefaults(uint32_t vendor, const ConvolutionPa
     // across workgroups when the filter has too little parallelism for gather.
     else if (p.groups > 1 && uint64_t(p.n) * p.oh * p.ow >= 8192
         && ((p.kh == 1 && p.kw == 1 && filterCount <= 512)
-            || (uint64_t(p.kh) * p.kw == 3 && filterCount <= 288))
+            || (uint64_t(p.kh) * p.kw == 3 && filterCount <= 288)
+            || (p.kh == 2 && p.kw == 2 && filterCount <= 512 && p.k > p.groups))
         && filterAlgorithm(VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64))
     {
         result.filter = VKDNN_CONVOLUTION_BWD_FILTER_ALGO_SPLIT_64;
@@ -132,7 +267,7 @@ inline Bf16DescriptorPlan planBf16Descriptor(DeviceVendor vendor, const Convolut
     if (vendor != DeviceVendor::Nvidia || timing) { return plan; }
     const bool common = direct || (q.op == CONV_OP_DIRECT && q.nan == CONV_ALGO_FORWARD_LOCAL)
         || ((filter || dx) && q.nan == CONV_ALGO_GATHER);
-    if (point && (q.sh == 1 || q.sh == 2))
+    if (point && (q.sh == 1 || q.sh == 2 || (q.groups == 1 && (q.sh == 3 || q.sh == 4))))
     {
         plan.tensor = common || (dx && q.nan == CONV_ALGO_DX_GATHER)
             || (filter && (q.nan == CONV_ALGO_POINT_DW_SUBGROUP || q.nan == CONV_ALGO_POINT_BATCH_FILTER));

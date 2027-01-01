@@ -81,10 +81,10 @@ All planned cases contribute to the denominator. In three-round checks, 239 conv
 
 | 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 卷积前向<br>Convolution forward | 3000 | 2988 | 1751 (58.37%) | 1475 (49.17%) | 7.562× | 1.26× (2.46×) | 2.24× (1.30×) |
-| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2974 | 1791 (59.70%) | 1600 (53.33%) | 8.520× | 1.14× (2.13×) | 3.42× (2.85×) |
-| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2799 | 1737 (57.90%) | 1574 (52.47%) | 8.588× | 1.24× (1.96×) | 3.96× (2.34×) |
-| **卷积合计<br>Convolution total** | **9000** | **8761** | **5279 (58.66%)** | **4649 (51.66%)** | **8.588×** | **1.21× (2.18×)** | **3.18× (1.93×)** |
+| 卷积前向<br>Convolution forward | 3000 | 2988 | 1889 (62.97%) | 1569 (52.30%) | 2.143× | 1.41× (2.46×) | 3.88× (1.30×) |
+| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2974 | 1984 (66.13%) | 1749 (58.30%) | 2.145× | 1.33× (2.13×) | 6.48× (2.86×) |
+| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2799 | 1913 (63.77%) | 1718 (57.27%) | 2.135× | 1.40× (1.96×) | 7.47× (2.30×) |
+| **卷积合计<br>Convolution total** | **9000** | **8761** | **5786 (64.29%)** | **5036 (55.96%)** | **2.145×** | **1.38× (2.18×)** | **5.84× (1.93×)** |
 
 ### 矩阵乘 / Matrix multiplication
 
