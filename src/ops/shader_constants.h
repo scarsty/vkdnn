@@ -205,6 +205,7 @@
 #define CONV_OP_DX_SUBGROUP_PACKED 65u
 #define CONV_OP_DX_PACKED_NARROW 66u
 #define CONV_OP_FORWARD_VERTICAL 67u
+#define CONV_OP_DX_PHASE_PAIR 68u
 
 // forward operations
 

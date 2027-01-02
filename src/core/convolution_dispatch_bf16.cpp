@@ -129,6 +129,14 @@ std::optional<vkdnnError_t> dispatchProduct(ContextHandle context, vkdnnMemory_t
             gradient.params.aOffset = 0;
             gradient.params.bOffset = flags.depth * flags.sites;
             vkdnnMemory_t io[] = { context->convolutionPartial, context->convolutionPartial, y, y };
+            // Tensor loads mask the last spatial fragment. Both output tiles must be complete.
+            const bool pairedFive = p.kh == 5 && p.kw == 5 && p.fc >= 768 && p.k >= 768 && flags.sites >= 4096;
+            const bool pairedThree = p.kh == 3 && p.kw == 3 && bf16BalancedFilterPanel(p, flags.sites) && p.fc >= 1024 && p.k >= 1024;
+            if ((pairedFive || pairedThree) && flags.sites % 4 == 0
+                && p.k % 128 == 0 && flags.depth % 64 == 0)
+            {
+                return dispatchBuffers(context, io, 4, narrow, &gradient, sizeof(gradient), p.k / 128, flags.depth / 64, CONV_OP_DW_PANEL_WIDE, nullptr, 1, 0, false, 128);
+            }
             return dispatchBuffers(context, io, 4, narrow, &gradient, sizeof(gradient), p.k / 64, flags.depth / 64, CONV_OP_DW_PANEL_WIDE);
         }
         if (status != vkdnnErrorNotSupported) { return status; }
@@ -268,16 +276,24 @@ std::optional<vkdnnError_t> dispatchProduct(ContextHandle context, vkdnnMemory_t
         && (p.c | p.k) % 32 == 0 && (shortRow || wideRow || contractingRow);
     const bool wideSampledForward = p.kh == 5 && p.kw == 5 && p.ow >= 24 && p.ow <= 64 && p.ow % 4 == 0
         && flags.sites >= 4096 && flags.sites <= 16384 && p.fc >= 128 && p.fc <= 192 && flags.kg == 96;
+    const bool squareSampledForward = p.kh == 3 && p.kw == 3 && p.h == 2 * p.oh && p.w == 2 * p.ow
+        && p.ow >= 24 && p.ow <= 30 && p.ow % 4 == 0 && p.oh >= 24 && p.oh <= 32
+        && flags.sites >= 8192 && flags.sites <= 16384 && p.fc == flags.kg && p.fc >= 192 && p.fc <= 384 && p.fc % 64 == 0;
     const bool sampledForward = context->isNvidiaVendor() && p.op == CONV_OP_DIRECT && flags.packedProduct
         && p.groups == 1 && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1
         && (p.kw == 3 || p.kw == 5) && (p.kh == 3 || p.kh == 5) && p.ph == p.kh / 2 && p.pw == p.kw / 2
         && sliceSites % 16 == 0 && p.fc % 32 == 0
         && ((p.ow % 4 == 0 && p.ow <= 16 && flags.sites >= 8192 && flags.kg >= 32 && flags.kg <= 64)
-            || wideSampledForward
+            || wideSampledForward || squareSampledForward
             || (p.kh == 5 && p.kw == 5 && p.ow >= 4 && p.ow <= 8 && flags.sites >= 1024 && p.fc >= 128 && flags.kg >= 256));
+    const bool largeWindow = (slices == 1 || p.kw >= 7) && flags.packedProduct && context->isNvidiaVendor() && p.op == CONV_OP_DIRECT && p.groups == 1
+        && p.kh >= 5 && p.kh <= 11 && p.kw >= 5 && p.kw <= 11 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.k > 32 && p.k < 128 && flags.depth >= 1024 && flags.sites >= 2048 && flags.sites <= 16384
+        && p.ow % 2 == 0 && sliceSites % 4 == 0;
     uint32_t targetGroups = largeKernelRows ? 2048 : shortGrid ? 1024 :
                                                                  512;
-    if (sampledForward && wideSampledForward) { targetGroups = 1024; }
+    if (largeWindow && flags.depth >= 3072) { targetGroups = 768; }
+    if (sampledForward && (wideSampledForward || squareSampledForward)) { targetGroups = 1024; }
     if (sampledForward && flags.kg < 64 && flags.depth >= 1024) { targetGroups = 768; }
     if (sampledRows && reduction >= 3072) { targetGroups = p.k % 64 == 0 ? 1024 : 1280; }
     const bool shortPoint = context->isNvidiaVendor() && !flags.patch && !flags.dw && flags.sites < 128 && flags.depth >= 768;
@@ -313,9 +329,10 @@ std::optional<vkdnnError_t> dispatchProduct(ContextHandle context, vkdnnMemory_t
                 if (flags.packedProduct)
                 {
                     // Each lane expands two adjacent output sites across a full horizontal filter row.
-                    const bool rowPack = context->isNvidiaVendor() && p.op == CONV_OP_DIRECT && ((p.kh == 5 && p.kw == 5) || bf16WideForwardPanel(p))
-                        && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1 && p.ow % 2 == 0 && flags.plane <= 784
-                        && flags.sites >= 4096 && p.fc >= 192 && p.k >= 192 && sliceSites % 4 == 0;
+                    const bool deepWindow = ((p.kh == 5 && p.kw == 5) || bf16WideForwardPanel(p))
+                        && flags.plane <= 784 && flags.sites >= 4096 && p.fc >= 192 && p.k >= 192;
+                    const bool rowPack = context->isNvidiaVendor() && p.op == CONV_OP_DIRECT && (largeWindow || deepWindow)
+                        && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1 && p.ow % 2 == 0 && sliceSites % 4 == 0;
                     const uint32_t elementsPerBlock = rowPack ? 128 * 2 * p.kw : flags.plane >= 4 ? 512 :
                                                                                                     128;
                     const uint32_t blocks = sampledForward ? (p.fc * p.kh * (sliceSites / 4) + 127) / 128 : sampledRows ? ((p.fc * p.kh + p.k) * (sliceSites / 4) + 127) / 128 :
@@ -598,7 +615,7 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
     const bool squareTail = flags.parityFold && p.kh == p.kw && p.kh >= 7 && p.kh <= 11
         && p.ow + p.kw / 2 <= 10 && p.oh <= 32 && p.c >= 64 && p.c <= 128
         && (p.c == 64 || p.c > 96 || context->bf16WorkgroupDepth >= 96);
-    const bool sampledRows = context->bf16WorkgroupDepth >= 64 && bf16SampledOutputRows(p);
+    const bool sampledRows = context->bf16WorkgroupDepth >= 64 && bf16SampledOutputRows(p, context->bf16WorkgroupDepth);
     const bool tail = (verticalTail || squareTail) && p.k > 16 && p.k <= 32 && flags.sites >= 4096 && flags.sites <= 16384;
     if (context->isNvidiaVendor() && context->bf16WorkgroupDepth >= 32 && p.op == CONV_OP_DIRECT
         && p.groups == 1 && (sampledRows || tail))
@@ -674,6 +691,9 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
         }
     }
     const bool flatPhases = shortPhases || (flags.subgroupPatch && flags.packedPatch && bf16FlatPhases(p, flags));
+    const bool pairColumns = flatPhases && context->isNvidiaVendor() && limits.maxComputeSharedMemorySize >= 36 * 1024
+        && p.beta != 0 && p.kh == 3 && p.kw == 3 && p.k >= 512 && p.h <= 28 && p.h == p.w
+        && p.cOffset % 2 == 0 && p.w % 2 == 0 && (p.c | p.k) % 64 == 0 && (p.n >= 64 || p.h >= 24);
     const uint32_t phaseSide = p.k >= 192 ? 64 : 32;
     const bool widePhase = flags.widePhase;
     const bool halfPhase = widePhase && p.c % 64 == 32;
@@ -845,6 +865,15 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
             return dispatchBuffers(context, io, 4, narrow, &single, sizeof(single), gx, gy, flags.dx ? CONV_OP_DX_WIDE : CONV_OP_DIRECT_TILE);
         }
     }
+    // Assign one warp to each output when the spatial plane is smaller than a matrix tile.
+    if (context->isNvidiaVendor() && context->pointDwSubgroupSupported && p.op == CONV_OP_DIRECT
+        && p.n == 1 && p.groups == 1 && p.kh == 1 && p.kw == 1 && p.sh == 1 && p.sw == 1 && !p.ph && !p.pw
+        && flags.plane > 1 && flags.plane < 16 && p.fc >= 64 && p.fc <= 1024 && p.fc % 32 == 0
+        && p.count <= 4 * limits.maxComputeWorkGroupCount[0])
+    {
+        vkdnnMemory_t io[] = { x, w, y, y };
+        return dispatchBuffers(context, io, 4, narrow, &single, sizeof(single), (p.count + 3) / 4, 1, p.op, nullptr, p.fc, 1, false, flags.plane);
+    }
     // At a single site, reduce one weight row per workgroup. dX uses the transposed layout.
     if (context->isNvidiaVendor() && !flags.patch && !flags.dw && p.groups == 1 && p.sh == 1 && p.sw == 1
         && p.h == 1 && p.w == 1 && flags.sites == 1 && p.count <= 1024 && (flags.dx ? p.k : p.fc) >= 64)
@@ -968,7 +997,7 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
     }
     else if (flatPhases)
     {
-        jobs = 4ull * p.n * ((p.fc + phaseSide - 1) / phaseSide) * ((((p.h + 1) / 2) * (phasePitch + p.pw % 2) + phaseSide - 1) / phaseSide);
+        jobs = (pairColumns ? 2ull : 4ull) * p.n * ((p.fc + phaseSide - 1) / phaseSide) * ((((p.h + 1) / 2) * (phasePitch + p.pw % 2) + phaseSide - 1) / phaseSide);
     }
     else if (horizontalPhase)
     {
@@ -1060,12 +1089,12 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
         }
         const size_t bytes = (paddedWeights + inputElements) * sizeof(uint16_t);
         const bool twoRowPanel = compactRows && !widePhase && p.kh == 3 && compactHeight == 2;
-        const uint64_t workspaceMiB = shortPhases ? 128 : compactRows && flags.dx && bf16DeepGradientPanel(p) ? 96 :
-            compactRows && sampledPanel                                                                       ? 192 :
-            compactRows && longRows && (flags.dx || bf16DeepRows(p))                                          ? 128 :
-            twoRowPanel || (compactRows && shiftedRows)                                                       ? 112 :
-            compactRows && ((!flags.dx && p.c > 1024) || (p.kh == 5 && p.c > 768))                            ? 96 :
-                                                                                                                64;
+        const uint64_t workspaceMiB = shortPhases || (flatPhases && p.c >= 768 && p.k >= 768) ? 128 : compactRows && flags.dx && bf16DeepGradientPanel(p) ? 96 :
+            compactRows && sampledPanel                                                                                                                   ? 192 :
+            compactRows && longRows && (flags.dx || bf16DeepRows(p))                                                                                      ? 128 :
+            twoRowPanel || (compactRows && shiftedRows)                                                                                                   ? 112 :
+            compactRows && ((!flags.dx && p.c > 1024) || (p.kh == 5 && p.c > 768))                                                                        ? 96 :
+                                                                                                                                                            64;
         if (bytes > limits.maxStorageBufferRange || bytes > workspaceMiB * 1024 * 1024) { return vkdnnErrorNotSupported; }
         auto status = reservePartial(context, bytes, PartialPolicy::TryNext);
         if (status != vkdnnSuccess) { return status; }
@@ -1073,11 +1102,18 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
         if (inputElements)
         {
             const bool packShiftedRows = compactRows && shiftedRows && p.kh == 5 && p.kw == 5 && p.n >= 48;
-            const uint32_t groups = shortPhases ? uint32_t(inputElements / 1024 + p.c * (p.k / 32)) : packShiftedRows ? (p.n + flags.outputChannels) * (flags.inputChannels / 32) :
-                                                                                                                        uint32_t(inputElements / 256 + paddedWeights / flags.taps / 16 * ((flags.taps + 15) / 16));
+            const bool warpFilter = context->isNvidiaVendor() && compactRows && (flags.dx || p.op == CONV_OP_DIRECT) && p.groups == 1
+                && p.kh == 5 && p.kw == 5 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1 && p.ph == 2 && p.pw == 2
+                && p.ow >= 12 && p.ow <= 14 && p.oh >= 7 && p.oh <= 16 && p.n >= 16
+                && p.c >= 384 && p.k >= 384 && (p.c | p.k) % 64 == 0;
+            // The packed image keeps its 16x16 tiles. Each filter block transposes all 25 taps.
+            const TensorConvPush pack{ p, warpFilter ? 32u : 1u };
+            const uint32_t groups = warpFilter ? uint32_t(inputElements / 256 + p.c * (p.k / 32)) : shortPhases ? uint32_t(inputElements / 1024 + p.c * (p.k / 32)) :
+                packShiftedRows                                                                                 ? (p.n + flags.outputChannels) * (flags.inputChannels / 32) :
+                                                                                                                  uint32_t(inputElements / 256 + paddedWeights / flags.taps / 16 * ((flags.taps + 15) / 16));
             const uint32_t nx = std::min(groups, limits.maxComputeWorkGroupCount[0]);
-            status = dispatchBuffers(context, io, 4, subgroupCode, flatPhases ? &stage : &single, sizeof(single), nx, (groups - 1) / nx + 1, p.kh, nullptr, p.kw, pairedPhase ? CONV_OP_DW_PACKED : compactRows ? CONV_OP_TRANSFORM :
-                                                                                                                                                                                                                  CONV_OP_TRANSFORM_INPUT,
+            status = dispatchBuffers(context, io, 4, subgroupCode, flatPhases ? &stage : &pack, sizeof(single), nx, (groups - 1) / nx + 1, p.kh, nullptr, p.kw, pairedPhase ? CONV_OP_DW_PACKED : compactRows ? CONV_OP_TRANSFORM :
+                                                                                                                                                                                                                CONV_OP_TRANSFORM_INPUT,
                 false, flags.inputChannels);
         }
         else
@@ -1113,6 +1149,16 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
         auto status = reservePartial(context, bytes, PartialPolicy::TryNext);
         if (status != vkdnnSuccess) { return status; }
         io[3] = context->convolutionPartial;
+    }
+    // Amortize each padded spatial fragment across two complete channel tiles.
+    if (context->isNvidiaVendor() && compactRows && !widePhase && !flags.dw && p.groups == 1
+        && p.kh == 5 && p.kw == 5 && p.sh == 1 && p.sw == 1 && p.dh == 1 && p.dw == 1
+        && p.ph == 2 && p.pw == 2 && p.ow >= 12 && p.ow <= 14 && p.oh >= 7 && p.oh <= 16
+        && flags.inputChannels >= 1024 && flags.outputChannels >= 768
+        && flags.inputChannels % 64 == 0 && flags.outputChannels % 128 == 0)
+    {
+        jobs /= 2;
+        stage.parts = 2;
     }
     const uint32_t gx = std::min(uint32_t(jobs), limits.maxComputeWorkGroupCount[0]);
     vkdnnError_t status;
@@ -1153,6 +1199,7 @@ vkdnnError_t dispatchDirect(ContextHandle context, vkdnnMemory_t x, vkdnnMemory_
             else if (compactRows && longRows) { kernel = flags.dx ? (p.fc == 32 ? CONV_OP_DX_PACKED_NARROW : CONV_OP_DX_PACKED) : CONV_OP_TILED_INPUT; }
             else if (compactRows && compactHeight == 4) { kernel = flags.dx ? CONV_OP_IMPLICIT_DX_WIDE : CONV_OP_DIRECT_TILE; }
             else if (compactRows) { kernel = flags.dx ? CONV_OP_DX_WIDE : CONV_OP_FUSED_WIDE; }
+            else if (pairColumns) { kernel = CONV_OP_DX_PHASE_PAIR; }
             else if (pairedPhase) { kernel = CONV_OP_FOLD_OUTPUT; }
             else if (flags.dx && p.sw == 2) { kernel = flags.packedPatch ? CONV_OP_DX_SPLIT_WIDE : CONV_OP_DX_SPLIT; }
             else if (flags.dx && flags.packedPatch && p.sh == 2 && p.sw == 1) { kernel = CONV_OP_DX_FOLD_STRIDED; }
@@ -1204,10 +1251,12 @@ vkdnnError_t tensorConvBf16Buffers(ContextHandle context, vkdnnMemory_t x, vkdnn
     const bool unaligned = context->isNvidiaVendor() && p.cOffset % 8 && p.op != CONV_OP_FILTER
         && (bf16SampledRows(p, p.op == CONV_OP_DX) || bf16CompactRows(p, p.op == CONV_OP_DX) || (((p.fc | p.k) & 31u) && bf16SlidingRows(p, p.op == CONV_OP_DX)));
     const auto plan = unaligned ? makeBf16ConvPlan(p, context->bf16WorkgroupDepth, context->pointDwSubgroupSupported) : bf16ConvPlan(context, p);
-    // Keep beta-dependent selection outside the geometry cache. A strided read of
-    // the old gradient costs more than the savings from flattening short phases.
+    // Keep beta-dependent selection outside the geometry cache. Deep reductions amortize
+    // the strided read of the previous gradient across the four phases.
     if (context->isNvidiaVendor() && context->pointDwSubgroupSupported && context->bf16WorkgroupDepth >= 64
-        && plan.flags.dx && plan.flags.parityFold && p.beta == 0 && p.groups == 1
+        && plan.flags.dx && plan.flags.parityFold && p.groups == 1
+        && (p.beta == 0 || (p.c >= 768 && p.k >= 1280 && p.n >= 64)
+            || (p.h == p.w && p.n >= 64 && p.cOffset % 2 == 0 && context->properties.limits.maxComputeSharedMemorySize >= 36 * 1024))
         && p.kh == 3 && p.kw == 3 && p.ph == 1 && p.pw == 1 && p.h == 2 * p.oh && p.w == 2 * p.ow
         && p.oh >= 7 && p.oh <= 14 && p.ow >= 7 && p.ow <= 14 && p.n >= 32 && p.n <= 128
         && p.c >= 512 && p.k >= 512 && p.c <= 2048 && p.k <= 1536 && (p.c | p.k) % 64 == 0)

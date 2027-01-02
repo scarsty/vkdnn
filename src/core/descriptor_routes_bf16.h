@@ -481,8 +481,11 @@ ConvolutionDefaults bf16ConvolutionDefaults(uint32_t vendor, const ConvolutionPa
             && sites * (9ull * p.c + p.k) <= 28ull * 1024 * 1024;
         const bool shortWideForward = sites >= 16 && (sites <= 2048 || (sites <= 4096 && sites * (9ull * p.c + 2ull * p.k) <= 48ull * 1024 * 1024)) && p.c >= 192 && p.k >= 192 && p.groups == 1 && p.sh == 1 && p.sw == 1;
         const bool smallImage = p.n == 1 && p.groups == 1 && p.sh == 1 && p.sw == 1 && sites <= 4096 && p.c == 64 && p.k == 64;
+        // Winograd transform overhead dominates short 3x3 panels with unaligned channel tails.
+        const bool unalignedShortPatch = p.groups == 1 && p.kh == 3 && p.kw == 3 && p.sh == 1 && p.sw == 1
+            && sites >= 512 && sites <= 8192 && (p.c % 16 != 0 || p.k % 16 != 0);
         const bool midChannel = p.groups == 1 && p.sh == 1 && p.sw == 1 && p.c >= 64 && p.c <= 128 && p.k >= 32 && p.k <= 192 && sites >= 2048 && sites < 4096;
-        if (!midChannel && !smallImage && !bf16CompactRows(p, false) && !bf16SlidingRows(p, false) && !shortWideForward && !bf16WideForwardPanel(p) && !bf16SmallChannelForward(p) && !vectorPatches && !smallChannels && !(sites <= 2048 && p.c <= 128))
+        if (!midChannel && !smallImage && !unalignedShortPatch && !bf16CompactRows(p, false) && !bf16SlidingRows(p, false) && !shortWideForward && !bf16WideForwardPanel(p) && !bf16SmallChannelForward(p) && !vectorPatches && !smallChannels && !(sites <= 2048 && p.c <= 128))
         {
             result.forward = VKDNN_CONVOLUTION_FWD_ALGO_WINOGRAD_NONFUSED;
         }

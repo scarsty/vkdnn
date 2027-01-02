@@ -177,9 +177,12 @@ inline bool bf16AxisRows(const ConvolutionParams& p, const Bf16ConvolutionFlags&
 }
 
 // Reuse each sampled strip across two complete output tiles.
-inline bool bf16SampledOutputRows(const ConvolutionParams& p)
+inline bool bf16SampledOutputRows(const ConvolutionParams& p, uint32_t depth)
 {
     const uint64_t sites = uint64_t(p.n) * p.oh * p.ow;
+    if (p.op == CONV_OP_DIRECT && p.groups == 1 && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1
+        && p.kh == 5 && p.kw == 5 && depth >= 96 && p.c == 96 && p.k % 32 == 0 && p.k >= 64 && p.k <= 128
+        && p.ow >= 12 && p.ow <= 14 && p.oh >= 8 && sites >= 4096 && sites <= 16384) { return true; }
     if (p.op == CONV_OP_DIRECT && p.groups == 1 && p.sh == 2 && p.sw == 2 && p.dh == 1 && p.dw == 1
         && p.kh == 5 && p.kw >= 6 && p.kw <= 10 && p.c > 32 && p.c <= 64 && p.k > 32 && p.k <= 64
         && p.ow >= 12 && p.ow + p.kw / 2 <= 32 && sites >= 8192 && sites <= 32768) { return true; }
@@ -208,6 +211,16 @@ inline bool bf16SmallGroupedGradient(const ConvolutionParams& p, const Bf16Convo
 
 inline bool bf16FlatPhases(const ConvolutionParams& p, const Bf16ConvolutionFlags& flags)
 {
+    // With deep channel reductions the four phases amortize their separate halos.
+    const bool deepThree = p.kh == 3 && p.c >= 1024 && p.k >= 1024 && p.h >= 24 && p.w >= 24;
+    const bool deepFive = p.kh == 5 && p.c >= 768 && p.k >= 768 && p.h >= 14 && p.w >= 28;
+    if (flags.dx && flags.parityFold && p.groups == 1 && (deepThree || deepFive) && p.kw == p.kh
+        && p.ph == p.kh / 2 && p.pw == p.ph && p.dh == 1 && p.dw == 1 && p.h <= 64 && p.w <= 64
+        && (p.c | p.k) % 64 == 0 && flags.sites >= 3072)
+    {
+        const uint64_t pitch = (p.w + 1) / 2 + 2;
+        return (uint64_t(p.n) * (((p.h + 1) / 2 + p.kh / 2 + 1) * pitch + 130) + flags.depth) * p.k <= 64ull * 1024 * 1024;
+    }
     // Full channel tiles amortize the packed halo across deep reductions.
     if (flags.dx && flags.parityFold && p.groups == 1 && p.kh == p.kw && (p.kh == 3 || p.kh == 5)
         && p.ph == p.kh / 2 && p.pw == p.ph && p.h >= 48 && p.h <= 112 && p.w >= 96 && p.w <= 224
@@ -244,6 +257,14 @@ inline Bf16ConvPlan bf16ConvPlan(ContextHandle context, const ConvolutionParams&
         {
             auto plan = makeBf16ConvPlan(p, depth, subgroup, context->isNvidiaVendor() ? 64u : 32u);
             auto& flags = plan.flags;
+            // A full channel tile can amortize the unused columns of short dilated rows.
+            if (context->isNvidiaVendor() && !plan.count && flags.dx && p.groups > 1 && p.sh == 1 && p.sw == 1
+                && p.dh > 1 && p.dw > 1 && p.kh == 3 && p.kw == 3 && p.w >= 16 && p.w < 24
+                && p.fc % 32 == 0 && flags.kg % 32 == 0 && flags.kg <= 128 && flags.plane >= 64)
+            {
+                flags.tiledDx = true;
+                plan.routes[plan.count++] = Bf16ConvRoute::Direct;
+            }
             // Small grouped outputs cannot fill matrix tiles even with long filters.
             if (context->isNvidiaVendor() && subgroup && p.op == CONV_OP_DIRECT && p.groups > 1 && flags.scalar
                 && flags.kg == 1 && p.fc >= 2 && p.fc <= 4 && flags.depth > 64 && flags.depth <= 112
@@ -553,7 +574,7 @@ inline Bf16ConvPlan bf16ConvPlan(ContextHandle context, const ConvolutionParams&
                 plan.count = 1;
                 plan.routes[0] = Bf16ConvRoute::Fold;
             }
-            if (context->isNvidiaVendor() && subgroup && depth >= 64 && bf16SampledOutputRows(p))
+            if (context->isNvidiaVendor() && subgroup && depth >= 64 && bf16SampledOutputRows(p, depth))
             {
                 plan.count = 1;
                 plan.routes[0] = Bf16ConvRoute::Direct;

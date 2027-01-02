@@ -65,9 +65,9 @@ BF16 support covers GEMM, batched GEMM, convolution in all three directions and 
 
 Callers supply BF16 data. Specify storage types through tensor and filter descriptors or the GEMM Ex type arguments. Linear projection uses `vkdnnLinearForwardBFloat16`. FP32 inputs retain their precision.
 
-下表沿用 FP32 清单和 β 设置，计划项数表示目标覆盖范围。“—”表示尚无 BF16 性能实测结果。达标和快于对照沿用三轮规则，数值检查采用 BF16 容差。加速比仅统计两种精度均通过数值校验的配对项，计入接口内部转换时间。每项取三轮耗时中位数。几何平均加速比取各项 FP32 耗时与 BF16 耗时之比的几何平均，总耗时加速比用各项 FP32 耗时之和除以对应的 BF16 耗时之和。
+下表沿用 FP32 清单和 β 设置。“—”表示尚无 BF16 性能实测结果。卷积最慢项倍率取各项三轮中最高的 VKDNN 与同轮 cuDNN 耗时之比。达标和快于对照沿用三轮规则，数值检查采用 BF16 容差。加速比仅统计两种精度均通过数值校验的配对项，计入接口内部转换时间。每项取三轮耗时中位数。几何平均加速比取各项 FP32 耗时与 BF16 耗时之比的几何平均，总耗时加速比用各项 FP32 耗时之和除以对应的 BF16 耗时之和。
 
-The tables use the FP32 case lists and β settings as coverage targets. A dash means no BF16 benchmark result is available. The same three-round rules apply with BF16 numerical tolerances. Speedups include internal conversions and use matched cases passing numerical checks at both precisions. Each time is the median of three rounds. The geometric mean uses individual FP32/BF16 time ratios. Total speedup divides the sum of FP32 times by the sum of BF16 times.
+The tables use the FP32 case lists and β settings as coverage targets. A dash means no BF16 benchmark result is available. For convolution, the worst ratio is the maximum VKDNN/cuDNN time ratio across cases and rounds. The same three-round rules apply with BF16 numerical tolerances. Speedups include internal conversions and use matched cases passing numerical checks at both precisions. Each time is the median of three rounds. The geometric mean uses individual FP32/BF16 time ratios. Total speedup divides the sum of FP32 times by the sum of BF16 times.
 
 对照使用 cuBLAS 13.4、cuDNN 9.20 和 PyTorch 2.12.0+cu132。卷积分别使用 vkdnn 的静态算法查询和 cuDNN 的 v7 查询。cuDNN 在每个方向查询前设置为允许 Tensor Core，执行时使用该方向返回的数学模式。MM、BMM 和 AddMM 的矩阵梯度对照 cuBLAS，每项每轮抽查 24 个输出点。AddMM 前向及偏置梯度对照 PyTorch CUDA。两列加速比中，括号外为 vkdnn，括号内为对照库，均以各自的 FP32 耗时为基准。对照库的 FP32 采用常规提交，BF16 采用 CUDA Graph 重放，短算子的加速比可能偏高。加速比按同卡、同形状、同方向和适用的 β 匹配 FP32 结果。
 
@@ -79,16 +79,16 @@ All planned cases contribute to the denominator. In three-round checks, 239 conv
 
 ### 卷积 / Convolution
 
-| 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | ≥1.4× 项数<br>Cases ≥1.4× | 三轮最慢倍率<br>Worst across rounds | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 卷积前向<br>Convolution forward | 3000 | 2988 | 1999 (66.63%) | 1647 (54.90%) | 236 | 1.725× | 1.46× (2.46×) | 4.24× (1.30×) |
-| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2974 | 2104 (70.13%) | 1849 (61.63%) | 211 | 1.732× | 1.39× (2.13×) | 7.05× (2.86×) |
-| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2799 | 2020 (67.33%) | 1776 (59.20%) | 209 | 1.737× | 1.45× (1.96×) | 8.67× (2.30×) |
-| **卷积合计<br>Convolution total** | **9000** | **8761** | **6123 (68.03%)** | **5272 (58.58%)** | **656** | **1.737×** | **1.44× (2.18×)** | **6.48× (1.93×)** |
+| 算子<br>Operator | 测试项数<br>Cases | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 卷积前向<br>Convolution forward | 3000 | 2988 | 1997 (66.57%) | 1654 (55.13%) | 1.784× | 1.47× (2.45×) | 4.39× (1.29×) |
+| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2974 | 2091 (69.70%) | 1828 (60.93%) | 1.729× | 1.38× (2.13×) | 7.14× (2.86×) |
+| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2799 | 2013 (67.10%) | 1773 (59.10%) | 1.781× | 1.45× (1.96×) | 8.98× (2.35×) |
+| **卷积合计<br>Convolution total** | **9000** | **8761** | **6101 (67.79%)** | **5255 (58.39%)** | **1.784×** | **1.43× (2.18×)** | **6.66× (1.93×)** |
 
 ### 矩阵乘 / Matrix multiplication
 
-| 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 三轮最慢倍率<br>Worst across rounds | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
+| 算子<br>Operator | 测试项数<br>Cases | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | MM | 525 | 525 | 399 (76.00%) | 317 (60.38%) | 1.393× | 2.45× (2.62×) | 3.31× (3.02×) |
 | BMM | 525 | 525 | 418 (79.62%) | 346 (65.90%) | 1.380× | 2.63× (3.16×) | 3.26× (4.96×) |
@@ -97,7 +97,7 @@ All planned cases contribute to the denominator. In three-round checks, 239 conv
 
 ### 其他算子 / Other operators
 
-| 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
+| 类别<br>Category | 测试项数<br>Cases | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 池化（cuDNN）<br>Pooling (cuDNN) | 102 | 102 | 98 (96.08%) | 87 (85.29%) | 1.146× | 1.13× (2.06×) | 1.34× (1.54×) |
 | Softmax（cuDNN）<br>Softmax (cuDNN) | 122 | 122 | 106 (86.89%) | 76 (62.30%) | 1.161× | 1.21× (2.13×) | 1.53× (1.43×) |
