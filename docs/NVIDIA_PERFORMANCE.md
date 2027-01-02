@@ -47,9 +47,9 @@
 
 Pooling and Softmax (including LogSoftmax) use cuDNN directly. All other categories use PyTorch CUDA.
 
-RTX 5090 的最慢项倍率按每项三轮「VKDNN 耗时 ÷ 同轮对照耗时」的中位数计算，再取该行最大值。
+除 BF16 卷积外，RTX 5090 的最慢项倍率按每项三轮「VKDNN 耗时 ÷ 同轮对照耗时」的中位数计算，再取该行最大值。
 
-For the RTX 5090, the worst time ratio is the largest per-case median in each row. Each case uses three ratios, one per round, calculated as VKDNN time divided by the reference time in that round.
+Except for BF16 convolution, the RTX 5090 worst time ratio is the largest per-case median in each row. Each case uses three ratios, one per round, calculated as VKDNN time divided by the reference time in that round.
 
 RTX 5090 卷积表按每项最近三轮实测汇总，未达标项主要集中在前向和权重梯度。详见[卷积报告](CONVOLUTION.md)和[非卷积报告](NOT_CONVOLUTION.md)。
 
@@ -79,16 +79,16 @@ All planned cases contribute to the denominator. In three-round checks, 239 conv
 
 ### 卷积 / Convolution
 
-| 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 卷积前向<br>Convolution forward | 3000 | 2988 | 1889 (62.97%) | 1569 (52.30%) | 2.143× | 1.41× (2.46×) | 3.88× (1.30×) |
-| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2974 | 1984 (66.13%) | 1749 (58.30%) | 2.145× | 1.33× (2.13×) | 6.48× (2.86×) |
-| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2799 | 1913 (63.77%) | 1718 (57.27%) | 2.135× | 1.40× (1.96×) | 7.47× (2.30×) |
-| **卷积合计<br>Convolution total** | **9000** | **8761** | **5786 (64.29%)** | **5036 (55.96%)** | **2.145×** | **1.38× (2.18×)** | **5.84× (1.93×)** |
+| 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | ≥1.4× 项数<br>Cases ≥1.4× | 三轮最慢倍率<br>Worst across rounds | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 卷积前向<br>Convolution forward | 3000 | 2988 | 1999 (66.63%) | 1647 (54.90%) | 236 | 1.725× | 1.46× (2.46×) | 4.24× (1.30×) |
+| 卷积输入梯度 dX<br>Convolution input gradient (dX) | 3000 | 2974 | 2104 (70.13%) | 1849 (61.63%) | 211 | 1.732× | 1.39× (2.13×) | 7.05× (2.86×) |
+| 卷积权重梯度 dW<br>Convolution weight gradient (dW) | 3000 | 2799 | 2020 (67.33%) | 1776 (59.20%) | 209 | 1.737× | 1.45× (1.96×) | 8.67× (2.30×) |
+| **卷积合计<br>Convolution total** | **9000** | **8761** | **6123 (68.03%)** | **5272 (58.58%)** | **656** | **1.737×** | **1.44× (2.18×)** | **6.48× (1.93×)** |
 
 ### 矩阵乘 / Matrix multiplication
 
-| 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 最慢项倍率<br>Worst ratio | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
+| 算子<br>Operator | 计划项数<br>Planned | 数值通过<br>Numerical passes | 达标项数<br>Passed | 快于对照<br>Faster than reference | 三轮最慢倍率<br>Worst across rounds | 相对 FP32 几何平均加速比<br>Geometric mean vs FP32 | 相对 FP32 总耗时加速比<br>Total speedup vs FP32 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | MM | 525 | 525 | 399 (76.00%) | 317 (60.38%) | 1.393× | 2.45× (2.62×) | 3.31× (3.02×) |
 | BMM | 525 | 525 | 418 (79.62%) | 346 (65.90%) | 1.380× | 2.63× (3.16×) | 3.26× (4.96×) |

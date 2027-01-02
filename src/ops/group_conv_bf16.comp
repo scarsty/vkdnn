@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #include "indexing.glsl"
 
@@ -35,7 +36,10 @@ layout(push_constant) uniform Params
     uint parts;
 }
 p;
+layout(binding = 3, std430) readonly buffer PartialVectors { vec4 filterParts[]; };
+layout(binding = 2, std430) buffer OutputVectors { uvec2 filterResult[]; };
 shared float tile[4];
+shared vec3 rgb[op == CONV_OP_RGB_PANEL ? 128 : 1];
 shared float taps[16 * 4];
 
 void store(uint i, float value)
@@ -50,23 +54,223 @@ void main()
     uint lane = gl_LocalInvocationIndex;
     uint area = p.h * p.w, plane = p.oh * p.ow, kg = p.k / p.groups;
     uint depth = p.fc * kh * kw;
+    // Adjacent outputs share all but one or two input columns.
+    if (op == CONV_OP_FUSED || op == CONV_OP_FUSED_WIDE)
+    {
+        const uint stepX = op == CONV_OP_FUSED_WIDE ? 1 : 2;
+        uint i = (block * 128 + lane) * 2;
+        if (i >= p.count) { return; }
+        uint channel = i / plane;
+        uint first = p.bo + channel % p.c * kh * kw;
+        uint y0 = i % plane / outputWidth * stepX - p.ph;
+        uint x0 = i % outputWidth * stepX - p.pw;
+        vec2 sum = vec2(0);
+        [[unroll]] for (uint r = 0; r < kh; ++r)
+        {
+            uint h = y0 + r;
+            if (h >= p.h) { continue; }
+            uint base = p.ao + channel * area + h * p.w;
+            float pixels[kw + stepX];
+            [[unroll]] for (uint j = 0; j < kw + stepX; ++j)
+            {
+                uint w = x0 + j;
+                pixels[j] = w < p.w ? float(a[VKDNN_INDEX(base + w)]) : 0;
+            }
+            [[unroll]] for (uint j = 0; j < kw; ++j)
+            {
+                sum += vec2(pixels[j], pixels[j + stepX]) * float(b[VKDNN_INDEX(first + r * kw + j)]);
+            }
+        }
+        store(i, p.alpha * sum.x);
+        store(i + 1, p.alpha * sum.y);
+        return;
+    }
+    // A single input plane feeds four adjacent filters with the same footprint.
+    if (op == CONV_OP_FUSED_PAIR)
+    {
+        uint pos = gl_WorkGroupID.x * 128 + lane;
+        uint first = gl_WorkGroupID.y * 4;
+        uint image = first / p.k, filterBase = p.bo + first % p.k * 9;
+        vec4 sum = vec4(0);
+        [[unroll]] for (uint t = 0; t < 9; ++t)
+        {
+            uint h = pos / outputWidth + t / 3 - 1;
+            uint w = pos % outputWidth + t % 3 - 1;
+            float value = h < p.h && w < outputWidth ? float(a[VKDNN_INDEX(p.ao + image * area + h * outputWidth + w)]) : 0;
+            [[unroll]] for (uint j = 0; j < 4; ++j)
+            {
+                sum[j] += value * float(b[VKDNN_INDEX(filterBase + j * 9 + t)]);
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 4; ++j) { store((first + j) * plane + pos, p.alpha * sum[j]); }
+        return;
+    }
+    // Split the channel reduction across four warps sharing the same output row.
+    if (op == CONV_OP_RGB_PANEL)
+    {
+        uint x = gl_WorkGroupID.x * 32 + lane % 32;
+        uint row = gl_WorkGroupID.y;
+        vec3 sum = vec3(0);
+        for (uint c = lane / 32; c < spatialStep; c += 4)
+        {
+            [[unroll]] for (uint t = 0; t < 9; ++t)
+            {
+                float pixel = float(a[VKDNN_INDEX(p.ao + c * area + (row + t / 3) * p.w + x + t % 3)]);
+                [[unroll]] for (uint k = 0; k < 3; ++k)
+                {
+                    sum[k] += pixel * float(b[VKDNN_INDEX(p.bo + (k * spatialStep + c) * 9 + t)]);
+                }
+            }
+        }
+        rgb[lane] = sum;
+        barrier();
+        if (lane < 32)
+        {
+            sum += rgb[lane + 32] + rgb[lane + 64] + rgb[lane + 96];
+            [[unroll]] for (uint k = 0; k < 3; ++k) { store((k * p.oh + row) * p.ow + x, p.alpha * sum[k]); }
+        }
+        return;
+    }
+    // Reuse the three dY planes across four adjacent filter channels.
+    if (op == CONV_OP_DX_PAIRED)
+    {
+        uint i = gl_WorkGroupID.x * 128 + lane;
+        if (i >= area) { return; }
+        uint c = gl_WorkGroupID.y * 4;
+        uint h = i / outputWidth + p.ph, w = i % outputWidth + p.pw;
+        vec4 sum = vec4(0.0);
+        [[unroll]] for (uint k = 0; k < 3; ++k)
+        {
+            [[unroll]] for (uint t = 0; t < 9; ++t)
+            {
+                uint r = h - t / 3, s = w - t % 3;
+                if (r < p.oh && s < p.ow)
+                {
+                    float dy = float(b[VKDNN_INDEX(p.bo + k * plane + r * p.ow + s)]);
+                    [[unroll]] for (uint j = 0; j < 4; ++j)
+                    {
+                        sum[j] += dy * float(a[VKDNN_INDEX(p.ao + (k * p.c + c + j) * 9 + t)]);
+                    }
+                }
+            }
+        }
+        [[unroll]] for (uint j = 0; j < 4; ++j) { store((c + j) * area + i, p.alpha * sum[j]); }
+        return;
+    }
+    // Horizontal stride two assigns each filter column to one member of the pair.
+    if (op == CONV_OP_DX_WIDE)
+    {
+        uint i = block * 128 + lane;
+        uint row = i / ((outputWidth + 1) / 2), x = i % ((outputWidth + 1) / 2) * 2;
+        if (row >= p.count / outputWidth) { return; }
+        uint channel = row / p.h, y0 = row % p.h + p.ph;
+        uint first = p.ao + channel % p.c * kh * kw;
+        vec2 pairSum = vec2(0);
+        [[unroll]] for (uint r = 0; r < kh; ++r)
+        {
+            uint h = y0 - r;
+            if (h >= p.oh) { continue; }
+            uint base = p.bo + channel * plane + h * p.ow;
+            [[unroll]] for (uint j = 0; j < kw; ++j)
+            {
+                uint parity = (j - p.pw) & 1u;
+                uint w = (x + parity + p.pw - j) / 2;
+                if (w < p.ow)
+                {
+                    pairSum[parity] += float(b[VKDNN_INDEX(base + w)]) * float(a[VKDNN_INDEX(first + r * kw + j)]);
+                }
+            }
+        }
+        store(row * outputWidth + x, p.alpha * pairSum.x);
+        if (x + 1 < outputWidth) { store(row * outputWidth + x + 1, p.alpha * pairSum.y); }
+        return;
+    }
+    // A dY row contributes to both rows of a vertical stride-two pair.
+    if (op == CONV_OP_DX_STRIDE2)
+    {
+        uint i = block * 128 + lane;
+        if (i >= p.count / 2) { return; }
+        uint x = i % outputWidth;
+        uint row = i - x;
+        uint first = p.ao + i / plane % p.c * kh * kw;
+        vec2 pairSum = vec2(0);
+        [[unroll]] for (uint j = 0; j < kw; ++j)
+        {
+            uint w = x + p.pw - j;
+            if (w >= outputWidth) { continue; }
+            uint at = p.bo + row + w;
+            float dy = float(b[VKDNN_INDEX(at)]);
+            pairSum.x += dy * float(a[VKDNN_INDEX(first + kh / 2 * kw + j)]);
+            if (kh == 3)
+            {
+                pairSum.y += dy * float(a[VKDNN_INDEX(first + 2 * kw + j)]);
+                if (i % plane + outputWidth < plane)
+                {
+                    pairSum.y += float(b[VKDNN_INDEX(at + outputWidth)]) * float(a[VKDNN_INDEX(first + j)]);
+                }
+            }
+        }
+        store(row * 2 + x, p.alpha * pairSum.x);
+        store(row * 2 + outputWidth + x, p.alpha * pairSum.y);
+        return;
+    }
+    // Specialize the number of dY planes to unroll short group reductions.
+    if (op == CONV_OP_DX_COMPACT)
+    {
+        uint i = block * 128 + lane;
+        if (i >= p.count) { return; }
+        uint imageChannel = i / area, pixel = i % area;
+        uint h = pixel / p.w + p.ph, w = pixel % p.w + p.pw;
+        uint kg = spatialStep;
+        uint channel = imageChannel % p.c;
+        uint first = p.ao + (channel / p.fc * kg * p.fc + channel % p.fc) * kh * kw;
+        uint base = p.bo + imageChannel / p.fc * kg * plane;
+        float sum = 0;
+        [[unroll]] for (uint r = 0; r < kh; ++r)
+        {
+            [[unroll]] for (uint s = 0; s < kw; ++s)
+            {
+                if (h - r < p.oh && w - s < p.ow)
+                {
+                    uint dy = base + (h - r) * p.ow + w - s;
+                    [[unroll]] for (uint j = 0; j < kg; ++j)
+                    {
+                        sum += float(a[VKDNN_INDEX(first + j * p.fc * kh * kw + r * kw + s)]) * float(b[VKDNN_INDEX(dy + j * plane)]);
+                    }
+                }
+            }
+        }
+        store(i, p.alpha * sum);
+        return;
+    }
     if (op == CONV_OP_TRANSFORM_INPUT)
     {
         uint i = block * 128 + lane;
-        if (i >= p.n * p.c * area / 4) { return; }
+        bool evenGrid = p.dw == 2 && p.dh == 2;
+        if (i >= p.n * p.c * area / (evenGrid ? 8 : 4)) { return; }
         uint row = i / (outputWidth / 2), col = i % (outputWidth / 2);
-        uint dst = p.parts * p.count + row * outputWidth + col;
+        // Each parity row starts at a 16-byte boundary for the matrix load.
+        const uint pitch = (outputWidth + 7) / 8 * 8;
+        if (evenGrid)
+        {
+            uvec2 samplePair = sourcePairs[VKDNN_INDEX(p.ao / 4 + i + row * (outputWidth / 2))];
+            pairs[VKDNN_INDEX(p.parts * p.count + row * (pitch / 2) + col)] = (samplePair.x & 65535u) | (samplePair.y << 16);
+            return;
+        }
+        uint dst = p.parts * p.count + row * pitch + col;
         uvec2 v = sourcePairs[VKDNN_INDEX(p.ao / 4 + i)];
         pairs[VKDNN_INDEX(dst)] = (v.x & 65535u) | (v.y << 16);
-        pairs[VKDNN_INDEX(dst + outputWidth / 2)] = (v.x >> 16) | (v.y & 0xffff0000u);
+        pairs[VKDNN_INDEX(dst + pitch / 2)] = (v.x >> 16) | (v.y & 0xffff0000u);
         return;
     }
-    if (op == CONV_OP_DW_PANEL)
+    if (op == CONV_OP_DW_PANEL || op == CONV_OP_DW_PANEL_WIDE)
     {
         uint job = block * 4 + gl_SubgroupID;
         uint row = job / p.parts, part = job % p.parts;
-        uint channel = row / kh;
-        if (channel >= p.c) { return; }
+        const bool dense = op == CONV_OP_DW_PANEL_WIDE;
+        uint channel = dense ? row / kh % p.fc : row / kh;
+        uint outputChannel = dense ? row / kh / p.fc : channel;
+        if (outputChannel >= p.k) { return; }
         float sums[15];
         for (uint x = 0; x < kw; ++x) { sums[x] = 0; }
         for (uint j = part * 32 + gl_SubgroupInvocationID; j < p.n * plane; j += p.parts * 32)
@@ -76,7 +280,7 @@ void main()
             if (h >= p.h) { continue; }
             uint w0 = pos % outputWidth * p.sw - p.pw;
             uint image = j / plane * p.c + channel;
-            float dy = float(b[VKDNN_INDEX(p.bo + image * plane + pos)]);
+            float dy = float(b[VKDNN_INDEX(p.bo + (j / plane * p.k + outputChannel) * plane + pos)]);
             for (uint x = 0; x < kw; ++x)
             {
                 uint w = w0 + x * p.dw;
@@ -115,6 +319,65 @@ void main()
         patches[VKDNN_INDEX((k / pitch * kh * kw + t) * pitch * channels + k % pitch * channels + c)] = k % pitch < kg && c < p.fc ? a[VKDNN_INDEX(base + source)] : bfloat16_t(0.0);
         return;
     }
+    // Keep the product pitch dense even when a four-site vector crosses a row or image.
+    if (op == CONV_OP_DW_PACKED && kw == 5 && kh == 5 && p.operation == CONV_OP_DIRECT && outputWidth % 4 != 0)
+    {
+        uint pitch = p.n * plane / 4;
+        uint i = block * 128 + lane, row = i / pitch;
+        if (row >= p.fc * kh) { return; }
+        uint site = i % pitch;
+        uvec4 bits[5];
+        [[unroll]] for (uint j = 0; j < 4; ++j)
+        {
+            uint index = site * 4 + j;
+            uint pos = index % plane;
+            uint y0 = pos / outputWidth * 2 + row % kh - 2;
+            uint x0 = pos % outputWidth * 2 - 2;
+            uint src = p.ao + ((index / plane * p.c + row / kh) * p.h + y0) * p.w;
+            [[unroll]] for (uint x = 0; x < 5; ++x)
+            {
+                bits[x][j] = y0 < p.h && x0 + x < p.w ? floatBitsToUint(float(a[VKDNN_INDEX(src + x0 + x)])) >> 16 : 0;
+            }
+        }
+        [[unroll]] for (uint x = 0; x < 5; ++x)
+        {
+            patchPairs[VKDNN_INDEX(p.count / 2 * p.parts + (row * 5 + x) * pitch + site)] = bits[x].xz | (bits[x].yw << 16);
+        }
+        return;
+    }
+    // Four adjacent sites share the same stride-two input window.
+    if (op == CONV_OP_DW_PACKED && (kw == 3 || kw == 5 || kw == 7) && p.sw == 2)
+    {
+        uint pitch = kw == 7 ? p.n * p.oh : p.n * plane / 4;
+        uint i = block * 128 + lane, row = i / pitch;
+        uint site = i % pitch;
+        uint n = kw == 7 ? site / p.oh : site * 4 / plane;
+        uint pos = kw == 7 ? site % p.oh * 4 : site * 4 % plane;
+        uint base = p.count / 2 * p.parts + site;
+        if (row >= p.fc * kh)
+        {
+            uint k = row - p.fc * kh;
+            if (k >= p.k) { return; }
+            uint src = p.bo + (n * p.k + k) * plane + pos;
+            uvec4 bits;
+            [[unroll]] for (uint j = 0; j < 4; ++j) { bits[j] = floatBitsToUint(float(b[VKDNN_INDEX(src + j)])) >> 16; }
+            patchPairs[VKDNN_INDEX(base + (depth + k) * pitch)] = bits.xz | (bits.yw << 16);
+            return;
+        }
+        uint y0 = pos / outputWidth * 2 + row % kh - kh / 2;
+        uint x0 = pos % outputWidth * 2 - kw / 2;
+        uint src = p.ao + ((n * p.c + row / kh) * p.h + y0) * p.w;
+        uint line[kw + 6];
+        [[unroll]] for (uint j = 0; j < kw + 6; ++j)
+        {
+            line[j] = y0 < p.h && x0 + j < p.w ? floatBitsToUint(float(a[VKDNN_INDEX(src + x0 + j)])) >> 16 : 0;
+        }
+        [[unroll]] for (uint x = 0; x < kw; ++x)
+        {
+            patchPairs[VKDNN_INDEX(base + (row * kw + x) * pitch)] = uvec2(line[x] | (line[x + 2] << 16), line[x + 4] | (line[x + 6] << 16));
+        }
+        return;
+    }
     if (op == CONV_OP_EXPANDED_PANEL || op == CONV_OP_DW_PACKED)
     {
         uint pitch = p.n * plane / 2;
@@ -148,7 +411,24 @@ void main()
         }
         return;
     }
-    if (op == CONV_OP_EXPANDED || op == CONV_OP_FOLD_OUTPUT)
+    // Sampled dW specializes the partition count in the spatial step slot.
+    if (op == CONV_OP_FOLD_OUTPUT && spatialStep > 1)
+    {
+        uint i = block * 128 + lane;
+        uint pitch = p.count / 4;
+        if (i >= pitch) { return; }
+        vec4 sum = filterParts[VKDNN_INDEX(i)];
+        [[unroll]] for (uint part = 1; part < spatialStep; ++part)
+        {
+            sum += filterParts[VKDNN_INDEX(part * pitch + i)];
+        }
+        uint dst = p.co / 4 + i;
+        sum *= p.alpha;
+        if (p.beta != 0) { sum += p.beta * unpackBfloat16(filterResult[VKDNN_INDEX(dst)]); }
+        filterResult[VKDNN_INDEX(dst)] = packBfloat16(sum);
+        return;
+    }
+    if (op == CONV_OP_EXPANDED || op == CONV_OP_DW_ROWS || op == CONV_OP_FOLD_OUTPUT)
     {
         uint i = block * 128 + lane, sites = p.n * plane;
         if (op == CONV_OP_EXPANDED && p.operation == CONV_OP_DX)
@@ -175,7 +455,7 @@ void main()
         // A vector can cross one image boundary. Pad only the end of the entire batch.
         if (plane >= 4)
         {
-            uint pitch = (sites + 3) / 4 * 4;
+            uint pitch = op == CONV_OP_DW_ROWS ? 64 : (sites + 3) / 4 * 4;
             uint t = i * 4 / pitch, site = i * 4 - t * pitch;
             if (t >= depth + p.k || (p.operation == CONV_OP_DIRECT && t >= depth)) { return; }
             uint n = site / plane, pos = site - n * plane;
@@ -312,6 +592,25 @@ void main()
         uint c = i / area % p.c;
         uint base = (i / area / p.c * p.k + c / p.fc * kg) * plane;
         uint h0 = i % area / p.w + p.ph, w0 = i % p.w + p.pw;
+        if (op == CONV_OP_DX_PACKED)
+        {
+            uint first = (c * kh * kw * p.n + i / area / p.c) * plane;
+            [[unroll]] for (uint r = 0; r < kh; ++r)
+            {
+                uint h = h0 - r;
+                if (h < p.oh)
+                {
+                    [[unroll]] for (uint col = 0; col < kw; ++col)
+                    {
+                        uint w = w0 - col;
+                        uint offset = (r * kw + col) * p.n * plane + h * p.ow + w;
+                        if (w < p.ow) { sum += partials[VKDNN_INDEX(first + offset)]; }
+                    }
+                }
+            }
+            store(i, p.alpha * sum);
+            return;
+        }
         // For a unit dilation, overlapping taps share the pixel residue modulo stride.
         if (op == CONV_OP_FOLD && spatialStep > 2)
         {

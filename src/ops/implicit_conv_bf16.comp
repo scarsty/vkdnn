@@ -16,7 +16,9 @@ layout(local_size_x = 128) in;
 layout(constant_id = 0) const uint kh = 3;
 layout(constant_id = 1) const uint kw = 3;
 layout(constant_id = 2) const uint op = CONV_OP_DIRECT;
-layout(constant_id = 3) const bool offsetSlices = false;
+layout(constant_id = 3) const uint layoutFlags = 0;
+const bool offsetSlices = (layoutFlags & 1u) != 0;
+const bool tapMajor = (layoutFlags & 2u) != 0;
 const bool wideFilter = op == CONV_OP_DW_PANEL || op == CONV_OP_DW_PANEL_WIDE;
 const uint rowTile = op == CONV_OP_DW_PANEL_WIDE ? 96u : (32u + uint(wideFilter || op == CONV_OP_DIRECT_TILE) * 32u);
 const bool filterGradient = op == CONV_OP_FILTER || wideFilter;
@@ -141,11 +143,14 @@ layout(binding = 2, std430) buffer SpatialOutput { bfloat16_t spatialOutput[]; }
 void slidingRows()
 {
     const uint channels = offsetSlices ? 64u : 32u;
-    const bool dx = op == CONV_OP_DX_WIDE;
+    const bool dx = op == CONV_OP_DX_WIDE || op == CONV_OP_DX_SUBGROUP;
+    const uint spacing = op == CONV_OP_DX_SUBGROUP || op == CONV_OP_FORWARD_SUBGROUP_PACKED ? 2 : 1;
     uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint width = dx ? p.w : p.ow, height = dx ? p.h : p.oh;
     uint nx = (width + 31) / 32, ny = (height + 3) / 4;
     uint x = block % nx * 32, y0 = block / nx % ny * 4;
+    // Interleave the two row parities so each tile can reuse its dilated window.
+    if (spacing == 2) { y0 = (y0 / 8) * 8 + y0 / 4 % 2; }
     block /= nx * ny;
     uint rows = dx ? p.c : p.k, depth = dx ? p.k : p.c;
     uint tiles = (rows + channels - 1) / channels;
@@ -198,13 +203,13 @@ void slidingRows()
         {
             for (uint col = 0; col < kw; ++col)
             {
-                int w = int(x) + (dx ? int(p.pw) - int(col) : int(col) - int(p.pw));
-                int h = int(y0) + (dx ? int(p.ph) - int(kh - 1) : -int(p.ph));
+                int w = int(x) + (dx ? int(p.pw) - int(col * spacing) : int(col * spacing) - int(p.pw));
+                int h = int(y0) + (dx ? int(p.ph) - int((kh - 1) * spacing) : -int(p.ph));
                 coopmat<bfloat16_t, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseB> b0, b1, b2, b3;
                 [[unroll]] for (uint r = 0; r < kh + 3; ++r)
                 {
-                    if (dx) { coopMatLoadTensorNV(b3, b, VKDNN_INDEX(p.bo), sliceTensorLayoutNV(inputs, image, 1, k, 32, h + int(r), 1, w, 32)); }
-                    else { coopMatLoadTensorNV(b3, a, VKDNN_INDEX(p.ao), sliceTensorLayoutNV(inputs, image, 1, k, 32, h + int(r), 1, w, 32)); }
+                    if (dx) { coopMatLoadTensorNV(b3, b, VKDNN_INDEX(p.bo), sliceTensorLayoutNV(inputs, image, 1, k, 32, h + int(r * spacing), 1, w, 32)); }
+                    else { coopMatLoadTensorNV(b3, a, VKDNN_INDEX(p.ao), sliceTensorLayoutNV(inputs, image, 1, k, 32, h + int(r * spacing), 1, w, 32)); }
                     if (r >= 3)
                     {
                         uint base = ((dx ? kh + 2 - r : r - 3) * kw + col) * panelSize;
@@ -234,11 +239,11 @@ void slidingRows()
         if (p.beta != 0)
         {
             coopmat<bfloat16_t, gl_ScopeWorkgroup, channels, 32, gl_MatrixUseAccumulator> prior;
-            coopMatLoadTensorNV(prior, spatialOutput, VKDNN_INDEX(p.co), sliceTensorLayoutNV(outputs, image, 1, row, channels, y0 + i, 1, x, 32));
+            coopMatLoadTensorNV(prior, spatialOutput, VKDNN_INDEX(p.co), sliceTensorLayoutNV(outputs, image, 1, row, channels, y0 + i * spacing, 1, x, 32));
             sum += coopmat<float, gl_ScopeWorkgroup, channels, 32, gl_MatrixUseAccumulator>(prior) * p.beta;
         }
         coopmat<bfloat16_t, gl_ScopeWorkgroup, channels, 32, gl_MatrixUseAccumulator> rounded = coopmat<bfloat16_t, gl_ScopeWorkgroup, channels, 32, gl_MatrixUseAccumulator>(sum);
-        coopMatStoreTensorNV(rounded, spatialOutput, VKDNN_INDEX(p.co), sliceTensorLayoutNV(outputs, image, 1, row, channels, y0 + i, 1, x, 32));
+        coopMatStoreTensorNV(rounded, spatialOutput, VKDNN_INDEX(p.co), sliceTensorLayoutNV(outputs, image, 1, row, channels, y0 + i * spacing, 1, x, 32));
     }
 }
 
@@ -255,8 +260,10 @@ void filterRows()
     uint inputChannel = c + k / (p.k / p.groups) * p.fc;
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> inputLayout = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
     const bool packed = op == CONV_OP_DW_PACKED;
+    const bool evenGrid = (layoutFlags & 8u) != 0;
     inputLayout = setTensorLayoutDimensionNV(inputLayout, p.c, packed ? p.ow : p.w);
-    inputLayout = setTensorLayoutStrideNV(inputLayout, p.h * p.w, 1);
+    uint pitch = (p.ow + 7) / 8 * 8;
+    inputLayout = setTensorLayoutStrideNV(inputLayout, evenGrid ? p.oh * pitch : packed ? p.h * 2 * pitch : p.h * p.w, 1);
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> gradientLayout = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
     gradientLayout = setTensorLayoutDimensionNV(gradientLayout, p.k, p.ow);
     gradientLayout = setTensorLayoutStrideNV(gradientLayout, p.oh * p.ow, 1);
@@ -266,7 +273,7 @@ void filterRows()
     tensorLayoutNV<4, gl_CooperativeMatrixClampModeConstantNV> imageGradient = createTensorLayoutNV(4, gl_CooperativeMatrixClampModeConstantNV);
     imageGradient = setTensorLayoutDimensionNV(imageGradient, p.n, p.k, p.oh, p.ow);
     tensorViewNV<4, false, 0, 3, 2, 1> imageTrans = createTensorViewNV(4, false, 0, 3, 2, 1);
-    coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator> sums[5];
+    coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator> sums[11];
     [[unroll]] for (uint r = 0; r < kw; ++r)
     {
         sums[r] = coopmat<float, gl_ScopeWorkgroup, 32, 32, gl_MatrixUseAccumulator>(0.0);
@@ -274,7 +281,7 @@ void filterRows()
     for (uint j = part; j < p.n * p.oh; j += p.parts)
     {
         uint n = j / p.oh, y = j % p.oh;
-        uint h = (packed ? 2 * y : y) + tap / kw * p.dh - p.ph;
+        uint h = p.sh * y + tap / kw * p.dh - p.ph;
         if (h >= p.h) { continue; }
         for (uint x = 0; x < p.ow; x += 32)
         {
@@ -285,17 +292,34 @@ void filterRows()
             [[unroll]] for (uint r = 0; r < kw; ++r)
             {
                 int w = int(x + r * p.dw) - int(p.pw);
-                if (packed)
+                if (evenGrid)
+                {
+                    uint base = p.ao + (n * p.c * p.oh + h / 2) * pitch;
+                    coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(base), sliceTensorLayoutNV(inputLayout, inputChannel, 32, int(x + r) - int(p.pw / 2), 32), trans);
+                }
+                else if (packed)
                 {
                     int shift = int(r) - int(p.pw);
-                    uint base = p.ao + (n * p.c * p.h + h) * p.w + uint(shift & 1) * p.ow;
+                    uint base = p.ao + ((n * p.c * p.h + h) * 2 + uint(shift & 1)) * pitch;
                     coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(base), sliceTensorLayoutNV(inputLayout, inputChannel, 32, int(x) + (shift >> 1), 32), trans);
                 }
-                else if (offsetSlices) { coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(p.ao), sliceTensorLayoutNV(imageInput, n, 1, inputChannel, 32, h, 1, w, 32), imageTrans); }
+                else if (offsetSlices && (layoutFlags & 4u) == 0) { coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(p.ao), sliceTensorLayoutNV(imageInput, n, 1, inputChannel, 32, h, 1, w, 32), imageTrans); }
                 else { coopMatLoadTensorNV(rhs, a, VKDNN_INDEX(p.ao + (n * p.c * p.h + h) * p.w), sliceTensorLayoutNV(inputLayout, inputChannel, 32, w, 32), trans); }
                 sums[r] = coopMatMulAdd(lhs, rhs, sums[r]);
             }
         }
+    }
+    // Store each tap contiguously. The final reduction restores filter order.
+    if (tapMajor && p.parts > 1)
+    {
+        tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> dst = createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+        dst = setTensorLayoutDimensionNV(dst, p.k, p.fc);
+        [[unroll]] for (uint r = 0; r < kw; ++r)
+        {
+            uint base = part * p.count + (tap + r) * p.k * p.fc;
+            coopMatStoreTensorNV(sums[r], partials, VKDNN_INDEX(base), sliceTensorLayoutNV(dst, k, 32, c, 32));
+        }
+        return;
     }
     [[unroll]] for (uint r = 0; r < kw; ++r)
     {
@@ -319,7 +343,7 @@ void main()
         filterRows();
         return;
     }
-    if (op == CONV_OP_DX_WIDE || op == CONV_OP_FUSED_WIDE || op == CONV_OP_FORWARD_SUBGROUP)
+    if (op == CONV_OP_DX_SUBGROUP || op == CONV_OP_FORWARD_SUBGROUP_PACKED || op == CONV_OP_DX_WIDE || op == CONV_OP_FUSED_WIDE || op == CONV_OP_FORWARD_SUBGROUP)
     {
         slidingRows();
         return;
